@@ -12,6 +12,7 @@ use crate::rt::{Cx, P, arg};
 use crate::text::{self, Digits};
 use crate::value::{Atom, JsStr, R, Text, V, View};
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// An object as the last one that began with the same name.
 struct Template<'g> {
@@ -366,26 +367,77 @@ pub fn json_parse<'g>(cx: Cx<'g>, s: &str) -> R<'g> {
     }
 }
 
+// Retain source spans only when a reviver was supplied. Its earlier calls
+// can replace later properties, so source belongs to the original value.
+struct Parsed<'a, 'g> {
+    value: V<'g>,
+    source: Option<&'a str>,
+    children: std::collections::HashMap<u32, Parsed<'a, 'g>>,
+}
+
+impl<'a, 'g> Parser<'a, 'g> {
+    fn recorded(&mut self) -> R<'g, Parsed<'a, 'g>> {
+        self.cx.check_stack()?;
+        let kind = self.next();
+        let start = self.i;
+        let mut children = std::collections::HashMap::new();
+        if !matches!(kind, Some(b'[' | b'{')) {
+            let value = self.value()?;
+            return Ok(Parsed { value, source: Some(&self.text[start..self.i]), children });
+        }
+        let array = kind == Some(b'[');
+        let end = if array { b']' } else { b'}' };
+        self.i += 1;
+        let mut items = Vec::new();
+        let object = (!array).then(|| self.cx.object());
+        if !self.eat(end) {
+            loop {
+                let key = if array { self.cx.index_atom(items.len()) } else { self.name()? };
+                let child = self.recorded()?;
+                if let Some(o) = object {
+                    self.cx.define(o, key, child.value, DEFAULT);
+                } else {
+                    items.push(child.value);
+                }
+                children.insert(key.0, child);
+                if self.eat(end) { break; }
+                if !self.eat(b',') { return self.fail(); }
+            }
+        }
+        let value = object.map_or_else(|| self.cx.array(items), V::Obj);
+        Ok(Parsed { value, source: None, children })
+    }
+}
+
 /// `JSON.parse(text, reviver)`.
 pub(crate) fn parse<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
     let s = cx.to_js(arg(args, 0))?;
-    let v = match s.ascii() {
-        Some(s) => json_parse(cx, s)?,
-        None => json_parse(cx, &s.utf8())?,
-    };
     let reviver = arg(args, 1);
     if cx.type_of(reviver) != "function" {
-        return Ok(v);
+        return match s.ascii() {
+            Some(s) => json_parse(cx, s),
+            None => json_parse(cx, &s.utf8()),
+        };
     }
+    let text = s.utf8();
+    let mut parser = Parser {
+        cx, text: &text, i: 0, values: Vec::new(),
+        templates: [const { None }; TEMPLATES],
+    };
+    let parsed = parser.recorded()?;
+    if parser.next().is_some() { return parser.fail(); }
     let holder = cx.object();
     let key = cx.atom("");
-    cx.define(holder, key, v, DEFAULT);
-    revive(cx, reviver, V::Obj(holder), key)
+    cx.define(holder, key, parsed.value, DEFAULT);
+    revive(cx, reviver, V::Obj(holder), key, Some(&parsed))
 }
 
-fn revive<'g>(cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom) -> R<'g> {
+fn revive<'g>(
+    cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom, parsed: Option<&Parsed<'_, 'g>>,
+) -> R<'g> {
     cx.check_stack()?;
     let v = cx.get_atom(holder, key)?;
+    let parsed = parsed.filter(|p| p.value.same_value(v));
     if let V::Obj(o) = v {
         let names = if is_array(o) {
             let n = cx.to_num(cx.get_atom(v, cx.names.length)?)? as usize;
@@ -395,13 +447,21 @@ fn revive<'g>(cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom) -> R<'g> {
             cx.enum_keys(o)?
         };
         for a in names {
-            match revive(cx, reviver, v, a)? {
+            let child = parsed.and_then(|p| p.children.get(&a.0));
+            match revive(cx, reviver, v, a, child)? {
                 V::Undef => _ = cx.delete(o, a)?,
-                x => cx.define(o, a, x, DEFAULT),
+                x => {
+                    let desc = cx.descriptor(crate::object::Prop::Data(x, DEFAULT));
+                    cx.define_result(o, a, desc)?;
+                }
             }
         }
     }
-    cx.call(reviver, holder, &[cx.atom_value(key), v])
+    let context = cx.object();
+    if let Some(source) = parsed.and_then(|p| p.source) {
+        cx.define(context, cx.atom("source"), cx.str(source), DEFAULT);
+    }
+    cx.call(reviver, holder, &[cx.atom_value(key), v, V::Obj(context)])
 }
 
 /// The name of a value, for whoever asks for it.
@@ -411,12 +471,24 @@ enum Key {
     Index(usize),
 }
 
+// A suspended container. Array lengths and object keys are captured on
+// entry, but each value is read only when its turn comes.
+struct Frame<'g> {
+    object: &'g Obj<'g>,
+    next: usize,
+    len: usize,
+    names: Option<Rc<[Atom]>>,
+    slots: Option<&'g Shape<'g>>,
+    any: bool,
+}
+
 struct Writer<'g> {
     cx: Cx<'g>,
     replacer: V<'g>,
-    only: Option<Vec<Atom>>,
+    only: Option<Rc<[Atom]>>,
     gap: String,
-    stack: Vec<&'g Obj<'g>>,
+    stack: Vec<Frame<'g>>,
+    active: crate::value::FastMap<usize, ()>,
     to_json: Atom,
     out: String,
 }
@@ -528,6 +600,10 @@ impl<'g> Writer<'g> {
             v = p.get();
         }
         match v {
+            V::Obj(o) if matches!(o.kind, Kind::RawJson) => {
+                let source = cx.get_named(v, "rawJSON")?;
+                self.out.push_str(&cx.to_string(source)?);
+            }
             V::Big(_) => return cx.type_error("Do not know how to serialize a BigInt"),
             V::Undef | V::Empty | V::Sym(_) | V::Cell(_) => return Ok(false),
             V::Null => self.out.push_str("null"),
@@ -541,91 +617,101 @@ impl<'g> Writer<'g> {
             V::Obj(_) if cx.type_of(v) == "function" => return Ok(false),
             V::Obj(o) => {
                 cx.check_stack()?;
-                if self.stack.iter().any(|s| std::ptr::eq(*s, o)) {
+                if self.active.insert(std::ptr::from_ref(o).addr(), ()).is_some() {
                     return cx.type_error("Converting circular structure to JSON");
                 }
-                self.stack.push(o);
-                match is_array(o) {
-                    true => self.array(o)?,
-                    false => self.object(o)?,
+                // A getter or replacer can keep producing fresh objects.
+                if self.stack.len() >= 262_144 {
+                    return cx.range_error("Too much nesting in JSON");
                 }
-                self.stack.pop();
+                let mut slots = None;
+                let (names, len) = if is_array(o) {
+                    let n = match o.array() {
+                        Some(items) => items.len(),
+                        None => cx.to_num(cx.get_atom(v, cx.names.length)?)? as usize,
+                    };
+                    self.out.push('[');
+                    (None, n)
+                } else {
+                    let names = if let Some(only) = &self.only {
+                        only.clone()
+                    } else if let Some(names) = cx.listed(o) {
+                        let shape = o.shape();
+                        if shape.copies() && names.len() == shape.len() {
+                            slots = Some(shape);
+                        }
+                        names
+                    } else {
+                        cx.enum_keys(o)?.into()
+                    };
+                    self.out.push('{');
+                    let len = names.len();
+                    (Some(names), len)
+                };
+                self.stack.push(Frame { object: o, next: 0, len, names, slots, any: false });
             }
         }
         Ok(true)
     }
 
-    fn array(&mut self, o: &'g Obj<'g>) -> R<'g, ()> {
-        let (cx, v, depth) = (self.cx, V::Obj(o), self.stack.len());
-        let n = match o.array() {
-            Some(items) => items.len(),
-            None => cx.to_num(cx.get_atom(v, cx.names.length)?)? as usize,
-        };
-        self.out.push('[');
-        for i in 0..n {
-            if i > 0 {
-                self.out.push(',');
+    fn finish(&mut self) -> R<'g, ()> {
+        let cx = self.cx;
+        while let Some(frame) = self.stack.last_mut() {
+            let o = frame.object;
+            let v = V::Obj(o);
+            let i = frame.next;
+            if i == frame.len {
+                let any = frame.any;
+                let close = if frame.names.is_some() { '}' } else { ']' };
+                self.stack.pop();
+                self.active.remove(&std::ptr::from_ref(o).addr());
+                if any {
+                    self.line(self.stack.len());
+                }
+                self.out.push(close);
+                continue;
             }
-            self.line(depth);
-            let x = match o.array().and_then(|items| items.get(i)) {
-                None | Some(V::Empty) => cx.index(v, V::Num(i as f64))?,
-                Some(x) => x,
+            frame.next += 1;
+            let any = frame.any;
+            let (key, x) = if let Some(names) = &frame.names {
+                let a = names[i];
+                let x = if frame.slots.is_some_and(|s| std::ptr::eq(o.shape(), s)) {
+                    o.slot(i)
+                } else {
+                    cx.get_atom(v, a)?
+                };
+                (Key::Name(a), x)
+            } else {
+                let x = match o.array().and_then(|items| items.get(i)) {
+                    None | Some(V::Empty) => cx.index(v, V::Num(i as f64))?,
+                    Some(x) => x,
+                };
+                (Key::Index(i), x)
             };
-            if !self.value(v, Key::Index(i), x)? {
-                self.out.push_str("null");
-            }
-        }
-        if n > 0 {
-            self.line(depth - 1);
-        }
-        self.out.push(']');
-        Ok(())
-    }
-
-    fn object(&mut self, o: &'g Obj<'g>) -> R<'g, ()> {
-        let (cx, v, depth) = (self.cx, V::Obj(o), self.stack.len());
-        let shape = o.shape();
-        let (listed, found);
-        let mut slots = false;
-        let names: &[Atom] = if let Some(only) = &self.only {
-            found = only.clone();
-            &found
-        } else if let Some(names) = cx.listed(o) {
-            // Each has the slot of its place, as long as the shape stays.
-            slots = shape.copies() && names.len() == shape.len();
-            listed = names;
-            &listed
-        } else {
-            found = cx.enum_keys(o)?;
-            &found
-        };
-        self.out.push('{');
-        let mut any = false;
-        for (i, a) in names.iter().enumerate() {
-            let x = match slots && std::ptr::eq(o.shape(), shape) {
-                true => o.slot(i),
-                false => cx.get_atom(v, *a)?,
-            };
-            // Taken back when there is nothing to write.
+            let depth = self.stack.len();
             let before = self.out.len();
             if any {
                 self.out.push(',');
             }
+            if !self.gap.is_empty() && self.out.len() + depth * self.gap.len() > 1 << 29 {
+                return cx.range_error("Invalid string length");
+            }
             self.line(depth);
-            if let V::Str(name) = cx.atom_value(*a) {
-                self.quote(name);
+            if let Key::Name(a) = key {
+                if let V::Str(name) = cx.atom_value(a) {
+                    self.quote(name);
+                }
+                self.out.push_str(if self.gap.is_empty() { ":" } else { ": " });
             }
-            self.out
-                .push_str(if self.gap.is_empty() { ":" } else { ": " });
-            match self.value(v, Key::Name(*a), x)? {
-                true => any = true,
-                false => self.out.truncate(before),
+            if !self.value(v, key, x)? {
+                if matches!(key, Key::Name(_)) {
+                    self.out.truncate(before);
+                    continue;
+                }
+                self.out.push_str("null");
             }
+            self.stack[depth - 1].any = true;
         }
-        if any {
-            self.line(depth - 1);
-        }
-        self.out.push('}');
         Ok(())
     }
 }
@@ -650,7 +736,7 @@ pub fn json_text<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
                     }
                 }
             }
-            only = Some(names);
+            only = Some(names.into());
         }
         _ => {}
     }
@@ -660,6 +746,7 @@ pub fn json_text<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
         only,
         gap,
         stack: Vec::new(),
+        active: Default::default(),
         to_json: cx.atom("toJSON"),
         out: String::new(),
     };
@@ -673,6 +760,7 @@ pub fn json_text<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
     if !w.value(holder, Key::Name(key), arg(args, 0))? {
         return Ok(V::Undef);
     }
+    w.finish()?;
     Ok(cx.text(match w.out.is_ascii() {
         true => Text::ascii_owned(w.out),
         false => text::text(&w.out),

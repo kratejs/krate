@@ -100,7 +100,16 @@ impl<'g> Ctx<'g> {
         if let V::Obj(o) = v
             && matches!(o.kind, Kind::Promise(_))
         {
-            return o;
+            match self.get_atom(v, self.names.constructor) {
+                Ok(c) if crate::promise_api::intrinsic(c) => return o,
+                Ok(_) => {}
+                Err(_) => {
+                    let error = self.caught();
+                    let p = self.promise();
+                    self.settle(p, State::Failed(error));
+                    return p;
+                }
+            }
         }
         let p = self.promise();
         self.resolve(p, v);

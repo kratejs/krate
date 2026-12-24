@@ -6,6 +6,11 @@
 //       [--playwright <index.mjs>] [--record]   (--record writes Chromium's side down,
 //       and later runs compare with that unless --live is given)
 //
+// --check fails when any selected scenario differs or none ran.
+// With --mac-shortcuts, compare the recorded Chromium steps with the equivalent
+// editing shortcuts on macOS. Only native key chords and modified clicks change.
+// The default compares literal keys. Drag modifiers and held keys stay literal.
+//
 // Compiled pages: `--emit <dir>` writes their scripts down. Build the runner with them,
 //   KRATE_EDITING_SCRIPTS=<dir> cargo build -p krate-native-renderer --example editing
 // and run it with `--compiled --bin <target>/debug/examples/editing`.
@@ -44,7 +49,7 @@ for (const s of all) {
   names.add(n);
 }
 
-const page = (s) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>${STYLE}${s.css || ''}</style></head><body>${s.html}${s.script || s.record !== undefined || true ? `<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;__record(${(s.record || ['edit', 'clip']).map((k) => `'${k}'`)});${s.script || ''}</script>` : ''}</body></html>`;
+const page = (s) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>${STYLE}${s.css || ''}</style></head><body>${s.html}<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;__record(${(s.record || ['edit', 'clip']).map((k) => `'${k}'`)});${s.script || ''}</script></body></html>`;
 
 const MODS = { Shift: 1, Control: 2, Alt: 4, Meta: 8 };
 
@@ -97,8 +102,12 @@ class Chromium {
 class Native {
   constructor(root, file) {
     const args = ['--root', root, '--page', file, '--viewport', `${VIEW.width}x${VIEW.height}`, '--init', RECORDER];
-    if (a.fonts) args.push('--fonts', a.fonts);
-    this.proc = spawn(a.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } });
+    // Use the same date field order as the en-US Chromium recording.
+    if (a.compiled && process.platform === 'darwin') args.push('-AppleLocale', 'en_US');
+    const env = { ...process.env, TZ: 'UTC' };
+    if (a.fonts && a.compiled) env.KRATE_RENDER_FONTS = a.fonts;
+    else if (a.fonts) args.push('--fonts', a.fonts);
+    this.proc = spawn(a.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
     this.err = '';
     this.gone = false;
     this.proc.stderr.on('data', (d) => (this.err += d));
@@ -122,15 +131,21 @@ class Native {
   async eval(source) {
     if (this.texts) {
       const n = this.texts.indexOf(source);
-      if (n < 0) throw new Error(`not compiled: ${source.slice(0, 80)}`);
+      if (n === -1) throw new Error(`not compiled: ${source.slice(0, 80)}`);
       return JSON.parse((await this.ok(`eval krate:${n}`)) || 'null');
     }
     return JSON.parse((await this.ok(`eval (0,eval)(${JSON.stringify(source)})`)) || 'null');
   }
-  mouse(kind, x, y, button, mods) {
+  mouse(kind, x, y, button, mods, count, click = false) {
+    if (click && a['mac-shortcuts'] && (mods & MODS.Control)) mods = (mods & ~MODS.Control) | MODS.Meta;
     return this.ok(`mouse ${kind} ${x} ${y} ${button} ${mods}`);
   }
   async key(spec) {
+    if (a['mac-shortcuts'] && spec.startsWith('Control+')) {
+      spec = spec.replace(/Home$/, 'ArrowUp').replace(/End$/, 'ArrowDown');
+      const byWord = /ArrowLeft|ArrowRight|Backspace|Delete/.test(spec);
+      spec = spec === 'Control+y' ? 'Meta+Shift+z' : spec.replace('Control+', byWord ? 'Alt+' : 'Meta+');
+    }
     // A key with modifiers is several, as hands press them.
     const mods = Object.keys(MODS).filter((m) => spec.startsWith(m + '+') || spec.includes('+' + m + '+'));
     const text = this.spec(spec);
@@ -158,7 +173,9 @@ class Native {
   }
 }
 
-const evaled = (text) => `Promise.resolve((() => { ${/^return |;/.test(text) ? text : `return (${text})`} })()).then((v) => v === undefined ? null : v)`;
+// Playwright reports a returned DOM node as a reference. Preserve the
+// distinction between an actual Node and an ordinary empty object.
+const evaled = (text) => `Promise.resolve((() => { ${/^return |;/.test(text) ? text : `return (${text})`} })()).then((v) => v === undefined ? null : v instanceof Node ? "ref: <Node>" : v)`;
 const stateOf = (s) => `__state(${JSON.stringify({ html: s.show, values: s.values, quiet: s.quiet, also: s.also })})`;
 
 // The texts that a scenario evaluates, in the order it first does: a compiled
@@ -167,6 +184,7 @@ async function textsOf(s) {
   const texts = [];
   const fake = {
     dry: true,
+    get clicked() { return 0; },
     set clicked(_) {},
     async eval(source) {
       if (!texts.includes(source)) texts.push(source);
@@ -215,8 +233,8 @@ async function act(e, step, at) {
     at.y = y;
     await e.mouse('move', x, y, 0, mods, 1);
     for (let i = 1; i <= count; i++) {
-      await e.mouse('down', x, y, button, mods, i);
-      await e.mouse('up', x, y, button, mods, i);
+      await e.mouse('down', x, y, button, mods, i, true);
+      await e.mouse('up', x, y, button, mods, i, true);
     }
   };
   switch (kind) {
@@ -391,4 +409,5 @@ if (a.bin) {
   }
   for (const [k, [same, n]] of Object.entries(areas)) console.log(`${k}: ${same} of ${n} the same`);
   fs.writeFileSync(path.join(a.out, 'editing.json'), JSON.stringify(results, null, 1));
+  if (a.check && (!results.length || results.some((r) => r.steps.length))) process.exitCode = 1;
 }

@@ -3,9 +3,9 @@
 // together, so that a difference can be narrowed to one block.
 
 export function rng(seed) {
-  let s = (seed * 2654435761 + 0x9e3779b9) >>> 0;
+  let s = (seed * 2654435761 + 0x9E3779B9) >>> 0;
   const next = () => {
-    s = (s + 0x6d2b79f5) >>> 0;
+    s = (s + 0x6D2B79F5) >>> 0;
     let t = s;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
@@ -127,7 +127,7 @@ const STATE = "LOG('s', n0, n1, n2, a0, a1, a2, s0, s1, arr, brr);";
 /// The declarations every program has, at module level or inside `main`.
 function header(r, loop) {
   const e = exprs(r, scope());
-  const values = [...Array(3)].map(() => e.lit('any'));
+  const values = [...new Array(3)].map(() => e.lit('any'));
   const lets = loop
     ? `let n0 = PN[R % PN.length], n1 = PN[(R * 3 + 1) % PN.length], n2 = R % 7;
 let a0 = PA[R % PA.length](), a1 = PA[(R * 5 + 2) % PA.length](), a2 = PA[(R >> 3) % PA.length]();
@@ -188,7 +188,7 @@ LOG(q, w, x, many, got.slice(-12), got.length, n0, n2);
 try { const k1 = new K(n2), k2 = new K(1); LOG(k1.bump(), k2.bump(), k1.bump(), Object.keys(k1)); } catch (z) { caught(z); }`;
   },
   // What lives on from round to round, while other things are collected.
-  keep(r, e) {
+  keep(r) {
     const fresh = () => r.pick(['{ a: R, s: "v" + R }', '[R, "w" + R, { r: R }]', '(() => { let c = R; return () => c++; })()', 'new Map([["m" + R, { R }]])', 'new Set(["s" + R, R + 0.5])', '"t".repeat(1 + (R % 40)) + R', 'box("kept", R)',
       '(function* () { const l = { R }; yield 1; yield l.R; })()', 'Promise.resolve("p" + R)', '/x(\\d)/g', 'new Date(R)', 'JSON.parse(\'{"j":[\' + R + \',"z"]}\')', 'new Float64Array([R, 0.5])', 'class { #h = R; get h() { return this.#h; } }', 'spy("kp", { R })', 'BigInt(R) ** 3n', '{ ["dyn" + R]: R }', '[a0, s0, o]']);
     return `globalThis.kept ??= { list: [], map: new Map(), set: new Set(), weak: new WeakMap(), obj: {} };
@@ -213,7 +213,7 @@ const t = JSON.stringify([K.list[0], K.obj, { a: R, b: 'x' }, { a: 'y', b: R }])
       () => `if (${e.bool()}) { LOG(${e.any()}); } else { LOG(${e.any()}); }`,
     ])()).join('\n') + '\n' + STATE;
   },
-  numbers(r, e) {
+  numbers(r) {
     const locals = `let i = ${r.pick(NUMS)}, j = ${r.int(20)}, k = 0, v = [5, 6, 7, 8];`;
     const ie = exprs(r, { n: ['i', 'j', 'k'], a: ['i', 'j'], s: ['s0'], arr: ['v'], obj: ['o'], f: ['f0'] });
     return locals + `\nfor (let c = 0; c < ${1 + r.int(5)}; c++) {\n` + Array.from({ length: 2 + r.int(4) }, () => r.pick([
@@ -397,7 +397,7 @@ for (let i = 0; i < 40; i++) m.set('k' + i, i); for (let i = 0; i < 40; i += 2) 
     return `let t = '' + ${str}; const re = ${re};\n` + Array.from({ length: 3 + r.int(5) }, () => `try { LOG(${op()}); } catch (x) { caught(x); }`).join('\n') +
       `\nlet grown = ''; for (let i = 0; i < 30; i++) { grown += t.charAt(i % (t.length || 1)) || i; if (i % 7 === 0) LOG(grown.length, grown.charCodeAt(i >> 1), grown.slice(-3)); } LOG(grown, grown.indexOf('1'));`;
   },
-  convert(r, e) {
+  convert(r) {
     const vals = () => r.pick([...NUMS, ...STRS, "'123.456e2'", "' \\n12px'", "'0b11'", "'Infinity'", "'+.5'", "'5.'", '[[1]]', 'new Date(0).getTime()', 'null', 'undefined', "'9007199254740993'", "'1_000'", 'a0', 'n0', 'n1']);
     const op = () => r.pick([
       () => `Number(v)`, () => `parseInt(v, ${r.pick(['', '10', '16', '2', '36', '0', '37'])})`, () => `parseFloat(v)`, () => `v | 0`, () => `v >>> 0`, () => `v << ${r.int(40)}`, () => `+v`, () => `-v`, () => `~v`,
@@ -408,7 +408,7 @@ for (let i = 0; i < 40; i++) m.set('k' + i, i); for (let i = 0; i < 40; i += 2) 
     ])();
     return `for (const v of [${vals()}, ${vals()}, ${vals()}, ${vals()}]) {\n` + Array.from({ length: 3 + r.int(6) }, () => `try { LOG(${op()}); } catch (x) { caught(x); }`).join('\n') + `\n}`;
   },
-  typed(r, e) {
+  typed(r) {
     const T1 = r.pick(['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array']);
     const T2 = r.pick(['Int8Array', 'Uint8Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float64Array']);
     const val = () => r.pick([...NUMS, 'i * 1000003', '-i * 77.7', "'3'", 'null', 'n0', 'undefined']);
@@ -422,7 +422,7 @@ t.sort(); LOG(t, t.reverse(), t.fill(${val().replace('i', '3')}, 6), t.reduce((a
 const d = new DataView(new ArrayBuffer(12)); d.setInt32(0, ${r.pick(NUMS)}); d.setFloat32(4, ${r.pick(NUMS)}, ${r.pick(['true', 'false'])}); d.setUint16(8, n2 * 40000, true);
 LOG(d.getUint32(0), d.getInt16(2, true), d.getFloat32(4), d.getUint8(8), d.getBigUint64?.(0));`;
   },
-  json(r, e) {
+  json(r) {
     return `const v = { a: n0, b: [a0, , undefined, () => 1], c: { d: s0, toJSON(k) { LOG('toJSON', k); return [k, this.d]; } }, ['10']: 1, '2': 2, e: new Date(${r.pick(['0', 'n2 * 1e8', 'NaN', '-1e12'])}), f: o, g: -0, h: NaN, i: '\\u2028' };
 const text = JSON.stringify(v, ${r.pick(['null', "['a', 'b', 'd', 10]", '(k, x) => (LOG("key", k), typeof x === "number" ? x + 1 : x)', 'undefined'])}, ${r.pick(['', '2', "'\\t'", '20', '-1', "''"])});
 LOG(text);
@@ -430,7 +430,7 @@ try { LOG(JSON.parse(text, ${r.pick(['undefined'])})); } catch (x) { caught(x); 
 for (const bad of ['{', '1e999', '"\\\\u00e9"', '{"__proto__":1,"a":{"a":1},"a":2}', "'x'", '[1,]', ' -0 ']) { try { LOG(JSON.parse(bad)); } catch (x) { caught(x); } }
 const cyc = { list: [] }; cyc.list.push(cyc); try { JSON.stringify(cyc); } catch (x) { caught(x); }`;
   },
-  date(r, e) {
+  date(r) {
     const at = () => r.pick(['0', '-1', '1e12', '8.64e15', '8.64e15 + 1', 'NaN', 'n0', '1700000000000 + n2 * 1234567', '-62198755200000', '253402300800000']);
     return `const d = new Date(${at()});
 LOG(d.getTime(), d.getFullYear(), d.getMonth(), d.getDate(), d.getDay(), d.getHours(), d.getTimezoneOffset());

@@ -7,6 +7,102 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native CI follow-up · 24 December 2026
+
+PR #168 at `51878d0c3` failed lint with 2,100 diagnostics, also reproducible
+on the base. The Linux smoke package linked against glibc 2.43, exceeding
+the 2.35 limit. Build it on Ubuntu 22.04 as in the release workflow.
+Lint the JavaScript fragments together in their two runtime scopes and
+limit exceptions to deliberate test constructs and browser semantics.
+Moving the inert setter initially broke the compiler's extraction boundary.
+The updated boundary passed 287 targeted Rust tests. All three JavaScript
+fixtures retained identical Node output and matched compiled execution.
+
+Restoring the shadowed lodash.clonedeep driver exposed a fourth library
+mismatch. Cloning Object(1) returned a primitive because argument conversion
+cleared new.target. Number and String now retain the target across conversion.
+The added comparison covers plain calls, wrapper clones and subclasses.
+
+## Rust native renderer on macOS · 24 December 2026
+
+Apple silicon, macOS 27.2.1, Rust 1.100.1, Node 26.0.0, based on `728f51ddb`.
+The default locked workspace test run reported 2,478 passes, 0 failures and
+8 ignored. Both ignored native compilation tests also passed separately.
+The separate stress test rendered 250,000 Markdown entries into one page,
+edited the last entry and confirmed all 250,000 rows after the rebuild.
+Seven macOS platform tests passed on real windows. Windows, system-wide
+input, the live date picker and the complete CI matrix remain unverified.
+
+- Without the script feature the fallback lacked the CSS event hook.
+  `cargo test --locked -p krate-native-renderer --no-default-features --lib`
+  passed 16 tests. Run it separately to prevent feature unification.
+- The default renderer passed 16 unit and 68 headless integration tests.
+  The library fixture now writes one complete record at a time and waits
+  for both records. It passed 25 isolated runs. Editing tests use the
+  platform command and word modifiers. Option+Left stays on the Mac page.
+- A concurrent request for runtime names could publish a private
+  `.server.mjs.map` on the second build. The bundler now filters the maps
+  identified by Rolldown. All 110 bundler integration tests passed.
+- The native cache now removes superseded generated packages under Cargo's
+  nested build layout. The test checks that the runtime artifact survives.
+- The runtime handles NaN in the integer conversion fast path on ARM and
+  truncates fractional digit counts before checking the range of `toFixed`.
+  The compiled runtime now handles detached and immutable buffers,
+  half-precision views, iterator helpers, keyed promises, async delegation,
+  parameter initialization order and proxy receivers. Indexed getters and
+  setters can change later elements during a sort. JSON revivers receive
+  the original primitive token while the value is unchanged. Borrowed array
+  methods read properties as callbacks run. Function.prototype is callable,
+  and async functions have their own prototype chain.
+- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,747
+  compiled and from 4,665 to 4,786 on QuickJS. The 528 compiled gains
+  include three negative syntax tests whose metadata used extra spaces.
+  These count only when the parser rejects the source. The retained 70
+  IDs were already failing before this follow-up. The compiler now preserves
+  side effects in delete expressions and handles grouped typeof references.
+  Strict arguments objects have their own brand and restricted callee.
+- Converting computed update keys once instead of twice improved three
+  Test262 cases but reduced the Node comparison from 500 to 448 matches.
+  Reverting that change restored the Node behavior. The three cases remain
+  in the expected failures. A new fixture also checks nullish receivers.
+- Compiled and QuickJS editing went from 240 to 247 matches in 252 recorded
+  Chromium cases with `--mac-shortcuts`, Liberation Sans and US date order.
+  Literal input matched 169. The 12 macOS CI cases passed. The original
+  recording is unchanged. A concurrent QuickJS run also delivered one
+  duplicate select event. A full retry matched the compiled run.
+- The editing changes cover date keys, range geometry, rich text commands
+  and dragging selected page text into a field. Remaining differences cover
+  link hit testing, two editor drops, Tab leaving a field and raw undo keys.
+- All three language fixtures matched Node, including 100,000 nested arrays
+  and objects. The library drivers reached 34 of 34 from 31. All 500 seeded
+  programs matched. Nested destructuring, a limited numeric date formatter
+  and references to eval account for the three library fixes.
+- The native runtime pack now declares every external source it reads as a
+  build dependency. Fresh install jobs had failed to find thin-vec in Cargo's
+  registry while a warm workspace build succeeded.
+- A concurrent workspace run exposed a missing idle callback in two
+  mixed-engine tests and a cache sweep failure.
+  The fixture now implements `still`. A second run exposed a regression
+  in repeated host text writes. The host keeps its single-child update
+  contract and the JavaScript setter replaces DOM children itself.
+  The cache now explicitly releases the writer lock when done. The cause
+  of the intermittent cache failure was not proven. The cache sweep
+  passed 50 repeats and all three mixed-engine tests passed 12 repeats.
+- Compiled clipboard reads now respect the app's permission decision. The
+  harness grants access only to its in-memory clipboard for editing cases.
+  All 26 clipboard scenarios matched with Mac shortcuts. A denied read
+  test also passed. The Apple silicon CI job checks 12 scenarios with
+  `--check`, which also rejects an empty selection.
+- The runtime supports `unescape` on UTF-16 code units. The UUID driver
+  now matches Node. On ARM64, long nondecimal numbers in radices other
+  than powers of two use fused multiply-add for each digit group. All 500
+  seeded programs matched, as did 4,640 additional parseInt conversions.
+- The earlier optimized shell-profile native app smoke test passed with and without
+  webview support. The shell profile produced 11,576,512 bytes for the
+  system shell, 28,470,624 for native with defaults, 27,905,600 without
+  webview support and 26,889,472 without either webview or page engine.
+  All native variants retained SQLite and TypeScript host support.
+
 ## Rust general build speed · 22 December 2026
 
 Release builds on 12 cores and ext4 with a 6 GB cgroup limit, medians

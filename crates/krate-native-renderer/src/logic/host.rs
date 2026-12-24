@@ -185,6 +185,8 @@ pub struct State {
     scripted: RefCell<Rc<Scripted>>,
     /// Tells the events of an edit a script asks for.
     dispatcher: RefCell<Dispatcher>,
+    /// Formats approved for one synchronous clipboard read in this call.
+    clipboard_read: RefCell<Vec<String>>,
     /// The logic ran since it was last told that the page stands still.
     pub ran: Cell<bool>,
 }
@@ -216,6 +218,7 @@ impl State {
             errors: RefCell::default(),
             scripted: RefCell::default(),
             dispatcher: RefCell::default(),
+            clipboard_read: RefCell::default(),
             ran: Cell::default(),
         }
     }
@@ -273,8 +276,16 @@ impl State {
     pub fn enter_base<R>(&self, doc: &mut BaseDocument, f: impl FnOnce() -> R) -> R {
         self.ran.set(true);
         let before = self.doc.replace(std::ptr::from_mut(doc));
+        let previous = self.clipboard_read.take();
         let result = f();
+        self.clipboard_read.replace(previous);
         self.doc.set(before);
+        if before.is_null() && krate_doc::editing::watched(doc) {
+            let dispatcher = self.dispatcher.borrow().clone();
+            if !dispatcher.is_editing() {
+                krate_doc::editing::note_selection(doc, &dispatcher, true);
+            }
+        }
         result
     }
 
@@ -993,9 +1004,19 @@ impl Host for Bridge {
         if doc.get_focussed_node_id() == Some(id(n)) {
             return 0;
         }
+        // We drain the pending blur below, so finish its typing group here.
+        let dispatcher = self.0.dispatcher.borrow().clone();
+        krate_doc::editing::Editor::new(doc, &dispatcher, self.0.time.get()).close_typing();
         doc.set_focus_to(id(n));
         // The logic sends the events.
         while doc.pop_pending_event().is_some() {}
+        if krate_doc::editing::edit_attribute(doc, id(n)) == Some(true) {
+            let mut editor = krate_doc::editing::Editor::new(doc, &dispatcher, self.0.time.get());
+            editor.caret_into(id(n));
+            if !dispatcher.is_editing() {
+                editor.note_selection();
+            }
+        }
         if matches!(super::control(doc, id(n)), Some(super::Control::Text)) {
             let value = d::value(doc, id(n)).unwrap_or_default();
             self.0.held.replace(Some((id(n), value)));
@@ -1004,6 +1025,8 @@ impl Host for Bridge {
     }
     fn blur(&self) {
         let doc = self.doc();
+        let dispatcher = self.0.dispatcher.borrow().clone();
+        krate_doc::editing::Editor::new(doc, &dispatcher, self.0.time.get()).close_typing();
         doc.clear_focus();
         while doc.pop_pending_event().is_some() {}
     }
@@ -1518,7 +1541,7 @@ impl Host for Bridge {
         queue.retain(|a| a.id != request);
     }
     fn clipboard(&self) -> Option<String> {
-        crate::native::read_text()
+        self.0.net.clipboard_read()
     }
     fn resized(&self, targets: &[Node], known: &[f64]) -> Vec<f64> {
         observe::resized(self.0.layout(), targets.iter().map(|n| id(*n)), known)
@@ -1542,12 +1565,24 @@ impl Host for Bridge {
         let net = &self.0.net;
         match name {
             "clipFormats" => {
-                let all = net.clipboard_formats().unwrap_or_default();
-                let all: Vec<&[u8]> = all.iter().map(String::as_bytes).collect();
-                return pack(&[], &all);
+                self.0.clipboard_read.borrow_mut().clear();
+                let Some(all) = net.clipboard_formats() else {
+                    // A denied read is distinct from an empty clipboard.
+                    return pack(&[0.0], &[]);
+                };
+                let names: Vec<&[u8]> = all.iter().map(String::as_bytes).collect();
+                let answer = pack(&[], &names);
+                self.0.clipboard_read.replace(all);
+                return answer;
             }
             "clipReadFormat" => {
                 let format = String::from_utf8_lossy(strings.first().copied().unwrap_or_default());
+                let mut allowed = self.0.clipboard_read.borrow_mut();
+                let Some(index) = allowed.iter().position(|name| name == &format) else {
+                    return pack(&[], &[]);
+                };
+                allowed.swap_remove(index);
+                drop(allowed);
                 let found = net.clipboard_read_format(&format);
                 let found: Vec<&[u8]> = found.iter().map(Vec::as_slice).collect();
                 return pack(&[], &found);

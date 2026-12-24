@@ -220,26 +220,28 @@ fn the_library_of_an_app_is_built_and_built_again_only_after_a_change() {
 
     let work = dir.path().join(".krate/native/logic");
     let outputs = || {
-        let mut all: Vec<_> = std::fs::read_dir(
-            work.join("target")
-                .read_dir()
-                .expect("a target")
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.join("release/deps").is_dir())
-                .expect("a triple")
-                .join("release/deps"),
-        )
-        .expect("deps")
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "rlib"))
-        .map(|e| {
-            (
-                e.file_name(),
-                e.metadata().and_then(|m| m.modified()).expect("a time"),
-            )
-        })
-        .collect();
+        // Cargo stores rlibs in deps or in build/<package>/<hash>/out.
+        let mut dirs = Vec::new();
+        for triple in work.join("target").read_dir().expect("a target").flatten() {
+            let release = triple.path().join("release");
+            dirs.push(release.join("deps"));
+            for package in std::fs::read_dir(release.join("build")).into_iter().flatten().flatten() {
+                for unit in std::fs::read_dir(package.path()).into_iter().flatten().flatten() {
+                    dirs.push(unit.path().join("out"));
+                }
+            }
+        }
+        let mut all: Vec<_> = dirs
+            .into_iter()
+            .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|e| e.path().extension().is_some_and(|x| x == "rlib"))
+            .map(|e| {
+                (
+                    e.file_name(),
+                    e.metadata().and_then(|m| m.modified()).expect("a time"),
+                )
+            })
+            .collect();
         all.sort();
         all
     };
@@ -281,6 +283,7 @@ fn the_library_of_an_app_is_built_and_built_again_only_after_a_change() {
             .find(|(n, _)| n.to_string_lossy().starts_with("libkrate_js_rt-"))
             .cloned()
     };
+    assert!(runtime(&first).is_some(), "the runtime was built");
     assert_eq!(runtime(&third), runtime(&first), "the runtime stays");
 }
 

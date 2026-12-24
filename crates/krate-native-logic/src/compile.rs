@@ -272,6 +272,7 @@ struct Fun {
 }
 
 pub struct Compiler<'c, 'a> {
+    script: bool,
     s: &'c Scoping,
     a: Analysis,
     source: &'a str,
@@ -589,7 +590,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
             f = self.a.fns[f].parent;
         }
         if f == 0 {
-            return "V::Undef".into();
+            // A top-level arrow inherits the script or module receiver.
+            return if self.script { "V::Obj(cx.global())" } else { "V::Undef" }.into();
         }
         let p = self.capture(Cap::This(f));
         if self.a.fns[f].derived {
@@ -766,10 +768,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 forms(fid, &format!("{guard}{m}{pre}{body}{end}"))
             );
         }
-        let kind = if generator {
+        let kind = if generator && is_async {
+            "AsyncGenerator"
+        } else if generator {
             "Generator"
         } else if is_async {
-            "Arrow"
+            "Async"
         } else {
             kind
         };
@@ -788,6 +792,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let mut plain = Vec::new();
         for (i, q) in p.items.iter().enumerate() {
             if let (BindingPattern::BindingIdentifier(id), None) = (&q.pattern, &q.initializer) {
+                if self.early(id.symbol_id()) {
+                    continue;
+                }
                 plain.push(id.symbol_id());
                 let d = self.declare(id.symbol_id(), &format!("arg(args, {i})"));
                 out.push_str(&d);
@@ -799,7 +806,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         for (i, q) in p.items.iter().enumerate() {
             if matches!(
                 (&q.pattern, &q.initializer),
-                (BindingPattern::BindingIdentifier(_), None)
+                (BindingPattern::BindingIdentifier(id), None) if !self.early(id.symbol_id())
             ) {
                 continue;
             }
@@ -1020,7 +1027,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         if self.a.fns[self.f.id].derived {
             return format!(
-                "return Ok(match {v} {{ v @ V::Obj(_) => v, _ => cx.ready(cell(this).v.get())? }});\n"
+                "return Ok(match {v} {{ v @ V::Obj(_) => v, V::Undef => cx.ready(cell(this).v.get())?, _ => return cx.type_error(\"Derived constructors may only return an object or undefined\") }});\n"
             );
         }
         format!("return Ok({v});\n")
@@ -1410,7 +1417,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let done = self.q("cx.get_atom(r, cx.names.done)");
             let value = self.q("cx.get_atom(r, cx.names.value)");
             // The values of a sync iterable are waited for too.
-            let w = self.q("co.wait(cx, x).await");
+            let w = self.q(&format!("co.wait(cx, x).await.inspect_err(|_| cx.close_thrown_object(co.s({k})))"));
             format!(
                 "let x = {{ let r = {r}; if {done}.truthy() {{ break; }} {value} }};\nlet x = if cx.is_steps(co.s({k})) {{ {w} }} else {{ x }};\n"
             )
@@ -1436,7 +1443,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ForStatementLeft::VariableDeclaration(_) if pair.is_some() => {
                     for (i, sym) in pair.iter().flatten().enumerate() {
                         if let Some(sym) = sym {
-                            inner.push_str(&c.declare(*sym, &format!("x[{i}]")));
+                            let write = c.write_sym(*sym, &format!("x[{i}]"));
+                            let _ = writeln!(inner, "{write};");
                         }
                     }
                 }
@@ -1634,7 +1642,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     let mut out = format!("let all{n} = {all};\n");
                     for (i, sym) in names.iter().enumerate() {
                         if let Some(sym) = sym {
-                            out.push_str(&self.declare(*sym, &format!("all{n}[{i}]")));
+                            // A nested pattern runs inside an iterator-close
+                            // block. Assign the enclosing scope's binding.
+                            let write = self.write_sym(*sym, &format!("all{n}[{i}]"));
+                            let _ = writeln!(out, "{write};");
                         }
                     }
                     return out;
@@ -1789,7 +1800,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Iter::Async(k, _) => {
                 let r = self.q(&format!("cx.iter_return(co.s({k}))"));
                 let w = self.q("co.wait(cx, r).await");
-                format!("if let Some(r) = {r} {{ {w}; }}")
+                let close = self.q(&format!("cx.close_object(co.s({k}))"));
+                let wait = self.q("co.wait(cx, V::Undef).await");
+                format!("if cx.is_steps(co.s({k})) {{ {close}; {wait}; }} else if let Some(r) = {r} {{ {w}; }}")
             }
         };
         let rethrow = self.rethrow();
@@ -2467,7 +2480,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         // `new.target` is cleared where a value is called.
         let data = &self.a.fns[f];
-        (data.captures.is_empty() && !data.target).then(|| format!("f{f}"))
+        (data.captures.is_empty() && !data.target && !data.generator).then(|| format!("f{f}"))
     }
 
     /// The number of the only function a name is given.
@@ -2475,7 +2488,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let sym = self.s.get_reference(id.reference_id()).symbol_id()?;
         let f = *self.a.at.get(&self.a.syms.get(&sym)?.only()?)?;
         // `new.target` is cleared where a value is called.
-        (!self.a.fns[f].target).then_some(f)
+        (!self.a.fns[f].target && !self.a.fns[f].generator).then_some(f)
     }
 
     /// Whether the arguments may be read before the method: neither do they
@@ -2509,7 +2522,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             });
         // A function called where it is written needs no object.
         let written = match callee {
-            Expression::FunctionExpression(f) => f.id.is_none(),
+            Expression::FunctionExpression(f) => f.id.is_none() && !f.generator,
             Expression::ArrowFunctionExpression(_) => true,
             _ => false,
         };
@@ -3042,6 +3055,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn type_of(&mut self, e: &Expression<'a>) -> String {
+        if let Expression::ParenthesizedExpression(p) = e {
+            return self.type_of(&p.expression);
+        }
         if let Expression::Identifier(id) = e
             && self
                 .s
@@ -3413,7 +3429,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     } else {
                         let nameless = match &p.value {
                             Expression::ArrowFunctionExpression(_) => true,
-                            Expression::FunctionExpression(f) => f.id.is_none(),
+                            Expression::FunctionExpression(f) => f.id.is_none() && !f.generator,
                             _ => false,
                         };
                         let by_key = if nameless { "cx.name_by_key(v, k, \"\"); " } else { "" };
@@ -3789,9 +3805,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let answer = self.q("cx.answered(r)");
                 let last = self.q("co.wait(cx, v).await");
                 // What a sync iterable gives is awaited.
-                let value = self.q("co.wait(cx, v).await");
+                let value = self.q(&format!("co.wait(cx, v).await.inspect_err(|_| {{ if ended.is_none() && !done {{ let e = cx.caught(); let _ = cx.iter_return(co.s({k})); cx.exc.set(e); }} }})"));
+                // Async-from-sync first unwraps the value, then the generator
+                // awaits the resulting iterator record (a separate promise job).
+                let record = self.q("co.wait(cx, cx.iter_result(v, done)).await");
                 format!(
-                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = {r}; let (mut v, done) = {answer}; if sync {{ v = {value}; }}"
+                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = if sync {{ r }} else {{ {r} }}; let (v, done) = {answer}; let (v, done) = if sync {{ let v = {value}; let r = {record}; {answer} }} else {{ (v, done) }};"
                 )
             } else {
                 // A generator that goes on needs no object for its answer.
@@ -3869,10 +3888,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ex(self.q(&format!("cx.bit_not({a})")), Ty::Val)
             }
             UnaryOperator::Delete => {
-                let arg = match &u.argument {
-                    Expression::ParenthesizedExpression(p) => &p.expression,
-                    e => e,
-                };
+                let mut arg = &u.argument;
+                while let Expression::ParenthesizedExpression(p) = arg {
+                    arg = &p.expression;
+                }
                 let (o, k) = match arg {
                     Expression::StaticMemberExpression(m) => {
                         let o = self.expr(&m.object).v();
@@ -3884,9 +3903,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     Expression::ComputedMemberExpression(m) => {
                         (self.expr(&m.object).v(), self.expr(&m.expression).v())
                     }
-                    _ => return ex("true", Ty::Bool),
+                    _ => {
+                        let value = self.expr(arg).v();
+                        return ex(format!("{{ let _ = {value}; true }}"), Ty::Bool);
+                    }
                 };
-                ex(self.q(&format!("cx.delete_key({o}, {k})")), Ty::Bool)
+                ex(self.q(&format!("cx.delete_strict({o}, {k})")), Ty::Bool)
             }
         }
     }
@@ -4052,6 +4074,7 @@ pub fn compile_with<'a>(
         a.vars += 1;
     }
     let mut c = Compiler {
+        script: program.source_type.is_script(),
         s,
         a,
         source,
@@ -4122,7 +4145,8 @@ pub fn compile_with<'a>(
             c.a.syms
                 .get(&id.symbol_id())
                 .is_none_or(|s| s.as_value || s.written)
-                // Not called by name: it reads `new.target`.
+                // Generators need the function's own prototype on every call.
+                || f.generator
                 || c.a.at.get(&f.span).is_some_and(|f| c.a.fns[*f].target);
         let e = c.func_expr(f, "", "Function");
         // Functions that are only called need no object.

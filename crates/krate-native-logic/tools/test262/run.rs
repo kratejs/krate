@@ -7,6 +7,13 @@ use std::io::Write as _;
 
 type Test = (usize, &'static str, &'static [&'static str], &'static ModInfo);
 
+static DETACH: FnInfo = FnInfo::new(
+    "detachArrayBuffer",
+    |cx, _, _, args| krate_js_rt::buffer::detach(cx, arg(args, 0)),
+    1,
+    FnKind::Arrow,
+);
+
 static PRINT: FnInfo = FnInfo::new(
     "print",
     |cx, _, _, args| {
@@ -40,6 +47,9 @@ fn run(test: &Test, negative: &str) -> Result<(), String> {
     let mut vm = Vm::new();
     let is_async = includes.contains(&"doneprintHandle.js");
     let mut result = vm.enter(|cx| {
+        let host = cx.object();
+        cx.define(host, cx.atom("detachArrayBuffer"), cx.func(&DETACH, &[]), 0);
+        cx.set_global("$262", V::Obj(host));
         cx.set_global("print", cx.func(&PRINT, &[]));
         for file in includes {
             let Some((_, m)) = harness::FILES.iter().find(|f| f.0 == *file) else {

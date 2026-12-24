@@ -307,6 +307,10 @@ impl<'g> Ctx<'g> {
 
     /// The `BigInt` a method is called on, or `v` converted.
     pub(crate) fn as_big(&'g self, v: V<'g>) -> R<'g, &'g BigInt> {
+        let v = self.to_prim(v, "number")?;
+        if matches!(v, V::Num(_)) {
+            return self.type_error("Cannot convert a Number to a BigInt");
+        }
         match self.to_big(v)? {
             V::Big(b) => Ok(&b.n),
             _ => self.type_error("not a BigInt"),

@@ -587,6 +587,12 @@ impl Editor<'_> {
             if !self.starts(a.node) {
                 return true;
             }
+            // A document selection cannot start inside a separate editing host.
+            let a = if host.is_none() && host_of(self.doc, a.node).is_some() && host_of(self.doc, f.node).is_none() {
+                f
+            } else {
+                a
+            };
             set(self.doc, a, f);
             self.state().sel.undirected = true;
         }

@@ -230,18 +230,28 @@ pub fn parse_int(s: &str, radix: u32) -> f64 {
     }
     // Digits are gathered in whole numbers first, as V8 does, so that long
     // ones are rounded the same way.
+    // Node on ARM64 rounds the product and sum together for these
+    // radices. Do not change the power-of-two or decimal paths.
+    let append = |n: f64, scale: u32, part: u32| {
+        let (scale, part) = (f64::from(scale), f64::from(part));
+        if cfg!(target_arch = "aarch64") && !radix.is_power_of_two() {
+            n.mul_add(scale, part)
+        } else {
+            n * scale + part
+        }
+    };
     let (mut part, mut scale) = (0u32, 1u32);
     for c in s.chars() {
         let Some(d) = c.to_digit(radix) else { break };
         if scale > u32::MAX / 36 / radix {
-            n = n * f64::from(scale) + f64::from(part);
+            n = append(n, scale, part);
             (part, scale) = (0, 1);
         }
         part = part * radix + d;
         scale *= radix;
         any = true;
     }
-    n = n * f64::from(scale) + f64::from(part);
+    n = append(n, scale, part);
     match (any, neg) {
         (false, _) => f64::NAN,
         (true, true) => -n,
@@ -330,6 +340,14 @@ pub fn fixed(n: f64, d: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn long_base_36_numbers_round_once_per_group() {
+        let rounded = 1.989_698_611_603_181_2e24;
+        assert_eq!(parse_int("9007199254740991", 36), rounded);
+        assert_eq!(parse_int("-9007199254740991!", 36), -rounded);
+    }
 
     #[test]
     fn whole_numbers() {

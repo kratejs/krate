@@ -225,12 +225,13 @@ impl<'g> Ctx<'g> {
 
     pub fn to_prim(&'g self, v: V<'g>, hint: &str) -> R<'g> {
         let V::Obj(o) = v else { return Ok(v) };
-        if let Kind::Boxed(p) = &o.kind {
-            return Ok(p.get());
-        }
         let own = self.get_atom(v, self.names.to_primitive)?;
         if !own.nullish() {
-            return self.call(own, v, &[self.str(hint)]);
+            let result = self.call(own, v, &[self.str(hint)])?;
+            if matches!(result, V::Obj(_)) {
+                return self.type_error("Cannot convert object to primitive value");
+            }
+            return Ok(result);
         }
         let date = matches!(o.kind, Kind::Date(_)) && hint == "default";
         let order = if hint == "string" || date {
@@ -290,7 +291,7 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn to_key(&'g self, v: V<'g>) -> R<'g, Atom> {
-        Ok(match v {
+        Ok(match self.to_prim(v, "string")? {
             V::Sym(a) => a,
             V::Str(s) => self.str_atom(s),
             v => {
@@ -302,7 +303,7 @@ impl<'g> Ctx<'g> {
 
     /// `ToPropertyKey` for a property that is read or written right away.
     pub fn property_key(&'g self, v: V<'g>) -> R<'g, Atom> {
-        Ok(match v {
+        Ok(match self.to_prim(v, "string")? {
             V::Sym(a) => a,
             V::Str(s) => self.key_atom(s),
             v => {
@@ -431,7 +432,7 @@ impl<'g> Ctx<'g> {
             | (V::Big(_), V::Big(_)) => {
                 a.strict_eq(b)
             }
-            (V::Obj(_), V::Obj(_)) | (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
+            (V::Obj(_), V::Obj(_)) => a.strict_eq(b),
             (V::Obj(_), _) => {
                 let a = self.to_prim(a, "default")?;
                 self.loose_eq(a, b)?
@@ -440,6 +441,7 @@ impl<'g> Ctx<'g> {
                 let b = self.to_prim(b, "default")?;
                 self.loose_eq(a, b)?
             }
+            (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
             _ => self.to_num(a)? == self.to_num(b)?,
         })
     }
@@ -528,27 +530,36 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn instance_of(&'g self, v: V<'g>, class: V<'g>) -> R<'g, bool> {
-        let V::Obj(c) = class else {
+        let V::Obj(_) = class else {
             return self.type_error("Right-hand side of 'instanceof' is not callable");
         };
         let own = self.get_atom(class, self.names.has_instance)?;
         if !own.nullish() {
             return Ok(self.call(own, class, &[v])?.truthy());
         }
-        if c.func().is_none() {
+        if self.type_of(class) != "function" {
             return self.type_error("Right-hand side of 'instanceof' is not callable");
         }
+        self.ordinary_instance(v, class)
+    }
+
+    pub(crate) fn ordinary_instance(&'g self, v: V<'g>, class: V<'g>) -> R<'g, bool> {
+        let Some(c) = class.obj().filter(|_| self.type_of(class) == "function") else { return Ok(false) };
         if let Some((bound, _)) = crate::builtins::unbind(c, &[]) {
             return self.instance_of(v, bound);
         }
-        let (V::Obj(o), V::Obj(proto)) = (v, self.get_atom(class, self.names.prototype)?) else {
-            return Ok(false);
+        let V::Obj(o) = v else { return Ok(false) };
+        let V::Obj(proto) = self.get_atom(class, self.names.prototype)? else {
+            return self.type_error("Function has non-object prototype in instanceof check");
         };
-        let at = match o.kind {
-            Kind::Proxy => self.prototype_of(o)?,
-            _ => o.proto(),
-        };
-        Ok(Self::above(at, proto))
+        let mut at = self.prototype_of(o)?;
+        while let Some(p) = at {
+            if std::ptr::eq(p, proto) {
+                return Ok(true);
+            }
+            at = self.prototype_of(p)?;
+        }
+        Ok(false)
     }
 
     /// `k in v`.
@@ -558,6 +569,13 @@ impl<'g> Ctx<'g> {
         };
         let a = self.property_key(k)?;
         self.has(o, a)
+    }
+
+    pub fn delete_strict(&'g self, v: V<'g>, k: V<'g>) -> R<'g, bool> {
+        if !self.delete_key(v, k)? {
+            return self.type_error("Cannot delete property");
+        }
+        Ok(true)
     }
 
     pub fn delete_key(&'g self, v: V<'g>, k: V<'g>) -> R<'g, bool> {
@@ -593,7 +611,8 @@ impl<'g> Ctx<'g> {
     #[inline(always)]
     pub fn iter(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
         match v {
-            V::Obj(o) if matches!(o.kind, Kind::Array(_)) => Ok(IterState::Array(o, 0, 1)),
+            V::Obj(o) if matches!(o.kind, Kind::Array(_))
+                && o.shape().find(self.names.iterator).is_none() => Ok(IterState::Array(o, 0, 1)),
             v => self.iter_other(In::of(v)),
         }
     }
@@ -611,6 +630,10 @@ impl<'g> Ctx<'g> {
             V::Str(s) => return Ok(IterState::Str(s, 0)),
             _ => {}
         }
+        self.iter_by_method(v)
+    }
+
+    pub(crate) fn iter_by_method(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
         if v.nullish() {
             let what = self.show(v);
             return self.type_error(&format!("{what} is not iterable"));
@@ -765,7 +788,12 @@ impl<'g> Ctx<'g> {
             IterState::Js(o, next) => {
                 if let Kind::Iter(inner) = &o.kind {
                     // Taken out: the step may run code that uses it again.
-                    let mut state = inner.replace(IterState::List(Vec::new(), 0));
+                    let helper = matches!(*inner.borrow(), IterState::Helper(_) | IterState::Joint(_));
+                    let mut state = inner.replace(if helper {
+                        IterState::Running
+                    } else {
+                        IterState::List(Vec::new(), 0)
+                    });
                     let r = self.step(&mut state);
                     inner.replace(state);
                     return r;
@@ -787,7 +815,9 @@ impl<'g> Ctx<'g> {
                 }
                 next
             }
+            IterState::Running => return self.type_error("Iterator helper is running"),
             IterState::Helper(h) => self.helper_step(h)?,
+            IterState::Joint(joint) => joint.step(self)?,
             IterState::Matches(re, s, how) => crate::regexp_api::next_match(self, re, s, how)?,
         })
     }
@@ -796,7 +826,7 @@ impl<'g> Ctx<'g> {
     #[inline(always)]
     pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
         match it {
-            IterState::Helper(_) | IterState::Js(..) => self.close_other(it),
+            IterState::Helper(_) | IterState::Joint(_) | IterState::Js(..) => self.close_other(it),
             _ => Ok(()),
         }
     }
@@ -805,6 +835,7 @@ impl<'g> Ctx<'g> {
     fn close_other(&'g self, it: &IterState<'g>) -> R<'g, ()> {
         match it {
             IterState::Helper(h) => return self.helper_close(h),
+            IterState::Joint(joint) => return joint.close(self, Ok(())),
             IterState::Js(o, _) if let Kind::Iter(inner) = &o.kind => {
                 if let Ok(inner) = inner.try_borrow() {
                     return self.close(&inner);
@@ -817,7 +848,9 @@ impl<'g> Ctx<'g> {
         {
             let f = self.get_named(V::Obj(o), "return")?;
             if !f.nullish() {
-                self.call(f, V::Obj(o), &[])?;
+                if !matches!(self.call(f, V::Obj(o), &[])?, V::Obj(_)) {
+                    return self.type_error("Iterator return must return an object");
+                }
             }
         }
         Ok(())
@@ -850,7 +883,13 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::Iterator, Kind::Iter(Box::new(RefCell::new(s)))))
+        let proto = match &s {
+            IterState::Table(o, ..) if matches!(o.kind, Kind::Map(_)) => P::MapIterator,
+            IterState::Table(..) => P::SetIterator,
+            IterState::Str(..) => P::StringIterator,
+            _ => P::CollectionIterator,
+        };
+        V::Obj(self.alloc(proto, Kind::Iter(Box::new(RefCell::new(s)))))
     }
 
     /// The iterator of `matchAll`.
@@ -872,8 +911,13 @@ impl<'g> Ctx<'g> {
             ..
         }) = v
         {
-            let s = s.replace(IterState::List(Vec::new(), 0));
-            self.close(&s)?;
+            if matches!(*s.borrow(), IterState::Running) {
+                return self.type_error("Iterator helper is running");
+            }
+            let previous = s.replace(IterState::Running);
+            let result = self.close(&previous);
+            s.replace(IterState::List(Vec::new(), 0));
+            result?;
         }
         Ok(())
     }
@@ -1035,5 +1079,15 @@ impl<'g> Ctx<'g> {
 
 /// `arguments`.
 pub fn arguments<'g>(cx: Cx<'g>, args: &[V<'g>]) -> V<'g> {
-    cx.array_of(args)
+    use crate::object::{DEFAULT, HIDDEN};
+    let o = cx.alloc(P::Object, Kind::Arguments);
+    for (i, v) in args.iter().enumerate() {
+        cx.define(o, cx.index_atom(i), *v, DEFAULT);
+    }
+    cx.define(o, cx.names.length, V::Num(args.len() as f64), HIDDEN);
+    let restricted = cx.func(&crate::builtins::RESTRICTED, &[]);
+    cx.define_acc(o, cx.atom("callee"), Some(restricted), Some(restricted), 0);
+    let iterator = cx.func(&crate::builtins::ARG_VALUES, &[]);
+    cx.define(o, cx.names.iterator, iterator, HIDDEN);
+    V::Obj(o)
 }

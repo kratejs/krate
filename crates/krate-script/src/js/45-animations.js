@@ -49,7 +49,7 @@ const cssName = (key) => {
   if (key.startsWith('--')) return key;
   if (key === 'cssFloat') return 'float';
   if (key === 'cssOffset') return 'offset';
-  if (key.indexOf('-') >= 0) return null;
+  if (key.includes('-')) return null;
   const name = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
   return /^(webkit|moz|ms)-/.test(name) ? '-' + name : name;
 };
@@ -65,7 +65,7 @@ const checkedEasing = (value) => {
 const checkedComposite = (value, auto) => {
   if (value === undefined || value === null) return auto ? 'auto' : 'replace';
   const text = String(value);
-  if (composites.indexOf(text) < 0 && !(auto && text === 'auto')) {
+  if (!composites.includes(text) && !(auto && text === 'auto')) {
     throw new TypeError(`'${text}' is not a valid value for composite`);
   }
   return text;
@@ -194,7 +194,7 @@ function applyTiming(timing, given) {
   }
   for (const [name, allowed] of [['fill', fills], ['direction', directions]]) {
     if (given[name] === undefined) continue;
-    if (allowed.indexOf(String(given[name])) < 0) throw new TypeError(`'${given[name]}' is not a valid value for ${name}`);
+    if (!allowed.includes(String(given[name]))) throw new TypeError(`'${given[name]}' is not a valid value for ${name}`);
     out[name] = String(given[name]);
   }
   if (given.easing !== undefined) out.easing = checkedEasing(given.easing);

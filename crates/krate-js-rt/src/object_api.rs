@@ -30,6 +30,7 @@ pub(crate) fn tag<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
             }
             match &o.kind {
                 Kind::Array(_) => "Array",
+                Kind::Arguments => "Arguments",
                 Kind::Func(..) => "Function",
                 Kind::Error => "Error",
                 Kind::Date(_) => "Date",
@@ -113,7 +114,7 @@ pub(crate) fn locked<'g>(cx: Cx<'g>, v: V<'g>, writable: bool) -> R<'g> {
 
 fn get_proto<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     let o = to_object(cx, this)?;
-    Ok(o.proto().map_or(V::Null, V::Obj))
+    Ok(cx.prototype_of(o)?.map_or(V::Null, V::Obj))
 }
 
 fn set_proto<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {
@@ -122,7 +123,7 @@ fn set_proto<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> 
     }
     let to = arg(args, 0);
     if let (V::Obj(o), V::Obj(_) | V::Null) = (this, to)
-        && !set_prototype(cx, o, to.obj())
+        && !cx.change_prototype(o, to.obj())?
     {
         return cx.type_error("Cannot set the prototype of this object");
     }

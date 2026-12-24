@@ -325,6 +325,7 @@ mod tests {
             imports: Vec::new(),
             dynamic_imports: Vec::new(),
             modules: Vec::new(),
+            names: String::new(),
         };
         let text = file("const a = \"\u{e9}\\n\u{2028}\";\0".as_bytes());
         let json = serde_json::to_string(&text).unwrap();

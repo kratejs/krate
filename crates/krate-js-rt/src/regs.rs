@@ -75,9 +75,15 @@ pub fn low(n: f64) -> Option<i32> {
         unsafe { _mm_cvttsd_si64(_mm_set_sd(n)) }
     };
     #[cfg(not(target_arch = "x86_64"))]
-    let i = match n as i64 {
-        i64::MAX => i64::MIN,
-        i => i,
+    let i = {
+        // Rust casts NaN to zero. Match the out-of-range path of cvttsd2si.
+        if n.is_nan() {
+            return None;
+        }
+        match n as i64 {
+            i64::MAX => i64::MIN,
+            i => i,
+        }
     };
     (i != i64::MIN).then_some(i as i32)
 }

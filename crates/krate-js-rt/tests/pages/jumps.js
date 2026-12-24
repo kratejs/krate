@@ -1,8 +1,8 @@
 // A break out of a label from inside a try.
 function f(t, e) {
-  e: if (t[0] === 'o') console.log('on', t);
+  exit: if (t[0] === 'o') console.log('on', t);
   else {
-    if (t !== 'width' && t in e) try { e[t] = 1; break e; } catch {}
+    if (t !== 'width' && t in e) try { e[t] = 1; break exit; } catch {}
     console.log('after', t);
   }
   return t;

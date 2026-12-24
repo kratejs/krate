@@ -227,14 +227,25 @@ impl<'a> Walk<'_, 'a> {
 
     fn params(&mut self, p: &FormalParameters<'a>) {
         for p in &p.items {
-            // Defaults may close over earlier parameters; they are set by then.
+            // A default can read or capture a later parameter. Keep those
+            // bindings uninitialized until their own turn in the list.
             self.visit_binding_pattern(&p.pattern);
+            for id in p.pattern.get_binding_identifiers() {
+                let sym = self.sym(id.symbol_id());
+                sym.lexical = true;
+                sym.declared_until = p.span.end;
+            }
             if let Some(i) = &p.initializer {
                 self.visit_expression(i);
             }
         }
         if let Some(r) = &p.rest {
             self.visit_binding_pattern(&r.rest.argument);
+            for id in r.rest.argument.get_binding_identifiers() {
+                let sym = self.sym(id.symbol_id());
+                sym.lexical = true;
+                sym.declared_until = r.span.end;
+            }
         }
     }
 
@@ -274,6 +285,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             if !declared {
                 // Its own name is a variable made before the closure.
                 self.sym(id.symbol_id()).declared_until = u32::MAX;
+                self.sym(id.symbol_id()).constant = true;
             }
         }
         let made_at = if declared {

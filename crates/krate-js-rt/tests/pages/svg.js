@@ -22,10 +22,12 @@ const props = { alt: 'x' };
 Object.defineProperty(props, 'className', { configurable: true, get() { return this.class; } });
 const keys = [];
 for (const k in props) keys.push(k);
-console.log(keys.join(), Object.keys(props).join(), 'className' in props);
+console.log(keys.join(","), Object.keys(props).join(","), 'className' in props);
 const both = { className: 'q' };
+// Exercise a chained write to the property that is also read.
+// oxlint-disable-next-line eslint/no-self-assign
 both.class = both.className = both.className;
 Object.defineProperty(both, 'className', { configurable: true, get() { return this.class; } });
 const seen = [];
 for (const k in both) seen.push(k);
-console.log(seen.join());
+console.log(seen.join(","));

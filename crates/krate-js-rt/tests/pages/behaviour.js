@@ -41,7 +41,10 @@ const named = document.createElement('div');
 named.id = 'namedthing';
 document.body.appendChild(named);
 say(window.namedthing === named, 'namedthing' in window, typeof namedthing, typeof nothinghere);
+// Exercise named window bindings and the missing global below.
+// oxlint-disable-next-line eslint/no-undef
 namedthing = 5;
+// oxlint-disable-next-line eslint/no-undef
 say(namedthing, window.namedthing);
 named.remove();
 const box = document.createElement('input');
@@ -71,11 +74,12 @@ say(held.hasPointerCapture(1), document.body.hasPointerCapture(1));
 held.releasePointerCapture(1);
 say(held.hasPointerCapture(1));
 held.remove();
+// oxlint-disable-next-line eslint/no-undef
 try { nothinghere(); } catch (e) { say(e.name); }
 const digits = [1, 9999999];
 let at = digits.length, over = 0;
 while (at) over = (digits[--at] = digits[at] + 5 + over) / 1e7 | 0;
-let box2 = [0];
+const box2 = [0];
 box2[0 + box2.push(7) - 2] = box2.length;
 say(digits, over, box2);
 const one = document.body.appendChild(document.createElement('input'));
@@ -93,6 +97,8 @@ say(moved, 'ontouchstart' in window, 'ontouchstart' in document.body);
 one.remove();
 two.remove();
 const half = Object.defineProperty({}, 'a', { configurable: true, get: () => 1 });
+// The partial descriptor must retain the getter.
+// oxlint-disable-next-line eslint/accessor-pairs
 Object.defineProperty(half, 'a', { set: undefined });
 say(half.a, document.createElement('template').content.childNodes.length);
 say(document.fonts.size, typeof document.getElementsByName, document.compatMode, document.location === window.location);
@@ -104,7 +110,8 @@ slot.append('text');
 document.body.append(slot);
 say(document.body.getRootNode() === document, document.body.getRootNode() instanceof ShadowRoot, div.shadowRoot, div.assignedSlot, new Text('x').assignedSlot);
 say(slot instanceof HTMLSlotElement, slot.assignedNodes().length, slot.assignedNodes({ flatten: true }).length, slot.assignedElements().length);
-say('customElements' in window, customElements.get('a-b'), customElements.getName(HTMLElement), customElements.whenDefined('a-b') instanceof Promise, customElements.whenDefined('a-b') === customElements.whenDefined('a-b'));
-try { new ShadowRoot(); } catch (e) { say(e.name, e.message); }
+const pendingDefinition = customElements.whenDefined('a-b');
+say('customElements' in window, customElements.get('a-b'), customElements.getName(HTMLElement), customElements.whenDefined('a-b') instanceof Promise, pendingDefinition === customElements.whenDefined('a-b'));
+try { void new ShadowRoot(); } catch (e) { say(e.name, e.message); }
 globalThis.__surface = out.join('\n');
 console.log(out.join('\n'));

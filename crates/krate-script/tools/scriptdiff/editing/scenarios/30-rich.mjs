@@ -57,6 +57,8 @@ export default [
   e('not editable inside', '<p>x</p>', [['eval', '[e.isContentEditable, n.isContentEditable, i.isContentEditable, n.contentEditable, i.contentEditable, e.contentEditable]']], { html: '<div id="e" contenteditable><div id="i">a</div><div id="n" contenteditable="false">b</div></div>' }),
   e('a read-only place', '<p id="p">one</p>', [['click', ['#o', 1]], ['type', 'x'], ['key', 'Backspace']], { html: '<div id="e" contenteditable><p id="p">one</p></div><p id="o">outside</p>' }),
   e('mutation records', '<p id="p">one</p>', [at(T, 3), ['type', 'x'], ['key', 'Backspace'], ['key', 'Enter']], {
+    // Interpolation belongs to the script that runs inside the document.
+    // oxlint-disable-next-line eslint/no-template-curly-in-string
     script: "new MutationObserver((l) => { for (const r of l) __note(`${r.type} ${r.target.nodeName} +${[...r.addedNodes].map((n) => n.nodeName)} -${[...r.removedNodes].map((n) => n.nodeName)} ${r.oldValue}`); }).observe(e, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });",
   }),
   e('bold and italic by key', '<p id="p">one two</p>', [at(T, 0, T, 3), ['key', 'Control+b'], ['key', 'Control+i'], ['key', 'Control+b'], ['key', 'Control+u']]),

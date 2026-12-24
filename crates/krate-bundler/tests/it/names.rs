@@ -38,6 +38,12 @@ fn chunks_are_the_same_and_have_names_beside_them() {
         assert_eq!((&a.path, &a.contents), (&b.path, &b.contents));
     }
     assert!(before.files.iter().all(|f| f.names.is_empty()));
+    // Server chunks use a different extension. Their private maps must stay private too.
+    let mut server = request(tmp.path());
+    server.entry_names = "[name].server.mjs".into();
+    let output = RolldownBundler.bundle(&server).expect("server chunk");
+    assert!(output.file("page.server.mjs").is_some());
+    assert!(output.file("page.server.mjs.map").is_none());
     let text = &after.entry("page").expect("the page").names;
     let found: BTreeSet<&str> = text
         .lines()

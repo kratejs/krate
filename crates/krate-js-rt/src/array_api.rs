@@ -38,7 +38,7 @@ pub(crate) fn made<'g>(cx: Cx<'g>, from: V<'g>, items: Items<'g>) -> R<'g> {
     if matches!(c, V::Undef) || intrinsic(c) {
         return Ok(V::Obj(cx.items(items)));
     }
-    filled(cx, c, &[V::Num(items.len() as f64)], items)
+    filled(cx, c, &[V::Num(items.len() as f64)], items, false)
 }
 
 fn intrinsic(c: V<'_>) -> bool {
@@ -48,7 +48,7 @@ fn intrinsic(c: V<'_>) -> bool {
 }
 
 /// What `new c(...args)` makes, with `items` defined as its elements.
-fn filled<'g>(cx: Cx<'g>, c: V<'g>, args: &[V<'g>], items: Items<'g>) -> R<'g> {
+fn filled<'g>(cx: Cx<'g>, c: V<'g>, args: &[V<'g>], items: Items<'g>, set_length: bool) -> R<'g> {
     let out = cx.construct(c, args)?;
     let V::Obj(o) = out else {
         return cx.type_error("the constructor gave no object");
@@ -65,7 +65,9 @@ fn filled<'g>(cx: Cx<'g>, c: V<'g>, args: &[V<'g>], items: Items<'g>) -> R<'g> {
         let a = cx.to_key(V::Num(i as f64))?;
         cx.define_from(o, a, V::Obj(d))?;
     }
-    cx.set_atom(out, cx.names.length, V::Num(items.len() as f64))?;
+    if set_length {
+        cx.set_atom(out, cx.names.length, V::Num(items.len() as f64))?;
+    }
     Ok(out)
 }
 
@@ -74,12 +76,12 @@ pub(crate) fn of_class<'g>(cx: Cx<'g>, this: V<'g>, items: Vec<V<'g>>) -> R<'g> 
     let other = this
         .obj()
         .and_then(Obj::func)
-        .is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator))
+        .is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Async | FnKind::Generator | FnKind::AsyncGenerator))
         && !intrinsic(this);
     if !other {
         return Ok(cx.array(items));
     }
-    filled(cx, this, &[V::Num(items.len() as f64)], items.into())
+    filled(cx, this, &[V::Num(items.len() as f64)], items.into(), true)
 }
 
 /// Where `fromAsync` is. The values are kept in an array of this order.
@@ -282,7 +284,7 @@ static FROM_ASYNC: FnInfo = FnInfo::new("fromAsync", from_async, 1, FnKind::Arro
 fn species_itself<'g>(_: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     Ok(this)
 }
-static SPECIES: FnInfo = FnInfo::new("get [Symbol.species]", species_itself, 0, FnKind::Arrow);
+pub(crate) static SPECIES: FnInfo = FnInfo::new("get [Symbol.species]", species_itself, 0, FnKind::Arrow);
 
 pub(crate) fn install<'g>(cx: Cx<'g>) {
     let proto = cx.proto(P::Array);

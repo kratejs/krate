@@ -918,7 +918,7 @@ expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, StaticR
 fn popovers() -> String {
     let toggles = passage(HTML, "// Popovers (the HTML standard", "// A popovertarget button");
     let rest = passage(HTML, "// A popovertarget button", "function followLink");
-    let members = passage(HTML, "  get popover() {", "  set inert(v) {");
+    let members = passage(HTML, "  get popover() {", "  get innerText() {");
     format!(
         "{EDITING_SHIM}{POPOVER_SHIM}\n{toggles}\n{rest}\nconst members = {{\n{}}};\n{POPOVER_TAIL}",
         members.replace("\n  }\n", "\n  },\n")

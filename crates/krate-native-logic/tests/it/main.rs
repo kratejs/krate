@@ -9,8 +9,12 @@ use oxc_span::SourceType;
 use std::collections::HashMap;
 
 fn rust(source: &str) -> Output {
+    compile_as(source, SourceType::mjs())
+}
+
+fn compile_as(source: &str, ty: SourceType) -> Output {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    let parsed = Parser::new(&allocator, source, ty).parse();
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let s = SemanticBuilder::new()
         .build(&parsed.program)
@@ -22,6 +26,17 @@ fn rust(source: &str) -> Output {
     )]
     .into();
     compile(&parsed.program, &s, source, "m.js", &e)
+}
+
+#[test]
+fn script_and_module_top_level_receivers_differ() {
+    for source in ["this.x;", "(() => this.x)();"] {
+        let script = compile_as(source, SourceType::script());
+        let module = rust(source);
+        assert!(script.unsupported.is_empty() && module.unsupported.is_empty());
+        assert!(script.code.contains("V::Obj(cx.global())"));
+        assert!(!module.code.contains("V::Obj(cx.global())"));
+    }
 }
 
 #[test]

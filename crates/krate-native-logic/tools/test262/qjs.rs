@@ -1,6 +1,6 @@
 //! The same tests on QuickJS, with the output of `run.rs`:
 //! `qjs262 <test262 dir> <list> <first>`.
-use rquickjs::{CatchResultExt, Context, Function, Module, Runtime, function::Func, prelude::Coerced};
+use rquickjs::{CatchResultExt, Context, Runtime, function::Func, prelude::Coerced};
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::rc::Rc;
@@ -41,6 +41,10 @@ fn run(suite: &str, path: &str, negative: &str) -> Result<(), String> {
     let lines = Rc::new(RefCell::new(Vec::<String>::new()));
     let out = lines.clone();
     context.with(|ctx| {
+        let host = rquickjs::Object::new(ctx.clone()).map_err(|e| e.to_string())?;
+        host.set("detachArrayBuffer", Func::from(|mut b: rquickjs::ArrayBuffer<'_>| b.detach()))
+            .map_err(|e| e.to_string())?;
+        ctx.globals().set("$262", host).map_err(|e| e.to_string())?;
         let print = Func::from(move |s: Coerced<String>| out.borrow_mut().push(s.0));
         ctx.globals().set("print", print).map_err(|e| e.to_string())?;
         for file in &includes {
@@ -48,9 +52,7 @@ fn run(suite: &str, path: &str, negative: &str) -> Result<(), String> {
                 .catch(&ctx)
                 .map_err(|e| format!("{file}: {e}"))?;
         }
-        let ran = Module::evaluate(ctx.clone(), "t", source.clone())
-            .and_then(|p| p.finish::<()>())
-            .catch(&ctx);
+        let ran = ctx.eval::<(), _>(format!("\"use strict\";\n{source}")).catch(&ctx);
         match ran {
             Ok(()) if negative.is_empty() => Ok(()),
             Err(rquickjs::CaughtError::Error(rquickjs::Error::WouldBlock)) if negative.is_empty() => Ok(()),

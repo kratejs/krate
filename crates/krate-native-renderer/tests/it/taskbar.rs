@@ -39,6 +39,15 @@ fn keys_have_a_place_and_the_menu_bar_comes_first() {
         s.query(v, "history.pushState(null, '', '/two')")
             .expect("run");
         s.send(w, press("ArrowLeft", "ArrowLeft", 0, MOD_ALT));
+        // Option+Left moves by a word on macOS. It must leave history alone.
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                s.query(v, "globalThis.keys.at(-1)").as_deref(),
+                Ok("\"ArrowLeftArrowLeft0\"")
+            );
+            assert_eq!(s.query(v, "location.pathname").as_deref(), Ok("\"/two\""));
+            return;
+        }
         s.until("the page before", || {
             s.query(v, "location.pathname").as_deref() == Ok("\"/\"")
         });

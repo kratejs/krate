@@ -139,7 +139,11 @@ impl Logic for Page {
         again.unwrap_or_else(|| {
             self.with(|cx| {
                 let prevented = cx.told(name, numbers, &strings);
-                cx.run_jobs();
+                // A mutation batch is part of the edit. Deliver observers
+                // at the checkpoint after input, or at the next pump.
+                if numbers.first() != Some(&5.0) {
+                    cx.run_jobs();
+                }
                 prevented
             })
         })

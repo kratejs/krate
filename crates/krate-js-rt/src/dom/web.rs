@@ -242,7 +242,10 @@ static NATIVE: &[FnInfo] = methods! {
     // The other formats, as the operations on transfers have them.
     "clipFormats" 0 |cx, _, _| {
         let answer = host(cx).editing("clipFormats", &[], &krate_logic_abi::pack(&[], &[]));
-        let names = krate_logic_abi::unpack(&answer).1;
+        let (status, names) = krate_logic_abi::unpack(&answer);
+        if status == [0.0] {
+            return Ok(V::Undef);
+        }
         let names = names.iter().map(|n| String::from_utf8_lossy(n).into_owned());
         Ok(strings(cx, names.collect()))
     };

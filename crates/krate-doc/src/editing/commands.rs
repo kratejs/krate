@@ -113,6 +113,12 @@ impl Editor<'_> {
         let shift = mods & MOD_SHIFT != 0;
         let action = mods & ACTION != 0;
         let others = mods & !(ACTION | MOD_SHIFT);
+        // Key-only hosts do not receive AppKit's movement selectors.
+        // Use the usual caret and read-only selection rules below.
+        if cfg!(target_os = "macos") && action && others == 0 && matches!(key, "ArrowUp" | "ArrowDown") {
+            let edge = if key == "ArrowUp" { "Home" } else { "End" };
+            return self.key(edge, (mods & MOD_SHIFT) | BY_WORDS);
+        }
         if action && others == 0 {
             match key.to_lowercase().as_str() {
                 "a" if !shift => return self.select_all(),
@@ -487,6 +493,13 @@ impl Editor<'_> {
     pub(crate) fn focused_by_key(&mut self, node: NodeId) {
         if super::is_field(self.doc, node) {
             self.tell_select(node);
+        } else if !self.doc.date_segments(node).is_empty() {
+            // The segmented control has an internal selection. Its public
+            // selection is a collapsed boundary just before the control.
+            if let Some(parent) = self.doc.get_node(node).and_then(|n| n.parent) {
+                let at = Place { node: parent, offset: super::index_of(self.doc, node) };
+                sel::set(self.doc, at, at);
+            }
         } else if super::edit_attribute(self.doc, node) == Some(true) {
             self.caret_into(node);
         }
@@ -624,13 +637,13 @@ impl Editor<'_> {
             transfer.set_mode(Mode::Gone);
             return true;
         }
-        let done = self.enter_transfer(&transfer, "insertFromPaste", plain);
+        let done = self.enter_transfer(&transfer, "insertFromPaste", plain, None);
         transfer.set_mode(Mode::Gone);
         done
     }
 
     /// Puts data at the caret, from the clipboard or a drop.
-    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool) -> bool {
+    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool, field_at: Option<(usize, Join)>) -> bool {
         let text = transfer.text(TEXT);
         let text = if text.is_empty() { transfer.text(super::transfer::URIS) } else { text };
         match self.target() {
@@ -646,7 +659,13 @@ impl Editor<'_> {
                 }
                 // The end of a list of lines is no line.
                 let edit = Edit::text(input_type, &text);
-                self.insert_in_field(f, &text, &edit, false)
+                // Keep the pre-drop selection for undo. The insertion
+                // range is the drop point, independent of the caret.
+                if let Some((at, join)) = field_at {
+                    self.edit_field(f, at..at, &text, &edit, join)
+                } else {
+                    self.insert_in_field(f, &text, &edit, false)
+                }
             }
             Target::Rich(host) => {
                 let plain = plain_only(self.doc, host);
@@ -889,6 +908,15 @@ impl Editor<'_> {
                 for (text, _, _) in &texts {
                     while let Some(el) = formatting(rich.doc(), *text) {
                         let el = isolate(rich, *text, el);
+                        // Removing an inherited style leaves the cleared inline style
+                        // declaration on surviving formatting elements.
+                        for child in rich.kids(el) {
+                            if matches!(tag(rich.doc(), child), "b" | "i" | "u" | "s")
+                                && crate::dom::attribute(rich.doc(), child, "style").is_none()
+                            {
+                                rich.attribute(child, "style", Some(""));
+                            }
+                        }
                         rich.unwrap(el);
                     }
                 }
@@ -1063,6 +1091,7 @@ impl Editor<'_> {
             };
             whole.push((node, 0, to - from));
         }
+        let original = sel::selection(rich.ed.doc);
         let (first, last) = (whole[0].0, whole[whole.len() - 1].0);
         let end = length(rich.doc(), last);
         let (a, b) = (Place { node: first, offset: 0 }, Place { node: last, offset: end });
@@ -1071,7 +1100,9 @@ impl Editor<'_> {
         if !forward && let Some((a, b)) = sel::selection(rich.ed.doc) {
             sel::set(rich.ed.doc, b, a);
         }
-        rich.ed.state().moved = true;
+        if original != sel::selection(rich.ed.doc) || edit.input_type != "formatRemove" {
+            rich.ed.state().moved = true;
+        }
         rich.done(None, before, Some(&edit), Join::No)
     }
 
@@ -1098,6 +1129,15 @@ impl Editor<'_> {
                     }
                     (Some(el), false) => {
                         let el = isolate(rich, *text, el);
+                        // Removing an inherited style leaves the cleared inline style
+                        // declaration on surviving formatting elements.
+                        for child in rich.kids(el) {
+                            if matches!(tag(rich.doc(), child), "b" | "i" | "u" | "s")
+                                && crate::dom::attribute(rich.doc(), child, "style").is_none()
+                            {
+                                rich.attribute(child, "style", Some(""));
+                            }
+                        }
                         rich.unwrap(el);
                     }
                     _ => {}
@@ -1304,6 +1344,57 @@ fn toggle_list(rich: &mut Rich<'_, '_>, lines: Vec<Line>, list: &str) {
         (tag(rich.doc(), b) == "li" && matches!(tag(rich.doc(), up), "ul" | "ol")).then_some(up)
     };
     let lists: Vec<Option<NodeId>> = blocks.iter().map(|b| list_of(rich, *b)).collect();
+    // List commands over adjacent paragraphs retain the first paragraph as
+    // the editing container, including its attributes and live references.
+    if let Some(&first) = blocks.first()
+        && blocks.iter().all(|&b| tag(rich.doc(), b) == "p")
+        && blocks.windows(2).all(|pair| rich.next_of(pair[0]) == Some(pair[1]))
+    {
+        let container = rich.element(list);
+        for &block in &blocks {
+            let item = rich.element("li");
+            rich.insert(item, container, None);
+            for child in rich.kids(block) {
+                rich.insert(child, item, None);
+            }
+            if block != first {
+                rich.remove(block);
+            }
+        }
+        rich.insert(container, first, None);
+        return;
+    }
+    // Keep paragraph-local items in order when changing list type or
+    // turning the list back into lines separated by breaks.
+    if let Some(&Some(old)) = lists.first()
+        && let Some(parent) = rich.parent_of(old)
+        && tag(rich.doc(), parent) == "p"
+        && lists.iter().all(|l| l.is_some_and(|id| rich.parent_of(id) == Some(parent)
+            && rich.kids(id).iter().all(|b| blocks.contains(b))
+            && tag(rich.doc(), id) == tag(rich.doc(), old)))
+    {
+        let off = tag(rich.doc(), old) == list;
+        for (i, (&block, source)) in blocks.iter().zip(&lists).enumerate() {
+            if off {
+                if i > 0 {
+                    let br = rich.element("br");
+                    rich.insert(br, parent, *source);
+                }
+                for child in rich.kids(block) {
+                    rich.insert(child, parent, *source);
+                }
+                rich.remove(block);
+            } else {
+                let new = rich.element(list);
+                rich.insert(new, parent, *source);
+                rich.insert(block, new, None);
+            }
+            if let Some(id) = source && rich.kids(*id).is_empty() {
+                rich.remove(*id);
+            }
+        }
+        return;
+    }
     if !lists.is_empty() && lists.iter().all(|l| l.is_some_and(|l| tag(rich.doc(), l) == list)) {
         // Off: the items become lines again.
         for block in blocks {

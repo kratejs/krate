@@ -1,4 +1,5 @@
 // What the language does, printed. Node and the compiled module must agree.
+// The annotated expressions deliberately exercise language edge cases.
 const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
 
 {
@@ -62,6 +63,7 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
   };
   for (const how of ['continue', 'break', 'return', 'throw']) log.push(run(how));
   out('finally', log);
+  // oxlint-disable-next-line eslint/no-unsafe-finally
   const over = () => { try { return 1; } finally { return 2; } };
   const rethrow = () => { try { try { throw 1; } finally { log.push('x'); } } catch (e) { return e; } };
   out('finally wins', over(), rethrow());
@@ -84,6 +86,7 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
     switch (v) {
       case 1: r.push('one');
       case 2: r.push('two'); break;
+      // oxlint-disable-next-line eslint/default-case-last
       default: r.push('other');
       case 3: r.push('three');
     }
@@ -138,12 +141,16 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
   out('descriptors', copy.b, Object.getOwnPropertyDescriptor(o, 'c1'), Object.entries({ x: 1 }), Object.fromEntries([['q', 1]]));
 }
 {
+  // oxlint-disable-next-line eslint/prefer-const
   let a = null, b = 0, c = 'x', d = { n: 1 };
   a ??= 5; b ||= 6; c &&= 'y'; d.n += 2; d.n **= 2; d['n']++; --d.n;
   out('assignments', a, b, c, d, d.n++, d.n, -d.n, +'3', ~5, 7 % 3, -7 % 3, 2 ** 10, 1 << 31, -1 >>> 28, 5 & 3 | 8 ^ 1);
+  // oxlint-disable-next-line eslint/radix
   out('numbers', 0.1 + 0.2, 1e21, 1e-7, 123456789012345680000, 1 / 3, -0, 5e-324, (25).toString(2), (0.5).toFixed(0), (1.005).toFixed(2), (1234.5678).toFixed(1), Number(''), Number('0x1f'), Number('1x'), parseInt('12px'), parseFloat('3.14abc'));
+  // oxlint-disable-next-line eslint/no-self-compare, eslint/use-isnan, eslint/yoda
   out('equality', null == undefined, null == 0, '1' == 1, NaN === NaN, Object.is(NaN, NaN), Object.is(0, -0), [1] == 1, 'b' > 'a', '10' < '9', 10 < 9, null >= 0, undefined >= 0);
   out('strings', 'a' + 1 + 2, 1 + 2 + 'a', `t${1 + 1}${null}${[1, [2, 3]]}`, [] + {}, 'x' + undefined);
+  // oxlint-disable-next-line eslint/symbol-description
   out('types', typeof null, typeof undefined, typeof missing, typeof 1, typeof 'a', typeof {}, typeof (() => 1), typeof Symbol(), void 0 === undefined);
   try { missing; } catch (e) { out('missing', e.name); }
   try { null.x; } catch (e) { out('null member', e.name); }
@@ -168,6 +175,7 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
   out('tagged', tag`a${1}\n${2}c`, String.raw`\x${1}`);
   const args = function () { return [arguments.length, arguments[1]]; };
   out('arguments', args(1, 2, 3));
+  // oxlint-disable-next-line eslint/object-shorthand
   const self = { v: 3, f() { return [1].map(() => this.v); }, g: function () { return this === undefined; } };
   const g = self.g;
   out('this', self.f(), g(), g.call(1), g.bind(undefined)());
@@ -178,8 +186,10 @@ const out = (name, ...v) => console.log(name + ' ' + JSON.stringify(v));
 
 // Variables before their declarations.
 function early(f) { try { return f() } catch (e) { return e.constructor.name } }
+// oxlint-disable-next-line eslint/prefer-const
 console.log(early(() => { x; let x = 1 }), early(() => { const f = () => y; const r = f(); const y = 2; return r }));
 console.log(early(() => { const c = c + 1 }), early(() => { new K(); class K {} }), early(() => { hoisted(); let z; function hoisted() { return z } }));
+// oxlint-disable-next-line eslint/prefer-const
 console.log(early(() => { let u; return u }), early(() => { v; var v = 1; return v }), early(() => { let t = typeof w; let w; return t }));
 console.log(early(() => later(2)));
 const later = (n) => n + 1;
@@ -212,6 +222,7 @@ const again = () => [2, 1].sort(again);
 console.log(bounded(again), bounded(() => ({ toString() { return "" + this } }) + ""));
 const self = [1, 2]; self.push(self, [self]);
 console.log(String(self), bounded(() => new RegExp("(".repeat(100000) + ")".repeat(100000))));
+// oxlint-disable-next-line unicorn/no-accessor-recursion
 class Endless { get x() { return this.x } }
 console.log(bounded(() => new Endless().x), bounded(async () => { await 0 }));
 const count = (n) => n === 0 ? 0 : 1 + count(n - 1);
@@ -227,12 +238,15 @@ closes((l) => { for (const x of source(l)) break; return "break" });
 closes((l) => { for (const x of source(l)) return "return" });
 closes((l) => { for (const x of source(l)) throw new Error("body") });
 closes((l) => { for (const x of source(l)) continue; return "all" });
+// oxlint-disable-next-line eslint/no-extra-label
 closes((l) => { outer: for (const x of source(l, 1)) continue outer; return "own label" });
 closes((l) => { outer: for (const y of [1, 2]) for (const x of source(l)) continue outer; return "outer label" });
+// oxlint-disable-next-line eslint/no-extra-label
 closes((l) => { done: for (const x of source(l)) { try { break done } finally { l.push("finally") } } return "through finally" });
 closes((l) => { for (const x of source(l)) { try { throw 1 } catch { break } } return "caught" });
 closes((l) => { const [a] = source(l); return "first " + a });
 closes((l) => { const [a, b, c, d] = source(l); return "past the end " + d });
+// oxlint-disable-next-line eslint/prefer-const
 closes((l) => { let a; [a] = source(l); return "assigned " + a });
 closes((l) => { const [a, ...r] = source(l); return "rest " + r });
 closes((l) => { const [a = fail()] = source(l, 0); return "empty" });
@@ -252,11 +266,13 @@ console.log(held.text, held.seen, typeof String(5), probeNew());
 // BigInt.
 const big = 2n ** 64n, neg = -7n;
 out('bigint', String(big * big), String(big / 3n), String(neg % 3n), String(neg / 2n), String(-neg), String(~neg), typeof big, !0n, !!1n);
-out('bigint bits', String(1n << 70n), String(big >> 60n), String((-1n) >> 5n), String(big & 0xffn), String(neg | 6n), String(neg ^ 6n));
+out('bigint bits', String(1n << 70n), String(big >> 60n), String((-1n) >> 5n), String(big & 0xFFn), String(neg | 6n), String(neg ^ 6n));
 let counter = 10n; counter++; --counter; counter += 5n; counter *= 3n; counter -= 1n;
 out('bigint updates', String(counter), counter === 44n, counter == 44, counter == '44', 1n < 2, 2n > 1.5, 3n <= '3', 0n == false);
+// oxlint-disable-next-line unicorn/prefer-bigint-literals
 out('bigint text', (255n).toString(16), `${big}`, big + 'x', String(BigInt('  -0 ')), String(BigInt('0x10')), String(BigInt(1e21)), Number(big), String(BigInt.asIntN(8, 255n)), String(BigInt.asUintN(8, -1n)), [3n, 1n, 2n].sort().join());
 const errors = (f) => { try { f(); return 'no' } catch (e) { return e.constructor.name } };
+// oxlint-disable-next-line eslint/no-new-native-nonconstructor
 out('bigint errors', errors(() => 1n + 1), errors(() => 1n / 0n), errors(() => +1n), errors(() => BigInt(1.5)), errors(() => BigInt('x')), errors(() => JSON.stringify({ a: 1n })), errors(() => 1n >>> 1n), errors(() => new BigInt(1)), errors(() => Math.max(1n)));
 const map = new Map([[10n, 'ten']]);
 out('bigint keys', map.get(10n), [1n, 2n].includes(2n), Object(1n) instanceof BigInt, typeof Object(1n));
@@ -265,7 +281,7 @@ out('numbers still', n, f, -n, ~n, n * n, n - '1', '6' / '2');
 
 // Buffers, views and typed arrays.
 const buf = new ArrayBuffer(12), u8 = new Uint8Array(buf), u16 = new Uint16Array(buf, 2, 3), dv = new DataView(buf);
-u16[0] = 0x0102; dv.setUint32(4, 0xdeadbeef); dv.setInt16(8, -2, true); u8[11] = 300;
+u16[0] = 0x0102; dv.setUint32(4, 0xDEADBEEF); dv.setInt16(8, -2, true); u8[11] = 300;
 out('buffer', Array.from(u8), u16.length, u16.byteOffset, u16.byteLength, buf.byteLength, dv.getUint32(4, true).toString(16), dv.getInt16(8, true), u16.buffer === buf);
 const floats = Float32Array.from([3.5, -1, 2], x => x * 2);
 out('typed', Array.from(floats), Array.from(floats.sort()), floats.map(x => x + 1).join(), Array.from(new Int8Array([200, -200, 1])), floats instanceof Float32Array, floats instanceof Uint8Array, Object.prototype.toString.call(floats), Uint32Array.BYTES_PER_ELEMENT);
@@ -280,20 +296,25 @@ out('big arrays', String(big64[1]), String(dv.getBigInt64(0)), errors(() => dv.g
 const holey = [1, , 3, , undefined];
 let seen = 0; holey.forEach(() => seen++);
 out('holes', seen, holey.findIndex((x) => x === undefined), holey.reduce((a, b) => a + ',' + b), holey.reduceRight((a, b) => a + ',' + b), [[1, , 2], , [3]].flat(), Object.keys(holey.concat([, 4])), Object.keys([...holey].sort()).length, Object.keys(holey.slice().sort()), 1 in holey, holey.length, Object.keys(holey.map((x) => x)));
+// oxlint-disable-next-line unicorn/no-confusing-array-with
 out('array copies', [1, 2, 3].toReversed(), [1, 2, 3].toSpliced(1, 1, 'a', 'b'), [1, 2, 3].with(-1, 0), [1, 2, 3, 4, 5].copyWithin(0, 3));
 
 // Dates: what does not depend on the zone of the machine.
 const d = new Date(2024, 1, 28, 13, 45, 30, 250);
+// oxlint-disable-next-line unicorn/consistent-date-clone
 out('date parts', d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds(), d.getMilliseconds(), d.getDay(), new Date(d.getTime()).getHours());
 d.setDate(d.getDate() + 2); d.setHours(25);
 out('date set', d.getMonth(), d.getDate(), d.getHours(), d.toDateString(), Date.UTC(2024, 0, 1), new Date(0).toISOString(), new Date(-1e14).toISOString(), String(new Date(NaN)), new Date(NaN).getTime());
 out('date text', Date.parse('2024-03-07'), Date.parse('2024-03-07T10:00:00Z'), Date.parse('2024-03-07T10:00:00.5+02:30'), Date.parse('Thu, 07 Mar 2024 10:00:00 GMT'), Date.parse('7 March 2024 10:00 GMT+0200'), Date.parse('not a date'), Date.parse('2024-03-07T10:00') === new Date(2024, 2, 7, 10).getTime(), Date.parse('March 7, 2024') === new Date(2024, 2, 7).getTime(), Date.parse(d.toString()) === Math.floor(d / 1000) * 1000, Date.parse(d.toUTCString()) === Math.floor(d / 1000) * 1000);
+out('legacy numeric dates', ['0', '1', '12', '13', '31', '32', '49', '50', '99', '100', '001'].map(s => new Date(s).toDateString()).join('|'));
 out('date prim', typeof (d + 1), typeof (d - 1), d < new Date(), JSON.stringify({ d: new Date(0) }), errors(() => new Date(NaN).toISOString()), new Date(2024, 0).getMonth(), new Date(99, 0).getFullYear());
 out('normalize', 'é'.normalize('NFD').length, 'é'.normalize().length, '①'.normalize('NFKC'), 'abc'.normalize('NFD'), errors(() => 'a'.normalize('x')));
 
 // Classes: `this` before `super`, `super` in static parts, `new` of a bound.
 class Parent { static x = 2; static who() { return 'parent'; } constructor(a, b) { this.sum = a + b; } }
+// oxlint-disable-next-line eslint/no-this-before-super
 class Early extends Parent { constructor() { try { this.x = 1; } catch (e) { out('before super', e.constructor.name); } super(1, 2); } }
+// oxlint-disable-next-line eslint/constructor-super
 class Never extends Parent { constructor() {} }
 class Statics extends Parent { static get x() { return super.x + 1; } static who() { return 'child of ' + super.who(); } }
 new Early();
@@ -305,6 +326,7 @@ function* upto(n) { for (let i = 0; i < n; i++) yield i; }
 out('helpers', upto(10).filter((x) => x % 2).map((x) => x * 10).take(3).toArray(), upto(5).drop(3).toArray(), upto(3).flatMap((x) => [x, x]).toArray(), upto(5).reduce((a, b) => a + b), upto(5).some((x) => x > 3), upto(5).every((x) => x > 3), upto(5).find((x) => x > 1), [1, 2].values().map((x) => x + 1).toArray(), Iterator.from([4, 5]).toArray(), Array.from(new Set([1, 2]).union(new Set([2, 3]))), Array.from(new Set([1, 2]).intersection(new Set([2]))), Array.from(new Set([1, 2]).symmetricDifference(new Set([2, 3]))), new Set([1]).isSubsetOf(new Set([1, 2])));
 { const log = []; const g = (function* () { try { yield 1; yield 2; } finally { log.push('closed'); } })(); for (const x of g.map((v) => v)) break; out('helper closes', log); }
 out('newer', Object.groupBy([1, 2, 3], (x) => x % 2 ? 'odd' : 'even'), [...Map.groupBy([1, 2, 3], (x) => x > 1).values()], Math.clz32(1), Math.fround(5.5), (123.456).toPrecision(4), (0.000001234).toPrecision(2), (12345).toExponential(2), 'abc'.substr(-2), 'a\uD800'.isWellFormed(), /a.b/gi.source, /a.b/gi.flags, /x/y.sticky, Symbol.keyFor(Symbol.for('k')), Object.isSealed(Object.seal({ a: 1 })), Object.getPrototypeOf(Int8Array).name, errors(() => Boolean.prototype.valueOf.call({})));
+// oxlint-disable-next-line unicorn/no-single-promise-in-promise-methods
 (async () => { out('any', await Promise.any([Promise.reject(1), Promise.resolve(2)]), await Promise.any([Promise.reject(1)]).catch((e) => e.constructor.name + e.errors)); })();
 
 // Array methods on what is only like an array, and frozen arrays.
@@ -316,22 +338,26 @@ out('constants', errors(reassign), errors(() => { const c = 0; c++; }), errors((
 function named(a, b) {}
 const desc = Object.getOwnPropertyDescriptor(named, 'name');
 delete named.name; Object.defineProperty(named, 'length', { value: 7 });
-out('function props', desc, named.name, named.length, errors(() => { (() => 0).length = 1; }), Reflect.defineProperty(Object.freeze({}), 'a', { value: 1 }), errors(() => Reflect.construct(function () {}, [], () => 0)), String.fromCodePoint(0xd800).length, errors(() => { [].length = -1; }));
+out('function props', desc, named.name, named.length, errors(() => { (() => 0).length = 1; }), Reflect.defineProperty(Object.freeze({}), 'a', { value: 1 }), errors(() => Reflect.construct(function () {}, [], () => 0)), String.fromCodePoint(0xD800).length, errors(() => { [].length = -1; }));
 
 // `switch`: texts of one length, texts made while running, numbers, cases that
 // run on, a default in the middle, and what is no text.
 {
+  // oxlint-disable-next-line eslint/no-duplicate-case
   const kind = (v) => { switch (v) { case 'ab': return 1; case 'cd': case 'ef': return 2; case '': return 3; case 'abc': return 4; case 'ab': return 5; default: return 0; } };
   const letters = ['a', 'b', 'c', 'd', 'e', 'f'];
+  // oxlint-disable-next-line eslint/no-new-wrappers
   out('switch texts', ['ab', letters[0] + letters[1], letters[2] + letters[3], 'ef', '', 'abc', 'a' + 'bc'.slice(0, 2), 'abd', 'x', 'é', 'aé', null, undefined, 1, ['ab'], new String('ab')].map(kind));
   { let grown = ''; const seen = []; for (const l of letters.slice(0, 4)) { grown += l; seen.push(kind(grown)); } out('switch grown', seen); }
   const count = (v) => { switch (v) { case 0: return 'zero'; case 1: return 'one'; case -1: return 'less'; case 7: case 8: return 'some'; case 2147483647: return 'most'; } return 'none'; };
   out('switch numbers', [0, -0, 1, -1, 7, 8, 9, 0.5, NaN, Infinity, 2147483647, 2147483648, -2147483648, '1', true, null].map(count));
+  // oxlint-disable-next-line eslint/default-case-last
   const runs = (v) => { const l = []; switch (v) { case 'a': l.push('a'); default: l.push('rest'); case 'b': l.push('b'); break; case 'c': { l.push('c'); } case 'd': if (v === 'd') { l.push('d'); break; } else l.push('not d'); case 'e': l.push('e'); } return l; };
   out('switch runs on', ['a', 'b', 'c', 'd', 'e', 'z'].map(runs));
   const ends = (v) => { const l = []; for (let i = 0; i < 3; i++) { switch (v) { case 'next': l.push(i); continue; case 'stop': l.push('stop'); break; case 'both': if (i) { l.push('if'); break; } else { l.push('else'); continue; } default: l.push('other'); } l.push('after'); } return l; };
   out('switch leaves', ['next', 'stop', 'both', '?'].map(ends));
   { const one = 'one'; const mixed = (v) => { switch (v) { case one: return 1; case 2: return 2; case 'three': return 3; case null: return 4; case (() => 'five')(): return 5; } }; out('switch mixed', ['one', 2, 'three', null, 'five', undefined, 6].map(mixed)); }
+  // oxlint-disable-next-line eslint/yoda
   out('text or not', letters.map((l) => l === 'c'), 'é' === letters[0], letters[0] + 'é' === 'aé', Object.keys({ abc: 1 })[0] === 'abc', Object.keys({ abc: 1 })[0] === 'abd', ['ab', 'cd'].map((k) => ({ [k]: 1 }, k === 'ab')));
 }
 
@@ -367,6 +393,7 @@ out('function props', desc, named.name, named.length, errors(() => { (() => 0).l
   class Tree { constructor(k, l, r) { this.k = k; this.l = l; this.r = r; } *[Symbol.iterator]() { if (this.l) yield* this.l; yield this.k; if (this.r) yield* this.r; } }
   out('tree', [...new Tree(2, new Tree(1), new Tree(4, new Tree(3)))]);
 }
+// oxlint-disable-next-line eslint/no-loss-of-precision
 out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 9223372036854775807, 1e19, -1e19, 1e300, NaN, -Infinity].map((n) => [n | 0, n >>> 0, n << 3, ~n]));
 {
   // Replacements: every form of `$`, functions, what is not ASCII.
@@ -374,7 +401,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   out('replace', s.replace('-', '+'), s.replaceAll('-', '+'), s.replace(/-/g, ''), s.replace(/x/g, 'y') === s, s.replace(/(\d+)-(\d+)-(\d+)/, '$3.$2.$1 $& $$ $4 $0 $10 $01 [$`|$\']'), s.replace('b', '<$&$1$$>'), s.replaceAll('', '.'), s.replace(/(?:)/g, '.'), 'abc'.replace(/$/, '!'), 'aaa'.replace(/a/y, 'b'), 'x'.replace(/(y)?x/, '[$1]'));
   out('replace named', s.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>/$<y>$<none>$<'), s.replace(/(\d+)/, '$<y>'), s.replace(/(?<y>\d+)/, (...a) => JSON.stringify(a)));
   const calls = []; out('replace by', s.replace(/([a-c])(-)?/g, (...a) => { calls.push(a.length, a[2] ?? 'none', a.at(-2)); return a[1].toUpperCase(); }), calls, 'abc'.replace('b', (m, i, all) => m + i + all), 'abc'.replace(/b/, () => undefined), 'abc'.replace(/b/, { toString: () => '$&$&' }));
-  out('replace wide', 'aé-é'.replace(/é/g, 'e'), 'abc'.replace(/b/, 'é$&'), 'abc'.replace('é', 'x'), 'a\u{1f600}b'.replace(/(?:)/gu, '.').length, 'abc'.replace(/b/, () => 'é') + 'x');
+  out('replace wide', 'aé-é'.replace(/é/g, 'e'), 'abc'.replace(/b/, 'é$&'), 'abc'.replace('é', 'x'), 'a\u{1F600}b'.replace(/(?:)/gu, '.').length, 'abc'.replace(/b/, () => 'é') + 'x');
   const r = /a/g; r.lastIndex = 2; out('last index', 'aaa'.replace(r, 'b'), r.lastIndex, /b/.exec('abc').index, Object.keys(/(b)(?<c>c)?/.exec('abc')), /(b)(?<c>c)?/.exec('abd').groups.c === undefined);
   const short = 'x'.repeat(21), parts = []; for (let i = 0; i < 4; i++) parts.push((short + 'y'.repeat(i)).length, short + 'y'.repeat(i) + i === 'x'.repeat(21) + 'y'.repeat(i) + i); out('short texts', parts, ('' + 1234567890 + 'abcdefghijkl').length, 'abcdefgh'.slice(1, 7) + 12, ('ab' + 'é').length);
 }
@@ -398,12 +425,14 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   function sum(n, by) { let s = 0; for (let i = 0; i < n; i++) s += i * by; return s; }
   function deep(n) { return n > 0 ? deep(n - 1) + 1 : 0; }
   function falls(n) { if (n > 1) return n; }
+  // oxlint-disable-next-line eslint/no-else-return
   function sign(n) { if (n < 0) return '-'; else return n ? '+' : ''; }
   let count = 0, on = false, text = ''; const step = () => { count += 2; on = !on; text += count; return count; };
   function given(a) { a ||= 3; return a; }
   function* turns(n) { let x = n; x = yield x; return t(x); }
   const gen = turns(1); gen.next();
   let swap = 1, other = 'o'; [swap, other] = [other, swap];
+  // oxlint-disable-next-line eslint/prefer-const
   let each = 0; for (each of ['e']); let half; const reads = () => t(half); const early = reads(); half = 1;
   out('kinds', before(), perhaps(true), perhaps(false), rounds(), hoisted(), left({}), cases(1), cases(2), big(2, 3), big(2n, 3n), missing(1), missing(1, 2), sum(4, 2.5), deep(5), t(falls(1)), falls(2), sign(-1), sign(0) === '', sign(3));
   out('kinds later', step(), step(), count, on, text, given(0), given(''), gen.next('x').value, t(swap), t(other), t(each), early, reads(), true + 1, 1 + 'a', -'3', ~'3', +true);
@@ -430,6 +459,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   class Child extends Grows { a = 'a'; constructor() { super(5); this.z = this.a + this.p4; } } out('and their children', all(new Child()), all(new Child()));
   const f = function named(a, b) { return n; }; const n = 7; for (let i = 0; i < 12; i++) f['k' + i] = i; f.k3 = -0;
   out('functions with properties', f(), Object.keys(f).length, 1 / f.k3, f.name, f.length, Object.getOwnPropertyNames(f).slice(0, 3));
+  // oxlint-disable-next-line eslint/object-shorthand
   const key = 'computed'; const m = { [key]() { return 1; }, [key + 2]: function () {}, get [key + 3]() { return 3; }, [Symbol('s')]: () => 1 };
   out('names known late', m.computed.name, m.computed2.name, m.computed3, Object.getOwnPropertyNames(m.computed), Object.getOwnPropertySymbols(m).map((s) => m[s].name));
   const many = []; for (let i = 0; i < 40; i++) many.push(i); const spread = Math.max.bind(null, ...many); out('many bound', spread(3), spread(99), spread.name, spread.length);
@@ -448,10 +478,14 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   const t2 = [3, 1, 2]; const same = t2; t2.sort(); t2.reverse(); t2.splice(1, 1, 'a', 'b', 'c', 'd', 'e', 'f'); out('changed in place', same, same === t2, t2.shift(), t2.unshift(8, 9), t2);
   const o = { x: 1 }, y = Symbol('y'); const mixed = [NaN, 0, '1', 1, null, undefined, true, o, y, 10n, 'text' + 1, -Infinity];
   out('searches', mixed.indexOf(NaN), mixed.includes(NaN), mixed.indexOf(-0), mixed.includes(-0), mixed.indexOf('1'), mixed.indexOf(1), mixed.indexOf(null), mixed.lastIndexOf(undefined), mixed.indexOf(true), mixed.indexOf(o), mixed.indexOf({ x: 1 }), mixed.includes(y), mixed.indexOf(10n), mixed.indexOf('text1'), mixed.indexOf(-Infinity), [, 1].includes(null), [1, 2, 1].indexOf(1, 1), [1].indexOf(1, 5));
+  // oxlint-disable-next-line unicorn/no-zero-fractions
   const at = [1, 2, 3]; out('places', at[-0], at[1.5], at[-1], at['1'], at[4294967296], at[2 ** 31], at[NaN], ((at[-1] = 'm'), at.length), at[-1], ((at[3.0] = 4), at.length), errors(() => { 'use strict'; Object.freeze(at)[0] = 9; }), at[0]);
+  // oxlint-disable-next-line eslint/no-self-assign
   let p = 1, q = 2, r = 3; [p, q] = [q, p]; [p, q, r] = [r, p]; [r = 'd', q] = [, q]; out('exchanged', p, q, r);
+  // oxlint-disable-next-line eslint/prefer-const
   const h = [5, 6, 7]; let i = 0; [h[i++], h[i++]] = [h[i], h[i + 1], i++]; out('in order', h, i); let whole = [h[0], h[1]] = [h[1], h[0], 3]; out('used as a value', whole, h);
-  const nan = new Float64Array(1); new Uint32Array(nan.buffer)[1] = 0xfff90000; const kept = [nan[0], -nan[0]]; out('every NaN', kept, { n: nan[0] }.n, typeof kept[0], kept[0] === kept[0], [0 / 0, -(0 / 0), Math.sqrt(-1)]);
+  // oxlint-disable-next-line eslint/no-self-compare
+  const nan = new Float64Array(1); new Uint32Array(nan.buffer)[1] = 0xFFF90000; const kept = [nan[0], -nan[0]]; out('every NaN', kept, { n: nan[0] }.n, typeof kept[0], kept[0] === kept[0], [0 / 0, -(0 / 0), Math.sqrt(-1)]);
   out('extremes', [Number.MAX_VALUE, -Number.MAX_VALUE, 5e-324, -5e-324, -0].map((x) => [x, 1 / x]), [2 ** 53, -(2 ** 63), 1e308 * 10, -1e308 * 10]);
 }
 {
@@ -468,7 +502,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   const fill = (o) => { o.x = 1; o.y = 2; o.z = 3; return o; };
   out('added', [{}, {}, { x: 0 }, { z: 0 }, [], () => 1, Object.create({ y: 5 }), Object.create(null)].map((o) => Object.keys(fill(o))));
   for (const o of [Object.freeze({ x: 0, y: 0, z: 0 }), Object.freeze({}), Object.preventExtensions({ x: 0 }), null, undefined]) out('stops', errors(() => fill(o)), o);
-  class Base { } class Sub extends Base { constructor() { super(); this.x = 'x'; this.y = 'y'; } } const s1 = new Sub(); new Sub();
+  class Base {} class Sub extends Base { constructor() { super(); this.x = 'x'; this.y = 'y'; } } const s1 = new Sub(); new Sub();
   Object.defineProperty(Base.prototype, 'y', { set(v) { log.push('caught ' + v); }, configurable: true }); const s2 = new Sub();
   Object.defineProperty(Base.prototype, 'y', { value: 1, writable: false, configurable: true }); out('a prototype that changes', Object.keys(s1), Object.keys(s2), log.splice(0), errors(() => new Sub()));
   delete Base.prototype.y; out('and back', Object.keys(new Sub()));
@@ -477,6 +511,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   out('taken', take({ id: 1 }), take({ id: 2 }), take({ id: 3, kind: 'k', n: null }), take({ kind: undefined, on: 0 }), take(Object.create({ id: 'up', n: 1 })), take([]), take('text'), take(5));
   Object.prototype.kind = 'everywhere'; out('taken later', take({ id: 1 })); delete Object.prototype.kind; out('taken again', take({ id: 1 }), errors(() => take(null)), errors(() => take(undefined)));
   const rest = (v) => { const { a, b = 2, ...others } = v; return [a, b, others]; }; out('and the others', rest({ a: 1, c: 3 }), rest({ a: 1, c: 3 }), rest({ b: 5 }));
+  // oxlint-disable-next-line eslint/getter-return
   const wide = ({ a, b = 'b', c, d = null, e, f = 6, g, h = [] }) => [a, b, c, d, e, f, g, h]; for (const v of [{ a: 1, c: 3 }, { a: 2, c: 4 }, { a: 1, b: undefined, h: 0 }, Object.create({ g: 'up' }), [], 'text', 5, { get c() { log.push('c'); return 1; }, get g() { log.push('g'); } }]) out('many taken', wide(v), log.splice(0)); Object.prototype.g = 'all'; out('many taken later', wide({ a: 1, c: 3 })); delete Object.prototype.g; out('and again', wide({ a: 1, c: 3 }), errors(() => wide(null)));
   const lazy = { get a() { log.push('a'); return undefined; }, get b() { log.push('b'); return 1; } }; { let calls = 0; const two = (o) => { const { a = ++calls, b } = o; return [a, b, calls]; }; out('defaults in order', two(lazy), two(lazy), two({ b: 2 }), log.splice(0)); }
   const big = () => { const o = {}; for (let i = 0; i < 60; i++) o['p' + i] = i; o.p1 = 'one'; o.p2 = o.p3; o.q = 'new'; o.r = o.p59; return [o.p1, o.p2, o.q, o.r, Object.keys(o).length]; }; out('a large one', big(), big(), big());
@@ -493,7 +528,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
 {
   // `f.call(...)` where `call` is not that of functions, or `f` no function.
   const has = Object.prototype.hasOwnProperty, own = { call: (a, b) => ['own', a, b] }; function self(a) { 'use strict'; return [this, a, arguments.length]; } const bound = self.bind('b');
-  const via = (f, a, b) => f.call(a, b); for (let i = 0; i < 3; i++) out('call through', via(has, { x: 1 }, 'x'), via(has, { x: 1 }, 'y'), via(self, i, 'arg'), via(own, 1, 2), via(bound, 0, 'x'), errors(() => via({}, 1)), errors(() => via(undefined, 1)), errors(() => via(class { }, 1)));
+  const via = (f, a, b) => f.call(a, b); for (let i = 0; i < 3; i++) out('call through', via(has, { x: 1 }, 'x'), via(has, { x: 1 }, 'y'), via(self, i, 'arg'), via(own, 1, 2), via(bound, 0, 'x'), errors(() => via({}, 1)), errors(() => via(undefined, 1)), errors(() => via(class {}, 1)));
   self.call = () => 'mine'; out('its own call', via(self, 1, 2));
 }
 {
@@ -515,6 +550,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   class P { #v = 0; #w = 1; set(n) { let self = this; const other = new P(); self.#v = (self = other, n); return [this.#v, other.#v]; } two(n) { let s = this; const other = new P(); const r = s.#w = (s = other, n); return [r, this.#w, other.#w]; } } out('order private', new P().set(4), new P().two(5));
   const { x = i, y = (i = 10), z = i } = {}; out('order defaults', x, y, z); let m = 1, n = 2; [m, n] = [n, m += 1]; out('order exchange', m, n); [a[i = 0], a[i = 1]] = [i, i]; out('order targets', a, i);
   switch (i) { case (i = 5, 1): out('order switch', i); break; default: out('order switch no', i); } o = { a: 1 }; delete (t = o).a; out('order delete', t, o); i = 1; out('order in', (i = 0, i) in [1], i in (i = 5, [1]), typeof (i = 's'), i, void (i = 2), i);
+  // oxlint-disable-next-line oxc/misrefactored-assign-op
   i = 0; const lazy = () => (i++, { get v() { return i; } }); out('order calls', lazy().v + lazy().v, lazy().v * i, i); i = 2; out('order power', i ** (i = 3), (i = 2) ** i, -i + (i = 8), !(i = 0) + i); i = 'a'; i += (i = 'b') + i; out('order text', i); i = 1; i += (i = 5); out('order own', i); i = 1; i -= (i = 5, 2) + i; out('order own minus', i);
 }
 {
@@ -533,6 +569,8 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   function* over() { yield* [1, 2]; }
   it = over(); it.next(); out('no throw', kind(() => it.throw(7)));
   out('radix', [NaN, Infinity, -Infinity, -0.5, 1e300, 5e-324, 255.5, 0.1].map((n) => n.toString(16).slice(0, 80)), (1 / 3).toString(3), (-1e-7).toString(36));
+  const highPrecision = 100.9;
+  out('fractional digits', (2.5).toFixed(-0.1), (1).toFixed(highPrecision), (1.25).toFixed(NaN));
   out('fixed', [-0, 1e21, -1e21, Infinity, 1.005, 2.5, -2.5, -1e-7].map((n) => [n.toFixed(0), n.toFixed(2)]));
   out('locale', (-0).toLocaleString('en-US'), (1e21).toLocaleString('en-US'), (6.195).toLocaleString('en-US', { maximumFractionDigits: 1 }), (2).toLocaleString('en-US', { minimumFractionDigits: 2 }), Number.parseInt === parseInt, Number.parseFloat === parseFloat);
   const m = [1, 2, 3], s = [3, 2, 1];
@@ -542,8 +580,8 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   out('text order', `${box}${side()}`, box + '' + side());
   const px = new Proxy({ x: 1 }, { get: (t, k) => t[k] * 10 });
   out('proxy', Object.entries(px), Object.values(px));
-  const re = /[\ud800-\udfff]/g;
-  out('units', '\ud83d\ude00'.replace(re, '?'), '\ud83d\ude00'.match(/./g).length, '\ud83d\ude00'.match(/./gu).length);
+  const re = /[\uD800-\uDFFF]/g;
+  out('units', '\uD83D\uDE00'.replace(re, '?'), '\uD83D\uDE00'.match(/./g).length, '\uD83D\uDE00'.match(/./gu).length);
   out('long keys', Object.keys({ x: 1, 1700000000: 1, 4294967295: 1, 2147483648: 1, 2: 1 }));
   out('zone', new Date(0).getTimezoneOffset() === 0 ? 1 / new Date(0).getTimezoneOffset() > 0 : true);
 }
@@ -556,12 +594,15 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   // More of the fuzzer's finds.
   const kind = (f) => { try { return f(); } catch (e) { return e.constructor.name; } };
   class B { set v(x) { this.got = x; } get v() { return this.got; } }
+  // oxlint-disable-next-line eslint/operator-assignment
   class C extends B { run() { super.v = 2; super.v += 3; super.v++; super.w = 1; super['w'] += 4; return [super.v = super.v + 1, this.got, this.w, Object.keys(this)]; } }
   out('super writes', new C().run());
+  // oxlint-disable-next-line eslint/no-undef
   out('delete nothing', kind(() => delete undefined_.a), kind(() => { let u; delete u.a; }), kind(() => { const n = null; delete n[0]; }), delete 'x'.zz);
   let i = 0;
   const box = { valueOf() { out('valueOf', i); return 6; } };
   out('convert after', box - (i++, 1), box * ++i, box % (i = 4));
+  // oxlint-disable-next-line unicorn/error-message
   let a = box; a -= (i++, 1); const o = { k: box }; o.k &= (i++, 7); out('compound', a, o.k, kind(() => { o.k = box; o.k |= (() => { throw new TypeError(); })(); }));
   out('empty split', ''.split(/$/g, 2), ''.split(/x/), ''.split(''));
   function* g() { yield 1; }
@@ -580,8 +621,10 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   'é1 a2'.replace(/(?<L>[a-zé])(?<D>\d)/g, (...g) => { named.push(g[g.length - 1].L + g[g.length - 1].D); return ''; });
   out('named groups of wide text', named);
   out('past the end', 'abc'.indexOf('', 99), 'é'.indexOf('', 99), 'abc'.indexOf('c', 99));
+  // oxlint-disable-next-line eslint/prefer-exponentiation-operator
   out('pow of one', Math.pow(1, NaN), Math.pow(-1, Infinity), 1 ** Infinity, Math.pow(NaN, 0));
-  out('parse int', parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
+  // oxlint-disable-next-line eslint/radix
+  out('parse int', parseInt('9007199254740991', 36), parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
 }
 out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)].map((n) => 1 / n), Math.hypot(Infinity, NaN), Math.hypot(3, 4), Math.hypot(1e300, 0));
 {
@@ -589,13 +632,14 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   B.prototype.k = 'kv';
   class C extends B { run(n) { return [super['hi'](n), super[n === 1 ? 'k' : 'hi'], super['no']?.(), super['hi']?.(2)]; } }
   out('computed super', new C().run(1));
-  out('string keys', Object.keys('a\ud83d\ude00'), Object.entries('é\ud83d\ude00').length);
+  out('string keys', Object.keys('a\uD83D\uDE00'), Object.entries('é\uD83D\uDE00').length);
   out('ties', (2.5).toExponential(0), (-2.5).toExponential(0), (2.5).toPrecision(1), (1.25).toPrecision(2), (125).toPrecision(2), (0.000125).toExponential(1));
 }
 {
   // Without `u` a pattern sees the halves of a surrogate pair.
-  const flag = '\ud83c\udde9';
-  out('pairs', [/\ud83c\udde9/, /\ud83c[\udde6-\uddff]/, /^(?:\ud83c[\udde6-\uddff]){1}$/, /^..$/, /[\ud83c\udde9]{2}/, /🇩/, /\\ud83c/].map((re) => re.test(flag)), flag.replace(/\ud83c\udde9/g, 'F'), flag.match(/[\ud800-\udfff]/g).length, /^.$/u.test(flag), /\ud83c\udde9/.test('a\ud83c\udde9'), /\ud83c\udde9/.test('ab'));
+  const flag = '\uD83C\uDDE9';
+  // oxlint-disable-next-line eslint/no-misleading-character-class
+  out('pairs', [/\uD83C\uDDE9/, /\uD83C[\uDDE6-\uDDFF]/, /^(?:\uD83C[\uDDE6-\uDDFF]){1}$/, /^..$/, /[\uD83C\uDDE9]{2}/, /🇩/, /\\uD83C/].map((re) => re.test(flag)), flag.replace(/\uD83C\uDDE9/g, 'F'), flag.match(/[\uD800-\uDFFF]/g).length, /^.$/u.test(flag), /\uD83C\uDDE9/.test('a\uD83C\uDDE9'), /\uD83C\uDDE9/.test('ab'));
 }
 {
   // A value that is no object takes no property.
@@ -609,9 +653,11 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
 {
   // Callbacks of array methods that are written there, and what makes them differ from a loop.
   const say = (f) => { try { return f(); } catch (e) { return e instanceof Error ? e.constructor.name : e; } };
+  // oxlint-disable-next-line eslint/prefer-const
   const a = [3, 1, 2], seen = []; let k = 10;
   out('loops', a.map((x, i, all) => x * k + i + all.length), a.filter((x) => x > 1), a.some((x) => x === 2), a.every((x) => x > 1), a.find((x) => x < 3), a.find((x) => x > 5), a.findIndex((x) => x === 2), a.findIndex(() => false), a.reduce((s, x) => s + x), a.reduce((s, x, i, all) => s + x * i + all.length, 0.5), [...a].sort((x, y) => x - y), a.forEach((x) => { seen.push(x); }), seen);
   out('grows', a.map((x, i) => { if (i < 5) a.push(x); return x; }), a.filter((x, i) => { a.length = 3; return i % 2 === 0; }), a);
+  // oxlint-disable-next-line unicorn/prefer-native-coercion-functions
   const holes = [1, , 3]; let n = 0; out('holes', holes.map((x) => { n++; return x; }), n, 1 in holes.map((x) => x), holes.filter(() => true), holes.find((x) => x === undefined), holes.findIndex((x) => x === undefined), holes.reduce((s, x) => s + x), holes.every((x) => x), holes.some((x) => !x));
   out('fail', say(() => a.forEach((x) => { if (x === 1) throw 'at ' + x; n++; })), n, say(() => [].reduce((s, x) => s)), say(() => [].reduce((s, x) => s, 7)), say(() => null.map((x) => x)), say(() => ({}).map((x) => x)), say(() => ({ map: 1 }).map((x) => x)));
   class List extends Array { sum() { return this.reduce((s, x) => s + x, 0); } }
@@ -650,10 +696,12 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   // List patterns of plain names take all their values at once.
   const say = (f) => { try { return f(); } catch (e) { return e.constructor?.name ?? e; } }, log = [];
   const steps = (n, more = {}) => ({ [Symbol.iterator]() { let i = 0; return { next() { log.push('next' + i); return { done: i >= n, value: i++ }; }, return() { log.push('return'); return {}; }, ...more }; } });
+  // oxlint-disable-next-line eslint/no-empty-pattern, eslint/prefer-const
   const two = (v) => { const [x, y] = v; return [x, y]; }, gap = (v) => { let [, y, , z] = v; y = y ?? 'none'; return [y, z]; }, none = (v) => { const [] = v; return 'none'; };
   out('pull', two([1, 2, 3]), two([1]), two([, 2]), two('ab'), two(new Set([5])), two(new Map([[1, 2]])), two(steps(5)), two(steps(1)), gap([1, 2, 3, 4]), gap([1]), gap(steps(9)), none([1]), none(steps(1)), log);
   out('pull fails', say(() => two(null)), say(() => two(undefined)), say(() => two(5)), say(() => two({})), say(() => none(null)), say(() => two(steps(3, { next() { throw 'next'; } }))), say(() => two(steps(3, { return() { throw 'return'; } }))));
   log.length = 0; const seen = { [Symbol.iterator]: () => { let i = 0; return { next: () => ({ done: false, value: say(() => (i++ ? late : i)) }) }; } }; const [late, later] = seen; out('seen while it runs', late, later);
+  // oxlint-disable-next-line eslint/prefer-const
   const map = new Map([['a', 1], ['b', 2], ['c', 3]]), got = []; for (const [k, v] of map) { got.push(k + v); if (k === 'a') { map.delete('b'); map.set('d', 4); } if (map.size > 9) break; } for (let [k, v] of Object.entries({ x: 1, y: 2 })) { k += '!'; got.push([k, v]); }
   for (const [k, v] of new Set([[1, 2], 'ab'])) got.push(v, k); for (const [, v] of map) got.push(v); for (const [k, v] of [[1], [, 2]]) got.push([k, v]); out('pairs', got);
   log.length = 0; out('pairs fail', say(() => { for (const [k, v] of steps(3)) got.push(k, v); }), say(() => { for (const [k, v] of [null]); }), log); const fs = []; for (const [k, v] of map) fs.push(() => k + v); out('pairs kept', fs.map((f) => f()));
@@ -662,4 +710,36 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
 {
   // Callbacks of typed arrays get the typed array, and its elements as they are then.
   const t = new Int16Array([5, 6, 7]), at = []; out('typed callbacks', t.every((x, i, l) => { l[i] = x + 1; return l === t; }), t, t.map((x, i, l) => (l[2] = 1, x + i)), t.reduce((s, x, i, l) => s + x * i + l.length, 0), t.reduceRight((s, x) => s + '-' + x), t.find((x, i, l) => l === t && i === 1), t.filter((x) => x > 1), t.forEach(function (x, i, l) { at.push(this.k, l === t); }, { k: 'own' }), at, t.findLastIndex((x) => x === 6));
+}
+
+{
+  const nested = function([[a, b], [c, d]]) { return String(a * d + b * c); };
+  const [[head], [, last]] = [[1], [2, 3]];
+  const afterLoop = function() {
+    // The destructured var bindings must remain in function scope.
+    for (var [k, v] of [['a', 7]]) { /* exhaust the loop */ }
+    // oxlint-disable-next-line eslint/block-scoped-var
+    return k + v;
+  };
+  out('nested bindings', nested([[2n, 3n], [4n, 5n]]), head, last, afterLoop());
+}
+
+{
+  const later = (a = b, b = 1) => a + b;
+  const capture = (a = () => b, b = 1) => a();
+  try { later(); } catch (e) { out('later parameter', e.name); }
+  out('deferred default', capture(), later(2, 3));
+  const generator = function* () { yield 1; };
+  out('generator prototype', Object.getPrototypeOf(generator()) === generator.prototype);
+}
+
+{
+  const order = [];
+  const target = { total: 4 };
+  const index = { toString() { order.push('convert'); return 'total'; } };
+  const key = () => { order.push('key'); return index; };
+  const previous = target[key()]++;
+  const absent = null;
+  try { --absent[key()]; } catch (e) { order.push(e.name); }
+  out('computed update', previous, target.total, order);
 }

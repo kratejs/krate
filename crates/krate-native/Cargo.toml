@@ -47,6 +47,12 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 regress = { version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
 memchr = "2"
 smallvec = "1"
+thin-vec = "0.2"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+unicode-normalization = "0.1"
+tinyvec = "1"
 
 [dev-dependencies]
 ureq = { version = "3", default-features = false }

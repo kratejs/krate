@@ -63,6 +63,7 @@ pub struct Co<'g> {
     out: Cell<Out<'g>>,
     sent: Cell<In<'g>>,
     is: Is,
+    started: Cell<bool>,
     running: Cell<bool>,
     done: Cell<bool>,
     /// The promise of an async function.
@@ -192,6 +193,7 @@ impl<'g> Ctx<'g> {
                 out: Cell::new(Out::Nothing),
                 sent: Cell::new(In::Nothing),
                 is,
+                started: Cell::new(false),
                 running: Cell::new(false),
                 done: Cell::new(false),
                 result: Cell::new(None),
@@ -274,6 +276,17 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn resume(&'g self, o: &'g Obj<'g>, r: Result<V<'g>, V<'g>>) {
+        // A completed generator can still be awaiting a queued return.
+        if let Kind::Co(co) = &o.kind && co.done.get() && co.is == Is::AsyncGenerator {
+            let request = co.queue.borrow_mut().pop_front();
+            if let Some((_, p)) = request {
+                match r {
+                    Ok(v) => self.resolve(p, self.iter_result(v, true)),
+                    Err(e) => self.settle(p, State::Failed(e)),
+                }
+            }
+            return self.next_call(o);
+        }
         self.advance(
             o,
             match r {
@@ -323,13 +336,21 @@ impl<'g> Ctx<'g> {
     fn next_call(&'g self, o: &'g Obj<'g>) {
         let Kind::Co(co) = &o.kind else { return };
         while let Some((with, p)) = { co.queue.borrow().front().copied() } {
+            if !co.started.replace(true) && matches!(with, In::Throw(_) | In::Return(_)) {
+                co.done.set(true);
+                co.fut.take();
+            }
             if !co.done.get() {
                 return self.advance(o, with);
+            }
+            if let In::Return(v) = with {
+                // Keep the request at the front until the returned value settles.
+                self.wait_for(self.promise_of(v), Waiter::Co(o));
+                return;
             }
             co.queue.borrow_mut().pop_front();
             match with {
                 In::Throw(e) => self.settle(p, State::Failed(e)),
-                In::Return(v) => self.resolve(p, self.iter_result(v, true)),
                 _ => self.resolve(p, self.iter_result(V::Undef, true)),
             }
         }
@@ -394,7 +415,9 @@ impl<'g> Ctx<'g> {
                 "throw" => {
                     let close = self.get_named(it, "return")?;
                     if !close.nullish() {
-                        self.call(close, it, &[])?;
+                        if self.call(close, it, &[])?.obj().is_none() {
+                            return self.type_error("Iterator return must return an object");
+                        }
                     }
                     return self.type_error("The iterator of yield* has no throw method");
                 }
@@ -411,6 +434,16 @@ impl<'g> Ctx<'g> {
         }
         let done = self.get_atom(r, self.names.done)?.truthy();
         Ok((self.get_atom(r, self.names.value)?, done))
+    }
+
+    /// Invalid receivers of async generator methods reject instead of throwing.
+    pub(crate) fn async_generator_call(&'g self, this: V<'g>, with: In<'g>) -> R<'g> {
+        if matches!(this, V::Obj(o) if matches!(&o.kind, Kind::Co(co) if co.is == Is::AsyncGenerator)) {
+            return self.generator_call(this, with);
+        }
+        let p = self.promise();
+        self.settle(p, State::Failed(self.error(P::TypeError, "not an async generator")));
+        Ok(V::Obj(p))
     }
 
     /// `next`, `throw` and `return` of both kinds of generator.
@@ -439,6 +472,10 @@ impl<'g> Ctx<'g> {
         if co.running.get() {
             return self.type_error("Generator is already running");
         }
+        if !co.started.replace(true) && matches!(with, In::Throw(_) | In::Return(_)) {
+            co.done.set(true);
+            co.fut.take();
+        }
         if co.done.get() {
             return match with {
                 In::Throw(e) => self.throw(e),
@@ -465,8 +502,13 @@ impl<'g> Ctx<'g> {
         if !f.nullish() {
             return Ok((self.call(f, v, &[])?, false));
         }
-        let it = self.iter(v)?;
-        Ok((self.iter_object(it), true))
+        // Delegate directly so return/throw reach the original receiver and
+        // done and value are observed even on the final step.
+        let it = self.sync_iter(v)?;
+        if it.obj().is_none() {
+            return self.type_error("Iterator must be an object");
+        }
+        Ok((it, true))
     }
 
     /// Whether `for await` goes through a sync iterable.

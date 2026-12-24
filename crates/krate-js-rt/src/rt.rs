@@ -38,12 +38,14 @@ pub enum FnKind {
     Derived,
     /// A built-in constructor: makes the object itself.
     Ctor,
+    Async,
     Generator,
+    AsyncGenerator,
 }
 
 impl FnKind {
     pub fn has_prototype(self) -> bool {
-        !matches!(self, FnKind::Arrow)
+        !matches!(self, FnKind::Arrow | FnKind::Async)
     }
     /// Only `new` may run it.
     #[inline]
@@ -51,7 +53,7 @@ impl FnKind {
         matches!(self, FnKind::Class | FnKind::Derived)
     }
     pub fn is_generator(self) -> bool {
-        self == FnKind::Generator
+        matches!(self, FnKind::Generator | FnKind::AsyncGenerator)
     }
 }
 
@@ -111,6 +113,8 @@ pub enum P {
     RangeError,
     ReferenceError,
     SyntaxError,
+    EvalError,
+    URIError,
     Map,
     Set,
     WeakMap,
@@ -130,10 +134,19 @@ pub enum P {
     Helper,
     AggregateError,
     MatchIterator,
+    CollectionIterator,
+    GeneratorFunction,
+    AsyncGeneratorFunction,
+    AsyncIterator,
+    StringIterator,
+    MapIterator,
+    SetIterator,
+    AsyncFunction,
+
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 31;
+const BUILTINS: usize = 41;
 /// Powers of two, so that a masked number needs no check.
 const PROTOS: usize = 128;
 const MODULES: usize = 1024;
@@ -174,6 +187,17 @@ impl P {
             P::Helper => 28,
             P::AggregateError => 29,
             P::MatchIterator => 30,
+            P::EvalError => 31,
+            P::URIError => 32,
+            P::CollectionIterator => 33,
+            P::GeneratorFunction => 34,
+            P::AsyncGeneratorFunction => 35,
+            P::AsyncIterator => 36,
+            P::StringIterator => 37,
+            P::MapIterator => 38,
+            P::SetIterator => 39,
+            P::AsyncFunction => 40,
+
         }
     }
 }
@@ -201,6 +225,7 @@ pub struct Names {
     pub search: Atom,
     pub split: Atom,
     pub unscopables: Atom,
+    pub spreadable: Atom,
     pub last_index: Atom,
     pub index: Atom,
     pub input: Atom,
@@ -405,7 +430,7 @@ pub struct Ctx<'g> {
     made: RefCell<FastMap<u32, Made<'g>>>,
     dynamic: RefCell<FastMap<Box<str>, u32>>,
     next_made: Cell<u32>,
-    symbols: RefCell<Vec<String>>,
+    symbols: RefCell<Vec<Option<String>>>,
     registry: RefCell<FastMap<String, Atom>>,
     units: RefCell<Vec<Option<&'g JsStr>>>,
     /// Atoms by text, without the lock of the table.
@@ -480,6 +505,7 @@ impl<'g> Ctx<'g> {
                 search: Atom(Atom::SYMBOL | 9),
                 split: Atom(Atom::SYMBOL | 10),
                 unscopables: Atom(Atom::SYMBOL | 11),
+                spreadable: Atom(Atom::SYMBOL | 12),
                 last_index: a("lastIndex"),
                 index: a("index"),
                 input: a("input"),
@@ -516,8 +542,9 @@ impl<'g> Ctx<'g> {
                     "search",
                     "split",
                     "unscopables",
+                    "isConcatSpreadable",
                 ]
-                .map(|s| format!("Symbol.{s}"))
+                .map(|s| Some(format!("Symbol.{s}")))
                 .to_vec(),
             ),
             registry: RefCell::default(),
@@ -555,8 +582,22 @@ impl<'g> Ctx<'g> {
         let count = BUILTINS;
         assert!(count <= PROTOS);
         self.protos[0].set(Some(object));
-        for slot in &self.protos[1..count] {
-            let p = self.alloc_with(object, Kind::Plain);
+        for (index, slot) in self.protos.iter().enumerate().take(count).skip(1) {
+            let kind = if index == P::Function.at() {
+                static EMPTY: FnInfo = FnInfo::new("", |_, _, _, _| Ok(V::Undef), 0, FnKind::Arrow);
+                Kind::Func(&EMPTY)
+            } else if index == P::Array.at() {
+                Kind::Array(Items::default())
+            } else if index == P::Number.at() {
+                Kind::Boxed(crate::slot::Slot::of(V::Num(0.0)))
+            } else if index == P::Boolean.at() {
+                Kind::Boxed(crate::slot::Slot::of(V::Bool(false)))
+            } else if index == P::String.at() {
+                Kind::Boxed(crate::slot::Slot::of(self.str("")))
+            } else {
+                Kind::Plain
+            };
+            let p = self.alloc_with(object, kind);
             p.set_proto_of_some();
             slot.set(Some(p));
         }
@@ -871,7 +912,7 @@ impl<'g> Ctx<'g> {
             let i = (a.0 & !(Atom::SYMBOL | Atom::PRIVATE)) as usize;
             return format!(
                 "Symbol({})",
-                self.symbols.borrow().get(i).cloned().unwrap_or_default()
+                self.symbols.borrow().get(i).cloned().flatten().unwrap_or_default()
             );
         }
         self.atom_entry(a)
@@ -928,6 +969,16 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn symbol(&'g self, name: String, private: bool) -> Atom {
+        self.make_symbol(Some(name), private)
+    }
+
+    pub(crate) fn symbol_description(&'g self, a: Atom) -> V<'g> {
+        let i = (a.0 & !(Atom::SYMBOL | Atom::PRIVATE)) as usize;
+        let name = self.symbols.borrow().get(i).cloned().flatten();
+        name.map_or(V::Undef, |s| self.str(&s))
+    }
+
+    pub(crate) fn make_symbol(&'g self, name: Option<String>, private: bool) -> Atom {
         let mut all = self.symbols.borrow_mut();
         all.push(name);
         Atom(Atom::SYMBOL | if private { Atom::PRIVATE } else { 0 } | (all.len() as u32 - 1))
@@ -1209,7 +1260,13 @@ impl<'g> Ctx<'g> {
     }
 
     fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
-        self.pools.objs.make(self.root_at(P::Function), Kind::Func(info), env, &[], 0)
+        let proto = match info.kind {
+            FnKind::Async => P::AsyncFunction,
+            FnKind::Generator => P::GeneratorFunction,
+            FnKind::AsyncGenerator => P::AsyncGeneratorFunction,
+            _ => P::Function,
+        };
+        self.pools.objs.make(self.root_at(proto), Kind::Func(info), env, &[], 0)
     }
 
     /// A class: the constructor and its prototype.
@@ -1222,8 +1279,11 @@ impl<'g> Ctx<'g> {
         let (of_class, of_proto) = match parent {
             None => (self.proto(P::Function), Some(self.proto(P::Object))),
             Some(V::Null) => (self.proto(P::Function), None),
-            Some(V::Obj(p)) if p.func().is_some() => {
+            Some(V::Obj(p)) if p.func().is_some_and(|f| f.kind.has_prototype() && !f.kind.is_generator()) => {
                 let proto = self.get_atom(V::Obj(p), self.names.prototype)?;
+                if !matches!(proto, V::Null | V::Obj(_)) {
+                    return self.type_error("Class extends value has an invalid prototype");
+                }
                 (p, proto.obj())
             }
             Some(_) => return self.type_error("Class extends value is not a constructor or null"),
@@ -1353,7 +1413,18 @@ impl<'g> Ctx<'g> {
         if let Err(e) = self.check_stack() {
             return Out::of(Err(e));
         }
-        (func.code)(self, me, this, args)
+        let result = (func.code)(self, me, this, args);
+        if func.kind.is_generator() {
+            return Out::of(result.r().and_then(|value| {
+                if let V::Obj(o) = value
+                    && let V::Obj(proto) = self.get_atom(V::Obj(me), self.names.prototype)?
+                {
+                    self.set_proto(o, Some(proto));
+                }
+                Ok(value)
+            }));
+        }
+        result
     }
 
     fn run(
@@ -1545,7 +1616,7 @@ impl<'g> Ctx<'g> {
             return self.construct_as(bound, &args, target);
         }
         match func.kind {
-            FnKind::Arrow | FnKind::Generator => {
+            FnKind::Arrow | FnKind::Async | FnKind::Generator | FnKind::AsyncGenerator => {
                 self.type_error(&format!("{} is not a constructor", func.name))
             }
             FnKind::Ctor => {

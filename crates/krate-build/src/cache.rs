@@ -278,6 +278,15 @@ impl DiskCache {
         if lock.try_lock().is_err() {
             return;
         }
+        // On Unix a child forked by another thread can hold a duplicate
+        // until exec. Release the lock explicitly even on an early return.
+        struct Writer(std::fs::File);
+        impl Drop for Writer {
+            fn drop(&mut self) {
+                let _ = self.0.unlock();
+            }
+        }
+        let _writer = Writer(lock);
         let mut current = self.current.lock().expect("index");
         let index = &mut *current;
         let mut live: Vec<&mut Object> = index
@@ -639,6 +648,7 @@ mod tests {
             .unwrap();
         writer.lock().unwrap();
         interrupted.finish();
+        writer.unlock().unwrap();
         drop(writer);
         assert_eq!(files(&interrupted), abandoned);
 

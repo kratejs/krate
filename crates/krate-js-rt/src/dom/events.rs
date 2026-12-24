@@ -513,7 +513,7 @@ impl<'g> Ctx<'g> {
             self.run_jobs();
         }
         match r {
-            Ok(true) if kind == "click" && self.activate(target) => {
+            Ok(true) if kind == "click" && self.activate(target, data.get(5).copied().unwrap_or_default()) => {
                 self.run_jobs();
                 krate_logic_abi::outcome::HANDLED
             }
@@ -607,8 +607,8 @@ impl<'g> Ctx<'g> {
 
     /// What a click does when nothing prevented it: a submit or reset button
     /// acts on its form. Whether that was done here.
-    pub fn activate(&'g self, target: NodeId) -> bool {
-        if self.activate_outside_forms(target) {
+    pub fn activate(&'g self, target: NodeId, detail: f64) -> bool {
+        if self.activate_outside_forms(target, detail) {
             return true;
         }
         // Without the part that has forms nothing listens for them, and every
@@ -662,13 +662,13 @@ impl<'g> Ctx<'g> {
 
     /// The activation behaviour of a label, and of a link with `download`,
     /// which the renderer does not have. Whether the click was one of them.
-    fn activate_outside_forms(&'g self, target: NodeId) -> bool {
+    fn activate_outside_forms(&'g self, target: NodeId, detail: f64) -> bool {
         let h = host(self);
         for id in std::iter::once(target).chain(h.ancestors(target)) {
             match &*h.local_name(id) {
                 // A control, and a click inside it, is its own affair.
                 "input" | "button" | "select" | "textarea" => return false,
-                "label" => return self.click_control(id, target),
+                "label" => return self.click_control(id, target, detail),
                 "a" | "area" if h.attribute(id, "href").is_some() => return self.download(id),
                 _ => {}
             }
@@ -677,7 +677,7 @@ impl<'g> Ctx<'g> {
     }
 
     /// A click on a label clicks and focuses its control.
-    fn click_control(&'g self, label: NodeId, target: NodeId) -> bool {
+    fn click_control(&'g self, label: NodeId, target: NodeId, detail: f64) -> bool {
         let h = host(self);
         let control = match h.attribute(label, "for") {
             Some(of) => {
@@ -707,7 +707,7 @@ impl<'g> Ctx<'g> {
         }
         let this = node(self, control);
         if super::element::focus(self, this).is_err()
-            || super::element::click(self, this, true).is_err()
+            || super::element::click(self, this, Some(detail)).is_err()
         {
             self.report();
         }
@@ -776,7 +776,7 @@ impl<'g> Ctx<'g> {
         let button = h.query(form_id, buttons, 1).unwrap_or_default();
         if let Some(button) = button.first().copied() {
             if h.attribute(button, "disabled").is_none()
-                && super::element::click(self, node(self, button), true).is_err()
+                && super::element::click(self, node(self, button), Some(0.0)).is_err()
             {
                 self.report();
             }

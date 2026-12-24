@@ -49,7 +49,7 @@ fn callable(v: V<'_>) -> bool {
         .is_some_and(|o| o.func().is_some() || matches!(o.kind, Kind::Proxy))
 }
 
-fn intrinsic(c: V<'_>) -> bool {
+pub(crate) fn intrinsic(c: V<'_>) -> bool {
     c.obj()
         .and_then(Obj::func)
         .is_some_and(|f| std::ptr::eq(f, &CONSTRUCTOR))
@@ -357,7 +357,52 @@ fn drain<'g>(
     Ok(())
 }
 
+/// Preserve own-key order even when a custom thenable settles synchronously.
+fn keyed<'g>(cx: Cx<'g>, c: V<'g>, input: V<'g>, settled: bool) -> R<'g> {
+    let to = capability(cx, c)?;
+    let setup = (|| -> R<'g, ()> {
+        let resolve = cx.get_named(c, "resolve")?;
+        if !callable(resolve) {
+            return cx.type_error("Promise resolve is not a function");
+        }
+        let V::Obj(o) = input else {
+            return cx.type_error("Expected promise dictionary");
+        };
+        let results = cx.alloc(None, Kind::Plain);
+        let left = cx.var(V::Num(1.0));
+        for key in cx.own_keys(o)? {
+            if !cx.own(o, key)?.is_some_and(|p| p.flags() & crate::object::E != 0) {
+                continue;
+            }
+            let value = cx.get_atom(input, key)?;
+            let next = cx.call(resolve, c, &[value])?;
+            cx.define(results, key, V::Undef, DEFAULT);
+            if let V::Cell(n) = left {
+                n.v.set(V::Num(cx.to_num(n.v.get())? + 1.0));
+            }
+            let heard = cx.var(V::Bool(false));
+            let element = |what| cx.func(&ELEMENT, &[
+                V::Obj(results), cx.atom_value(key), left, to.resolve, V::Num(what), heard,
+            ]);
+            if settled {
+                invoke_then(cx, next, element(1.0), element(2.0))?;
+            } else {
+                invoke_then(cx, next, element(0.0), to.reject)?;
+            }
+        }
+        counted(cx, V::Obj(results), left, to.resolve, false)?;
+        Ok(())
+    })();
+    if setup.is_err() {
+        let e = cx.caught();
+        cx.call(to.reject, V::Undef, &[e])?;
+    }
+    Ok(to.promise)
+}
+
 static STATICS: List = methods! {
+    "allKeyed" 1 |cx, this, args| keyed(cx, this, arg(args, 0), false);
+    "allSettledKeyed" 1 |cx, this, args| keyed(cx, this, arg(args, 0), true);
     "resolve" 1 |cx, this, args| {
         object(cx, this)?;
         resolved(cx, this, arg(args, 0))
@@ -375,6 +420,7 @@ static STATICS: List = methods! {
         object(cx, this)?;
         let to = capability(cx, this)?;
         match cx.call(arg(args, 0), V::Undef, args.get(1..).unwrap_or(&[])) {
+            Ok(v) if intrinsic(this) => return resolved(cx, this, v),
             Ok(v) => cx.call(to.resolve, V::Undef, &[v])?,
             Err(_) => {
                 let e = cx.caught();

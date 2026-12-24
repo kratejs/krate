@@ -47,6 +47,8 @@ fn endless_recursion_is_a_range_error() {
                 for _ in 0..100_000 {
                     list = cx.array(vec![list]);
                 }
+                let json = krate_js_rt::builtins::json_text(cx, &[list]).ok().unwrap();
+                assert_eq!(cx.show(json).len(), 200_002);
                 for method in ["toString", "flat"] {
                     let r = cx.call_named(list, method, &[V::Num(1e9)]);
                     assert_eq!(name_of(cx, r), "RangeError", "{method}");

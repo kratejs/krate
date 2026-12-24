@@ -147,7 +147,13 @@ fn text(t: f64, form: Form) -> String {
     let zone = || {
         let sign = if off < 0.0 { '-' } else { '+' };
         let a = off.abs() as u32;
-        format!("GMT{sign}{:02}{:02}", a / 60, a % 60)
+        // A zero winter offset alone does not identify a UTC zone.
+        let suffix = if a == 0 && matches!(std::env::var("TZ").as_deref(), Ok("UTC" | "Etc/UTC" | "UTC0")) {
+            " (Coordinated Universal Time)"
+        } else {
+            ""
+        };
+        format!("GMT{sign}{:02}{:02}{suffix}", a / 60, a % 60)
     };
     let us_date = || format!("{}/{d}/{}", m + 1.0, year(y));
     let us_time = || {
@@ -328,6 +334,11 @@ fn parse_words(s: &[u8]) -> Option<f64> {
         (Some(m), [(d, _), y]) if y.1 > 2 || y.0 > 31.0 => (*y, m, *d),
         (Some(m), [y, (d, _)]) if y.1 > 2 => (*y, m, *d),
         (Some(m), [(d, _), y]) => (*y, m, *d),
+        // Legacy single-number dates follow the browser convention.
+        // 1..12 are months in 2001, 13..31 are invalid, and 0 or
+        // numbers above 31 are years with the usual two-digit pivot.
+        (None, [(n, _)]) if *n == 0.0 || *n > 31.0 => ((*n, 2 + usize::from(*n >= 100.0)), 0.0, 1.0),
+        (None, [(n, _)]) if *n <= 12.0 => ((2001.0, 4), n - 1.0, 1.0),
         (None, [y, (m, _), (d, _)]) if y.1 > 2 => (*y, m - 1.0, *d),
         (None, [(m, _), (d, _), y]) => (*y, m - 1.0, *d),
         _ => return None,
@@ -545,8 +556,75 @@ static TO_PRIMITIVE: FnInfo = FnInfo::new(
     FnKind::Arrow,
 );
 
+// Default Gregorian numeric date format for the runtime's US locale.
+// Keep unsupported calendars, locales and formatting options on the engine.
+static RESOLVED: FnInfo = FnInfo::new("resolvedOptions", |cx, env, _, _| {
+    let result = cx.object();
+    for (key, value) in [
+        ("locale", "en-US"), ("calendar", "gregory"), ("numberingSystem", "latn"),
+        ("year", "numeric"), ("month", "numeric"), ("day", "numeric"),
+    ] {
+        cx.define(result, cx.atom(key), cx.str(value), crate::object::DEFAULT);
+    }
+    cx.define(result, cx.atom("timeZone"), env[0], crate::object::DEFAULT);
+    Ok(V::Obj(result))
+}, 0, FnKind::Arrow);
+
+static FORMAT: FnInfo = FnInfo::new("", |cx, env, _, args| {
+    let t = match arg(args, 0) {
+        V::Undef => cx.wall(),
+        v => clip(cx.to_num(v)?),
+    };
+    if !t.is_finite() {
+        return cx.range_error("Invalid time value");
+    }
+    let [y, m, d, ..] = split(if env[0].truthy() { t } else { local(t) });
+    let year = if y > 0.0 { y } else { 1.0 - y };
+    Ok(cx.str(&format!("{}/{d}/{year}", m + 1.0)))
+}, 1, FnKind::Arrow);
+
+static DATE_TIME_FORMAT: FnInfo = FnInfo::new("DateTimeFormat", |cx, _, _, args| {
+    match arg(args, 0) {
+        V::Undef => {}
+        V::Str(s) if matches!(s.utf8().to_ascii_lowercase().as_str(), "en" | "en-us") => {}
+        _ => return cx.range_error("Only the default US numeric date format is supported"),
+    }
+    let zone = match arg(args, 1) {
+        V::Undef => V::Undef,
+        options => {
+            for key in ["localeMatcher", "calendar", "numberingSystem", "hour12", "hourCycle",
+                "weekday", "era", "year", "month", "day", "dayPeriod", "hour", "minute",
+                "second", "fractionalSecondDigits", "timeZoneName", "formatMatcher", "dateStyle", "timeStyle"]
+            {
+                if !matches!(cx.get_named(options, key)?, V::Undef) {
+                    return cx.range_error("Unsupported DateTimeFormat option");
+                }
+            }
+            cx.get_named(options, "timeZone")?
+        }
+    };
+    let explicit = !matches!(zone, V::Undef);
+    let name = if explicit {
+        cx.to_string(zone)?
+    } else {
+        std::env::var("TZ").unwrap_or_default()
+    };
+    let utc = matches!(name.to_ascii_uppercase().as_str(), "UTC" | "GMT" | "ETC/UTC" | "ETC/GMT" | "UTC0");
+    if explicit && !utc {
+        return cx.range_error("This time zone requires the script engine");
+    }
+    let name = if utc { cx.str("UTC") } else if name.is_empty() { V::Undef } else { cx.str(&name) };
+    let o = cx.object();
+    cx.define(o, cx.atom("resolvedOptions"), cx.func(&RESOLVED, &[name]), crate::object::HIDDEN);
+    cx.define(o, cx.atom("format"), cx.func(&FORMAT, &[V::Bool(utc)]), crate::object::HIDDEN);
+    Ok(V::Obj(o))
+}, 0, FnKind::Ctor);
+
 impl<'g> Ctx<'g> {
     pub(crate) fn install_date(&'g self) {
+        let intl = self.object();
+        self.define(intl, self.atom("DateTimeFormat"), self.func(&DATE_TIME_FORMAT, &[]), crate::object::HIDDEN);
+        self.set_global("Intl", V::Obj(intl));
         let proto = self.proto(P::Date);
         self.add_methods(proto, DATE);
         self.add_class(&CONSTRUCTOR, P::Date, STATICS);

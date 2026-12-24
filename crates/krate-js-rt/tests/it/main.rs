@@ -143,6 +143,24 @@ fn weak_maps_keep_values_as_long_as_keys() {
 }
 
 #[test]
+fn precise_sums_round_once() {
+    Vm::new().enter(|cx| {
+        let math = cx.get_named(V::Obj(cx.global()), "Math").expect("Math");
+        let sum = |values: &[f64]| {
+            let input = cx.array(values.iter().copied().map(V::Num).collect());
+            let value = cx.call_named(math, "sumPrecise", &[input]).expect("sum");
+            cx.to_num(value).expect("number")
+        };
+        assert_eq!(sum(&[]).to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(sum(&[1e100, 1.0, -1e100]), 1.0);
+        assert_eq!(sum(&[f64::MAX, f64::MAX, -f64::MAX]), f64::MAX);
+        assert_eq!(sum(&[1.0, f64::EPSILON / 2.0]), 1.0);
+        assert_eq!(sum(&[1.0, f64::EPSILON / 2.0, f64::from_bits(1)]), 1.0 + f64::EPSILON);
+        assert!(sum(&[f64::INFINITY, f64::NEG_INFINITY]).is_nan());
+    });
+}
+
+#[test]
 fn caches_see_changes_of_prototypes() {
     static IC: Ic = Ic::new();
     let mut vm = Vm::new();

@@ -48,7 +48,7 @@ describe('the path of an event', () => {
     Object.defineProperty(node, '__kh', {
       configurable: true,
       get: () => (reads++, table),
-      set: (v: object) => (table = v),
+      set: (v: object) => { table = v; },
     });
     return () => reads;
   }
@@ -75,7 +75,7 @@ describe('the path of an event', () => {
     krateOn($('#b'), 'onClick', (e) => {
       seen.push(e.currentTarget, e.button, e.isPropagationStopped());
       e.stopPropagation();
-      seen.push(e.isPropagationStopped(), Object.keys(e).slice(0, 5).join());
+      seen.push(e.isPropagationStopped(), Object.keys(e).slice(0, 5).join(","));
     });
     ($('#b') as HTMLButtonElement).click();
     expect(seen).toEqual([$('#b'), 0, false, true, 'type,target,currentTarget,nativeEvent,defaultPrevented']);

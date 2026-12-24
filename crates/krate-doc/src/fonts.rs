@@ -72,6 +72,7 @@ impl Default for FontConfig {
 }
 
 impl FontConfig {
+    /// Extra files and directories use `path = /path/to/fonts`.
     /// One mapping per line: `generic sans-serif = Noto Sans` or
     /// `alias Arial = Liberation Sans`. `#` starts a comment.
     pub fn parse_map(text: &str) -> Result<FontConfig, String> {
@@ -87,6 +88,10 @@ impl FontConfig {
                     n + 1
                 )
             };
+            if let Some(path) = line.strip_prefix("path = ").map(str::trim).filter(|s| !s.is_empty()) {
+                config.paths.push(PathBuf::from(path));
+                continue;
+            }
             let (kind, rest) = line.split_once(' ').ok_or_else(bad)?;
             let (name, family) = rest.split_once('=').ok_or_else(bad)?;
             let (name, family) = (name.trim(), family.trim().to_string());
