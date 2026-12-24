@@ -43,7 +43,7 @@ fn is_global(name: &str) -> bool {
     matches!(name, "globalThis" | "self" | "window" | "global")
 }
 
-/// Reports what a module of the QuickJS bundle uses and will not find. A name
+/// Reports what a module of the Opon bundle uses and will not find. A name
 /// that the code looks for first is fine. A package is told of once for each
 /// name, so `told` lives as long as the bundle.
 pub fn check(f: &SourceFile, told: &mut BTreeSet<(String, String)>) -> Vec<Diagnostic> {
@@ -83,7 +83,7 @@ fn warning(f: &SourceFile, package: Option<&str>, at: u32, api: &str) -> Diagnos
         ),
         None => format!("{api} is not supported by the embedded host runtime"),
     };
-    let hint = "host code runs on the embedded QuickJS runtime by default: implement this in a Go host function, or run this module on a full runtime with native.host.islands";
+    let hint = "host code runs on the embedded runtime by default: implement this in a Go host function, or run this module on a full runtime with native.host.islands";
     f.at(at, UNSUPPORTED, message, hint)
         .with_severity(Severity::Warning)
 }

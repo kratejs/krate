@@ -1,5 +1,5 @@
 //! Runs the TypeScript host code of an app, bundled by the build, in one
-//! QuickJS VM that lives as long as the app.
+//! Opon VM that lives as long as the app.
 //!
 //! A thread of its own owns the VM. Everybody else sends it messages: calls,
 //! timers that are due and finished requests all arrive in one queue, so the

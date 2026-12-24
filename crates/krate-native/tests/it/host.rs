@@ -1,6 +1,6 @@
 //! Host code split from its UI and bundled. The cases are those of
 //! `hostts/*_test.go`, and some that Go has no test for. The bundles run in
-//! QuickJS with a registry that stands for the shell.
+//! Opon with a registry that stands for the shell.
 
 use std::path::Path;
 
@@ -382,7 +382,7 @@ fn runtimes_and_islands() {
             "import { a } from '../a.host';\nimport { b } from '../b.host';\nimport { c } from '../c.host';\nexport default () => <p>{[a, b, c].join()}</p>;\n",
         ),
     ]);
-    // QuickJS has no modules of Node.
+    // Opon has no modules of Node.
     let e = build(&f).expect_err("no built-ins");
     assert_eq!(
         places(&e),

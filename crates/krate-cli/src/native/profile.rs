@@ -137,7 +137,7 @@ fn cpu(cli: &Cli, project: &Project) -> ExitCode {
     let Some(made) = done.made.first().filter(|_| done.app.code.go.is_some()) else {
         return refuse(
             root,
-            "the app has no Go host code, which is all that a profile makes faster: the shell and QuickJS are compiled ahead",
+            "the app has no Go host code, which is all that a profile makes faster: the shell and Opon are compiled ahead",
             "--memory measures what the app costs; krate native dev --debug-host opens Node, Bun and Deno to a profiler",
         );
     };

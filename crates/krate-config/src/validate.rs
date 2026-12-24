@@ -763,7 +763,7 @@ impl Config {
             "" | "quickjs" | "node" | "bun" | "deno" | "scriptc"
         ) {
             return Err(format!(
-                "ssr.apiRuntime must be \"quickjs\", \"node\", \"bun\", \"deno\" or \"scriptc\", got {}\n  hint: use one of those values, or remove ssr.apiRuntime for the embedded QuickJS runtime (\"node\" runs routes on the Node API sidecar)",
+                "ssr.apiRuntime must be \"quickjs\", \"node\", \"bun\", \"deno\" or \"scriptc\", got {}\n  hint: use one of those values, or remove ssr.apiRuntime for the embedded runtime (\"node\" runs routes on the Node API sidecar)",
                 go_quote(&ssr.api_runtime)
             ));
         }

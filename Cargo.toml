@@ -64,6 +64,8 @@ krate-native-update = { path = "crates/krate-native-update" }
 krate-shell = { path = "crates/krate-shell" }
 
 # oxc crates move together; keep every oxc_* on the same version.
+# The JavaScript engine. Its data for `Intl` is left out: 7 MB.
+opon = { git = "https://github.com/kratejs/opon", rev = "06788df45c56a719be7bdc576adb5be360af80e5", default-features = false }
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
 oxc_ast_visit = "0.163"
@@ -91,7 +93,9 @@ lto = "fat"
 opt-level = "s"
 [profile.shell.package.libsqlite3-sys]
 opt-level = 2
-[profile.shell.package.rquickjs-sys]
+[profile.shell.package.opon-vm]
+opt-level = 3
+[profile.shell.package.opon-regexp]
 opt-level = 3
 [profile.shell.package.ring]
 opt-level = 3

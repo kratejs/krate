@@ -387,7 +387,7 @@ impl Checker<'_> {
         }
         if seen.is_empty() {
             let detail = "built into the shell; no other runtime is needed";
-            self.add("runtimes", "quickjs", Status::Ok, detail.into(), "");
+            self.add("runtimes", "opon", Status::Ok, detail.into(), "");
         }
     }
 

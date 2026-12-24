@@ -1,5 +1,5 @@
 //! Build-time JavaScript on Node, for modules the embedded engine cannot
-//! run (one that calls `fetch`, or loads Node built-ins QuickJS does not
+//! run (one that calls `fetch`, or loads Node built-ins Opon does not
 //! provide), as Go falls back to a Node process.
 //!
 //! The entry is bundled for Node (packages stay external, so they load
@@ -29,7 +29,7 @@ pub fn available() -> bool {
 }
 
 /// Whether an embedded engine failure is one Node would not have: the
-/// module uses the Fetch API, Intl or a Node built-in QuickJS lacks.
+/// module uses the Fetch API, Intl or a Node built-in Opon lacks.
 pub fn needs_node(err: &str) -> bool {
     // A module initializer reports a ReferenceError and stack. The
     // metadata driver can forward just the message.

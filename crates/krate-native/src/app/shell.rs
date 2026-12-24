@@ -59,7 +59,7 @@ impl Target {
 /// are smaller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Parts {
-    /// QuickJS, for TypeScript host code in the process of the shell.
+    /// Opon, for TypeScript host code in the process of the shell.
     pub typescript: bool,
     /// SQLite, for the areas `kv` and `db`.
     pub sqlite: bool,

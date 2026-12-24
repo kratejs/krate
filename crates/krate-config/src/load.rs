@@ -240,7 +240,11 @@ function __krateDescribe(e) {{
   if (e && typeof e === 'object') {{
     var m = e.message ? String(e.message) : String(e);
     var name = e.name && e.name !== 'Error' ? e.name + ': ' : '';
-    return name + m + (e.stack ? '\n' + String(e.stack) : '');
+    // The stack starts with the name and the message.
+    var stack = e.stack ? String(e.stack) : '';
+    var head = String(e);
+    if (stack.indexOf(head) === 0) stack = stack.slice(head.length).replace(/^\n/, '');
+    return name + m + (stack ? '\n' + stack : '');
   }}
   return String(e);
 }}
@@ -330,7 +334,7 @@ fn eval_config_module(
             if let krate_jseval::EvalError::Thrown(t) = &err
                 && !t.text.contains(VALIDATE_PREFIX)
             {
-                // The QuickJS build Go embeds ends a stack trace with a line
+                // The engine Go embeds ends a stack trace with a line
                 // break; keep that shape.
                 let mut text = t.text.clone();
                 if text.contains("\n    at ") && !text.ends_with('\n') {

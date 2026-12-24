@@ -6,7 +6,7 @@
 //! `internal/jseval` on top of `packages/native/jsruntime`.
 //!
 //! Unlike Go, nothing is bundled: the entry runs as a native ES module in
-//! QuickJS (rquickjs). A custom resolver/loader resolves every import
+//! Opon (`opon`). A custom resolver/loader resolves every import
 //! (virtual files, Node built-ins, the caller's hook, `@krate/*`, then
 //! oxc_resolver for paths and node_modules) and compiles each TS/TSX/JS file
 //! with oxc on load. CommonJS files run through a synchronous require().
@@ -46,7 +46,7 @@ pub const RESULT_GLOBAL: &str = "__krateEvalResult";
 /// `eval` turns a non-empty string into `EvalError::Thrown`.
 pub const ERROR_GLOBAL: &str = "__krateEvalError";
 
-/// Default QuickJS heap limit of one evaluation; `KRATE_JS_MEMORY_MB`
+/// Default Opon heap limit of one evaluation; `KRATE_JS_MEMORY_MB`
 /// overrides it.
 pub const DEFAULT_MEMORY_LIMIT: usize = 128 << 20;
 /// Default wall-clock limit of one evaluation; `KRATE_JS_TIMEOUT` (a Go
@@ -120,7 +120,7 @@ impl std::fmt::Debug for Options {
     }
 }
 
-/// Evaluates the entry module in a fresh QuickJS runtime and returns the
+/// Evaluates the entry module in a fresh Opon runtime and returns the
 /// JSON value assigned to `globalThis.__krateEvalResult`.
 pub fn eval(opts: &Options) -> Result<serde_json::Value, EvalError> {
     let raw = eval_raw(opts)?;
@@ -139,7 +139,7 @@ pub fn eval_raw(opts: &Options) -> Result<String, EvalError> {
 /// message the caller sees thrown as a TypeError.
 pub type HostFn = Rc<dyn Fn(&[String]) -> Result<Option<String>, String>>;
 
-/// A QuickJS runtime that stays loaded: the entry module is evaluated once
+/// A Opon runtime that stays loaded: the entry module is evaluated once
 /// and global functions are then called many times (plugin hooks). It is
 /// not `Send`; keep it on the thread that opened it. Every call gets the
 /// full time limit.
@@ -159,10 +159,10 @@ impl Session {
             for (name, f) in hosts {
                 ctx.globals().set(
                     name.as_str(),
-                    rquickjs::Function::new(
+                    opon::Function::new(
                         ctx.clone(),
-                        move |ctx: rquickjs::Ctx<'_>, args: rquickjs::function::Rest<String>| {
-                            f(&args.0).map_err(|m| rquickjs::Exception::throw_type(&ctx, &m))
+                        move |ctx: opon::Ctx<'_>, args: opon::function::Rest<String>| {
+                            f(&args.0).map_err(|m| opon::Exception::throw_type(&ctx, &m))
                         },
                     )?,
                 )?;

@@ -112,7 +112,7 @@ pub fn static_params(
         param_list(page, v).is_ok()
     }) {
         Ok(value) => param_list(page, &value),
-        // QuickJS may release the failed allocation before the heap check.
+        // Opon may release the failed allocation before the heap check.
         // A user can also explicitly throw null, so avoid claiming OOM.
         Err(e) if e == "null" => Err(Box::new(
             at("generateStaticParams failed with a null exception".into()).with_hint(
@@ -564,7 +564,7 @@ pub(crate) struct BatchEvalItem<'a> {
 }
 
 /// Evaluates multiple module exports (static values or async functions) in a
-/// single QuickJS runtime so shared dependencies (e.g. `zod`, env/site-url
+/// single Opon runtime so shared dependencies (e.g. `zod`, env/site-url
 /// helpers) and dynamic-route modules are resolved, transpiled, and
 /// initialized once across the entire build.
 pub(crate) fn batch_script_eval(
@@ -599,7 +599,7 @@ pub(crate) fn batch_script_eval(
     host_paths.push(("server-only".into(), server_only));
 
     // Deduplicate identical `(page, name)` modules so dynamic routes with many
-    // `generateStaticParams` entries share one imported ESM module in QuickJS.
+    // `generateStaticParams` entries share one imported ESM module in Opon.
     let mut module_specs: std::collections::HashMap<(std::path::PathBuf, String), String> =
         std::collections::HashMap::new();
     let mut imports_js = String::from("const __out = {};\nPromise.all([\n");

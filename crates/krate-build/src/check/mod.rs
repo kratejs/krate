@@ -1,7 +1,7 @@
 //! Quality gates (Go: internal/check): accessibility, SEO and performance
 //! rules over each page's final HTML and weights, the site-wide duplicate
 //! title and description rule, and custom rules written in JS/TS run in
-//! embedded QuickJS. `krate check` and a build with `checks` configured
+//! embedded Opon. `krate check` and a build with `checks` configured
 //! share them.
 
 mod custom;

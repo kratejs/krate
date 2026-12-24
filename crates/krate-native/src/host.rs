@@ -50,7 +50,7 @@ use crate::project::{Project, SourceFile, is_compiled};
 pub const QUICKJS: &str = "quickjs";
 /// The module of the client of host code, in the directory of the output.
 pub(crate) const CLIENT: &str = "app.js";
-/// Compiled code. While an app is developed it runs on QuickJS.
+/// Compiled code. While an app is developed it runs on Opon.
 pub(crate) const SCRIPTC: &str = "scriptc";
 
 const NO_PACKAGE: &str = "KR7200";

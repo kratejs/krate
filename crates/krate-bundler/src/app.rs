@@ -2872,7 +2872,7 @@ fn compile_page_in<'a>(
         }
     }
     // Record AST metadata export flags from the already-parsed ModuleSet so
-    // `metadata::apply_all` can batch static QuickJS evaluations once across
+    // `metadata::apply_all` can batch static Opon evaluations once across
     // all pages without re-parsing layouts or pages.
     crate::metadata::record_flags_from_set(page, &set, compiler, meta_flags);
     let mut inputs: Vec<String> = set

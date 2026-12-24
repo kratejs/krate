@@ -2,7 +2,7 @@
 //!
 //! A build evaluates many entries (one per route with static params, say)
 //! that import the same project modules and packages. Each runs in a fresh
-//! QuickJS runtime, but resolving and compiling those modules gives the
+//! Opon runtime, but resolving and compiling those modules gives the
 //! same result every time.
 
 use std::collections::HashMap;

@@ -1,4 +1,4 @@
-//! The bundles with host code: one script for the QuickJS runtime of the shell,
+//! The bundles with host code: one script for the Opon runtime of the shell,
 //! and an ES module for each other runtime.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,7 +237,7 @@ impl Bundles<'_> {
         builder.into_sourcemap().to_json_string()
     }
 
-    /// QuickJS has none of Node's modules, so a call that needs one would fail.
+    /// Opon has none of Node's modules, so a call that needs one would fail.
     pub fn builtin_errors(&self, graph: &Graph) -> Vec<Diagnostic> {
         // One message for each package or file, with all it asks for.
         let mut asks: BTreeMap<String, (&str, BTreeSet<&str>)> = BTreeMap::new();
@@ -265,11 +265,11 @@ impl Bundles<'_> {
             }
             let message = if package {
                 format!(
-                    "host code imports the package {who}, which uses the Node built-in {list}; the embedded QuickJS runtime has no Node built-ins"
+                    "host code imports the package {who}, which uses the Node built-in {list}; the embedded runtime has no Node built-ins"
                 )
             } else {
                 format!(
-                    "host code imports the Node built-in {list}; the embedded QuickJS runtime has no Node built-ins"
+                    "host code imports the Node built-in {list}; the embedded runtime has no Node built-ins"
                 )
             };
             let hint = format!(
@@ -281,7 +281,7 @@ impl Bundles<'_> {
         asks.into_iter().map(error).collect()
     }
 
-    /// Warns of what the modules of a QuickJS bundle use and it does not have.
+    /// Warns of what the modules of a Opon bundle use and it does not have.
     pub fn missing_apis(&self, graph: &Graph) -> Vec<Diagnostic> {
         let mut told = BTreeSet::new();
         let mut out = Vec::new();
