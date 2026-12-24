@@ -267,15 +267,22 @@ class TouchList extends Array {
   }
 }
 
+// A list of an event, once made a list with `item`.
+function fingersOf(event, name) {
+  const list = event._i[name];
+  if (list instanceof TouchList) return list;
+  return (event._i[name] = TouchList.from(list || []));
+}
+
 class TouchEvent extends UIEvent {
   get touches() {
-    return this._i.touches || new TouchList();
+    return fingersOf(this, 'touches');
   }
   get targetTouches() {
-    return this._i.targetTouches || new TouchList();
+    return fingersOf(this, 'targetTouches');
   }
   get changedTouches() {
-    return this._i.changedTouches || new TouchList();
+    return fingersOf(this, 'changedTouches');
   }
 }
 initFields(TouchEvent, { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });

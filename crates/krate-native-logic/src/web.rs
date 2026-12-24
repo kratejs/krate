@@ -160,6 +160,7 @@ expose({{
   CompositionEvent, FocusEvent, SubmitEvent, ErrorEvent, PromiseRejectionEvent, PopStateEvent,
   HashChangeEvent, StorageEvent, MediaQueryListEvent, PageTransitionEvent, ToggleEvent,
   AnimationEvent, TransitionEvent, ClipboardEvent, ProgressEvent, MessageEvent,
+  Touch, TouchList, TouchEvent,
 }});
 "
     )
@@ -858,7 +859,8 @@ pub static PARTS: &[Part] = &[
             "metaKey", "shiftKey", "button", "buttons", "detail", "deltaX", "deltaY", "key",
             "code", "keyCode", "charCode", "which", "repeat", "isComposing", "pointerId",
             "pointerType", "isPrimary", "pressure", "inputType", "returnValue", "composed",
-            "AT_TARGET", "BUBBLING_PHASE", "CAPTURING_PHASE",
+            "AT_TARGET", "BUBBLING_PHASE", "CAPTURING_PHASE", "Touch", "TouchList", "TouchEvent",
+            "touches", "targetTouches", "changedTouches",
         ],
         needs: &[],
         late: &[
@@ -886,6 +888,9 @@ pub static PARTS: &[Part] = &[
             "ClipboardEvent",
             "ProgressEvent",
             "MessageEvent",
+            "Touch",
+            "TouchList",
+            "TouchEvent",
             "Event.composed",
             "Event.returnValue",
             "Event.initEvent",
