@@ -383,8 +383,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         .chain(sources.middleware.iter().cloned())
         .collect();
     let tp = Instant::now();
-    let sidecar =
-        !server.api.is_empty() || server.middleware.is_some() || session.any_request_time();
+    let in_node = |f: &PathBuf| !krate_serve::embedded::runs_here(f);
+    let pages_in_node = !krate_config::model::is_embedded_runtime(&opts.config.ssr.ssr_runtime);
+    let sidecar = server.api.iter().any(|(_, _, f)| in_node(f))
+        || server.middleware.as_ref().is_some_and(in_node)
+        || (pages_in_node && session.any_request_time());
     if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
         krate_diag::errln!(
             "  startup {:?}, page analysis {:?}",

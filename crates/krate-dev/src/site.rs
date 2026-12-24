@@ -721,7 +721,13 @@ impl Inner {
         self.oldest_flight().is_some()
     }
 
-    /// Whether the request-time sidecar runs.
+    /// Starts the sidecar for a page, unless the server runs it itself.
+    fn start_sidecar_for(&self, page: Option<&Arc<Page>>, why: &str) {
+        if !page.is_some_and(|p| krate_serve::embedded::runs_here(&p.bundle)) {
+            self.start_sidecar(why);
+        }
+    }
+
     /// Starts the sidecar if it is not running (a page turned request-time
     /// or actions were added), without restarting the server.
     fn start_sidecar(&self, why: &str) {
@@ -744,19 +750,23 @@ impl Inner {
     /// Restarts the sidecar (the overlay's restart-sidecar); false when
     /// none runs.
     pub(crate) fn restart_sidecar(&self) -> bool {
-        let Some(sc) = self
-            .app
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .and_then(|a| a.sidecar.get().cloned())
-        else {
+        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
             return false;
         };
+        let (sidecar, engines) = (app.sidecar.get(), app.engines.get());
+        if sidecar.is_none() && engines.is_none() {
+            return false;
+        }
         self.hub.event(
             Event::new(Mark::Restart, "renderer", "restarted from the overlay"),
             "  restarting the sidecar (requested by the dev overlay)...",
         );
-        sc.restart();
+        if let Some(sc) = sidecar {
+            sc.restart();
+        }
+        if let Some(e) = engines {
+            e.restart();
+        }
         true
     }
 
@@ -912,7 +922,9 @@ impl Inner {
             // A client may fetch a new page as soon as its action answers.
             // Install the route table before exposing the new action bundle.
             if actions_changed {
-                if self.session.has_actions() {
+                // Only one that asks for Node would start it later.
+                let here = krate_config::model::is_embedded_runtime;
+                if self.session.has_actions() && !here(&self.session.config().ssr.ssr_runtime) {
                     self.start_sidecar("server actions were added");
                 }
                 self.rebuild_server_routes().await;
@@ -1569,6 +1581,16 @@ impl Inner {
         match res {
             Ok(Ok(routes)) => {
                 self.watch_outside(&routes.inputs);
+                // A route that moved to Node, or from it, has another bundle:
+                // the route table is made at the start.
+                let known: BTreeSet<&PathBuf> = self.server.api.iter().map(|(_, _, f)| f).collect();
+                let files = routes.api.iter().map(|(_, f)| self.out.join(f));
+                let middleware = routes.middleware.as_ref().map(|m| self.out.join(m));
+                let moved = files.into_iter().any(|f| !known.contains(&f))
+                    || (middleware.is_some() && middleware != self.server.middleware);
+                if moved {
+                    self.restart.send_replace(true);
+                }
                 *self.server_inputs.lock().expect("server inputs") = routes.inputs;
                 self.hub.event(
                     Event::new(Mark::Change, "API routes", "rebuilt").took(started.elapsed()),
@@ -1700,7 +1722,7 @@ impl Inner {
                         "{} renders per request",
                         self.session.rel(&target.route.source)
                     );
-                    self.start_sidecar(&why);
+                    self.start_sidecar_for(r.page.as_ref(), &why);
                 }
                 if request_time {
                     let me = self.clone();
@@ -2407,7 +2429,8 @@ impl Site for DevSite {
                     "{} renders per request",
                     self.0.session.rel(&t.route.source)
                 );
-                self.0.start_sidecar(&why);
+                let page = self.0.ready(&t.key).and_then(|r| r.page.clone());
+                self.0.start_sidecar_for(page.as_ref(), &why);
             }
         })
     }
