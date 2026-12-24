@@ -431,6 +431,11 @@ class FormData {
     if (form !== undefined && form !== null) {
       if (form[kLocal] !== 'form') throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
       for (const [k, v] of formEntries(form, submitter || null)) this._list.push([k, v]);
+      // Fields that are not controls add theirs now.
+      const event = new Event('formdata', { bubbles: true });
+      event.formData = this;
+      event._trusted = true;
+      dispatch(form, event, true);
     }
   }
   static _value(v, filename) {

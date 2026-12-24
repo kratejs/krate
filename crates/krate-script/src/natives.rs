@@ -1268,6 +1268,12 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         .mutate()
         .create_comment_node(&text)));
     // Shadow trees and custom elements.
+    // A negative root is the document.
+    def!("adoptStyles", |s, root: f64, css: String| {
+        s.redraw();
+        let root = (root >= 0.0).then(|| nid(root));
+        s.doc().set_adopted_styles(root, &css);
+    });
     def!("attachShadow", |s, host: f64, open: i32| {
         let doc = s.doc();
         if let Some(root) = doc.take_declarative_root(nid(host), open != 0) {

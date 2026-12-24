@@ -303,3 +303,41 @@ fn a_date_field_keeps_its_default_beside_its_value() {
     page.exec("key ArrowUp");
     assert_eq!(eval(&mut page, "d.value"), "2026-04-07");
 }
+
+#[test]
+fn constructed_sheets_are_adopted_and_follow_changes() {
+    let mut page = open(
+        "adopted",
+        "<div id=h></div><p id=p>out</p><script>\
+         const root = h.attachShadow({ mode: 'open' }); root.innerHTML = '<div id=in>a</div>';\
+         window.one = new CSSStyleSheet(); one.replaceSync('#in, p { height: 40px; }');\
+         window.two = new CSSStyleSheet(); root.adoptedStyleSheets = [one];</script>",
+    );
+    let heights = "[h.shadowRoot.getElementById('in').offsetHeight, p.offsetHeight > 30].join()";
+    assert_eq!(eval(&mut page, heights), "40,false");
+    assert_eq!(eval(&mut page, "(two.replaceSync('#in { height: 50px }'), h.shadowRoot.adoptedStyleSheets.push(two), h.shadowRoot.getElementById('in').offsetHeight)"), "50");
+    assert_eq!(eval(&mut page, "(two.insertRule('#in { height: 60px }', 1), h.shadowRoot.getElementById('in').offsetHeight)"), "60");
+    assert_eq!(eval(&mut page, "(document.adoptedStyleSheets = [one], p.offsetHeight)"), "40");
+    assert_eq!(eval(&mut page, "(document.adoptedStyleSheets = [], h.shadowRoot.adoptedStyleSheets = [], [p.offsetHeight > 30, h.shadowRoot.getElementById('in').offsetHeight > 30].join())"), "false,false");
+}
+
+#[test]
+fn forms_and_animations_that_web_components_use() {
+    let mut page = open(
+        "wc-forms",
+        "<div id=h></div><form id=f><input name=a value=1></form>\
+         <div id=ib style=display:inline-block><a id=a style='display:inline-flex;width:100%'>text</a></div><script>\
+         window.seen = []; const root = h.attachShadow({ mode: 'open' });\
+         root.innerHTML = '<form><input id=i><button>go</button></form>';\
+         root.querySelector('form').addEventListener('submit', (e) => { e.preventDefault(); seen.push('submit ' + e.submitter.textContent); });\
+         f.addEventListener('formdata', (e) => e.formData.append('b', '2'));\
+         const an = ib.animate([{ opacity: 0 }, { opacity: 1 }], 20); an.onfinish = () => seen.push('finish');\
+         an.finished.then(() => seen.push('finished'));\
+         root.getElementById('i').focus();</script>",
+    );
+    page.exec("key Enter");
+    page.exec("advance 100");
+    assert_eq!(eval(&mut page, "seen.sort().join()"), "finish,finished,submit go");
+    assert_eq!(eval(&mut page, "[...new FormData(f)].join(';')"), "a,1;b,2");
+    assert_eq!(eval(&mut page, "[ib.offsetWidth < 100, a.offsetWidth === ib.offsetWidth].join()"), "true,true");
+}

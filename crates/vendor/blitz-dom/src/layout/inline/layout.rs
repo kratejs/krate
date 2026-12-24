@@ -497,7 +497,7 @@ impl LayoutPassState<'_> {
         };
 
         // Compute size of inline boxes
-        let child_inputs = taffy::tree::LayoutInput {
+        let mut child_inputs = taffy::tree::LayoutInput {
             known_dimensions: Size::NONE,
             available_space,
             sizing_mode: SizingMode::InherentSize,
@@ -518,6 +518,7 @@ impl LayoutPassState<'_> {
 
         // Update inline boxes
         let inline_box_count = inline_layout.layout.inline_boxes().len();
+        let mut percent_boxes = Vec::new();
         for index in 0..inline_box_count {
             inline_layout.layout.edit_inline_box(index, |ibox| {
                 // Krate patch: a strut is as wide as its side of the inline box
@@ -577,6 +578,16 @@ impl LayoutPassState<'_> {
                             + style.border().resolve_or_zero(basis, resolve_calc_value).bottom
                     });
                 let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+                // Krate patch: while this box is sized by its content, a
+                // percentage width of one in it says nothing: it counts as
+                // auto. Without this `width: 100%` filled the line.
+                let width = style.size().width;
+                if width.tag() == CompactLength::PERCENT_TAG || width.into_raw().is_plain_calc() {
+                    percent_boxes.push(index);
+                    if known_dimensions.width.is_none() {
+                        box_inputs.parent_size.width = None;
+                    }
+                }
                 // Krate patch: a box only reports its baselines when it is laid
                 // out, not when it is measured. Measuring it here put its
                 // bottom edge on the baseline, so a line with an inline-flex or
@@ -778,6 +789,29 @@ impl LayoutPassState<'_> {
                     .maybe_clamp(min_width, max_width)
                     - pbw
             });
+
+        // Krate patch: now that the width is known, their percentages are of
+        // it, here and where the lines place them.
+        if inputs.run_mode == RunMode::PerformLayout && !percent_boxes.is_empty() {
+            child_inputs.parent_size.width = Some(width / scale);
+            child_inputs.available_space.width = AvailableSpace::Definite(width / scale);
+            for index in percent_boxes {
+                inline_layout.layout.edit_inline_box(index, |ibox| {
+                    let id = taffy::NodeId::from(ibox.id);
+                    let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+                    let margin = style
+                        .margin()
+                        .resolve_or_zero(inputs.parent_size, resolve_calc_value);
+                    let mut box_inputs =
+                        inline_box_inputs(style.size().width, margin, child_inputs);
+                    box_inputs.run_mode = RunMode::PerformLayout;
+                    box_inputs.axis = RequestedAxis::Both;
+                    drop(style);
+                    let output = self.compute_child_layout(id, box_inputs);
+                    ibox.width = (margin.left + margin.right + output.size.width) * scale;
+                });
+            }
+        }
 
         #[cfg(not(feature = "floats"))]
         let _ = block_ctx; // Suppress unused variable warning

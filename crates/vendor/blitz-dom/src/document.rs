@@ -428,6 +428,8 @@ pub struct BaseDocument {
     /// Krate patch: see `crate::shadow`. Empty for most documents.
     pub(crate) shadow_roots: Vec<NodeId>,
     pub(crate) shadow_styles_dirty: bool,
+    /// Krate patch: see `set_adopted_styles`.
+    pub(crate) adopted_sheet: Option<DocumentStyleSheet>,
     /// Krate patch: see `crate::datefield`. The inputs that may be date fields.
     pub(crate) date_inputs: std::collections::BTreeSet<NodeId>,
     pub(crate) date_fields: std::collections::HashMap<NodeId, crate::datefield::DateField>,
@@ -627,6 +629,7 @@ impl BaseDocument {
             has_changes: false,
             shadow_roots: Vec::new(),
             shadow_styles_dirty: false,
+            adopted_sheet: None,
             date_inputs: Default::default(),
             date_fields: Default::default(),
             date_values: Default::default(),

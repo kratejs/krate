@@ -1564,7 +1564,9 @@ define('fieldset', HTMLFieldSetElement);
 
 function formControls(form) {
   const out = [];
-  for (const el of documentTarget.querySelectorAll('button,fieldset,input,object,output,select,textarea')) if (formOwner(el) === form) out.push(el);
+  // The form's own tree: in a shadow tree the document does not find them.
+  const tree = form.isConnected ? form.getRootNode() : documentTarget;
+  for (const el of tree.querySelectorAll('button,fieldset,input,object,output,select,textarea')) if (formOwner(el) === form) out.push(el);
   return out;
 }
 
@@ -1702,7 +1704,8 @@ function submitForm(form, submitter, fromScript) {
   }
   const action = (submitter && n.attr(submitter[kId], 'formaction')) || n.attr(form[kId], 'action') || '';
   const url = new URL(action, documentTarget.baseURI);
-  const entries = formEntries(form, submitter);
+  // Made this way so that `formdata` is told.
+  const entries = new FormData(form, submitter);
   if (method === 'post') {
     n.log(2, `form submission with POST to ${url.pathname} is not supported by the native renderer`, '');
     return;

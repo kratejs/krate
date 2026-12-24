@@ -32,6 +32,8 @@ pub(crate) struct Shadow {
     pub(crate) declarative: bool,
     /// On a root: the style sheets inside it.
     pub(crate) styles: Option<Box<AuthorStyles<DocumentStyleSheet>>>,
+    /// On a root: the constructed sheets it has taken, after those inside it.
+    pub(crate) adopted: Option<DocumentStyleSheet>,
     /// On an element that is assigned: the slot.
     pub(crate) slot: Option<NodeId>,
     /// On a host and on a slot with assigned nodes: the flat children.
@@ -398,6 +400,32 @@ impl BaseDocument {
         }
     }
 
+    /// The rules of the sheets a script has given a shadow root, or with no
+    /// root the document, as one sheet (`adoptedStyleSheets`).
+    pub fn set_adopted_styles(&mut self, root: Option<NodeId>, css: &str) {
+        let sheet = (!css.is_empty())
+            .then(|| self.make_stylesheet(css, style::stylesheets::Origin::Author));
+        match root {
+            Some(root) => {
+                let Some(data) = self.nodes.get_mut(root).and_then(|n| n.shadow_data_mut()) else {
+                    return;
+                };
+                data.adopted = sheet;
+                self.shadow_styles_dirty = true;
+            }
+            None => {
+                if let Some(old) = std::mem::replace(&mut self.adopted_sheet, sheet.clone()) {
+                    self.stylist.remove_stylesheet(old, &self.guard.read());
+                }
+                if let Some(sheet) = sheet {
+                    self.stylist.append_stylesheet(sheet, &self.guard.read());
+                }
+                self.stylesheet_generation += 1;
+            }
+        }
+        self.has_changes = true;
+    }
+
     fn rebuild_shadow_styles(&mut self) {
         for root in self.shadow_roots.clone() {
             let mut styles: AuthorStyles<DocumentStyleSheet> = AuthorStyles::new();
@@ -413,6 +441,10 @@ impl BaseDocument {
                         .append_stylesheet(sheet.clone(), &guard);
                 }
                 stack.extend(node.children.iter().rev().copied());
+            }
+            let adopted = self.nodes[root].shadow_data().and_then(|s| s.adopted.clone());
+            if let Some(sheet) = adopted {
+                styles.stylesheets.append_stylesheet(sheet, &guard);
             }
             let _ = styles.flush(&mut self.stylist, &guard);
             drop(guard);

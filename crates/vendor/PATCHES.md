@@ -1106,6 +1106,16 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - A recording collects them into a list, which grew step by step.
 - Upstreamable: yes.
 
+### What Lit and Shoelace needed
+
+- What: `shadow.rs` (`set_adopted_styles`), `layout/inline/layout.rs`.
+- Constructed style sheets adopted by a shadow root or the document. A percentage
+  width of an inline-block or inline-flex box counts as auto while the box around it
+  takes its width from its content, and is of that width afterwards; it filled the
+  line before.
+- Repro: `../krate-script/tests/it/shadow.rs`.
+- Upstreamable: the percentage width.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

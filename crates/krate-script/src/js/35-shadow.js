@@ -33,6 +33,92 @@ class ShadowRoot extends DocumentFragment {
     return n.inner(this[kId]);
   }
 }
+// Constructed style sheets. A root, or the document, has those it adopts as
+// one sheet of the renderer's, made anew when one of them changes.
+const adopters = new WeakMap();
+
+class CSSStyleSheet {
+  #rules = [];
+  #users = new Set();
+  constructor() {
+    this.disabled = false;
+    adopters.set(this, this.#users);
+  }
+  get cssRules() {
+    return this.#rules.map((cssText) => ({ cssText }));
+  }
+  get rules() {
+    return this.cssRules;
+  }
+  #changed() {
+    for (const apply of this.#users) apply();
+  }
+  replaceSync(text) {
+    // As in browsers, a constructed sheet imports nothing.
+    this.#rules = [String(text).replace(/@import[^;]*;/g, '')];
+    this.#changed();
+  }
+  replace(text) {
+    this.replaceSync(text);
+    return Promise.resolve(this);
+  }
+  insertRule(rule, index = 0) {
+    if (index < 0 || index > this.#rules.length) throw domError('IndexSizeError', "Failed to execute 'insertRule' on 'CSSStyleSheet': the index is past the end.");
+    this.#rules.splice(index, 0, String(rule));
+    this.#changed();
+    return index;
+  }
+  deleteRule(index) {
+    if (index < 0 || index >= this.#rules.length) throw domError('IndexSizeError', "Failed to execute 'deleteRule' on 'CSSStyleSheet': the index is past the end.");
+    this.#rules.splice(index, 1);
+    this.#changed();
+  }
+  get text() {
+    return this.disabled ? '' : this.#rules.join('\n');
+  }
+}
+globalThis.CSSStyleSheet = CSSStyleSheet;
+
+function defineAdopted(proto, rootOf) {
+  const state = new WeakMap();
+  const of = (scope) => {
+    let found = state.get(scope);
+    if (found !== undefined) return found;
+    const list = [];
+    const apply = () => n.adoptStyles(rootOf(scope), list.map((sheet) => sheet.text).join('\n'));
+    const changed = () => {
+      for (const sheet of list) adopters.get(sheet).add(apply);
+      apply();
+    };
+    // Pushing to the array adopts too.
+    const view = new Proxy(list, {
+      set(target, key, value) {
+        target[key] = value;
+        if (key !== 'length' || !target.includes(undefined)) changed();
+        return true;
+      },
+    });
+    found = { list, view, changed };
+    state.set(scope, found);
+    return found;
+  };
+  Object.defineProperty(proto, 'adoptedStyleSheets', {
+    configurable: true,
+    get() {
+      return of(this).view;
+    },
+    set(sheets) {
+      const next = Array.from(sheets);
+      if (!next.every((sheet) => sheet instanceof CSSStyleSheet)) throw new TypeError("Failed to set the 'adoptedStyleSheets' property: the values must be constructed style sheets.");
+      const entry = of(this);
+      entry.list.splice(0, entry.list.length, ...next);
+      entry.changed();
+    },
+  });
+}
+defineAdopted(ShadowRoot.prototype, (root) => root[kId]);
+defineAdopted(Document.prototype, () => -1);
+
 Object.defineProperty(ShadowRoot.prototype, 'innerHTML', Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML'));
 globalThis.ShadowRoot = ShadowRoot;
 
