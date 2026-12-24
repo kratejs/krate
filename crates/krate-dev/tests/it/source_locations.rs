@@ -5,8 +5,6 @@ use std::collections::BTreeMap;
 
 use crate::common::*;
 
-const CONFIG: &str = "export default { devServer: { sourceLocations: true } };\n";
-
 const PAGE: &str = r#"import { Card } from "../components/Card";
 import { Outer } from "../components/Outer";
 import { Pair } from "../components/Pair";
@@ -66,10 +64,9 @@ const FILES: &[(&str, &str)] = &[
     ("src/components/Counter.tsx", COUNTER),
 ];
 
-fn site(with: &[(&str, &str)]) -> tempfile::TempDir {
-    let mut files = FILES.to_vec();
-    files.extend_from_slice(with);
-    project(&files)
+/// The dev server with the option on, or without it.
+async fn serve(root: &std::path::Path, located: bool) -> Dev {
+    Dev::start_with(root, |o| o.config.dev_server.source_locations = located).await
 }
 
 /// The location of the first `needle` in a file of the site.
@@ -139,13 +136,14 @@ async fn rendered_elements_name_their_jsx() {
     if !prerequisites() {
         return;
     }
-    let dir = site(&[("krate.config.ts", CONFIG)]);
-    let dev = Dev::start(dir.path(), false).await;
+    let dir = project(FILES);
+    let dev = serve(dir.path(), true).await;
     let page = dev.get("/").await;
     assert_eq!(page.status, 200, "{}", page.body);
     let all = tags(&page.body);
     let home = "src/pages/index.tsx";
     let counter = "src/components/Counter.tsx";
+    let mut wrong = Vec::new();
     let comp = |name: &str, rel: &str| format!("{name}@{}", at(rel, &format!("<{name}")));
     for (name, class, src, call, dynamic) in [
         (
@@ -221,21 +219,30 @@ async fn rendered_elements_name_their_jsx() {
         ),
         ("a", "", at(home, "<Link"), String::new(), ""),
     ] {
-        let tag = all
+        let found = all
             .iter()
             .find(|t| attr(t, "<") == name && attr(t, "class") == class)
-            .unwrap_or_else(|| panic!("no <{name} class={class:?}> in {}", page.body));
-        assert_eq!(attr(tag, "data-krate-src"), src, "{tag:?}");
-        assert_eq!(attr(tag, "data-krate-comp"), call, "{tag:?}");
-        assert_eq!(attr(tag, "data-krate-dyn"), dynamic, "{tag:?}");
+            .map(|t| {
+                ["src", "comp", "dyn"].map(|n| attr(t, &format!("data-krate-{n}")).to_owned())
+            });
+        let want = [src, call, dynamic.to_owned()];
+        if found.as_ref() != Some(&want) {
+            wrong.push(format!(
+                "<{name} class={class:?}>: {found:?}, want {want:?}"
+            ));
+        }
     }
     // No component sees the marks.
     let card = all.iter().find(|t| attr(t, "class") == "card").unwrap();
-    assert_eq!(attr(card, "data-rest"), "", "{card:?}");
+    if !attr(card, "data-rest").is_empty() {
+        wrong.push(format!("the component got props of ours: {card:?}"));
+    }
     // Nothing of the document itself is marked.
     for t in &all {
         if matches!(attr(t, "<"), "html" | "head" | "body" | "title" | "meta") {
-            assert!(!t.contains_key("data-krate-src"), "{t:?}");
+            if t.contains_key("data-krate-src") {
+                wrong.push(format!("part of the document is marked: {t:?}"));
+            }
         }
     }
 
@@ -244,25 +251,21 @@ async fn rendered_elements_name_their_jsx() {
     let all = tags(&about.body);
     for (name, line) in [("h1", 4), ("p", 6), ("ul", 8), ("li", 8)] {
         let tag = all.iter().find(|t| attr(t, "<") == name).expect(name);
-        assert_eq!(
+        let (found, want) = (
             attr(tag, "data-krate-src"),
             format!("src/pages/about.md:{line}:1"),
-            "{}",
-            about.body
         );
+        if found != want {
+            wrong.push(format!("markdown <{name}>: {found:?}, want {want}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.join("\n"), page.body);
 
     // An edit moves the locations with the source.
     write(dir.path(), home, &format!("// one line more\n{PAGE}"));
     let moved = format!("data-krate-src=\"{home}:10:5\"");
-    let mut body = String::new();
-    for _ in 0..600 {
-        body = dev.get("/").await.body;
-        if body.contains(&moved) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    dev.settle().await;
+    let body = dev.get("/").await.body;
     assert!(body.contains(&moved), "{body}");
 
     // Positions of an error are the file's, not those of the marked text.
@@ -288,8 +291,8 @@ async fn nothing_is_marked_unless_asked_for() {
     if !prerequisites() {
         return;
     }
-    let dir = site(&[]);
-    let dev = Dev::start(dir.path(), false).await;
+    let dir = project(FILES);
+    let dev = serve(dir.path(), false).await;
     for path in ["/", "/about/"] {
         let r = dev.get(path).await;
         assert_eq!(r.status, 200, "{}", r.body);
@@ -310,8 +313,8 @@ async fn created_elements_name_their_jsx_in_chromium() {
     if !prerequisites() {
         return;
     }
-    let dir = site(&[("krate.config.ts", CONFIG)]);
-    let dev = Dev::start(dir.path(), false).await;
+    let dir = project(FILES);
+    let dev = serve(dir.path(), true).await;
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/locations.mjs");
     let out = tokio::process::Command::new("node")
