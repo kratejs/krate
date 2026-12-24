@@ -1399,7 +1399,7 @@ impl<'g> Obj<'g> {
     }
 
     /// Any name may be one of those properties, so lookups are not cached.
-    fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         match &self.kind {
             Kind::Proxy | Kind::Module(_) | Kind::Direct(_) => true,
             #[cfg(feature = "dom")]
@@ -1629,6 +1629,66 @@ impl<'g> crate::rt::Ctx<'g> {
             Kind::Host(h) => self.host_keys(o, h),
             _ => Vec::new(),
         }
+    }
+}
+
+/// `v.#name` and `v.#name = x`. The name is another one for each time its class
+/// is made, so the place keeps it beside the shape. An own property needs no
+/// epoch, which is there for others.
+impl<'g> crate::rt::Ctx<'g> {
+    #[inline(always)]
+    fn private_at<'a>(o: &'a Obj<'g>, k: V<'g>, ic: &Ic) -> Option<&'a Slot<'g>> {
+        let known = matches!(k, V::Sym(a) if a.0 == ic.1.load(Relaxed));
+        if known { o.slots.hit(ic.0.load(Relaxed)) } else { None }
+    }
+
+    /// Remembers where the name is, when it is a value that can be read, and
+    /// with `W` written.
+    fn note_private(&'g self, v: V<'g>, k: V<'g>, ic: &Ic, flags: u8) {
+        if let (V::Obj(o), V::Sym(a)) = (v, k)
+            && !o.is_open()
+            && let Some((slot, f)) = o.shape.get().find(a)
+            && f & (ACC | flags) == flags
+        {
+            ic.put(o.slots.seen_as.get(), slot as u32, a.0);
+        }
+    }
+
+    #[inline(always)]
+    pub fn private(&'g self, v: V<'g>, k: V<'g>, ic: &Ic) -> R<'g> {
+        self.private_in(In::of(v), In::of(k), ic).r()
+    }
+
+    fn private_in(&'g self, v: In<'g>, k: In<'g>, ic: &Ic) -> Out<'g> {
+        if let V::Obj(o) = v.v()
+            && let Some(s) = Self::private_at(o, k.v(), ic)
+        {
+            return Out::of(Ok(s.get()));
+        }
+        self.private_first(v, k, ic)
+    }
+
+    #[inline(never)]
+    fn private_first(&'g self, v: In<'g>, k: In<'g>, ic: &Ic) -> Out<'g> {
+        self.note_private(v.v(), k.v(), ic, 0);
+        self.index_in(v, k)
+    }
+
+    #[inline(always)]
+    pub fn set_private(&'g self, v: V<'g>, k: V<'g>, x: V<'g>, ic: &Ic) -> R<'g, ()> {
+        self.set_private_in(In::of(v), In::of(k), In::of(x), ic)
+    }
+
+    fn set_private_in(&'g self, v: In<'g>, k: In<'g>, x: In<'g>, ic: &Ic) -> R<'g, ()> {
+        if let V::Obj(o) = v.v()
+            && let Some(s) = Self::private_at(o, k.v(), ic)
+        {
+            o.slots.wrote();
+            s.set(x.v());
+            return Ok(());
+        }
+        self.note_private(v.v(), k.v(), ic, W);
+        self.set_index_in(v, k, x)
     }
 }
 

@@ -317,27 +317,15 @@ impl Builder {
 }
 
 impl<'g> V<'g> {
+    /// Compiled code asks this in every condition. One question about the kind
+    /// and not a jump by it, which processors foresee badly and which takes
+    /// more room than all the rest.
     #[inline(always)]
     pub fn truthy(self) -> bool {
-        match self {
-            V::Bool(b) => b,
-            V::Obj(_) => true,
-            V::Undef => false,
-            // Neither zero nor NaN.
-            V::Num(n) => n.abs() > 0.0,
-            v => v.truthy_other(),
-        }
-    }
-
-    #[inline(never)]
-    fn truthy_other(self) -> bool {
-        match self {
-            V::Undef | V::Null | V::Empty | V::Cell(_) => false,
-            V::Bool(b) => b,
-            V::Num(n) => n != 0.0 && !n.is_nan(),
-            V::Str(s) => !s.is_empty(),
-            V::Big(b) => b.n != num_bigint::BigInt::ZERO,
-            V::Sym(_) | V::Obj(_) => true,
+        if crate::slot::PLAIN_TRUTH >> self.tag() & 1 != 0 {
+            matches!(self, V::Obj(_) | V::Bool(true))
+        } else {
+            truthy_other(In::of(self))
         }
     }
 
@@ -403,10 +391,37 @@ impl<'g> V<'g> {
     }
 }
 
-/// `===`.
+/// `===`. What is not asked most is asked elsewhere: with more than three
+/// kinds here it would be a jump by the kind.
 #[inline(never)]
 fn same<'g>(a: In<'g>, b: In<'g>) -> bool {
+    let (x, y) = (a.v(), b.v());
+    if x.tag() != y.tag() {
+        return false;
+    }
+    match (x, y) {
+        (V::Obj(x), V::Obj(y)) => std::ptr::eq(x, y),
+        (V::Num(x), V::Num(y)) => x == y,
+        (V::Str(x), V::Str(y)) => x.same(y),
+        _ => same_other(a, b),
+    }
+}
+
+#[inline(never)]
+fn same_other<'g>(a: In<'g>, b: In<'g>) -> bool {
     a.v().strict(b.v())
+}
+
+#[inline(never)]
+fn truthy_other(v: In<'_>) -> bool {
+    match v.v() {
+        V::Num(n) => n != 0.0 && !n.is_nan(),
+        V::Str(s) => !s.is_empty(),
+        V::Undef | V::Null | V::Empty | V::Cell(_) => false,
+        V::Bool(b) => b,
+        V::Big(b) => b.n != num_bigint::BigInt::ZERO,
+        V::Sym(_) | V::Obj(_) => true,
+    }
 }
 
 /// A value as the key of a hash table.

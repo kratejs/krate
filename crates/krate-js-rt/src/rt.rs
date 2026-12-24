@@ -1379,6 +1379,35 @@ impl<'g> Ctx<'g> {
         self.call_method_slow(v, a, ic, args)
     }
 
+    /// `v.call(this, args)`, without a frame for `call` when it is the one of
+    /// functions.
+    #[inline(always)]
+    pub fn call_through(
+        &'g self,
+        v: V<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> R<'g> {
+        self.call_through_in(In::of(v), a, ic, args).r()
+    }
+
+    fn call_through_in(
+        &'g self,
+        v: In<'g>,
+        a: Atom,
+        ic: &crate::object::Ic,
+        args: &[V<'g>],
+    ) -> Out<'g> {
+        if let Some(o) = self.known_method(v, a, ic)
+            && o.func().is_some_and(crate::builtins::is_call)
+            && let [this, args @ ..] = args
+        {
+            return self.call_in(v, In::of(*this), args);
+        }
+        self.call_method_in(v, a, ic, args)
+    }
+
     #[inline(never)]
     fn call_method_slow(
         &'g self,

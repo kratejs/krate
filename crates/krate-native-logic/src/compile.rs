@@ -1755,7 +1755,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             AssignmentTarget::PrivateFieldExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let a = self.private(m.field.name.as_str());
-                self.q(&format!("cx.set_index({o}, {a}, {v})"))
+                { let ic = self.ic(); self.q(&format!("cx.set_private({o}, {a}, {v}, {ic})")) }
             }
             AssignmentTarget::ArrayAssignmentTarget(a) => {
                 let (mut out, it) = self.open_iter(v);
@@ -2449,7 +2449,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let (a, ic) = (self.atom(m.property.name.as_str()), self.ic());
                 let (_, args) = self.args(&c.arguments);
                 if c.arguments.iter().all(|a| a.as_expression().is_some_and(inert)) {
-                    let q = self.q(&format!("cx.call_method({o}, {a}, {ic}, {args})"));
+                    // `hasOwnProperty.call(o, name)` is the most common of all.
+                    let through = m.property.name == "call" && !c.arguments.is_empty();
+                    let how = if through { "call_through" } else { "call_method" };
+                    let q = self.q(&format!("cx.{how}({o}, {a}, {ic}, {args})"));
                     return ex(q, Ty::Val);
                 }
                 // The method is looked up before the arguments run.
@@ -2506,7 +2509,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             MemberExpression::PrivateFieldExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let k = self.private(m.field.name.as_str());
-                (o, self.q(&format!("cx.index(o, {k})")), m.optional)
+                (o, { let ic = self.ic(); self.q(&format!("cx.private(o, {k}, {ic})")) }, m.optional)
             }
         };
         let stop = if optional {
@@ -2617,7 +2620,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 } else {
                     ""
                 };
-                let q = self.q(&format!("cx.index(o, {k})"));
+                let q = { let ic = self.ic(); self.q(&format!("cx.private(o, {k}, {ic})")) };
                 ex(format!("{{ let o = {o}; {stop}{q} }}"), Ty::Val)
             }
             e => self.todo("a member", e.span()),
@@ -2874,22 +2877,35 @@ impl<'c, 'a> Compiler<'c, 'a> {
             SimpleAssignmentTarget::ComputedMemberExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let k = self.expr(&m.expression).v();
-                self.update_index(&o, &k, &new, result)
+                self.update_index(&o, &k, &new, result, false)
             }
             SimpleAssignmentTarget::PrivateFieldExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let k = self.private(m.field.name.as_str());
-                self.update_index(&o, &k, &new, result)
+                self.update_index(&o, &k, &new, result, true)
             }
             t => return self.todo("an update", t.span()),
         };
         ex(s, Ty::Val)
     }
 
-    fn update_index(&mut self, o: &str, k: &str, new: &str, result: &str) -> String {
-        let g = self.q("cx.index(o, k)");
+    fn update_index(
+        &mut self,
+        o: &str,
+        k: &str,
+        new: &str,
+        result: &str,
+        private: bool,
+    ) -> String {
+        let (g, w) = if private {
+            let (i, j) = (self.ic(), self.ic());
+            (format!("cx.private(o, k, {i})"), format!("cx.set_private(o, k, n, {j})"))
+        } else {
+            ("cx.index(o, k)".into(), "cx.set_index(o, k, n)".into())
+        };
+        let g = self.q(&g);
         let old = self.q(&format!("cx.numeric({g})"));
-        let w = self.q("cx.set_index(o, k, n)");
+        let w = self.q(&w);
         format!("{{ let (o, k) = ({o}, {k}); let old = {old}; {new} {w}; {result} }}")
     }
 
@@ -2979,8 +2995,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let o = self.expr(&m.object).v();
                 let k = self.private(m.field.name.as_str());
                 let (pre, o) = self.hold("o", &o, false);
-                let g = self.q(&format!("cx.index({o}, {k})"));
-                let s = self.q(&format!("cx.set_index({o}, {k}, v)"));
+                let (i, j) = (self.ic(), self.ic());
+                let g = self.q(&format!("cx.private({o}, {k}, {i})"));
+                let s = self.q(&format!("cx.set_private({o}, {k}, v, {j})"));
                 (pre, g, s)
             }
             t => return self.todo("an assignment", t.span()),
@@ -3473,7 +3490,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             ChainElement::PrivateFieldExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let k = self.private(m.field.name.as_str());
-                let q = self.q(&format!("cx.index(o, {k})"));
+                let q = { let ic = self.ic(); self.q(&format!("cx.private(o, {k}, {ic})")) };
                 let stop = if m.optional {
                     "if o.nullish() { break 'chain V::Undef; } "
                 } else {

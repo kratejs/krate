@@ -123,6 +123,16 @@ pub fn is_space(c: char) -> bool {
 
 /// `Number(string)`.
 pub fn parse_number(s: &str) -> f64 {
+    // Mostly a few digits, as a pattern or a split finds them.
+    if (1..=15).contains(&s.len()) {
+        let digit = |n: Option<u64>, b: u8| {
+            let d = b.wrapping_sub(b'0');
+            (d < 10).then_some(n? * 10 + u64::from(d))
+        };
+        if let Some(n) = s.bytes().fold(Some(0), digit) {
+            return n as f64;
+        }
+    }
     let s = s.trim_matches(is_space);
     if s.is_empty() {
         return 0.0;

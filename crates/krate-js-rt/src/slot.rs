@@ -33,6 +33,9 @@ const STR: u64 = 6;
 const BIG: u64 = 7;
 const OBJ: u64 = 8;
 const CELL: u64 = 9;
+/// Kinds, one bit each, of which the truth is known without a look at more.
+pub(crate) const PLAIN_TRUTH: u64 =
+    1 << UNDEF | 1 << EMPTY | 1 << NULL | 1 << BOOL | 1 << OBJ;
 
 /// The bytes of a `V`, which is `repr(C, u8)`: the tag, and the rest from the
 /// second word on.
@@ -60,7 +63,7 @@ impl Clone for Slot<'_> {
 
 impl V<'_> {
     #[inline(always)]
-    fn tag(self) -> u64 {
+    pub(crate) fn tag(self) -> u64 {
         match self {
             V::Num(_) => NUM,
             V::Undef => UNDEF,

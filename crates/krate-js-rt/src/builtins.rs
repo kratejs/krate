@@ -1113,6 +1113,12 @@ static STRING: List = methods! {
         Ok(cx.text(out.finish()))
     };
     "concat" 1 |cx, this, args| {
+        let mut few = [V::Undef; 8];
+        few[0] = this;
+        if let Some(rest) = few.get_mut(1..=args.len()) {
+            rest.copy_from_slice(args);
+            return cx.concat(&few[..=args.len()]);
+        }
         let mut all = vec![this];
         all.extend_from_slice(args);
         cx.concat(&all)
@@ -1347,7 +1353,7 @@ static SIZE: FnInfo = FnInfo::new("size", size, 0, FnKind::Arrow);
 
 static OBJECT: List = methods! {
     "hasOwnProperty" 1 |cx, this, args| {
-        let a = cx.to_key(arg(args, 0))?;
+        let a = cx.property_key(arg(args, 0))?;
         let o = to_object(cx, this)?;
         boolean(cx.has_own(o, a)?)
     };
@@ -1584,6 +1590,12 @@ pub(crate) fn unbind<'g>(
         all.extend_from_slice(args);
         (env[0], all)
     })
+}
+
+/// `Function.prototype.call`.
+#[inline(always)]
+pub(crate) fn is_call(f: &'static FnInfo) -> bool {
+    std::ptr::eq(f, &FUNCTION[0])
 }
 
 static FUNCTION: List = methods! {

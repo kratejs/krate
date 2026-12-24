@@ -590,18 +590,46 @@ impl<'a> Visit<'a> for Walk<'_> {
 }
 
 impl<'a> Walk<'_> {
-    /// All names an assignment pattern writes, and some that it reads.
+    /// All names an assignment pattern writes. What it only reads, as `i` in
+    /// `[a[i], b] = ...`, stays what it is.
     fn pattern(&mut self, t: &AssignmentTarget<'a>) {
-        struct Names<'s>(&'s Scoping, Vec<SymbolId>);
-        impl<'a> Visit<'a> for Names<'_> {
-            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-                let r = self.0.get_reference(id.reference_id());
-                self.1.extend(r.symbol_id());
+        match t {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => self.unknown(self.symbol(id)),
+            AssignmentTarget::ArrayAssignmentTarget(a) => {
+                let parts = a.elements.iter();
+                let parts = parts.filter_map(|e| e.as_assignment_target_maybe_default());
+                parts.for_each(|e| self.pattern_or_default(e));
+                a.rest.iter().for_each(|r| self.pattern(&r.target));
+            }
+            AssignmentTarget::ObjectAssignmentTarget(o) => {
+                for p in &o.properties {
+                    match p {
+                        AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+                            self.unknown(self.symbol(&p.binding));
+                        }
+                        AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                            self.pattern_or_default(&p.binding);
+                        }
+                    }
+                }
+                o.rest.iter().for_each(|r| self.pattern(&r.target));
+            }
+            // A property of something, or a cast around one.
+            _ => {}
+        }
+    }
+
+    fn pattern_or_default(&mut self, t: &AssignmentTargetMaybeDefault<'a>) {
+        match t {
+            AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
+                self.pattern(&d.binding);
+            }
+            t => {
+                if let Some(t) = t.as_assignment_target() {
+                    self.pattern(t);
+                }
             }
         }
-        let mut n = Names(self.s, Vec::new());
-        n.visit_assignment_target(t);
-        self.unknown(n.1);
     }
 
     /// The variables of a loop over something.
