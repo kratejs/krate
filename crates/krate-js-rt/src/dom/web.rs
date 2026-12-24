@@ -70,6 +70,13 @@ pub(super) fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
     })
 }
 
+/// The places of a list, `undefined` for an empty one.
+fn every<'g>(cx: Cx<'g>, list: V<'g>) -> R<'g, V<'g>> {
+    let length = cx.get_atom(list, cx.names.length)?;
+    let all: Vec<f64> = (0..cx.to_num(length)? as u32).map(f64::from).collect();
+    Ok(if all.is_empty() { V::Undef } else { numbers(cx, &all) })
+}
+
 /// `urlParse` of the engine's natives: href, protocol, username, password,
 /// host, hostname, port, pathname, search, hash, origin.
 fn url_parts<'g>(cx: Cx<'g>, parts: Vec<String>) -> V<'g> {
@@ -302,6 +309,10 @@ static NATIVE: &[FnInfo] = methods! {
         let id = id_of(cx, arg(args, 0))?;
         Ok(some(cx, host(cx).rect(id), 4))
     };
+    // Which targets of an observer may have changed. The host is not asked: the
+    // caller looks at each of them itself.
+    "resized" 2 |cx, _, args| every(cx, arg(args, 0));
+    "crossed" 4 |cx, _, args| every(cx, arg(args, 0));
     "visibleRect" 1 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;
         Ok(numbers(cx, &host(cx).visible_rect(id)))

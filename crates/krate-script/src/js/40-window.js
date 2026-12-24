@@ -761,8 +761,10 @@ function deliverResize() {
       const [target, state] = o._list[i];
       const b = n.boxes(target[kId]);
       const border = state.box === 'border-box';
-      o._known[i * 3 + 1] = state.w = b[border ? 2 : 0];
-      o._known[i * 3 + 2] = state.h = b[border ? 3 : 1];
+      const [w, h] = border ? [b[2], b[3]] : [b[0], b[1]];
+      if (state.w === w && state.h === h) continue;
+      o._known[i * 3 + 1] = state.w = w;
+      o._known[i * 3 + 2] = state.h = h;
       const size = (w, h) => [{ inlineSize: w, blockSize: h }];
       entries.push({
         target,
