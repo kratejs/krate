@@ -511,3 +511,25 @@ fn a_change_after_a_click_reads_no_other_text() {
     doc.resolve();
     assert_eq!(painted(&doc), ranges);
 }
+
+#[test]
+fn a_change_beside_floats_costs_what_it_changes() {
+    let paragraphs: String = (0..100)
+        .map(|i| format!("<div><p id=p{i}>paragraph {i} with <b>some</b> words in it</p></div>"))
+        .collect();
+    let cards: String = (0..30)
+        .map(|i| format!("<div style='float:left;width:90px'>card {i}</div>"))
+        .collect();
+    for (body, target) in [
+        // Below the float, beside it, beside a tall one, and after a row of them.
+        (format!("<div style='float:right;width:80px;height:60px'></div>{paragraphs}"), "#p60"),
+        (format!("<div style='float:right;width:80px;height:60px'></div>{paragraphs}"), "#p0"),
+        (format!("<div style='float:right;width:80px;height:9000px'></div>{paragraphs}"), "#p60"),
+        (format!("{cards}<div style='clear:both'></div>{paragraphs}"), "#p60"),
+    ] {
+        let mut doc = load(&format!("<main>{body}</main>"));
+        let id = at(&doc, target);
+        let cost = costs(&mut doc, "laid_out", |doc| doc.set_text_content(id, "other words"));
+        assert!(cost < 20, "{cost} runs for {target}");
+    }
+}

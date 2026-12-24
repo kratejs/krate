@@ -154,3 +154,24 @@ fn a_measurement_places_no_box() {
     doc.resolve();
     assert_eq!(overflow(&doc), overflow(&load(&body.replace("<li id=r>y", ""))));
 }
+
+/// What is kept for a box beside floats is that of the floats as they were.
+#[test]
+fn boxes_beside_floats_follow_them() {
+    let body = "<div id=f style='float:left;width:50px;height:40px'></div>\
+        <div><p id=a>one two three four five six seven eight nine</p></div>\
+        <div><p id=b>one two three four five six seven eight nine</p></div>\
+        <div style='margin-top:-60px'><p id=c>pulled up</p></div><p id=d>after</p>";
+    for style in [
+        "float:left;width:250px;height:40px",
+        "float:left;width:50px;height:140px",
+        "float:right;width:50px;height:40px",
+        "float:left;width:50px;height:0",
+        "width:50px;height:40px",
+        "display:none",
+    ] {
+        check(body, |doc| doc.set_attribute(at(doc, "#f"), "style", style));
+    }
+    check(body, |doc| doc.remove(at(doc, "#f")));
+    check(body, |doc| doc.set_text_content(at(doc, "#a"), "short"));
+}

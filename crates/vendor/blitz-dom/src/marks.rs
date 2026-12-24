@@ -39,6 +39,9 @@ pub(crate) const COMMENT: u16 = 1 << 9;
 /// Floats came out of the box into the block formatting context it is in.
 pub(crate) const FLOATS_OUT: u16 = 1 << 10;
 
+/// The box, or one in it, can reach above its own top, by a negative margin.
+pub(crate) const LIFTS: u16 = 1 << 11;
+
 const NEW: u16 = TOUCHED | RELAYOUT | UNROUNDED;
 
 #[derive(Default)]

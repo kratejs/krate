@@ -4,7 +4,7 @@
 //! However, in Blitz, we do a style pass then a layout pass.
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
-use crate::marks::FLOATS_OUT;
+use crate::marks::{FLOATS_OUT, LIFTS};
 use crate::node::{ComputedStyleRef, ImageData, NodeData, SpecialElementData};
 use crate::{document::BaseDocument, dom_node_id, marks, node::Node, taffy_node_id};
 use blitz_traits::node_id::NodeId as DomNodeId;
@@ -18,7 +18,7 @@ use style::values::computed::length_percentage::CalcLengthPercentage;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::TaffyStyloStyle;
 use taffy::{
-    AxisStaticEdge, AxisStaticPosition, BlockContext, CalcHandle, CoreStyle as _,
+    AxisStaticEdge, AxisStaticPosition, BlockContext, CalcHandle, Clear, CoreStyle as _,
     DetailedLayoutInfo, FlexDirection, LayoutContainingBlock, LayoutPartialTree, MaybeMath as _,
     NodeId, OofCandidate, ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree,
     compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
@@ -985,6 +985,13 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        // Krate patch: nothing made beside floats serves a box that has none now.
+        if !self.nodes.float_keys.is_empty() {
+            let id = crate::dom_node_id(node_id);
+            if self.nodes.float_keys.remove(&id).is_some() {
+                self.nodes[id].clear_layout_cache();
+            }
+        }
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })
@@ -1083,23 +1090,89 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         mut block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
-        // Krate patch: floats are no part of what a layout is kept for. A box beside
-        // some, and one whose floats the boxes after it flow around, is laid out
-        // anew, and keeps nothing that a later layout without them would take.
+        // Krate patch: floats are no part of what taffy keeps a layout for. What is
+        // kept for a box is dropped when the floats around it are not those it was
+        // made beside, and nothing is kept for a box whose floats the boxes after it
+        // flow around.
         let id = crate::dom_node_id(node_id);
-        let beside = block_ctx.as_ref().is_some_and(|context| context.has_floats());
-        if beside || (block_ctx.is_some() && self.nodes.marks.of(id) & FLOATS_OUT != 0) {
-            self.nodes[id].clear_layout_cache();
-            return self.compute_child_layout_internal(node_id, inputs, block_ctx);
+        let Some(context) = block_ctx.as_deref_mut() else {
+            return self.compute_child_layout(node_id, inputs);
+        };
+        let marks = self.nodes.marks.of(id);
+        let margin = self
+            .child_layout_style(self.node_from_id(node_id))
+            .margin()
+            .top;
+        let negative = margin.resolve_or_zero(Some(100.0), |ptr, basis| {
+            self.resolve_calc_value(ptr, basis)
+        }) < 0.0;
+        if marks & FLOATS_OUT == 0 {
+            let key = float_key(context, negative || marks & LIFTS != 0);
+            let kept = match key {
+                0 => self.nodes.float_keys.remove(&id).unwrap_or(0),
+                key => self.nodes.float_keys.insert(id, key).unwrap_or(0),
+            };
+            if kept != key {
+                self.nodes[id].clear_layout_cache();
+            }
         }
-        let context = block_ctx.as_deref_mut();
-        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, context)
-        });
-        if block_ctx.is_some_and(|context| context.has_floats()) {
-            self.nodes.marks.set(id, FLOATS_OUT);
+        let mark = context.float_mark();
+        let lifted = self.nodes.lifted;
+        let mut ran = false;
+        let output = if marks & FLOATS_OUT != 0 {
+            ran = true;
+            self.nodes[id].clear_layout_cache();
+            self.compute_child_layout_internal(node_id, inputs, Some(&mut *context))
+        } else {
+            compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+                ran = true;
+                tree.compute_child_layout_internal(node_id, inputs, Some(&mut *context))
+            })
+        };
+        if ran {
+            let out = context.floats_placed_since(mark).next().is_some();
+            self.nodes.marks.put(id, FLOATS_OUT, out);
+            let lifts = self.nodes.lifted != lifted;
+            self.nodes.marks.put(id, LIFTS, lifts);
+            if out {
+                // What it kept in this run goes with the floats it was made with.
+                self.nodes[id].clear_layout_cache();
+            }
+        }
+        if negative || self.nodes.marks.of(id) & LIFTS != 0 {
+            self.nodes.lifted += 1;
         }
         output
+    }
+}
+
+/// The floats that a box's layout can depend on, as they lie from its top: the
+/// room they leave and where they end. Nothing for a box below them all.
+fn float_key(context: &BlockContext<'_>, lifts: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let adjoining = [Clear::Left, Clear::Right].map(|side| context.has_adjoining_float(side));
+    let reached = context.has_active_floats(if lifts { f32::MIN } else { 0.0 });
+    if !reached && adjoining == [false; 2] {
+        return 0;
+    }
+    let mut key = std::hash::DefaultHasher::new();
+    adjoining.hash(&mut key);
+    for side in [Clear::Left, Clear::Right] {
+        context
+            .cleared_threshold(side)
+            .map(f32::to_bits)
+            .hash(&mut key);
+    }
+    let mut after = None;
+    loop {
+        let slot = context.find_content_slot(-1e9, 0.0, Clear::None, after);
+        for part in [slot.x, slot.y, slot.width] {
+            part.to_bits().hash(&mut key);
+        }
+        after = slot.segment_id;
+        if after.is_none() {
+            return key.finish().max(1);
+        }
     }
 }
 

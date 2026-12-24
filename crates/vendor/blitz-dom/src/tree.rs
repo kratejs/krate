@@ -53,6 +53,10 @@ pub struct NodeTree {
     pub(crate) marks: Marks,
     /// Krate patch: see `layout::block_runs`.
     pub(crate) block_runs: std::collections::HashMap<NodeId, Box<crate::layout::block_runs::Placed>>,
+    /// Krate patch: the floats around each box whose kept layouts were made beside
+    /// some, and how many boxes that lift layout has come to.
+    pub(crate) float_keys: std::collections::HashMap<NodeId, u64>,
+    pub(crate) lifted: u64,
     /// Krate patch: see `Work`.
     pub work: Work,
     /// Krate patch: see `crate::scrollbars`.
@@ -69,6 +73,8 @@ impl NodeTree {
             sticky: Mutex::default(),
             marks: Marks::default(),
             block_runs: Default::default(),
+            float_keys: Default::default(),
+            lifted: 0,
             work: Work::default(),
             scrollbars: Default::default(),
         }
@@ -143,6 +149,9 @@ impl NodeTree {
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        if !self.float_keys.is_empty() {
+            self.float_keys.remove(&id);
+        }
         if !self.block_runs.is_empty() {
             self.block_runs.remove(&id);
         }
