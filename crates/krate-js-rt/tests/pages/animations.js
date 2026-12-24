@@ -32,4 +32,13 @@ const shown = () => [getComputedStyle(box).opacity, getComputedStyle(box).width]
   }
   y.cancel();
   console.log(shown());
+  // Of a sheet's animation a script has the handle.
+  const sheet = document.createElement('style');
+  sheet.textContent = '@keyframes grow { to { width: 210px } }';
+  document.head.appendChild(sheet);
+  box.style.animation = 'grow 1s linear';
+  const [css] = box.getAnimations();
+  css.pause();
+  css.currentTime = 500;
+  console.log(css.animationName, css instanceof CSSAnimation, css.playState, css.currentTime, getComputedStyle(box).width);
 })();

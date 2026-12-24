@@ -7,4 +7,5 @@ paused 1 110px 0.500 0 ease-in, 1 ease-in
 finished 1100 1 110px
 TypeError
 1 110px
+grow true paused 500 160px
 event finish 100
