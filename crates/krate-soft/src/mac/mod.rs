@@ -10,6 +10,7 @@
 //! which [`wake`], the timer and the display still call.
 
 mod access;
+mod date;
 mod link;
 mod picture;
 mod view;

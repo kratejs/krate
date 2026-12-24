@@ -1427,6 +1427,30 @@ pub fn open_date(view: &Rc<View>, input: NodeId) {
             (r[2] * k).round() as i32,
             (r[3] * k).round() as i32,
         ];
+        if let Some((ox, oy)) = window.os.origin() {
+            let unit = window.os.scale();
+            let on = |v: i32| (f64::from(v) / unit).round() as i32;
+            let [x, y, w, h] = anchor;
+            let over = Rect::new(on(x - ox), on(y - oy), on(w), on(h));
+            let system = picker.system();
+            let weak = weak.clone();
+            // The one of the system, which keeps what it needs of the field.
+            let model = std::rc::Rc::new(picker);
+            let chosen = model.clone();
+            let picked = Box::new(move |seconds| {
+                let value = chosen.system_value(seconds);
+                if let (Some(view), Some(value)) = (weak.upgrade(), value) {
+                    view.with(move |page| page.choose_date(input, &value));
+                }
+            });
+            if window.os.date_picker(&system, over, picked) {
+                return;
+            }
+            let Some(back) = std::rc::Rc::into_inner(model) else {
+                return;
+            };
+            picker = back;
+        }
         let scheme = scheme();
         let html = picker.html(colors(scheme));
         let kind = SurfaceKind::List;

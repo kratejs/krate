@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use accesskit::{ActionRequest, TreeUpdate};
 use bytes::Bytes;
+use krate_doc::picker::SystemDate;
 use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::tiles::Frame;
 use krate_doc::{Around, Button, Contact, CursorIcon, Image, KeyPress, Swipe};
@@ -503,6 +504,12 @@ pub trait OsWindow {
     /// The tooltip of what the pointer is over, told as it moves. True when the
     /// system shows it; otherwise the renderer draws one in a [`Toolkit::surface`].
     fn tooltip(&self, _text: Option<&str>) -> bool {
+        false
+    }
+    /// Shows the date picker of the system at a place in the content, in the
+    /// units positions of windows have, and tells what is chosen. False where
+    /// there is none; the renderer then draws one in a [`Toolkit::surface`].
+    fn date_picker(&self, _date: &SystemDate, _over: Rect, _picked: Box<dyn Fn(f64)>) -> bool {
         false
     }
     /// Whether keys go to a text field now, and where its caret is: x, y, width

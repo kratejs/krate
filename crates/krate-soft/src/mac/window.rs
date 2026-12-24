@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use krate_doc::editing::transfer::Effect;
+use krate_doc::picker::SystemDate;
 use krate_doc::CursorIcon;
 use krate_native_platform::backend::mac::{MacWindow, main_height, soon};
 use krate_native_platform::chrome::{
@@ -287,6 +288,11 @@ impl OsWindow for SoftWindow {
 
     fn tooltip(&self, text: Option<&str>) -> bool {
         self.view.set_tooltip(text);
+        true
+    }
+
+    fn date_picker(&self, asked: &SystemDate, over: Rect, picked: Box<dyn Fn(f64)>) -> bool {
+        super::date::show(self.view.mtm(), &self.view, asked, over, picked);
         true
     }
 
