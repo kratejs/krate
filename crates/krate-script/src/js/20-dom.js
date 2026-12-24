@@ -736,58 +736,6 @@ function mixin(proto, source) {
   Object.defineProperties(proto, Object.getOwnPropertyDescriptors(source));
 }
 
-// Animations from script keep their time and tell their end; the frames
-// between are not drawn.
-const animations = new WeakMap();
-
-class Animation extends EventTarget {
-  #element;
-  #timer;
-  #resolve;
-  #reject;
-  constructor(element, timing) {
-    super();
-    this.#element = element;
-    this.playState = 'running';
-    this.currentTime = 0;
-    this.onfinish = null;
-    this.oncancel = null;
-    this.finished = new Promise((resolve, reject) => {
-      this.#resolve = resolve;
-      this.#reject = reject;
-    });
-    this.finished.catch(() => {});
-    this.ready = Promise.resolve(this);
-    const options = typeof timing === 'number' ? { duration: timing } : timing || {};
-    const active = (Number(options.duration) || 0) * (options.iterations === undefined ? 1 : options.iterations);
-    this.duration = (Number(options.delay) || 0) + active;
-    if (this.duration !== Infinity) this.#timer = setTimeout(() => this.finish(), this.duration);
-  }
-  #end(state, type) {
-    clearTimeout(this.#timer);
-    this.playState = state;
-    animations.get(this.#element).delete(this);
-    const event = new Event(type);
-    if (typeof this['on' + type] === 'function') this['on' + type](event);
-    this.dispatchEvent(event);
-  }
-  finish() {
-    if (this.playState === 'finished' || this.playState === 'idle') return;
-    this.currentTime = this.duration;
-    this.#resolve(this);
-    this.#end('finished', 'finish');
-  }
-  cancel() {
-    if (this.playState === 'idle') return;
-    this.currentTime = null;
-    this.#reject(domError('AbortError', 'The user aborted a request.'));
-    this.#end('idle', 'cancel');
-  }
-  play() {}
-  pause() {}
-}
-globalThis.Animation = Animation;
-
 class DocumentFragment extends Node {
   constructor() {
     super();
@@ -1569,17 +1517,6 @@ class Element extends Node {
   hasPointerCapture(pointerId) {
     return n.captured(this[kId], +pointerId) !== 0;
   }
-  animate(keyframes, options) {
-    const animation = new Animation(this, options);
-    let found = animations.get(this);
-    if (found === undefined) animations.set(this, (found = new Set()));
-    found.add(animation);
-    return animation;
-  }
-  getAnimations() {
-    const found = animations.get(this);
-    return found === undefined ? [] : [...found];
-  }
   get shadowRoot() {
     return null;
   }
@@ -2265,9 +2202,6 @@ class Document extends Node {
   }
   getSelection() {
     return selection;
-  }
-  getAnimations() {
-    return [];
   }
   execCommand(command, ui, value) {
     return n.exec(String(command), value === undefined || value === null ? '' : String(value));

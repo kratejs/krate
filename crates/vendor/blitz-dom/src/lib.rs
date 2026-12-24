@@ -57,6 +57,7 @@ mod marks;
 pub mod live;
 mod mutator;
 mod query_selector;
+pub mod script_animation;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
 mod resolved_style;

@@ -29,6 +29,7 @@ pub mod profile;
 pub mod select;
 mod shell;
 pub mod tiles;
+pub mod waapi;
 mod tip;
 mod contact;
 pub use caret::Around;
@@ -420,6 +421,7 @@ impl Doc {
     /// Moves the animation clock to `seconds` since the page was loaded.
     pub fn set_time(&mut self, seconds: f64) {
         self.now = seconds.max(self.now);
+        self.doc.set_animation_clock(self.now);
     }
 
     pub fn timing(&self) -> Timing {

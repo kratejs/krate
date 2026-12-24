@@ -185,7 +185,9 @@ impl crate::document::BaseDocument {
             }
             let node_id = NodeId::from_u64(node.id() as u64);
             if let Some(data) = self.nodes.get(node_id).and_then(|node| node.element_data()) {
-                data.may_have_animations.store(false, Ordering::Relaxed);
+                // Krate patch: see `crate::script_animation`.
+                data.may_have_animations
+                    .store(data.script_animation.is_some(), Ordering::Relaxed);
             }
         }
         self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());

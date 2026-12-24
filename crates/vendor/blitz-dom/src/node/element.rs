@@ -137,6 +137,9 @@ pub struct ElementData {
     /// element (or its pseudo-elements). Lets Stylo skip the animation lookups
     /// for elements that have never animated.
     pub may_have_animations: AtomicBool,
+    /// Krate patch: what the animations of scripts give the element now. See
+    /// `crate::script_animation`.
+    pub(crate) script_animation: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
 
     // Pseudo element nodes
     pub before: Option<NodeId>,
@@ -366,6 +369,7 @@ impl Clone for ElementData {
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
+            script_animation: None,
             before: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,
@@ -487,6 +491,7 @@ impl ElementData {
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
+            script_animation: None,
             before: None,
             after: None,
             detailed_layout_info: taffy::DetailedLayoutInfo::None,

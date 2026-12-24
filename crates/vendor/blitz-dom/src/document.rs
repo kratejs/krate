@@ -295,6 +295,8 @@ pub struct BaseDocument {
     /// The Stylo engine
     pub(crate) stylist: Stylist,
     pub(crate) animations: DocumentAnimationSet,
+    /// Krate patch: see `crate::script_animation`.
+    pub(crate) script_animations: crate::script_animation::ScriptAnimations,
     /// Stylo shared lock
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
@@ -586,6 +588,7 @@ impl BaseDocument {
             root_node_id: NodeId::default(),
             stylist,
             animations: DocumentAnimationSet::default(),
+            script_animations: Default::default(),
             snapshots,
             nodes_to_id,
             base_elements: SmallVec::new(),
@@ -2707,6 +2710,7 @@ impl BaseDocument {
 
         self.has_canvas
             | self.has_active_animations
+            | self.has_running_script_animations()
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)

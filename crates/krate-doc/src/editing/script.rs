@@ -81,7 +81,7 @@ fn root_of(doc: &BaseDocument, mut node: NodeId) -> NodeId {
 pub fn needs_layout(name: &str) -> bool {
     matches!(
         name,
-        "execOn" | "execValue" | "selText" | "selModify" | "caretAt" | "rangeRects" | "setSel"
+        "anim" | "execOn" | "execValue" | "selText" | "selModify" | "caretAt" | "rangeRects" | "setSel"
     )
 }
 
@@ -117,6 +117,7 @@ impl Scripted {
         n: &[f64],
         s: &[&[u8]],
     ) -> Answer {
+        let (numbers_given, strings_given) = (n, s);
         let n = |i: usize| n.get(i).copied().unwrap_or(0.0);
         let text = |i: usize| String::from_utf8_lossy(s.get(i).copied().unwrap_or_default());
         let mut copied = None;
@@ -210,6 +211,7 @@ impl Scripted {
                     number(sel::compare(doc, a, b) as i32 as f64)
                 }
             }
+            "anim" => crate::waapi::call(doc, numbers_given, strings_given),
             "length" => number(editing::length(doc, nid(n(0))) as f64),
             "rangeText" => texts([ranges::text(doc, place(n(0), n(1)), place(n(2), n(3)))]),
             "rangeDelete" => at(edit!(|ed| ed.range_delete(place(n(0), n(1)), place(n(2), n(3))))),

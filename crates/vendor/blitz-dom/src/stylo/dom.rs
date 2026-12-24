@@ -632,6 +632,13 @@ impl<'a> TElement for BlitzNode<'a> {
         if !self.may_have_animations() {
             return false;
         }
+        // Krate patch: its values are its own; no other element shares them.
+        if self
+            .element_data()
+            .is_some_and(|data| data.script_animation.is_some())
+        {
+            return true;
+        }
         let key = AnimationSetKey::new_for_non_pseudo(TNode::opaque(&TElement::as_node(self)));
         context
             .animations
@@ -667,11 +674,28 @@ impl<'a> TElement for BlitzNode<'a> {
         context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
         let opaque = TNode::opaque(&TElement::as_node(self));
-        context.animations.get_animation_declarations(
+        let css = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
             self.guard(),
-        )
+        );
+        // Krate patch: the animations of scripts go over those of style sheets.
+        let script = self
+            .element_data()
+            .and_then(|data| data.script_animation.as_ref());
+        let Some(script) = script else {
+            return css;
+        };
+        let Some(css) = css else {
+            return Some(script.clone());
+        };
+        let guard = self.guard().read();
+        let mut block = css.read_with(&guard).clone();
+        for (declaration, importance) in script.read_with(&guard).declaration_importance_iter() {
+            block.push(declaration.clone(), importance);
+        }
+        drop(guard);
+        Some(Arc::new(self.guard().wrap(block)))
     }
 
     fn transition_rule(

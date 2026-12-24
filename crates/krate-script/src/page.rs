@@ -91,6 +91,7 @@ impl Page {
                 self.prelude_ms = t.elapsed().as_secs_f64() * 1000.0;
                 let t = std::time::Instant::now();
                 self.clock_start = script.now();
+                self.doc.inner_mut().set_timeline_origin(self.clock_start);
                 script.run(&mut self.doc);
                 self.scripts_ms = t.elapsed().as_secs_f64() * 1000.0;
                 self.script = Some(script);

@@ -1121,6 +1121,23 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Repro: `../krate-script/tests/it/shadow.rs`.
 - Upstreamable: the percentage width.
 
+### 73. The animations of scripts
+
+- What: `blitz-dom` `script_animation.rs` (new), and its joins in `document.rs`
+  (the store, `is_animating`), `resolve.rs` (`needs_resolve_at`, around
+  `resolve_stylist`), `node/element.rs` (`script_animation`), `stylo/dom.rs`
+  (`animation_rule`, `has_animations`), `stylo/traversal.rs` (the flag stays).
+- `Element.animate` was kept in time by scripts and not drawn. The embedder
+  gives keyframes, timing and a hold or start time; a resolve brings the
+  elements whose sample changed to a block of declarations at the animation
+  level of the cascade, over the animations of sheets and under `!important`
+  and transitions. Keyframes are computed against the element's rules without
+  animations and are computed again when those or the parent's style change.
+  A sample that does not change costs no style.
+- `css_animations` and `end_css_animation` show and end those of sheets.
+- Repro: `../krate-script/tests/it/animations.rs`.
+- Upstreamable: the drawing, with an interface of its own.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

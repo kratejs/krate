@@ -20,6 +20,11 @@ fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
     root
 }
 
+pub fn open_page(name: &str, body: &str) -> Page {
+    let html = format!("{DOC}{body}");
+    open(&site(name, &[("index.html", &html)]), "index.html")
+}
+
 fn open(root: &PathBuf, page: &str) -> Page {
     let mut doc_options = krate_doc::Options::new(root, page);
     doc_options.viewport = (800, 600);
@@ -38,7 +43,7 @@ fn open(root: &PathBuf, page: &str) -> Page {
 }
 
 #[track_caller]
-fn eval(page: &mut Page, source: &str) -> String {
+pub fn eval(page: &mut Page, source: &str) -> String {
     match page.exec(&format!("eval {source}")) {
         Reply::Ok(json) => json,
         Reply::Err(e) => panic!("{source}: {e}"),
@@ -47,7 +52,7 @@ fn eval(page: &mut Page, source: &str) -> String {
 }
 
 #[track_caller]
-fn ok(page: &mut Page, line: &str) -> String {
+pub fn ok(page: &mut Page, line: &str) -> String {
     match page.exec(line) {
         Reply::Ok(text) => text,
         Reply::Err(e) => panic!("{line}: {e}"),

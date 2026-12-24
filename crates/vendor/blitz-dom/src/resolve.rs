@@ -226,7 +226,16 @@ impl BaseDocument {
         // settles it).
         for pass in 0..6 {
             // we need to resolve stylist first since it will need to drive our layout bits
+            // Krate patch: the animations of scripts stand in the cascade before
+            // it runs; an element styled for the first time, or whose style
+            // changed under its keyframes, is styled once more.
+            if !self.stylist.stylesheets_have_changed() {
+                self.update_script_animations(current_time_for_animations);
+            }
             self.resolve_stylist(current_time_for_animations);
+            if self.update_script_animations(current_time_for_animations) {
+                self.resolve_stylist(current_time_for_animations);
+            }
             timer.record_time("style");
             // Krate patch: counted before boxes are built from the values.
             self.resolve_counters();
@@ -377,6 +386,7 @@ impl BaseDocument {
             || self.text_area_bars_outdated()
             || !self.snapshots.is_empty()
             || self.animations_started
+            || self.script_animations_pending(now)
             || ((self.has_active_animations || !self.animations.sets.read().is_empty())
                 && now != self.resolved_time)
             || !self.pending_style_image_nodes.is_empty()

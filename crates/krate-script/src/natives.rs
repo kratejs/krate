@@ -2116,6 +2116,36 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("epoch", |s| s.epoch());
     def!("virtual", |s| s.options.virtual_time.is_some() as i32);
     def!("wake", |s| s.wake());
+    // The animations of scripts; see `krate_doc::waapi`.
+    {
+        let s = sh.clone();
+        let call = move |ctx: Ctx<'js>,
+                         read: i32,
+                         numbers: Vec<f64>,
+                         strings: Vec<String>|
+              -> rquickjs::Result<Array<'js>> {
+            if read != 0 {
+                s.flush();
+            }
+            let strings: Vec<&[u8]> = strings.iter().map(String::as_bytes).collect();
+            let answer = krate_doc::waapi::call(s.doc(), &numbers, &strings);
+            if !matches!(
+                strings.first(),
+                Some(&(b"time" | b"progress" | b"easing" | b"css"))
+            ) {
+                s.wake();
+            }
+            let out = Array::new(ctx)?;
+            for (i, number) in answer.numbers.iter().enumerate() {
+                out.set(i, *number)?;
+            }
+            for (i, item) in answer.items.iter().enumerate() {
+                out.set(i, String::from_utf8_lossy(item).into_owned())?;
+            }
+            Ok(out)
+        };
+        o.set("anim", Function::new(ctx.clone(), call)?)?;
+    }
     def!("requestFrame", |s| {
         s.frame_wanted.set(true);
         s.wake();

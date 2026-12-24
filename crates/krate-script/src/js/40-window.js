@@ -88,6 +88,7 @@ function cancelAnimationFrame(id) {
 // Returns whether a callback ran.
 function frame() {
   let ran = false;
+  startAnimations();
   if (rafQueue.size > 0) {
     const now = n.now();
     const queue = rafQueue;
