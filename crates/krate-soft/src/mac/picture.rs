@@ -161,7 +161,7 @@ impl Picture {
         });
     }
 
-    /// Nobody sees the window: what it shows is enough.
+    /// Keeps the picture that is shown and no other.
     pub fn trim(&mut self) {
         if let Some(newest) = self.ring.trim() {
             let left = self.surfaces.swap_remove(newest);
@@ -170,9 +170,11 @@ impl Picture {
         }
     }
 
-    /// Frees the tiles that the last picture did not show.
+    /// Nothing new was shown for a while: the picture that is shown is enough. The
+    /// others take 16 MB each on a Retina display, and come back with the next one.
     pub fn rest(&mut self) {
         self.painter.rest();
+        self.trim();
     }
 
     /// Shows a scene. False when the window server still has all surfaces, and

@@ -1067,6 +1067,11 @@ impl TileCache {
         self.evicted.extend(old.map(|(key, _)| key));
         self.pack(self.generation, usize::MAX);
         self.spare = Vec::new();
+        self.under = Default::default();
+        RENDERER.take();
+        if let Some(Some(pool)) = POOL.get() {
+            pool.spawn_broadcast(|_| drop(RENDERER.take()));
+        }
     }
 
     /// Finds the runs of at most `most` opaque tiles that show and were made

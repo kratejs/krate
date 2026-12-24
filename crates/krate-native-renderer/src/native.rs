@@ -239,8 +239,8 @@ pub fn load(view: &View, number: u64, url: String) {
 /// Fewer pictures than these leave nothing behind that is worth looking for.
 const MANY: u32 = 30;
 
-/// Lets go of the tiles a window scrolled past, once it has shown nothing new for
-/// a while.
+/// Lets go of the tiles a window scrolled past and of the garbage of its pages, once
+/// it has shown nothing new for a while.
 pub fn rest_soon(window: &Win) {
     if window.pictures.get() < MANY || window.watched.replace(true) {
         return;
@@ -260,6 +260,12 @@ pub fn rest_soon(window: &Win) {
             }
             window.pictures.set(0);
             window.os.rest();
+            // What scripts left while it moved, which may be too little for them to
+            // look for it on their own.
+            let views = window.views.borrow().clone();
+            for view in &views {
+                view.with(|page| page.collect_garbage());
+            }
             runtime.spawn_blocking(krate_native_platform::memstat::trim);
         });
     });
