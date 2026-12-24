@@ -213,6 +213,8 @@ pub struct DevSession {
     shared: Mutex<Option<Arc<Shared>>>,
     listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
     seq: AtomicU64,
+    /// The modules, bundles and rendered islands builds share.
+    memo: Arc<krate_bundler::session::Session>,
     /// Files that were there when a build read them or a change of them was
     /// handled: a change of another one may be a new file.
     known: Mutex<Known>,
@@ -295,6 +297,7 @@ impl DevSession {
             shared: Mutex::default(),
             listed: Mutex::default(),
             seq: AtomicU64::new(0),
+            memo: Arc::default(),
             known: Mutex::default(),
             bundler,
             manifest,
@@ -525,11 +528,13 @@ impl DevSession {
         {
             tw.refresh();
         }
+        self.memo.forget_files(paths);
         let shared = self.shared.lock().expect("shared");
         let tiers = shared
             .as_ref()
             .and_then(|s| s.tiers.lock().expect("tiers").clone());
         if self.files_moved(paths) {
+            self.memo.forget_bundles();
             self.base.resolver.forget();
             if let Some(t) = &tiers {
                 t.invalidate_resolution();
@@ -545,6 +550,7 @@ impl DevSession {
 
     /// Any file may have been added or removed (events were lost).
     pub fn forget_resolution(&self) {
+        self.memo.forget_bundles();
         self.base.resolver.forget();
         if let Some(s) = self.shared.lock().expect("shared").as_ref()
             && let Some(t) = s.tiers.lock().expect("tiers").as_ref()
@@ -589,6 +595,7 @@ impl DevSession {
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
+        self.memo.forget_bundles();
         self.base.resolver.forget();
         if let Some(s) = self.shared.lock().expect("shared").as_ref() {
             *s.tiers.lock().expect("tiers") = None;
@@ -596,6 +603,11 @@ impl DevSession {
                 c.forget_all();
             }
         }
+    }
+
+    /// How often builds reused a bundle or a render of islands.
+    pub fn reuse(&self) -> krate_bundler::session::SessionStats {
+        self.memo.stats()
     }
 
     /// Drops the cached compile of a page (a file it read changed while
@@ -1092,6 +1104,9 @@ impl DevSession {
             .code_highlight
             .then(|| shared.md_env.theme_css());
         app.manifest = self.manifest.clone();
+        app.session = Some(self.memo.clone());
+        // Plugins look at the files of a build in its directory.
+        app.published = (!direct && shared.plugins.is_none()).then(|| self.out.clone());
         let tiers = {
             // Keep the registry and its cached proxies together across refresh_actions.
             let actions = self.actions.read().expect("actions");
@@ -1333,7 +1348,7 @@ impl DevSession {
                 .extend(read.flat_map(|b| b.inputs.iter().cloned()));
         }
         drop(known);
-        trim_allocator();
+        trim_when_idle();
         results
     }
 
@@ -1888,8 +1903,38 @@ impl BuildCache for Recorder {
     }
 }
 
-/// Returns freed glibc heap pages across thread arenas back to the OS after
-/// each dev build so long-running lazy dev sessions do not grow monotonically.
+/// Has the allocator give freed memory back once no page was built for a
+/// moment. It takes tens of milliseconds, which an edit should not wait for.
+fn trim_when_idle() {
+    const IDLE: Duration = Duration::from_secs(2);
+    /// Pages built one after another are not idle, and keep no more than
+    /// this long of memory.
+    const LATEST: Duration = Duration::from_secs(30);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if LAST.lock().expect("trim").replace(Instant::now()).is_some() {
+        // A thread waits already.
+        return;
+    }
+    let wait = || {
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(IDLE);
+            let mut last = LAST.lock().expect("trim");
+            if last.is_none_or(|t| t.elapsed() >= IDLE) || start.elapsed() >= LATEST {
+                *last = None;
+                break;
+            }
+        }
+        trim_allocator();
+    };
+    let thread = std::thread::Builder::new().name("krate-dev-trim".into());
+    if thread.spawn(wait).is_err() {
+        *LAST.lock().expect("trim") = None;
+    }
+}
+
+/// Returns freed glibc heap pages across thread arenas back to the OS, so
+/// long-running lazy dev sessions do not grow monotonically.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
 fn trim_allocator() {

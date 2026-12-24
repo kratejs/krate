@@ -63,6 +63,12 @@ impl Site {
         let scripts = scripts(&self.dev, &r.body).await;
         (r.body, scripts)
     }
+
+    /// The bundles and renders reused so far.
+    fn reuse(&self) -> (u64, u64) {
+        let s = self.dev.site.inner().session.reuse();
+        (s.bundle_hits, s.render_hits)
+    }
 }
 
 const PAGE: &str = "import { Counter } from '../components/Counter';
@@ -79,6 +85,7 @@ import { Tag } from 'fake-lib';
 import { word } from '../lib/word';
 export function Badge() { const [n] = useState('badge-v1'); return <Tag>{n + ' ' + word}</Tag>; }
 ";
+const PLAIN_BADGE: &str = "export function Badge() { return <i>plain badge</i>; }\n";
 
 fn files() -> Vec<(&'static str, &'static str)> {
     vec![
@@ -103,6 +110,84 @@ fn files() -> Vec<(&'static str, &'static str)> {
             "export const label = 'label-dir';\n",
         ),
     ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn edits_show_while_what_they_leave_alone_is_reused() {
+    if !prerequisites() {
+        return;
+    }
+    let site = Site::start(&files()).await;
+    let (html, js) = site.page("/").await;
+    assert!(
+        html.contains("page-v1") && html.contains("label-dir"),
+        "{html}"
+    );
+    assert!(html.contains("badge-v1 word-v1"), "rendered island: {html}");
+    assert!(js.contains("clicked-v1") && js.contains("badge-v1"), "{js}");
+    site.page("/about/").await;
+    assert_eq!(site.reuse(), (0, 0));
+
+    // Text of the page: its islands are neither bundled nor rendered.
+    site.write("src/pages/index.tsx", &PAGE.replace("page-v1", "page-v2"))
+        .await;
+    let (html, _) = site.page("/").await;
+    assert!(
+        html.contains("page-v2") && html.contains("badge-v1 word-v1"),
+        "{html}"
+    );
+    let (bundles, renders) = site.reuse();
+    assert!(bundles >= 2 && renders == 1, "{bundles} {renders}");
+
+    // A client component, on both pages that have it.
+    let counter = COUNTER.replace("clicked-v1", "clicked-v2");
+    site.write("src/components/Counter.tsx", &counter).await;
+    for path in ["/", "/about/"] {
+        let (_, js) = site.page(path).await;
+        assert!(
+            js.contains("clicked-v2") && !js.contains("clicked-v1"),
+            "{path}: {js}"
+        );
+    }
+
+    // An island.
+    let badge = BADGE.replace("badge-v1", "badge-v2");
+    site.write("src/components/Badge.tsx", &badge).await;
+    let (html, js) = site.page("/").await;
+    assert!(html.contains("badge-v2 word-v1"), "{html}");
+    assert!(js.contains("badge-v2") && !js.contains("badge-v1"), "{js}");
+
+    // A module that the island and the client component import.
+    site.write("src/lib/word.ts", "export const word = 'word-v2';\n")
+        .await;
+    for path in ["/", "/about/"] {
+        let (html, js) = site.page(path).await;
+        assert!(
+            html.contains("word-v2") && !html.contains("word-v1"),
+            "{path}: {html}"
+        );
+        assert!(
+            js.contains("word-v2") && !js.contains("word-v1"),
+            "{path}: {js}"
+        );
+    }
+
+    // The island turns into a component of the page, and back.
+    site.write("src/components/Badge.tsx", PLAIN_BADGE).await;
+    let (html, js) = site.page("/").await;
+    assert!(
+        html.contains("plain badge") && !html.contains("krate-island"),
+        "{html}"
+    );
+    assert!(!js.contains("badge-v2"), "{js}");
+    site.write("src/components/Badge.tsx", &badge).await;
+    let (html, js) = site.page("/").await;
+    assert!(
+        html.contains("badge-v2 word-v2") && html.contains("krate-island"),
+        "{html}"
+    );
+    assert!(js.contains("badge-v2"), "{js}");
+    site.dev.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1404,7 +1404,7 @@ fn is_ts_or_jsx_path(path: &str) -> bool {
     )
 }
 
-fn is_binary_asset_ext(path: &str) -> bool {
+pub(crate) fn is_binary_asset_ext(path: &str) -> bool {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())

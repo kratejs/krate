@@ -498,6 +498,8 @@ pub struct ClientCompiler {
     base_path: String,
     /// Modules compiled by earlier builds.
     cache: Option<Arc<dyn crate::cache::BuildCache>>,
+    /// Modules compiled by earlier builds of a dev session.
+    session: Option<Arc<crate::session::Session>>,
     /// Names modules may use without importing them: (name, specifier).
     host_globals: Vec<(&'static str, &'static str)>,
     /// Environment defines replaced in every project module, and their
@@ -594,6 +596,7 @@ impl ClientCompiler {
             asset_errors: Mutex::default(),
             base_path: String::new(),
             cache: None,
+            session: None,
             host_globals: Vec::new(),
             defines: Default::default(),
             defines_key: String::new(),
@@ -766,6 +769,13 @@ impl ClientCompiler {
     /// facade is sealed: their code does not depend on it then).
     pub fn with_cache(mut self, cache: Option<Arc<dyn crate::cache::BuildCache>>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// Reuses modules the builds of a dev session compiled, and keeps new
+    /// ones there instead of in the cache.
+    pub fn with_session(mut self, session: Option<Arc<crate::session::Session>>) -> Self {
+        self.session = session;
         self
     }
 
@@ -1589,10 +1599,18 @@ impl ClientCompiler {
             }
             key
         };
-        if cacheable
-            && let Some(cache) = &self.cache
-            && let Some(cached) = cache.module(path, &cache_key())
-        {
+        let kept = || -> Option<crate::session::KeptModule> {
+            if let Some(session) = &self.session {
+                return session.module(path, &cache_key());
+            }
+            let cached = self.cache.as_ref()?.module(path, &cache_key())?;
+            Some(crate::session::KeptModule {
+                module: Arc::new(cached.module),
+                signal_css: cached.signal_css,
+                signal_nojs: cached.signal_nojs,
+            })
+        };
+        if cacheable && let Some(cached) = kept() {
             if let Some(css) = cached.signal_css {
                 self.signal_css
                     .lock()
@@ -1610,7 +1628,7 @@ impl ClientCompiler {
                 .lock()
                 .expect("modules")
                 .entry(path.to_owned())
-                .or_insert(Arc::new(cached.module))
+                .or_insert(cached.module)
                 .clone();
         }
         // Inline server actions are the runtime's proxies in the browser.
@@ -1688,29 +1706,36 @@ impl ClientCompiler {
             diagnostics,
         });
         if cacheable
-            && let Some(cache) = &self.cache
+            && (self.session.is_some() || self.cache.is_some())
             && !m.diagnostics.iter().any(|d| !d.is_warning())
         {
-            let signal_css = self
-                .signal_css
-                .lock()
-                .expect("signal styles")
-                .get(path)
-                .cloned();
-            cache.store_module(
-                path,
-                &cache_key(),
-                &crate::cache::CachedModule {
-                    module: (*m).clone(),
-                    signal_css,
-                    signal_nojs: self
-                        .signal_nojs
-                        .lock()
-                        .expect("signal styles")
-                        .get(path)
-                        .cloned(),
-                },
-            );
+            let of = |styles: &Mutex<BTreeMap<String, String>>| {
+                styles.lock().expect("signal styles").get(path).cloned()
+            };
+            let signal_css = of(&self.signal_css);
+            let signal_nojs = of(&self.signal_nojs);
+            if let Some(session) = &self.session {
+                let module = m.clone();
+                session.store_module(
+                    path,
+                    &cache_key(),
+                    crate::session::KeptModule {
+                        module,
+                        signal_css,
+                        signal_nojs,
+                    },
+                );
+            } else if let Some(cache) = &self.cache {
+                cache.store_module(
+                    path,
+                    &cache_key(),
+                    &crate::cache::CachedModule {
+                        module: (*m).clone(),
+                        signal_css,
+                        signal_nojs,
+                    },
+                );
+            }
         }
         self.modules
             .lock()
@@ -1833,7 +1858,13 @@ impl ClientCompiler {
                     allow_roots: self.css_import_roots.clone(),
                     package_roots: self
                         .package_roots
-                        .get_or_init(|| linked_package_roots(&self.root))
+                        .get_or_init(|| {
+                            let find = || linked_package_roots(&self.root);
+                            match &self.session {
+                                Some(session) => session.package_roots(find),
+                                None => find(),
+                            }
+                        })
                         .clone(),
                     resolve: Some(Box::new(move |spec: &str, from: &str| {
                         resolve_css_specifier(&tiers, spec, from)

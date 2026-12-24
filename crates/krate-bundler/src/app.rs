@@ -150,6 +150,12 @@ pub struct AppConfig {
     pub tiers: Option<Arc<TierAnalyzer>>,
     /// Optional preloaded runtime manifest reused across dev page builds.
     pub manifest: Option<Arc<RuntimeManifest>>,
+    /// What the builds of a dev session share. Its bundles and modules are
+    /// kept there, not in `cache`.
+    pub session: Option<Arc<crate::session::Session>>,
+    /// A directory the caller moves the output to: files that are the same
+    /// there already are not written again.
+    pub published: Option<PathBuf>,
 }
 
 impl AppConfig {
@@ -196,6 +202,8 @@ impl AppConfig {
             source_locations: false,
             tiers: None,
             manifest: None,
+            session: None,
+            published: None,
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -920,12 +928,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         })
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
+    let asset_roots = || crate::client::AssetRoots::for_project(&cfg.root);
     let compiler = Arc::new(
         ClientCompiler::new(tiers.clone(), entries, Some(manifest.clone()))
             .with_root(&cfg.root)
-            .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
+            .with_asset_roots(match &cfg.session {
+                Some(session) => session.asset_roots(asset_roots),
+                None => asset_roots(),
+            })
             .with_base_path(&cfg.base_path)
             .with_cache(cfg.cache.clone())
+            .with_session(cfg.session.clone())
             .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
             .with_defines(cfg.env_defines.clone())
             .with_compat(cfg.compat)
@@ -972,7 +985,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         let slots: Vec<std::sync::Mutex<Option<(CompiledPage, bool)>>> = (0..window.len())
             .map(|_| std::sync::Mutex::new(None))
             .collect();
-        rayon::broadcast(|_| {
+        let work = || {
             let mut alloc = Allocator::default();
             loop {
                 let mut done = false;
@@ -1014,7 +1027,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 // instead of staying pinned at the high-water mark.
                 alloc = Allocator::default();
             }
-        });
+        };
+        rayon::broadcast(|_| work());
         let (mut part, hit_flags): (Vec<CompiledPage>, Vec<bool>) = slots
             .into_iter()
             .map(|slot| {
@@ -1627,7 +1641,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         }
                         let name =
                             format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
-                        write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
+                        write_output(cfg, &name, css.as_bytes())?;
                         Some(name)
                     }
                 }
@@ -1638,9 +1652,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
 
             // Write.
             let t3 = Instant::now();
-            write_bundle(&cfg.out_dir, &client)?;
+            write_bundle(cfg, &client)?;
             if let Some(out) = &island_out {
-                write_bundle(&cfg.out_dir, out)?;
+                write_bundle(cfg, out)?;
             }
             // Plan and write deduplicated CSS stylesheets across all pages before
             // writing HTML in parallel.
@@ -1682,10 +1696,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             }
             // A cached bundle first resolves relative CSS URLs while writing pages.
             for asset in compiler.assets().values() {
-                write_file(
-                    &cfg.out_dir.join(asset.url.trim_start_matches('/')),
-                    &asset.bytes,
-                )?;
+                write_output(cfg, asset.url.trim_start_matches('/'), &asset.bytes)?;
             }
             timings.push(("write", t3.elapsed()));
 
@@ -1803,6 +1814,9 @@ pub(crate) fn bundle_cached(
     bundler: &dyn Bundler,
     compiler: &ClientCompiler,
 ) -> Result<BundleOutput, Vec<Diagnostic>> {
+    if let Some(session) = &cfg.session {
+        return session.bundle(name, req, bundler);
+    }
     let Some(cache) = &cfg.cache else {
         return bundler.bundle(req);
     };
@@ -1820,6 +1834,19 @@ pub(crate) fn bundle_cached(
         cache.store_bundle(name, &key, &out);
     }
     Ok(out)
+}
+
+/// A bundle that only a dev session keeps.
+pub(crate) fn bundle_in_session(
+    cfg: &AppConfig,
+    name: &str,
+    req: &BundleRequest,
+    bundler: &dyn Bundler,
+) -> Result<BundleOutput, Vec<Diagnostic>> {
+    match &cfg.session {
+        Some(session) => session.bundle(name, req, bundler),
+        None => bundler.bundle(req),
+    }
 }
 
 /// A server bundle file as written: scripts start by publishing the `auth`
@@ -3953,11 +3980,29 @@ pub fn preact_alias() -> Vec<(String, String)> {
     .collect()
 }
 
-fn write_bundle(out_dir: &Path, out: &BundleOutput) -> Result<(), Vec<Diagnostic>> {
+fn write_bundle(cfg: &AppConfig, out: &BundleOutput) -> Result<(), Vec<Diagnostic>> {
     for f in &out.files {
-        write_file(&out_dir.join(&f.path), &f.contents)?;
+        write_output(cfg, &f.path, &f.contents)?;
     }
     Ok(())
+}
+
+/// Writes a file of the output, unless the directory the output goes to has
+/// the same one (see [`AppConfig::published`]).
+pub(crate) fn write_output(
+    cfg: &AppConfig,
+    path: &str,
+    contents: &[u8],
+) -> Result<(), Vec<Diagnostic>> {
+    let there = |dir: &PathBuf| {
+        let file = dir.join(path);
+        std::fs::metadata(&file).is_ok_and(|m| m.len() == contents.len() as u64)
+            && std::fs::read(&file).is_ok_and(|b| b == contents)
+    };
+    if cfg.published.as_ref().is_some_and(there) {
+        return Ok(());
+    }
+    write_file(&cfg.out_dir.join(path), contents)
 }
 
 pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {

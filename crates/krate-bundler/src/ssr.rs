@@ -176,7 +176,7 @@ pub fn render_islands(
     }];
     req.entry_names = "[name].mjs".into();
     req.chunk_names = "[name]-[hash].mjs".into();
-    let out = match bundler.bundle(&req) {
+    let out = match crate::app::bundle_in_session(cfg, "island-ssr", &req, bundler) {
         Ok(o) => o,
         Err(e) => {
             let mut w = vec![warning(
@@ -186,6 +186,42 @@ pub fn render_islands(
             return Err(w);
         }
     };
+    let run = || run_islands(cfg, &out);
+    let map = match &cfg.session {
+        Some(session) => session.render(&out, run)?,
+        None => run()?,
+    };
+    let mut html = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (key, r) in map {
+        match (r.html, r.error) {
+            (Some(h), _) => {
+                html.insert(key, h);
+            }
+            (None, err) => {
+                let (id, module) = jobs
+                    .iter()
+                    .find(|(u, _, _, _)| u.key == key)
+                    .map(|(u, _, _, _)| (u.island.id.as_str(), u.island.module.as_str()))
+                    .unwrap_or(("", ""));
+                warnings.push(
+                    warning(format!(
+                        "island {id} is rendered in the browser only: it threw on the server ({})",
+                        err.unwrap_or_else(|| "unknown error".into())
+                    ))
+                    .with_span(module, 0, 0),
+                );
+            }
+        }
+    }
+    Ok(IslandHtml { html, warnings })
+}
+
+/// Runs the script of `out` in Node; its results by placeholder key.
+fn run_islands(
+    cfg: &AppConfig,
+    out: &crate::bundler::BundleOutput,
+) -> Result<BTreeMap<String, IslandResult>, Vec<Diagnostic>> {
     let dir_guard =
         work_dir(&cfg.root).map_err(|e| vec![warning(format!("island server render: {e}"))])?;
     let dir = dir_guard.path().to_path_buf();
@@ -213,32 +249,7 @@ pub fn render_islands(
             "Preact islands are rendered in the browser only: no result ({e})"
         ))]
     })?;
-    let map: BTreeMap<String, IslandResult> = serde_json::from_slice(&result)
-        .map_err(|e| vec![warning(format!("island server render: {e}"))])?;
-    let mut html = BTreeMap::new();
-    let mut warnings = Vec::new();
-    for (key, r) in map {
-        match (r.html, r.error) {
-            (Some(h), _) => {
-                html.insert(key, h);
-            }
-            (None, err) => {
-                let (id, module) = jobs
-                    .iter()
-                    .find(|(u, _, _, _)| u.key == key)
-                    .map(|(u, _, _, _)| (u.island.id.as_str(), u.island.module.as_str()))
-                    .unwrap_or(("", ""));
-                warnings.push(
-                    warning(format!(
-                        "island {id} is rendered in the browser only: it threw on the server ({})",
-                        err.unwrap_or_else(|| "unknown error".into())
-                    ))
-                    .with_span(module, 0, 0),
-                );
-            }
-        }
-    }
-    Ok(IslandHtml { html, warnings })
+    serde_json::from_slice(&result).map_err(|e| vec![warning(format!("island server render: {e}"))])
 }
 
 /// A directory of this render's own under `<root>/.krate`, removed when
@@ -259,7 +270,7 @@ pub struct IslandHtml {
     pub warnings: Vec<Diagnostic>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub(crate) struct IslandResult {
     pub(crate) html: Option<String>,
     pub(crate) error: Option<String>,
