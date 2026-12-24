@@ -85,7 +85,7 @@ pub(crate) fn ties<'g>(cx: Cx<'g>) -> &'g RefCell<FastMap<NodeId, Vec<Cleanup<'g
 }
 
 /// The comments around the regions of direct code.
-pub(crate) fn marks<'g>(cx: Cx<'g>) -> &'g RefCell<HashSet<NodeId>> {
+pub(crate) fn marks<'g>(cx: Cx<'g>) -> &'g RefCell<Nodes> {
     &dom(cx).marks
 }
 

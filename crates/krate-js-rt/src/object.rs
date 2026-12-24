@@ -5,6 +5,7 @@ use crate::items::Items;
 use crate::regs::{In, Out};
 use crate::rt::{Cx, FnInfo};
 use crate::slot::Slot;
+pub use crate::table::Table;
 use crate::value::{Atom, FastMap, HashKey, JsStr, R, V, VarCell};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -154,137 +155,6 @@ impl<'g> Shape<'g> {
                 self.root.set(None);
             }
         }
-    }
-}
-
-/// Up to this many entries a table is searched without an index.
-const SMALL: usize = 8;
-
-/// The entries of a `Map` or `Set`. An empty one takes no memory of its own.
-#[derive(Default)]
-pub struct Table<'g>(Option<Box<Entries<'g>>>);
-
-#[derive(Default)]
-struct Entries<'g> {
-    /// Sequence number, key and value, in order of insertion; `None` marks
-    /// a removed one.
-    list: Vec<(u64, Option<(V<'g>, V<'g>)>)>,
-    index: Option<FastMap<HashKey<'g>, usize>>,
-    live: usize,
-    seq: u64,
-}
-
-impl<'g> Entries<'g> {
-    fn find(&self, k: V<'g>) -> Option<usize> {
-        match &self.index {
-            Some(index) => index.get(&HashKey(k)).copied(),
-            // Keys are mostly objects, which compare by address.
-            None => match k {
-                V::Obj(o) => self.list.iter().position(
-                    |e| matches!(e.1, Some((V::Obj(x), _)) if std::ptr::eq(x, o)),
-                ),
-                k => self
-                    .list
-                    .iter()
-                    .position(|e| e.1.is_some_and(|e| e.0.same_value_zero(k))),
-            },
-        }
-    }
-
-    fn reindex(&mut self) {
-        self.index = (self.list.len() > SMALL).then(|| {
-            self.list
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| Some((HashKey(e.1?.0), i)))
-                .collect()
-        });
-    }
-}
-
-impl<'g> Table<'g> {
-    pub fn len(&self) -> usize {
-        self.0.as_ref().map_or(0, |t| t.live)
-    }
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-    pub fn get(&self, k: V<'g>) -> Option<V<'g>> {
-        let t = self.0.as_ref()?;
-        t.list[t.find(k)?].1.map(|e| e.1)
-    }
-    pub fn has(&self, k: V<'g>) -> bool {
-        self.0.as_ref().is_some_and(|t| t.find(k).is_some())
-    }
-    pub fn set(&mut self, k: V<'g>, v: V<'g>) {
-        // -0 is kept as 0, which the sum makes of it.
-        let k = match k {
-            V::Num(n) => V::Num(n + 0.0),
-            k => k,
-        };
-        let t = self.0.get_or_insert_default();
-        if let Some(i) = t.find(k) {
-            t.list[i].1 = Some((k, v));
-            return;
-        }
-        t.seq += 1;
-        t.list.push((t.seq, Some((k, v))));
-        t.live += 1;
-        match &mut t.index {
-            Some(index) => {
-                index.insert(HashKey(k), t.list.len() - 1);
-            }
-            None if t.list.len() > SMALL => t.reindex(),
-            None => {}
-        }
-    }
-    pub fn delete(&mut self, k: V<'g>) -> bool {
-        let Some(t) = &mut self.0 else {
-            return false;
-        };
-        let Some(i) = t.find(k) else {
-            return false;
-        };
-        if let Some(index) = &mut t.index {
-            index.remove(&HashKey(k));
-        }
-        t.list[i].1 = None;
-        t.live -= 1;
-        if i + 1 == t.list.len() {
-            t.list.pop();
-        } else if t.list.len() > SMALL && t.list.len() > t.live * 2 {
-            // Iterators find their place again by sequence number.
-            t.list.retain(|e| e.1.is_some());
-            t.reindex();
-        }
-        true
-    }
-    pub fn clear(&mut self) {
-        // The numbers go on, for iterators that stand in the table.
-        if let Some(t) = &mut self.0 {
-            // The room stays: sets are often filled again.
-            t.list.clear();
-            t.index = None;
-            t.live = 0;
-        }
-    }
-    /// The entry after the one with the number `last`, which was at `pos - 1`.
-    pub fn after(&self, pos: &mut usize, last: &mut u64) -> Option<(V<'g>, V<'g>)> {
-        let list = &self.0.as_ref()?.list;
-        if *last != 0 && list.get(pos.wrapping_sub(1)).map(|e| e.0) != Some(*last) {
-            *pos = list.partition_point(|e| e.0 <= *last);
-        }
-        while let Some(e) = list.get(*pos) {
-            *pos += 1;
-            *last = e.0;
-            if e.1.is_some() {
-                return e.1;
-            }
-        }
-        None
-    }
-    pub fn entries(&self) -> impl Iterator<Item = (V<'g>, V<'g>)> + '_ {
-        self.0.iter().flat_map(|t| t.list.iter()).filter_map(|e| e.1)
     }
 }
 

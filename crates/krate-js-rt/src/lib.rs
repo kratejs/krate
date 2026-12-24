@@ -37,6 +37,7 @@ pub mod regs;
 pub mod rt;
 pub mod slot;
 pub mod slots;
+mod table;
 pub mod text;
 pub mod value;
 pub mod weak;

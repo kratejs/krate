@@ -220,18 +220,21 @@ struct Timer<'g> {
     args: Vec<V<'g>>,
 }
 
+/// Asked with every node that is put in or taken out.
+pub(crate) type Nodes = HashSet<NodeId, FastBuild>;
+
 pub struct Dom<'g> {
     pub host: Box<dyn Host>,
     wrappers: RefCell<FastMap<NodeId, &'g Obj<'g>>>,
     listeners: RefCell<FastMap<Who, Vec<Listener<'g>>>>,
     /// What direct code ends with a node, and the markers it made.
     ties: RefCell<FastMap<NodeId, Vec<Cleanup<'g>>>>,
-    marks: RefCell<HashSet<NodeId>>,
+    marks: RefCell<Nodes>,
     /// Objects other than nodes that listen, with their marks.
     targets: RefCell<FastMap<usize, &'g Obj<'g>>>,
     /// Roots of trees outside the document.
-    detached: RefCell<HashSet<NodeId>>,
-    seen: RefCell<HashSet<NodeId>>,
+    detached: RefCell<Nodes>,
+    seen: RefCell<Nodes>,
     timers: RefCell<Vec<Timer<'g>>>,
     frames: RefCell<Vec<(u32, V<'g>)>>,
     /// Tasks that are ready, in order.
