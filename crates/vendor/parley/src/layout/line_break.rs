@@ -29,6 +29,9 @@ use parley_engine::Atom;
 use parley_engine::shape::{Character, Whitespace};
 use smallvec::SmallVec;
 
+/// Krate patch: few lines have more styles than fit here.
+type Contributed = SmallVec<[u16; 8]>;
+
 #[derive(Default)]
 struct LineLayout {
     lines: Vec<LineData>,
@@ -358,7 +361,7 @@ impl LineBoxMetrics {
         &mut self,
         style_index: u16,
         style_metrics: &[StyleMetrics],
-        contributed: &mut Vec<u16>,
+        contributed: &mut Contributed,
         subtrees: &mut SubtreeHistory,
     ) {
         let mut index = style_index;
@@ -406,7 +409,7 @@ impl LineBoxMetrics {
         style_index: u16,
         characters: &[Character],
         data: &LayoutData<B>,
-        contributed: &mut Vec<u16>,
+        contributed: &mut Contributed,
         subtrees: &mut SubtreeHistory,
     ) {
         self.has_content = true;
@@ -438,7 +441,7 @@ impl LineBoxMetrics {
         style_index: u16,
         characters: &[Character],
         data: &LayoutData<B>,
-        contributed: &mut Vec<u16>,
+        contributed: &mut Contributed,
         subtrees: &mut SubtreeHistory,
     ) {
         self.last_text = (item_idx, style_index);
@@ -669,7 +672,7 @@ pub struct BreakerState {
     /// Style indices whose span box has already been added to the current line (see
     /// [`LineBoxMetrics::add_style`]). Lives here rather than in [`LineState`] so that saving a
     /// line-breaking opportunity only records its length; reverting truncates it back.
-    contributed: Vec<u16>,
+    contributed: Contributed,
     /// Extents of the aligned subtrees rooted at `top`/`bottom` spans on the current line. Like
     /// [`Self::contributed`], saving a line-breaking opportunity only records its length.
     subtrees: SubtreeHistory,
@@ -753,7 +756,7 @@ impl Default for BreakerState {
             line_max_advance: 0.0,
             line_max_height: f32::MAX,
             line: LineState::default(),
-            contributed: Vec::new(),
+            contributed: Contributed::new(),
             subtrees: SubtreeHistory::default(),
             prev_boundary: None,
             emergency_boundary: None,
@@ -913,7 +916,6 @@ pub struct BreakLines<'a, B: Brush> {
     layout: &'a mut Layout<B>,
     lines: LineLayout,
     state: BreakerState,
-    prev_state: Option<BreakerState>,
     done: bool,
 }
 
@@ -933,7 +935,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             layout,
             lines,
             state: BreakerState::default(),
-            prev_state: None,
             done: false,
         };
         this.reset_line();
@@ -1058,17 +1059,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         self.done = false;
     }
 
-    /// Reverts the last computed line, returning to the previous state.
-    #[inline(always)]
-    pub fn revert(&mut self) -> bool {
-        if let Some(state) = self.prev_state.take() {
-            self.revert_to(state);
-            true
-        } else {
-            false
-        }
-    }
-
     /// Returns the y-coordinate of the top of the current line
     #[inline(always)]
     pub fn committed_y(&self) -> f64 {
@@ -1093,11 +1083,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         if self.done {
             return None;
         }
-        match &mut self.prev_state {
-            Some(prev_state) => prev_state.clone_from(&self.state),
-            None => self.prev_state = Some(self.state.clone()),
-        }
-
         let line_indent = self.resolve_indent();
 
         let max_advance = self.state.line_max_advance - line_indent;

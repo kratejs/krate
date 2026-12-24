@@ -1222,3 +1222,10 @@ memory of text layouts: a page keeps one for each of its paragraphs.
   text without boxes are calculated by the threads that shape it.
 - Test: `content_widths_follow_what_changes` in `memory.rs` of `../krate-doc/tests/it`.
 - Upstreamable: yes.
+
+### P5. The state of the line breaker is not copied for each line
+
+- What: `parley` `layout/line_break.rs` (`BreakLines::revert`, `Contributed`).
+- `revert` is gone: it kept a copy of the state for each line, and nobody called
+  it. The styles of a line are in a list without an allocation of its own.
+- Upstreamable: the second part.
