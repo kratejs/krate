@@ -12,6 +12,7 @@ use blitz_traits::node_id::NodeId;
 use std::cell::Cell;
 use std::ops::Range;
 use stylo_taffy::CopyStyleGetters;
+use smallvec::SmallVec;
 use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
@@ -383,16 +384,20 @@ impl BaseDocument {
                     }
                 }
 
+                let mut moved = false;
                 while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                     && anchor == index
                 {
                     self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
                     next_hoisted += 1;
-                    // Krate patch: a box from further down the child may
-                    // come before positioned boxes listed above, in the tree.
-                    let tail = &mut self.scratch.keyed_children[listed..];
+                    moved = true;
+                }
+                // Krate patch: a box from further down the child may
+                // come before positioned boxes listed above, in the tree.
+                if moved {
                     let nodes = &self.nodes;
-                    tail.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| tree_order(nodes, a.1, b.1)));
+                    let tail = &mut self.scratch.keyed_children[listed..];
+                    tail.sort_by_cached_key(|&(order, id)| (order, tree_path(nodes, id)));
                 }
             }
             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
@@ -538,26 +543,23 @@ fn float_to_order(pos: Float) -> i32 {
     }
 }
 
+/// Krate patch: the way to a node from the root. Of two nodes the one with the
+/// lesser way comes first in the tree.
+fn tree_path(nodes: &NodeTree, mut id: NodeId) -> SmallVec<[usize; 24]> {
+    let mut path = SmallVec::new();
+    while let Some(parent) = nodes[id].parent {
+        path.push(nodes[id].child_index().map_or(usize::MAX, |at| at + 1));
+        id = parent;
+    }
+    path.reverse();
+    path
+}
+
 /// Paint sort key: (paint level, order-modified position). Positioned
 /// (z-index: auto) descendants paint above in-flow content (CSS 2.1
 /// Appendix E step 8); within a level the stable sort preserves
 /// (order-modified) document order.
 #[inline(always)]
-/// Krate patch: which of two nodes comes first in the tree.
-fn tree_order(nodes: &NodeTree, a: NodeId, b: NodeId) -> std::cmp::Ordering {
-    let path = |mut id: NodeId| {
-        let mut path = Vec::new();
-        while let Some(parent) = nodes[id].parent {
-            let at = nodes[parent].children.iter().position(|&c| c == id);
-            path.push(at.map_or(usize::MAX, |at| at + 1));
-            id = parent;
-        }
-        path.reverse();
-        path
-    };
-    path(a).cmp(&path(b))
-}
-
 fn node_to_paint_order(node: &Node, is_flex_or_grid: bool) -> (i32, i32) {
     let Some(style) = node.primary_styles() else {
         return (0, 0);
