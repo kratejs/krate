@@ -1,17 +1,20 @@
 // Libraries of node_modules as programs: each bundled with a driver that calls
 // its own functions with random inputs.
 //
-//   node libs.mjs <node_modules> <dir> [seed]
+//   node libs.mjs <node_modules> <dir> [seed] [more node_modules]
+//
+// What the repository has not is taken from the second directory, installed
+// there with `npm install --ignore-scripts`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 
-const [modules, out, seed = '1'] = process.argv.slice(2);
+const [modules, out, seed = '1', more] = process.argv.slice(2);
 const store = path.join(path.resolve(modules), '.pnpm');
 const newest = (name) => {
   const prefix = name.replace('/', '+') + '@';
   const found = fs.readdirSync(store).filter((d) => d.startsWith(prefix)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
-  if (!found.length) return null;
+  if (!found.length) return more && fs.existsSync(path.join(more, name)) ? path.resolve(more) : null;
   return path.join(store, found.at(-1), 'node_modules');
 };
 const esbuild = createRequire(path.join(newest('esbuild'), 'x.js'))('esbuild');
@@ -116,11 +119,65 @@ for (let i = 0; i < 12; i++) out('s', () => { const g = new SourceMapGenerator({
   const j = g.toJSON(), c = new SourceMapConsumer(j); const found = []; for (let k = 0; k < 10; k++) found.push(JSON.stringify(c.originalPositionFor({ line: 1 + rnd(5), column: rnd(80) }))); const n = SourceNode.fromStringWithSourceMap(word(200, 'ab\\n;'), c); return j.mappings + sum(found.join()) + sum(n.toString()); });`],
   lodash: ['lodash.clonedeep', `import d from 'lodash.clonedeep';
 for (let i = 0; i < 20; i++) out('d', () => { const a = { n: rnd(9), l: [1, , { m: new Map([[1, { s: new Set([word(3)]) }]]) }], t: new Int16Array([rnd(70000)]), dt: new Date(rnd(1e6)), re: /a/g, b: Object(1), sym: { [Symbol.for('k')]: 1 } }; a.self = a; const c = d(a); return show(c) + (c.self === c) + (c.l !== a.l) + show([...c.l[2].m]) + show(c.t) + c.dt.getTime() + c.re.source + String(c.b) + (1 in c.l); });`],
+  decimal: ['decimal.js', `import D from 'decimal.js';
+const num = () => pick(['', '-']) + rnd(1e6) + pick(['', '.' + rnd(1e6), 'e' + (rnd(40) - 20), '.000001', '.5']);
+for (let i = 0; i < 40; i++) { const a = new D(num()), b = new D(num());
+  out('d', () => [a.plus(b), a.minus(b), a.times(b), b.isZero() ? 0 : a.div(b), b.isZero() ? 0 : a.mod(b), a.abs().sqrt(), a.toFixed(2), a.toDecimalPlaces(3, D.ROUND_HALF_EVEN), a.cmp(b), a.toSignificantDigits(5), a.abs().ln?.(), a.toNumber(), a.toExponential(4), a.toString(), a.abs().pow(rnd(5)), a.round(), a.floor()].map(String).join(';')); }
+D.set({ precision: 40 }); out('p', () => [new D(1).div(7), new D(2).sqrt(), D.exp(1), new D('0.1').plus('0.2'), new D(10).pow(-7), D.sum(0.1, 0.2, 0.3)].map(String).join(';'));`],
+  bignumber: ['bignumber.js', `import B from 'bignumber.js';
+const num = () => pick(['', '-']) + rnd(1e9) + pick(['', '.' + rnd(1e9), 'e' + (rnd(30) - 15), '.005']);
+for (let i = 0; i < 50; i++) { const a = new B(num()), b = new B(num());
+  out('b', () => [a.plus(b), a.minus(b), a.times(b), a.div(b), a.mod(b), a.abs().sqrt(), a.toFixed(2), a.toFormat(3), a.dp(2, rnd(7)), a.comparedTo(b), a.toString(16), a.sd(4), a.toNumber(), a.integerValue(), a.pow(rnd(4)), a.toFraction(1000)].map(String).join(';')); }`],
+  dinero: ['dinero.js', `import Dinero from 'dinero.js';
+for (let i = 0; i < 50; i++) { const a = Dinero({ amount: rnd(1e7) - 5e6, currency: 'EUR' }), b = Dinero({ amount: rnd(1e5), currency: 'EUR' });
+  out('m', () => [a.add(b).getAmount(), a.subtract(b).getAmount(), a.multiply(rnd(100) / 7).getAmount(), a.divide(1 + rnd(9), pick(['HALF_EVEN', 'HALF_UP', 'DOWN'])).getAmount(), a.percentage(rnd(101)).getAmount(), a.allocate([1, rnd(5), 3]).map((x) => x.getAmount()).join('/'), a.toUnit(), a.toRoundedUnit(1), a.greaterThan(b), a.isPositive(), JSON.stringify(a.toObject())].join(';')); }`],
+  datefns: ['date-fns', `import * as f from 'date-fns';
+for (let i = 0; i < 40; i++) { const a = new Date(rnd(2e9) * 997), b = new Date(rnd(2e9) * 991);
+  out('f', () => [f.format(a, 'yyyy-MM-dd HH:mm:ss.SSS EEEE MMMM do, QQQ ww DDD a'), f.formatDistance(a, b), f.addMonths(a, rnd(30) - 15).toISOString(), f.differenceInCalendarDays(a, b), f.differenceInMonths(a, b), f.startOfWeek(a).toISOString(), f.endOfMonth(b).toISOString(), f.isLeapYear(a), f.getISOWeek(b), f.formatISO(a), f.formatRelative(a, b)].join(';'));
+  out('p', () => [f.parse('2024-03-' + (1 + rnd(31)) + ' ' + rnd(30) + ':05', 'yyyy-MM-d H:mm', new Date(0)).getTime(), f.parseISO(pick(['2024-02-29', '2023-02-29T10:00:00Z', '2020-W05-3', '2021-001', 'bad'])).getTime(), f.intervalToDuration({ start: b, end: a }).days].join(';')); }`],
+  dayjs: ['dayjs', `import d from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import rel from 'dayjs/plugin/relativeTime';
+import custom from 'dayjs/plugin/customParseFormat';
+d.extend(utc); d.extend(rel); d.extend(custom);
+for (let i = 0; i < 40; i++) { const a = d(rnd(2e9) * 997), b = d(rnd(2e9) * 991); const u = () => pick(['day', 'month', 'year', 'week', 'hour']);
+  out('d', () => [a.format('YYYY-MM-DD HH:mm:ss dddd MMM D, h:mm A Z'), a.add(rnd(90) - 45, u()).toISOString(), a.diff(b, u(), rnd(2) === 1), a.startOf(u()).valueOf(), a.endOf(u()).valueOf(), a.isBefore(b), a.from(b), a.utc().format(), a.daysInMonth(), d('15/0' + (1 + rnd(9)) + '/2024', 'DD/MM/YYYY').valueOf(), a.toJSON()].join(';')); }`],
+  luxon: ['luxon', `import { DateTime, Duration, Interval } from 'luxon';
+for (let i = 0; i < 20; i++) { const a = DateTime.fromMillis(rnd(2e9) * 997, { zone: 'utc' }), b = DateTime.fromMillis(rnd(2e9) * 991, { zone: 'utc' });
+  out('l', () => [a.toISO(), a.toFormat('yyyy LL dd HH:mm:ss'), a.plus({ months: rnd(30) - 15, days: rnd(40) }).toISO(), a.diff(b, ['years', 'months', 'days']).toObject && JSON.stringify(a.diff(b, ['years', 'months', 'days']).toObject()), a.startOf('week').toISODate(), a.weekNumber, a.ordinal, a < b, Duration.fromMillis(rnd(1e9)).shiftTo('days', 'hours', 'minutes').toISO(), Interval.fromDateTimes(a < b ? a : b, a < b ? b : a).length('days')].join(';')); }`],
+  uuid: ['uuid', `import { v3, v5, parse, stringify, validate, version, v4 } from 'uuid';
+for (let i = 0; i < 40; i++) out('u', () => { const n = word(rnd(30)); const a = v5(n, v5.URL), b = v3(n, v3.DNS); const c = v4({ random: bytes(16) }); return [a, b, c, stringify(parse(a)), validate(b), version(c)].join(); });`],
+  nanoid: ['nanoid', `import { customAlphabet, customRandom, urlAlphabet } from 'nanoid';
+for (let i = 0; i < 40; i++) out('n', () => customRandom(word(2 + rnd(20), 'abcdefgh12345'), 1 + rnd(30), (n) => bytes(n))() + customRandom(urlAlphabet, 10, (n) => bytes(n))());`],
+  yup: ['yup', `import * as y from 'yup';
+const schema = y.object({ name: y.string().required().min(2).trim(), age: y.number().integer().positive().max(120), mail: y.string().email(), tags: y.array(y.string().lowercase()).max(3), when: y.date(), kind: y.mixed().oneOf(['a', 'b']).default('a'), nested: y.object({ x: y.number().when('y', ([v], s) => (v ? s.required() : s)), y: y.boolean() }) }).noUnknown();
+for (let i = 0; i < 40; i++) { const input = { name: pick(['', ' a ', 'bob', undefined, 7]), age: pick([1, -1, '42', 'x', 200, 1.5]), mail: pick(['a@b.co', 'x', undefined]), tags: pick([['A', 'b'], ['1', '2', '3', '4'], 'no', undefined]), when: pick(['2024-02-29', 'nope', 0]), nested: { y: pick([true, false]), x: pick([undefined, 3]) } };
+  out('y', () => { try { return JSON.stringify(schema.validateSync(input, { abortEarly: rnd(2) === 1 })); } catch (e) { return e.name + sum(JSON.stringify(e.errors)); } }); }`],
+  qs: ['qs', `import qs from 'qs';
+const part = () => pick(['a', 'b[c]', 'd[]', 'e[0]', 'f.g', '%20', 'a', 'x[y][z]', '__proto__']) + pick(['=1', '=', '', '=%E2%82%AC', '=a+b', '=1,2']);
+for (let i = 0; i < 60; i++) { const s = Array.from({ length: rnd(5) }, part).join('&'); out('q', () => { const o = qs.parse(s, pick([{}, { allowDots: true }, { comma: true }, { depth: 1 }])); return JSON.stringify(o) + qs.stringify(o, pick([{}, { arrayFormat: 'brackets' }, { arrayFormat: 'repeat' }, { allowDots: true }, { encode: false, sort: (a, b) => a.localeCompare(b) }])); }); }`],
+  marked: ['marked', `import { marked } from 'marked';
+const bits = ['# ', '## ', '**', '_', '\`', '\`\`\`js\\n', '\\n\`\`\`\\n', '- ', '1. ', '> ', '[a](http://x.y "t")', '![i](u)', '|a|b|\\n|-|-|\\n', '<b>', '&amp;', '\\n', '\\n\\n', 'word ', '* ', '~~', '---\\n', '    code\\n', 'http://a.b ', '\\\\*'];
+for (let i = 0; i < 40; i++) { const md = Array.from({ length: 2 + rnd(20) }, () => pick(bits)).join(''); out('md', () => sum(marked.parse(md)) + JSON.stringify(marked.lexer(md).map((t) => t.type))); }`],
+  lodash: ['lodash-es', `import * as _ from 'lodash-es';
+for (let i = 0; i < 20; i++) { const list = Array.from({ length: rnd(12) }, () => ({ k: pick(['a', 'b', 'c']), n: rnd(10), deep: { v: [rnd(3)] } }));
+  out('l', () => JSON.stringify([_.groupBy(list, 'k'), _.sortBy(list, ['k', 'n']).map((x) => x.n), _.orderBy(list, ['n'], ['desc']).map((x) => x.k), _.uniqBy(list, 'n').length, _.chunk(list, 3).length, _.sumBy(list, 'n'), _.merge({}, list[0], list[1]), _.isEqual(list[0], _.cloneDeep(list[0])), _.get(list, '[0].deep.v[0]', 'd'), _.set({}, 'a.b[1].c', 1), _.camelCase(word(12)), _.kebabCase(word(12)), _.startCase(word(12)), _.template('<%= a %>-<%- b %>') ? 0 : 1, _.difference([1, 2, 3], [rnd(4)]), _.countBy(list, 'k'), _.flattenDeep([[1, [2, [rnd(5)]]]]), _.debounce ? 1 : 0, _.round(rnd(1000) / 7, 2), _.padStart('x', 5, 'ab'), _.words(word(20))])); }`.replace("_.template('<%= a %>-<%- b %>') ? 0 : 1, ", '')],
+  immer: ['immer', `import { produce, enableMapSet, enablePatches, produceWithPatches, applyPatches } from 'immer';
+enableMapSet(); enablePatches();
+let state = { list: [{ n: 1 }], map: new Map([['a', { v: 1 }]]), set: new Set([1]), deep: { a: { b: 0 } } };
+for (let i = 0; i < 60; i++) out('i', () => { const [next, patches, back] = produceWithPatches(state, (d) => { pick([() => d.list.push({ n: rnd(9) }), () => d.list.splice(rnd(3), 1), () => { if (d.list[0]) d.list[0].n++; }, () => d.map.set(word(1), { v: i }), () => d.map.delete('a'), () => d.set.add(rnd(5)), () => d.deep.a.b += 1, () => d.list.sort((a, b) => a.n - b.n), () => { delete d.deep.a; d.deep.a = { b: i }; }, () => {}])(); }); const same = next === state; const undone = applyPatches(next, back); state = next; return same + JSON.stringify([state.list, [...state.map], [...state.set], state.deep, patches, undone.list, Object.isFrozen(state.list)]); });`],
+  fuse: ['fuse.js', `import Fuse from 'fuse.js';
+const items = Array.from({ length: 40 }, () => ({ title: word(3 + rnd(12), 'abcde '), tags: [word(4, 'xyz'), word(4, 'abc')] }));
+const fuse = new Fuse(items, { keys: ['title', 'tags'], includeScore: true, includeMatches: true, threshold: 0.5, ignoreLocation: true, useExtendedSearch: true });
+for (let i = 0; i < 30; i++) out('f', () => sum(JSON.stringify(fuse.search(pick(['', "'", '^', '!']) + word(1 + rnd(5), 'abcde'), { limit: 5 }))));`],
+  csv: ['papaparse', `import P from 'papaparse';
+const cell = () => pick(['a', '1', '-2.5', 'true', '', '"q"', 'x,y', 'l\\nm', ' sp ', '2024-01-01T00:00:00.000Z', '"', ';', '\\t']);
+for (let i = 0; i < 40; i++) out('c', () => { const rows = Array.from({ length: 1 + rnd(5) }, () => [cell(), cell(), cell()]); const text = P.unparse(rows, pick([{}, { delimiter: ';' }, { quotes: true }, { newline: '\\n' }])); const back = P.parse(text, pick([{}, { dynamicTyping: true }, { header: true, skipEmptyLines: true }])); return text + JSON.stringify([back.data, back.errors.map((e) => e.code), back.meta.delimiter]) + sum(JSON.stringify(P.parse(word(60, 'ab,";\\n '), { header: rnd(2) === 1 }).data)); });`],
 };
 
 fs.mkdirSync(out, { recursive: true });
 fs.copyFileSync(new URL('./prelude.js', import.meta.url), path.join(out, 'prelude.js'));
-const paths = fs.readdirSync(store).map((d) => path.join(store, d, 'node_modules'));
+const paths = fs.readdirSync(store).map((d) => path.join(store, d, 'node_modules')).concat(more ? [path.resolve(more)] : []);
 for (const [name, [pkg, driver]] of Object.entries(LIBS)) {
   const dir = newest(pkg);
   if (!dir) { console.log(name, 'not installed'); continue; }

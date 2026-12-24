@@ -343,7 +343,7 @@ const obj = { __proto__: proto, k: ${e.num()}, hi() { return 'own ' + super.hi()
     ])();
   },
   arrays(r, e) {
-    const make = r.pick(['[3, 1, , 2, undefined, 10]', '[1, 2, 3]', "['b', 'a', 'c', 'aa']", 'Array(4)', '[, ,]', '[0, -0, NaN, null]', 'Array.from({ length: 5 }, (_, i) => i * n2)', '[a1, n0, s0]']);
+    const make = r.pick(['[3, 1, , 2, undefined, 10]', '[1, 2, 3]', "['b', 'a', 'c', 'aa']", 'Array(4)', '[, ,]', '[0, -0, NaN, null]', 'Array.from({ length: 5 }, (_, i) => i * n2)', '[n1, n0, s0]']);
     const op = () => r.pick([
       () => `v.sort(${r.pick(['', '(x, y) => x - y', '(x, y) => (String(x) < String(y) ? -1 : 1)', '(x, y) => (v.length === 4 && v.push(0), y - x)'])})`,
       () => `v.splice(${r.int(5) - 2}, ${r.int(3)}${r.pick(['', ', 8, 9', ', n0'])})`,
