@@ -59,3 +59,23 @@ fn media_queries_follow_the_preferences_of_the_user() {
     doc.refresh_media();
     assert_eq!(widths(&mut doc), [20.0, 10.0]);
 }
+
+#[test]
+fn removing_a_cloned_style_element_leaves_the_sheet_of_its_original() {
+    let html = "<div id=a><style>#x{width:33px}</style></div><div id=x></div>";
+    let mut doc = Doc::load(html, &Options::new("", "index.html"));
+    let width = |doc: &mut Doc| {
+        doc.resolve();
+        let x = doc.select("#x").expect("the box");
+        doc.rect(x).expect("a box")[2]
+    };
+    assert_eq!(width(&mut doc), 33.0);
+    let holder = doc.select("#a").expect("the holder");
+    let style = doc.select("#a style").expect("the style");
+    let clone = doc.inner_mut().mutate().deep_clone_node(holder);
+    let copy = doc.inner().get_node(clone).expect("the clone").children[0];
+    doc.inner_mut().mutate().remove_node(copy);
+    assert_eq!(width(&mut doc), 33.0);
+    doc.inner_mut().mutate().remove_node(style);
+    assert_ne!(width(&mut doc), 33.0);
+}

@@ -1048,6 +1048,15 @@ cover it.
 ### 68. `prefers-reduced-motion` and `prefers-contrast`
 Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-motion: no-preference)` never applied. `servo/media_features.rs` has both, answered from a process-wide setting that `set_preferences` changes (`krate_doc::set_preferences`). The list is a `LazyLock`, because the two names are no static atoms.
 
+### A cloned style element has its own sheet
+
+- What: `blitz-dom` `node/element.rs` (`Clone for SpecialElementData`).
+- A clone shared the sheet of its original. Removing the clone took the sheet of
+  the original out of the cascade, and removing that one then panicked.
+- Repro: clone an element that holds a `<style>`, remove the style of the clone,
+  then the original.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit
