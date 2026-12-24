@@ -27,6 +27,8 @@ pub struct Page {
     pub reaches: BTreeSet<String>,
     /// The markup has popovers.
     pub popovers: bool,
+    /// The ids of the markup.
+    pub ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Default)]
@@ -179,6 +181,7 @@ pub fn plan_lacking(
                 loads,
                 reaches: seen,
                 popovers: p.popovers,
+                ids: p.ids.clone(),
             },
         );
     }

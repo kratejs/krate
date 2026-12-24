@@ -19,6 +19,8 @@ pub struct PageScripts {
     pub popovers: bool,
     /// The markup declares shadow roots, which compiled pages do not have.
     pub shadow: bool,
+    /// The ids of the markup, which are names of the window.
+    pub ids: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -177,7 +179,23 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
         page.order = now;
         page.shadow = html.contains("shadowrootmode=");
         page.popovers = html.contains("popovertarget") || html.contains(" popover");
+        page.ids = ids(&html);
         site.pages.insert(name, page);
     }
     Ok(site)
+}
+
+/// The values of the `id` attributes of a document, quoted or not.
+fn ids(html: &str) -> BTreeSet<String> {
+    let value = |rest: &str| {
+        let end = match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => return rest[1..].split(q).next().map(str::to_string),
+            _ => rest.find(|c: char| c.is_ascii_whitespace() || c == '>'),
+        };
+        end.map(|end| rest[..end].to_string())
+    };
+    html.match_indices(" id=")
+        .filter_map(|(at, found)| value(&html[at + found.len()..]))
+        .filter(|id| !id.is_empty())
+        .collect()
 }

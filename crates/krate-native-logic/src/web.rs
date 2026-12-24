@@ -309,6 +309,12 @@ Object.setPrototypeOf(location, Location.prototype);
 Object.setPrototypeOf(navigator, Navigator.prototype);
 Object.setPrototypeOf(performance, Performance.prototype);
 Object.setPrototypeOf(screen, Screen.prototype);
+const byName = (name) => (typeof name === 'string' && name !== '' ? document.getElementById(name) : null);
+Object.setPrototypeOf(Window.prototype, new Proxy(Object.create(EventTarget.prototype), {{
+  get: (held, name, receiver) => (name in held ? Reflect.get(held, name, receiver) : (byName(name) ?? undefined)),
+  has: (held, name) => name in held || byName(name) !== null,
+  set: (held, name, value, receiver) => Reflect.defineProperty(receiver, name, {{ value, writable: true, enumerable: true, configurable: true }}),
+}}));
 Object.setPrototypeOf(globalThis, Window.prototype);
 expose({{ Window, History, Location, Navigator, Performance, Screen }});
 "

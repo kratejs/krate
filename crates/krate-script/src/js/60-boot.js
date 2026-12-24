@@ -265,6 +265,17 @@ defineHandlers(
 );
 defineHandlers(Document.prototype, HANDLER_NAMES.concat(['readystatechange', 'visibilitychange', 'selectionchange', 'DOMContentLoaded']));
 
+// Elements are names of the window by their ids, behind everything it has.
+const byName = (name) => (typeof name === 'string' && name !== '' ? documentTarget.getElementById(name) : null);
+Object.setPrototypeOf(
+  Window.prototype,
+  new Proxy(Object.create(EventTarget.prototype), {
+    get: (held, name, receiver) => (name in held ? Reflect.get(held, name, receiver) : (byName(name) ?? undefined)),
+    has: (held, name) => name in held || byName(name) !== null,
+    // A new global is the window's own.
+    set: (held, name, value, receiver) => Reflect.defineProperty(receiver, name, { value, writable: true, enumerable: true, configurable: true }),
+  })
+);
 Object.setPrototypeOf(globalThis, Window.prototype);
 windowTarget = globalThis;
 mainDocId = n.docId();

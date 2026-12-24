@@ -4,6 +4,7 @@
 //! its content: cargo compiles again only what the bundler wrote again. One
 //! library crate, `krate_app_logic`, names the scripts of each page.
 
+use crate::lacks;
 use crate::compile::{Exports, Output, compile_with, exports};
 use crate::plan::{Plan, Runs};
 use crate::{site, survey, web};
@@ -122,9 +123,19 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
                 queue.extend(reaches.get(k.as_str()).into_iter().flatten());
             }
         }
-        let sources = seen.iter().filter_map(|k| plan.scripts.get(*k));
+        let sources: Vec<&str> = seen
+            .iter()
+            .filter_map(|k| plan.scripts.get(*k))
+            .map(String::as_str)
+            .collect();
         let markup = p.popovers.then_some("popover");
-        let needed = web::needed(sources.map(String::as_str).chain(markup));
+        // Ids are names of the window, which the part with its class gives.
+        let by_name = !p.ids.is_empty()
+            && sources
+                .iter()
+                .any(|s| !lacks::window_names(s).is_disjoint(&p.ids));
+        let markup = markup.into_iter().chain(by_name.then_some("Window"));
+        let needed = web::needed(sources.iter().copied().chain(markup));
         if !matches!(p.runs, Runs::Engine(_)) {
             used.extend(needed.iter().map(|p| (p.url(), p.source())));
             parts.insert(name, needed);
