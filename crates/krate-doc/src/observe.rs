@@ -2,20 +2,22 @@
 //! all of their targets at once: which of them changed. A page has hundreds,
 //! and a frame in which it only scrolls changes few or none.
 
-use crate::natives::{connected, is_element, is_undisplayed};
+use crate::dom::{connected, is_element, undisplayed};
 use blitz_dom::{BaseDocument as Doc, NodeId};
 use std::collections::HashMap;
 use style::properties::ComputedValues;
 use style::values::computed::Overflow;
 
 /// Left, top, right and bottom in the viewport.
-pub(crate) type Edges = [f64; 4];
+pub type Edges = [f64; 4];
 
 /// What the boxes around a node leave of what is in it.
 #[derive(Clone, Copy)]
 enum Around {
     /// It or an element around it is `display: none`.
     Hidden,
+    /// It is not in the element that is the root of the observer.
+    Outside,
     Clip(Edges),
 }
 
@@ -37,8 +39,12 @@ fn cut(a: Edges, b: Edges) -> Edges {
 
 /// The clips around targets of one frame: those of one list have their
 /// ancestors in common.
-#[derive(Default)]
-pub(crate) struct Clips(HashMap<NodeId, Around>);
+struct Clips {
+    known: HashMap<NodeId, Around>,
+    /// The root of the observer, if it is an element. What it clips itself is in
+    /// the edges the observer looks at, with its margin.
+    within: Option<NodeId>,
+}
 
 impl Clips {
     /// What the elements from `at` upwards leave.
@@ -46,9 +52,12 @@ impl Clips {
         let root = doc.try_root_element().map(|n| n.id);
         let mut way = Vec::new();
         let mut at = at;
-        let mut found = Around::Clip(ALL);
+        let mut found = match self.within {
+            Some(_) => Around::Outside,
+            None => Around::Clip(ALL),
+        };
         while let Some(id) = at.filter(|id| is_element(doc, *id)) {
-            if let Some(known) = self.0.get(&id) {
+            if let Some(known) = self.known.get(&id) {
                 found = *known;
                 break;
             }
@@ -56,32 +65,37 @@ impl Clips {
             at = doc.get_node(id).and_then(|n| n.parent);
         }
         for id in way.into_iter().rev() {
-            if let Around::Clip(edges) = found {
-                found = if is_undisplayed(doc, id) {
-                    Around::Hidden
-                } else if Some(id) == root {
-                    found
-                } else {
-                    Around::Clip(cut(edges, own(doc, id)))
-                };
-            }
-            self.0.insert(id, found);
+            found = match found {
+                Around::Hidden => found,
+                _ if undisplayed(doc, id) => Around::Hidden,
+                _ if Some(id) == self.within => Around::Clip(ALL),
+                Around::Clip(edges) if Some(id) != root => Around::Clip(cut(edges, own(doc, id))),
+                _ => found,
+            };
+            self.known.insert(id, found);
         }
         found
     }
 
-    /// The part of a target that shows, or nothing when it is not rendered or
-    /// scrolled out of a box around it.
-    fn seen(&mut self, doc: &Doc, id: NodeId, box_: Edges) -> Option<Edges> {
-        if !connected(doc, id) || is_undisplayed(doc, id) {
-            return None;
+    /// The box of a target, zeros when it is not rendered, and the part of it that
+    /// shows, if it is not scrolled out of a box around it.
+    fn seen(&mut self, doc: &Doc, id: NodeId) -> (Edges, Option<Edges>) {
+        if !connected(doc, id) || undisplayed(doc, id) {
+            return ([0.0; 4], None);
         }
         let parent = doc.get_node(id).and_then(|n| n.parent);
-        let Around::Clip(clip) = self.around(doc, parent) else {
-            return None;
+        let around = self.around(doc, parent);
+        if matches!(around, Around::Hidden) {
+            return ([0.0; 4], None);
+        }
+        let r = doc.get_transformed_bounding_rect(id);
+        let box_ = r.map_or([0.0; 4], |r| [r.x, r.y, r.x + r.width, r.y + r.height]);
+        let Around::Clip(clip) = around else {
+            return (box_, None);
         };
         let seen = cut(box_, clip);
-        (seen[2] >= seen[0] && seen[3] >= seen[1]).then_some(seen)
+        let shows = seen[2] >= seen[0] && seen[3] >= seen[1];
+        (box_, shows.then_some(seen))
     }
 }
 
@@ -134,35 +148,77 @@ fn crossing(seen: Option<Edges>, box_: Edges, root: Edges, thresholds: &[f64]) -
     (past.map_or(0, |i| i as i32 + 1), intersects)
 }
 
-/// The places in `targets` of those whose crossing is not the one in `known`
-/// (two numbers each: the threshold, and whether it intersects).
-pub(crate) fn crossed(
+/// Of each target whose crossing is not the one in `known` (two numbers each: the
+/// threshold, and whether it intersects) nine numbers: its place in `targets`, its
+/// box, and the part of it that shows, NaN for none. `within` is the root of the
+/// observer if that is an element, `root` its edges with the margin.
+pub fn crossed(
     doc: &Doc,
-    clips: &mut Clips,
     targets: impl Iterator<Item = NodeId>,
     known: &[i32],
+    within: Option<NodeId>,
     root: Edges,
     thresholds: &[f64],
 ) -> Vec<f64> {
     let mut out = Vec::new();
+    let mut clips = Clips {
+        known: HashMap::new(),
+        within,
+    };
     for (i, (id, known)) in targets.zip(known.as_chunks::<2>().0).enumerate() {
-        let r = doc.get_transformed_bounding_rect(id);
-        let r = r.map_or([0.0; 4], |r| [r.x, r.y, r.x + r.width, r.y + r.height]);
-        let seen = clips.seen(doc, id, r);
+        let (r, seen) = clips.seen(doc, id);
         let (past, intersects) = crossing(seen, r, root, thresholds);
         if *known != [past, i32::from(intersects)] {
             out.push(i as f64);
+            out.extend(r);
+            out.extend(seen.unwrap_or([f64::NAN; 4]));
         }
     }
     out
 }
 
 /// Width and height of the content box and of the border box, and where the
-/// content starts.
-pub(crate) fn sizes(doc: &Doc, id: NodeId) -> [f64; 6] {
-    let Some(node) = doc.get_node(id) else {
-        return [0.0; 6];
-    };
+/// content starts. Zeros for what is not displayed.
+pub fn sizes(doc: &Doc, id: NodeId) -> [f64; 6] {
+    Shown::default().sizes(doc, id)
+}
+
+/// Whether elements are displayed, as far as one frame asked: a hidden box keeps
+/// the layout it had.
+#[derive(Default)]
+struct Shown(HashMap<NodeId, bool>);
+
+impl Shown {
+    fn is(&mut self, doc: &Doc, id: NodeId) -> bool {
+        let mut way = Vec::new();
+        let mut at = Some(id);
+        let mut shown = true;
+        while let Some(id) = at.filter(|id| is_element(doc, *id)) {
+            if let Some(known) = self.0.get(&id) {
+                shown = *known;
+                break;
+            }
+            way.push(id);
+            if undisplayed(doc, id) {
+                shown = false;
+                break;
+            }
+            at = doc.get_node(id).and_then(|n| n.parent);
+        }
+        // What is above a hidden element was not looked at.
+        self.0.extend(way.into_iter().map(|id| (id, shown)));
+        shown
+    }
+
+    fn sizes(&mut self, doc: &Doc, id: NodeId) -> [f64; 6] {
+        match doc.get_node(id) {
+            Some(node) if self.is(doc, id) => sizes_of(node),
+            _ => [0.0; 6],
+        }
+    }
+}
+
+fn sizes_of(node: &blitz_dom::Node) -> [f64; 6] {
     let l = node.final_layout();
     let across = l.border.left + l.border.right + l.scrollbar_size.width;
     let down = l.border.top + l.border.bottom + l.scrollbar_size.height;
@@ -181,10 +237,11 @@ pub(crate) fn sizes(doc: &Doc, id: NodeId) -> [f64; 6] {
 
 /// The places in `targets` of those whose size is not the one in `known`
 /// (three numbers each: 1 for the border box, width and height).
-pub(crate) fn resized(doc: &Doc, targets: impl Iterator<Item = NodeId>, known: &[f64]) -> Vec<f64> {
+pub fn resized(doc: &Doc, targets: impl Iterator<Item = NodeId>, known: &[f64]) -> Vec<f64> {
     let mut out = Vec::new();
+    let mut shown = Shown::default();
     for (i, (id, [border, w, h])) in targets.zip(known.as_chunks::<3>().0).enumerate() {
-        let s = sizes(doc, id);
+        let s = shown.sizes(doc, id);
         let now = if *border == 1.0 {
             [s[2], s[3]]
         } else {

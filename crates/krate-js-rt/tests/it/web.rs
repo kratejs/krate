@@ -112,6 +112,12 @@ fn observers_do_not_outlive_what_they_watch() {
     assert_eq!(KEPT.with(std::cell::RefCell::take), None);
 }
 
+/// Of what changed, in a box that scrolls, with thresholds, and in a hidden one.
+#[test]
+fn observers_ask_about_all_targets_at_once() {
+    check("watching");
+}
+
 #[test]
 fn mutation_observers_get_records() {
     check("mutation");

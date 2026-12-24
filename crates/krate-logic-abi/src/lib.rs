@@ -51,6 +51,7 @@ pub type Entry = unsafe extern "C" fn(version: u32, host: *const Table) -> *cons
 
 /// A node of the document: its slot and version, as `blitz_dom::NodeId::as_u64`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+#[repr(transparent)]
 pub struct Node(pub u64);
 
 /// The answer of an operation nobody wrote yet.
@@ -320,6 +321,15 @@ interface! {
         /// `history.scrollRestoration`: with `manual` the page itself scrolls
         /// when the session goes to another entry of its document.
         fn scroll_restoration(manual: bool) -> ();
+
+        /// Which targets of a `ResizeObserver` changed, by their places in the list.
+        /// `known` has 1 for the border box, width and height of each.
+        fn resized(targets: &[Node], known: &[f64]) -> Vec<f64>;
+        /// The same of an `IntersectionObserver`, whose root is `within` or the
+        /// window. `known` has the threshold a target is past and 1 when it
+        /// intersects; `root` left, top, right and bottom. Nine numbers for each that
+        /// changed: its place, its box, and what shows of it, NaN for nothing.
+        fn crossed(targets: &[Node], known: &[f64], within: Option<Node>, root: &[f64], thresholds: &[f64]) -> Vec<f64>;
     }
 }
 

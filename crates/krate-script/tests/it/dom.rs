@@ -1099,6 +1099,26 @@ fn observers_hear_of_what_changed_and_of_nothing_else() {
     );
 }
 
+/// What is in a hidden box keeps the layout it had, and has no size all the same.
+#[test]
+fn a_size_in_a_hidden_box_is_none() {
+    let body = "<div id=out><p id=in style='height:20px'>text</p></div>
+        <script>const sizes = globalThis.sizes = [];
+        new ResizeObserver((list) => sizes.push(list[0].contentRect.height)).observe(document.getElementById('in'));</script>";
+    let root = site("hidden-size", &[("index.html", &format!("{DOC}{body}"))]);
+    let mut page = open(&root, "index.html");
+    let mut said = |display: &str| {
+        let js = format!("(document.getElementById('out').style.display = '{display}', 0)");
+        eval(&mut page, &js);
+        ok(&mut page, "advance 50");
+        eval(&mut page, "sizes.splice(0)")
+    };
+    assert_eq!(said(""), "[20]");
+    assert_eq!(said("none"), "[0]");
+    assert_eq!(said("none"), "[]");
+    assert_eq!(said("contents"), "[20]");
+}
+
 /// Every target used to be asked about in several calls with each frame.
 #[test]
 fn a_frame_asks_about_all_targets_at_once() {

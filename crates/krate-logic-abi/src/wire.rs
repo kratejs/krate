@@ -203,6 +203,7 @@ slice! {
     str, str::as_bytes, |p, n| std::str::from_utf8_unchecked(std::slice::from_raw_parts(p as *const u8, n));
     [u8], |b| b, |p, n| std::slice::from_raw_parts(p as *const u8, n);
     [f64], |b| b, |p, n| std::slice::from_raw_parts(p as *const f64, n);
+    [crate::Node], |b| b, |p, n| std::slice::from_raw_parts(p as *const crate::Node, n);
 }
 
 fn text(b: Vec<u8>) -> String {

@@ -7,7 +7,7 @@
 use crate::heap::Lent;
 use blitz_dom::{BaseDocument, NodeData, NodeId, QualName};
 use krate_doc::editing::script::Scripted;
-use krate_doc::{Dispatcher, Doc, dom as d, parse, toplayer};
+use krate_doc::{Dispatcher, Doc, dom as d, observe, parse, toplayer};
 use krate_logic_abi::pack;
 use krate_logic_abi::{Host, Node, inserted};
 use std::cell::{Cell, RefCell};
@@ -771,6 +771,25 @@ impl Host for DocHost {
     }
     fn set_clipboard(&self, text: &str) {
         *self.clipboard.borrow_mut() = Some(text.to_string());
+    }
+    fn resized(&self, targets: &[Node], known: &[f64]) -> Vec<f64> {
+        self.flush();
+        self.with(|doc| observe::resized(doc, targets.iter().map(|n| id(*n)), known))
+    }
+    fn crossed(
+        &self,
+        targets: &[Node],
+        known: &[f64],
+        within: Option<Node>,
+        root: &[f64],
+        thresholds: &[f64],
+    ) -> Vec<f64> {
+        let known: Vec<i32> = known.iter().map(|n| *n as i32).collect();
+        let Ok(root) = root.try_into() else {
+            return Vec::new();
+        };
+        self.flush();
+        self.with(|doc| observe::crossed(doc, targets.iter().map(|n| id(*n)), &known, within.map(id), root, thresholds))
     }
     fn editing(&self, name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8> {
         let strings = krate_logic_abi::unpack(strings).1;

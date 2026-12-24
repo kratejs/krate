@@ -70,11 +70,16 @@ pub(super) fn bytes_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, Vec<u8>> {
     })
 }
 
-/// The places of a list, `undefined` for an empty one.
-fn every<'g>(cx: Cx<'g>, list: V<'g>) -> R<'g, V<'g>> {
+/// What is in an array or a typed array.
+fn each<'g, T>(cx: Cx<'g>, list: V<'g>, get: impl Fn(V<'g>) -> R<'g, T>) -> R<'g, Vec<T>> {
     let length = cx.get_atom(list, cx.names.length)?;
-    let all: Vec<f64> = (0..cx.to_num(length)? as u32).map(f64::from).collect();
-    Ok(if all.is_empty() { V::Undef } else { numbers(cx, &all) })
+    let places = 0..cx.to_num(length)? as u32;
+    places.map(|i| get(cx.index(list, V::Num(i.into()))?)).collect()
+}
+
+/// What the host found of the targets that changed, `undefined` for none.
+fn places<'g>(cx: Cx<'g>, found: Vec<f64>) -> V<'g> {
+    if found.is_empty() { V::Undef } else { numbers(cx, &found) }
 }
 
 /// `urlParse` of the engine's natives: href, protocol, username, password,
@@ -309,13 +314,24 @@ static NATIVE: &[FnInfo] = methods! {
         let id = id_of(cx, arg(args, 0))?;
         Ok(some(cx, host(cx).rect(id), 4))
     };
-    // Which targets of an observer may have changed. The host is not asked: the
-    // caller looks at each of them itself.
-    "resized" 2 |cx, _, args| every(cx, arg(args, 0));
-    "crossed" 4 |cx, _, args| every(cx, arg(args, 0));
-    "visibleRect" 1 |cx, _, args| {
-        let id = id_of(cx, arg(args, 0))?;
-        Ok(numbers(cx, &host(cx).visible_rect(id)))
+    // The targets of an observer as the next two take them: a list of nodes.
+    "targets" 1 |_cx, _, args| Ok(arg(args, 0));
+    "resized" 2 |cx, _, args| {
+        let targets = each(cx, arg(args, 0), |v| id_of(cx, v))?;
+        let known = each(cx, arg(args, 1), |v| cx.to_num(v))?;
+        Ok(places(cx, host(cx).resized(&targets, &known)))
+    };
+    "crossed" 5 |cx, _, args| {
+        let targets = each(cx, arg(args, 0), |v| id_of(cx, v))?;
+        let num = |v| cx.to_num(v);
+        let known = each(cx, arg(args, 1), num)?;
+        let within = match arg(args, 2) {
+            V::Undef => None,
+            node => Some(id_of(cx, node)?),
+        };
+        let (root, thresholds) = (each(cx, arg(args, 3), num)?, each(cx, arg(args, 4), num)?);
+        let found = host(cx).crossed(&targets, &known, within, &root, &thresholds);
+        Ok(places(cx, found))
     };
     "parse" 2 |cx, _, args| {
         let context = id_of(cx, arg(args, 0)).ok();

@@ -19,6 +19,7 @@ mod glyphs;
 mod input;
 mod markers;
 mod net;
+pub mod observe;
 mod ops;
 mod paint;
 pub mod parse;

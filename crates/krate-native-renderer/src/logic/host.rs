@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use krate_doc::{BaseDocument, Doc, NodeId, QualName, Scheme, dom as d, parse, toplayer};
+use krate_doc::{BaseDocument, Doc, NodeId, QualName, Scheme, dom as d, observe, parse, toplayer};
 use krate_doc::Dispatcher;
 use krate_doc::editing::script::{self, Scripted};
 use krate_doc::editing::transfer::Format;
@@ -1472,6 +1472,23 @@ impl Host for Bridge {
     }
     fn clipboard(&self) -> Option<String> {
         crate::native::read_text()
+    }
+    fn resized(&self, targets: &[Node], known: &[f64]) -> Vec<f64> {
+        observe::resized(self.0.layout(), targets.iter().map(|n| id(*n)), known)
+    }
+    fn crossed(
+        &self,
+        targets: &[Node],
+        known: &[f64],
+        within: Option<Node>,
+        root: &[f64],
+        thresholds: &[f64],
+    ) -> Vec<f64> {
+        let known: Vec<i32> = known.iter().map(|n| *n as i32).collect();
+        let Ok(root) = root.try_into() else {
+            return Vec::new();
+        };
+        observe::crossed(self.0.layout(), targets.iter().map(|n| id(*n)), &known, within.map(id), root, thresholds)
     }
     fn editing(&self, name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8> {
         let strings = unpack(strings).1;

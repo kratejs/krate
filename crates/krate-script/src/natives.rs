@@ -2,7 +2,6 @@
 //! A node is its id, a number: no handle objects cross the boundary.
 
 use crate::host::{FetchRequest, FetchSink, Level};
-use crate::observe;
 use crate::parse::{self, DOCUMENT, FRAGMENT, attr_name, kids};
 use crate::{Navigation, Shared, Traverse, hooked};
 use atomic_refcell::AtomicRefCell;
@@ -19,7 +18,8 @@ use blitz_traits::events::{
 };
 use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 use krate_doc::Hooked;
-use krate_doc::dom::image_size;
+use krate_doc::dom::{image_size, undisplayed};
+use krate_doc::observe;
 use rquickjs::function::Opt;
 use rquickjs::{Array, Ctx, Function, IntoJs, Object, Value};
 use std::collections::HashSet;
@@ -28,7 +28,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use style::computed_values::position::T as Position;
 use style::properties::ComputedValues;
-use style::values::computed::Overflow;
 use stylo_dom::ElementState;
 
 type Doc = BaseDocument;
@@ -63,7 +62,7 @@ impl<'js> IntoJs<'js> for Out {
     }
 }
 
-pub(crate) fn is_element(doc: &Doc, id: NodeId) -> bool {
+fn is_element(doc: &Doc, id: NodeId) -> bool {
     doc.get_node(id).is_some_and(|n| n.is_element())
 }
 
@@ -110,7 +109,7 @@ fn namespace(index: i32) -> Namespace {
     }
 }
 
-pub(crate) fn connected(doc: &Doc, id: NodeId) -> bool {
+fn connected(doc: &Doc, id: NodeId) -> bool {
     doc.get_node(id)
         .is_some_and(|n| n.flags.is_in_document() || n.id == doc.root_node().id)
 }
@@ -480,13 +479,6 @@ fn sync_style_attribute(doc: &mut Doc, id: NodeId) {
     }
 }
 
-/// Whether the element itself is `display: none`. Asked for each element that is
-/// observed and all around it with every frame.
-pub(crate) fn is_undisplayed(doc: &Doc, id: NodeId) -> bool {
-    doc.with_computed_style(id, |style| style.clone_display().is_none())
-        .unwrap_or(false)
-}
-
 /// Whether neither the element nor one above it is `display: none`. What is
 /// inside one keeps the style and layout it had before.
 fn is_displayed(doc: &Doc, id: NodeId) -> bool {
@@ -495,7 +487,7 @@ fn is_displayed(doc: &Doc, id: NodeId) -> bool {
         if !is_element(doc, node) {
             break;
         }
-        if is_undisplayed(doc, node) {
+        if undisplayed(doc, node) {
             return false;
         }
         at = doc.get_node(node).and_then(|n| n.parent);
@@ -1704,8 +1696,13 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.flush();
         observe::sizes(s.doc(), nid(id)).to_vec()
     });
+    // The targets of an observer as the next two take them.
+    def!("targets", |_s, ctx: Ctx<'js>, ids: Vec<f64>| -> rquickjs::Result<rquickjs::TypedArray<'js, f64>> {
+        rquickjs::TypedArray::new(ctx, ids)
+    });
     // Which targets of an observer changed, by their places in the list;
     // nothing when none did. `known` is what the observer was told last.
+    // `crossed` says nine numbers of each, see `krate_doc::observe::crossed`.
     def!("resized", |s,
                      targets: rquickjs::TypedArray<'js, f64>,
                      known: rquickjs::TypedArray<'js, f64>|
@@ -1720,6 +1717,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("crossed", |s,
                      targets: rquickjs::TypedArray<'js, f64>,
                      known: rquickjs::TypedArray<'js, i32>,
+                     within: Option<f64>,
                      root: Vec<f64>,
                      thresholds: Vec<f64>|
      -> Option<Vec<f64>> {
@@ -1729,8 +1727,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         #[allow(unsafe_code)]
         let (targets, known) = unsafe { (targets.as_slice(), known.as_slice()) };
         let ids = targets.iter().map(|id| nid(*id));
-        let mut clips = observe::Clips::default();
-        let found = observe::crossed(s.doc(), &mut clips, ids, known, root, &thresholds);
+        let found = observe::crossed(s.doc(), ids, known, within.map(nid), root, &thresholds);
         Some(found).filter(|found| !found.is_empty())
     });
     def!("scroll", |s, id: f64| -> Vec<f64> {
@@ -1896,48 +1893,6 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("dialogFocus", |s, id: f64| num(
         krate_doc::toplayer::dialog_focus_target(s.doc(), nid(id))
     ));
-    // The part of an element that its ancestors' overflow clips leave
-    // visible, in viewport coordinates: left, top, right, bottom; empty
-    // when nothing is left.
-    def!("visibleRect", |s, id: f64| -> Vec<f64> {
-        s.flush();
-        let doc = s.doc();
-        let id = nid(id);
-        let Some(r) = doc.get_transformed_bounding_rect(id) else {
-            return Vec::new();
-        };
-        let mut v = [r.x, r.y, r.x + r.width, r.y + r.height];
-        let root = doc.try_root_element().map(|n| n.id);
-        let mut at = doc.get_node(id).and_then(|n| n.parent);
-        while let Some(a) = at.filter(|a| Some(*a) != root && is_element(doc, *a)) {
-            let clips = |style: &ComputedValues| {
-                let style = style.get_box();
-                (
-                    style.overflow_x != Overflow::Visible,
-                    style.overflow_y != Overflow::Visible,
-                )
-            };
-            let (cx, cy) = doc.with_computed_style(a, clips).unwrap_or_default();
-            if cx || cy {
-                if let (Some(node), Some(b)) = (doc.get_node(a), doc.get_client_bounding_rect(a)) {
-                    let border = node.final_layout().border;
-                    if cx {
-                        v[0] = v[0].max(b.x + border.left as f64);
-                        v[2] = v[2].min(b.x + b.width - border.right as f64);
-                    }
-                    if cy {
-                        v[1] = v[1].max(b.y + border.top as f64);
-                        v[3] = v[3].min(b.y + b.height - border.bottom as f64);
-                    }
-                }
-            }
-            if v[2] < v[0] || v[3] < v[1] {
-                return Vec::new();
-            }
-            at = doc.get_node(a).and_then(|n| n.parent);
-        }
-        v.to_vec()
-    });
     def!("fontFaces", |s| -> Vec<String> { s.doc().font_face_css() });
     def!("exists", |s, url: String| s.net.read_url(&url).is_some()
         as i32);
@@ -1968,7 +1923,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             if !is_element(doc, node) {
                 break;
             }
-            if is_undisplayed(doc, node) {
+            if undisplayed(doc, node) {
                 return 0;
             }
             at = doc.get_node(node).and_then(|n| n.parent);

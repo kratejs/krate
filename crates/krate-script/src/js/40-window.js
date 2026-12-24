@@ -775,7 +775,7 @@ function deliverResize() {
   for (const o of [...resizeObservers]) {
     if (o._list === null) {
       o._list = [...o._targets];
-      o._ids = Float64Array.from(o._list, ([target]) => target[kId]);
+      o._ids = n.targets(o._list.map(([target]) => target[kId]));
       o._known = Float64Array.from(o._list.flatMap(([, s]) => [s.box === 'border-box' ? 1 : 0, s.w, s.h]));
     }
     const changed = n.resized(o._ids, o._known);
@@ -864,7 +864,9 @@ function deliverIntersections() {
   const vp = n.vp();
   for (const o of [...intersectionObservers]) {
     let root;
+    let within;
     if (o.root !== null && o.root.nodeType === 1) {
+      within = o.root[kId];
       const r = n.rect(o.root[kId]);
       root = [r[0], r[1], r[0] + r[2], r[1] + r[3]];
     } else root = [0, 0, vp[0], vp[1]];
@@ -875,25 +877,23 @@ function deliverIntersections() {
     root = [root[0] - px(m[3], w), root[1] - px(m[0], h), root[2] + px(m[1], w), root[3] + px(m[2], h)];
     if (o._list === null) {
       o._list = [...o._targets];
-      o._ids = Float64Array.from(o._list, ([target]) => target[kId]);
+      o._ids = n.targets(o._list.map(([target]) => target[kId]));
       // A target that was not told about yet differs from every answer.
       o._known = Int32Array.from(o._list.flatMap(([, s]) => (s.intersecting === null ? [-2, 0] : [s.index, s.intersecting ? 1 : 0])));
     }
-    const changed = n.crossed(o._ids, o._known, root, o.thresholds);
+    const changed = n.crossed(o._ids, o._known, within, root, o.thresholds);
     if (changed === undefined) continue;
     const entries = [];
-    for (const i of changed) {
+    for (let at = 0; at < changed.length; at += 9) {
+      const i = changed[at];
       const [target, state] = o._list[i];
-      const connected = target.isConnected;
-      const r = connected ? n.rect(target[kId]) : [0, 0, 0, 0];
-      const rendered = connected && target.checkVisibility();
-      // What the scroll containers around the target leave of it.
-      const seen = rendered ? n.visibleRect(target[kId]) : [];
-      const x0 = seen.length === 0 ? 0 : Math.max(seen[0], root[0]);
-      const y0 = seen.length === 0 ? 0 : Math.max(seen[1], root[1]);
-      const x1 = seen.length === 0 ? -1 : Math.min(seen[2], root[2]);
-      const y1 = seen.length === 0 ? -1 : Math.min(seen[3], root[3]);
-      const intersecting = rendered && x1 >= x0 && y1 >= y0;
+      const r = [changed[at + 1], changed[at + 2], changed[at + 3] - changed[at + 1], changed[at + 4] - changed[at + 2]];
+      // What the scroll containers around the target leave of it, NaN for nothing.
+      const x0 = Math.max(changed[at + 5], root[0]);
+      const y0 = Math.max(changed[at + 6], root[1]);
+      const x1 = Math.min(changed[at + 7], root[2]);
+      const y1 = Math.min(changed[at + 8], root[3]);
+      const intersecting = x1 >= x0 && y1 >= y0;
       const area = r[2] * r[3];
       const ratio = !intersecting ? 0 : area > 0 ? ((x1 - x0) * (y1 - y0)) / area : 1;
       let index = -1;
