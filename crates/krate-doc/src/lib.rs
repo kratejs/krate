@@ -28,6 +28,8 @@ pub mod select;
 mod shell;
 pub mod tiles;
 mod tip;
+mod contact;
+pub use contact::{pointer_code, Contact, ContactPhase, SLOP};
 pub use style::servo::media_features::{preferences, set_preferences};
 
 /// [`preferences`] as scripts have them: 1 less motion, 2 more contrast.
@@ -148,6 +150,10 @@ pub struct Doc {
     buttons: u8,
     /// Where the pointer was last seen, in viewport coordinates.
     pointer: Option<(f32, f32)>,
+    /// The finger or pen whose event is being handled.
+    contact: Option<(blitz_traits::events::BlitzPointerId, blitz_traits::events::PointerDetails, bool)>,
+    /// Where the first finger went down, while it may still tap.
+    tap: Option<(f32, f32)>,
     find: find::FindState,
     /// `NodeTree::moves` when the last frame was recorded.
     drawn: Option<u64>,
@@ -229,6 +235,8 @@ impl Doc {
             markers,
             buttons: 0,
             pointer: None,
+            contact: None,
+            tap: None,
             find: find::FindState::default(),
             drawn: None,
             typeahead: (String::new(), None),

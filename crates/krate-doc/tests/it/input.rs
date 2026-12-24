@@ -482,3 +482,43 @@ fn a_pointer_that_is_taken_away_is_cancelled() {
     d.resolve();
     assert_eq!(rect(&d, "#btn")[3], 30.0, "it is not pressed any more");
 }
+
+#[test]
+fn a_finger_taps_pans_and_holds() {
+    use krate_doc::{Contact, ContactPhase as P};
+    let html = "<body style='margin:0;height:2000px'><button id=i style='display:block;height:40px'>b</button>\
+<div id=still style='height:100px;touch-action:none'></div>";
+    let mut doc = krate_doc::Doc::load(html, &krate_doc::Options::new("", "index.html"));
+    doc.resolve();
+    let finger = |phase| Contact {
+        id: 0,
+        pen: false,
+        phase,
+        pressure: 0.5,
+        tilt: (0, 0),
+        primary: true,
+    };
+    let drag = |doc: &mut krate_doc::Doc, from: f32| {
+        doc.contact(50.0, from, &finger(P::Down), 0);
+        for step in 1..5 {
+            doc.contact(50.0, from - 10.0 * step as f32, &finger(P::Move), 0);
+        }
+        doc.contact(50.0, from - 40.0, &finger(P::Cancel), 0);
+        doc.resolve();
+        doc.viewport_scroll().1
+    };
+    assert_eq!(drag(&mut doc, 120.0), 0.0, "touch-action: none");
+    // A tap focuses, but not before the finger is up. (The engine focuses a text
+    // field as soon as a finger touches it.)
+    doc.contact(20.0, 10.0, &finger(P::Down), 0);
+    assert_eq!(doc.focused(), None);
+    doc.contact(20.0, 10.0, &finger(P::Up), 0);
+    assert_eq!(doc.focused(), doc.select("#i"));
+    assert!(drag(&mut doc, 300.0) > 10.0, "a finger pans");
+    // One that moved away does not ask for a menu.
+    assert!(!doc.long_press(&finger(P::Down)));
+    doc.contact(20.0, 200.0, &finger(P::Down), 0);
+    assert!(doc.long_press(&finger(P::Down)));
+    assert!(doc.take_effects().context_menu.is_some());
+    assert_eq!(krate_doc::pointer_code(), 0.0);
+}

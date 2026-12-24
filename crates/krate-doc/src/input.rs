@@ -37,7 +37,7 @@ impl Button {
             Button::Secondary => MouseEventButton::Secondary,
         }
     }
-    fn bit(self) -> u8 {
+    pub(crate) fn bit(self) -> u8 {
         match self {
             Button::Main => 1,
             Button::Secondary => 2,
@@ -244,11 +244,11 @@ impl Doc {
         self.driver().handle_dom_event(event);
     }
 
-    fn pointer(&self, x: f32, y: f32, button: Button, mods: u32) -> BlitzPointerEvent {
+    pub(crate) fn pointer(&self, x: f32, y: f32, button: Button, mods: u32) -> BlitzPointerEvent {
         let scroll = self.doc.viewport_scroll();
         BlitzPointerEvent {
-            id: BlitzPointerId::MOUSE,
-            is_primary: true,
+            id: self.contact.map_or(BlitzPointerId::MOUSE, |c| c.0),
+            is_primary: self.contact.is_none_or(|c| c.2),
             coords: PointerCoords {
                 page_x: x + scroll.x as f32,
                 page_y: y + scroll.y as f32,
@@ -260,7 +260,7 @@ impl Doc {
             button: button.dom(),
             buttons: MouseEventButtons::from_bits_truncate(self.buttons),
             mods: modifiers(mods),
-            details: PointerDetails::default(),
+            details: self.contact.map_or_else(PointerDetails::default, |c| c.1),
             element: Point::default(),
             active_pointers: Arc::new(AtomicRefCell::new(Vec::new())),
         }
@@ -390,27 +390,8 @@ impl Doc {
         if matches!(button, Button::Main | Button::Secondary)
             && !self.outcome.press_prevented.get()
             && self.doc.get_focussed_node_id() == focus_before
-            && !self.doc.holds_scrollbar()
         {
-            let target = self
-                .doc
-                .get_hover_node_id()
-                .and_then(|id| self.focusable_ancestor(id));
-            match target {
-                Some(id) if Some(id) != focus_before => {
-                    if self.doc.set_focus_to(id) {
-                        self.drop_focus_ring(id);
-                        self.flush_events();
-                    }
-                }
-                Some(_) => {}
-                // Outside of everything that takes it the page has the focus.
-                None if self.focused().is_some() => {
-                    self.doc.clear_focus();
-                    self.flush_events();
-                }
-                None => {}
-            }
+            self.focus_pressed(self.doc.get_hover_node_id());
         }
         if button == Button::Main && !self.outcome.press_prevented.get() {
             self.edit(|ed| ed.press(x, y, mods));
@@ -424,6 +405,30 @@ impl Doc {
             if let Some(select) = select {
                 self.open_select(select);
             }
+        }
+    }
+
+    /// The focusable element under the pointer gets the focus. Outside of all
+    /// that take it the page has it.
+    pub(crate) fn focus_pressed(&mut self, under: Option<NodeId>) {
+        if self.doc.holds_scrollbar() {
+            return;
+        }
+        let before = self.doc.get_focussed_node_id();
+        let target = under.and_then(|id| self.focusable_ancestor(id));
+        match target {
+            Some(id) if Some(id) != before => {
+                if self.doc.set_focus_to(id) {
+                    self.drop_focus_ring(id);
+                    self.flush_events();
+                }
+            }
+            Some(_) => {}
+            None if self.focused().is_some() => {
+                self.doc.clear_focus();
+                self.flush_events();
+            }
+            None => {}
         }
     }
 
