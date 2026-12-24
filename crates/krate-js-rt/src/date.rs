@@ -147,7 +147,13 @@ fn text(t: f64, form: Form) -> String {
     let zone = || {
         let sign = if off < 0.0 { '-' } else { '+' };
         let a = off.abs() as u32;
-        format!("GMT{sign}{:02}{:02}", a / 60, a % 60)
+        // A zero winter offset alone does not identify a UTC zone.
+        let suffix = if a == 0 && matches!(std::env::var("TZ").as_deref(), Ok("UTC" | "Etc/UTC" | "UTC0")) {
+            " (Coordinated Universal Time)"
+        } else {
+            ""
+        };
+        format!("GMT{sign}{:02}{:02}{suffix}", a / 60, a % 60)
     };
     let us_date = || format!("{}/{d}/{}", m + 1.0, year(y));
     let us_time = || {
@@ -328,6 +334,11 @@ fn parse_words(s: &[u8]) -> Option<f64> {
         (Some(m), [(d, _), y]) if y.1 > 2 || y.0 > 31.0 => (*y, m, *d),
         (Some(m), [y, (d, _)]) if y.1 > 2 => (*y, m, *d),
         (Some(m), [(d, _), y]) => (*y, m, *d),
+        // Legacy single-number dates follow the browser convention.
+        // 1..12 are months in 2001, 13..31 are invalid, and 0 or
+        // numbers above 31 are years with the usual two-digit pivot.
+        (None, [(n, _)]) if *n == 0.0 || *n > 31.0 => ((*n, 2 + usize::from(*n >= 100.0)), 0.0, 1.0),
+        (None, [(n, _)]) if *n <= 12.0 => ((2001.0, 4), n - 1.0, 1.0),
         (None, [y, (m, _), (d, _)]) if y.1 > 2 => (*y, m - 1.0, *d),
         (None, [(m, _), (d, _), y]) => (*y, m - 1.0, *d),
         _ => return None,

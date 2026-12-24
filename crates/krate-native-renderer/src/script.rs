@@ -289,6 +289,8 @@ impl Embed {
 
     pub fn collect_garbage(&mut self, _: &mut Doc) {}
 
+    pub fn css_events(&mut self, _: &mut Doc, _: &[krate_doc::AnimationEventRecord]) {}
+
     pub fn set_join(&mut self, _: Option<u64>) {}
 
     pub fn traversed(&mut self, _: String, _: String) {}

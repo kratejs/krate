@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
 
-fn rust(source: &str) -> Result<Output, String> {
+fn rust(source: &str, ty: SourceType) -> Result<Output, String> {
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    let parsed = Parser::new(&allocator, source, ty).parse();
     if let Some(e) = parsed.diagnostics.first() {
         return Err(format!("does not parse: {e}"));
     }
@@ -120,7 +120,10 @@ fn main() {
         for (i, path) in chunk.iter().enumerate() {
             let n = c * per + i;
             let source = std::fs::read_to_string(suite.join("test").join(path)).unwrap_or_default();
-            let output = match rust(&source) {
+            // The sample excludes modules and sloppy-only tests. Even in
+            // strict scripts, top-level this is the global object.
+            let strict = format!("\"use strict\";\n{source}");
+            let output = match rust(&strict, SourceType::script()) {
                 Ok(o) if o.unsupported.is_empty() => o,
                 Ok(o) => {
                     let _ = writeln!(skipped, "{path}\tnot compiled: {}", o.unsupported[0]);
@@ -162,7 +165,7 @@ fn main() {
     }
     for file in &wanted {
         let source = std::fs::read_to_string(suite.join("harness").join(file)).unwrap_or_default();
-        match rust(&global_harness(&source)) {
+        match rust(&global_harness(&source), SourceType::mjs()) {
             Ok(o) if o.unsupported.is_empty() => {
                 harness.insert(file.clone(), o.code);
             }

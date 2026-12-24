@@ -34,6 +34,8 @@ what bundled web code uses), `test262/expected.tsv` what of it fails on compiled
 scripts. The suite itself is not in the repository. `test262/test262.py` fetches
 nothing: its text says how to get the suite, compile the list (`src/bin/test262.rs`
 writes a workspace) and run it, each test in a realm of its own, next to the same
-tests on QuickJS. A run exits 1 when the set of failures changed; `--update`
+tests on QuickJS. Both runners use strict scripts, so top-level `this` is the
+global object. On macOS the runner samples resident memory because the
+address-space limit used on Linux is unavailable. A run exits 1 when the set of failures changed; `--update`
 writes the new one. Tests of a directory `test262.py pick` leaves out: `eval` and
 `Function`, module code, realms, threads and proposals.

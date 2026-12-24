@@ -520,8 +520,27 @@ static BUFFER: &[FnInfo] = methods! {
         let n = b.borrow().len();
         let from = cx.relative(arg(args, 0), n, 0)?;
         let to = cx.relative(arg(args, 1), n, n)?;
-        let part = b.borrow().get(from..to.max(from)).unwrap_or(&[]).to_vec();
-        Ok(V::Obj(cx.new_buffer(part)))
+        let len = to.saturating_sub(from);
+        let ctor = cx.get_atom(this, cx.names.constructor)?;
+        let species = match ctor {
+            V::Undef => V::Undef,
+            V::Obj(_) => cx.get_atom(ctor, cx.names.species)?,
+            _ => return cx.type_error("constructor is not an object"),
+        };
+        if species.nullish() {
+            let part = b.borrow()[from..from + len].to_vec();
+            return Ok(V::Obj(cx.new_buffer(part)));
+        }
+        // Construction can run arbitrary user code. Read the bytes afterwards.
+        let result = cx.construct(species, &[V::Num(len as f64)])?;
+        let Some(Kind::Buffer(dest)) = result.obj().map(|o| &o.kind) else {
+            return cx.type_error("species did not return an ArrayBuffer");
+        };
+        if std::ptr::eq(b, dest) || dest.borrow().len() < len {
+            return cx.type_error("invalid ArrayBuffer returned by species");
+        }
+        dest.borrow_mut()[..len].copy_from_slice(&b.borrow()[from..from + len]);
+        Ok(result)
     };
 };
 
@@ -650,9 +669,10 @@ static DATA_CONSTRUCTOR: FnInfo = FnInfo::new(
 /// A getter of the typed arrays and views.
 fn layout<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     let kind = this.obj().map(|o| &o.kind);
-    let view = match kind {
-        Some(Kind::Typed(v) | Kind::DataView(v)) => Some(v),
-        _ => None,
+    let view = match (kind, cx.to_num(env[1])? as u8) {
+        (Some(Kind::Typed(v)), 0) | (Some(Kind::DataView(v)), 1) => Some(v),
+        (Some(Kind::Buffer(_)), 2) => None,
+        _ => return cx.type_error("Method called on incompatible receiver"),
     };
     let what = cx.to_num(env[0])? as u8;
     Ok(match (what, view, kind) {
@@ -686,7 +706,15 @@ macro_rules! constructors {
 
 impl<'g> Ctx<'g> {
     fn getter(&'g self, o: &'g Obj<'g>, name: &str, what: u8) {
-        let f = self.func(&LAYOUT, &[V::Num(f64::from(what))]);
+        let brand = if std::ptr::eq(o, self.proto(P::Bytes)) {
+            0.0
+        } else if std::ptr::eq(o, self.proto(P::DataView)) {
+            1.0
+        } else {
+            2.0
+        };
+        let f = self.func(&LAYOUT, &[V::Num(f64::from(what)), V::Num(brand)]);
+        self.name_function(f, self.str(&format!("get {name}")));
         self.define_acc(o, self.atom(name), Some(f), None, C);
     }
 
@@ -724,6 +752,7 @@ impl<'g> Ctx<'g> {
         if let V::Obj(base) = base {
             self.add(base, self.names.prototype, V::Obj(typed), 0);
             self.define(typed, self.names.constructor, V::Obj(base), crate::object::HIDDEN);
+            self.add_species(base);
             self.add_methods(base, STATICS);
         }
         for (e, info) in constructors!(I8 U8 Clamped I16 U16 I32 U32 F32 F64 I64 U64) {

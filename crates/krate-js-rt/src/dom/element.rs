@@ -2,22 +2,21 @@ use super::exotic::{declarations, value_of};
 use super::events::{class_proto, dispatch, make_event};
 use super::*;
 
-pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
+pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted_detail: Option<f64>) -> R<'g> {
     let id = id_of(cx, this)?;
     if host(cx).attribute(id, "disabled").is_some() {
         return Ok(V::Undef);
     }
-    // A click of a script is not trusted. That of Enter in a form is, and says
-    // that nothing was clicked.
-    let init = if trusted {
+    // Labels forward the click count. Keyboard activation has a count of zero.
+    let init = if let Some(detail) = trusted_detail {
         let init = cx.object();
-        cx.define(init, cx.atom("detail"), V::Num(0.0), 7);
+        cx.define(init, cx.atom("detail"), V::Num(detail), 7);
         V::Obj(init)
     } else {
         V::Undef
     };
     let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, init)?;
-    if trusted {
+    if trusted_detail.is_some() {
         super::events::trust(cx, click)?;
     }
     deliver_click(cx, this, id, click)?;
@@ -41,7 +40,11 @@ pub(super) fn deliver_click<'g>(
     if go && checked.is_none() {
         // The dialog of a file input, which pages often hide behind a button.
         host(cx).editing("pickFiles", &[id.0 as f64], &[]);
-        cx.activate(id);
+        let detail = match cx.get_named(click, "detail")? {
+            V::Num(n) => n,
+            _ => 0.0,
+        };
+        cx.activate(id, detail);
     }
     if let Some(on) = checked {
         if go {
@@ -89,7 +92,7 @@ pub(crate) fn set_value(cx: Cx<'_>, id: NodeId, text: &str) {
 
 /// `change` for a control that a script takes the focus from with another
 /// value than it had; the renderer says it for what the user does.
-fn changed<'g>(cx: Cx<'g>, this: V<'g>, id: NodeId) -> R<'g, ()> {
+pub(super) fn changed<'g>(cx: Cx<'g>, this: V<'g>, id: NodeId) -> R<'g, ()> {
     let now = host(cx).value(id).unwrap_or_default();
     let due = matches!(&*dom(cx).held.borrow(), Some((held, was)) if *held == id && *was != now);
     if due {
@@ -471,7 +474,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
             None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
         }
     };
-    "click" 0 |cx, this, _| click(cx, this, false);
+    "click" 0 |cx, this, _| click(cx, this, None);
     "focus" 0 |cx, this, _| focus(cx, this);
     "blur" 0 |cx, this, _| {
         let id = id_of(cx, this)?;

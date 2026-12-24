@@ -714,6 +714,12 @@ fn forget(target: &Path, before: &[String], written: &Written) {
         })
     };
     for triple in std::fs::read_dir(target).into_iter().flatten().flatten() {
+        // Newer Cargo groups the outputs and fingerprints by package.
+        // Match the entire generated name so similarly named chunks survive.
+        let build = triple.path().join("release/build");
+        for name in &gone {
+            let _ = std::fs::remove_dir_all(build.join(name));
+        }
         for below in ["release/deps", "release/.fingerprint", "release"] {
             let all = std::fs::read_dir(triple.path().join(below));
             for entry in all.into_iter().flatten().flatten() {

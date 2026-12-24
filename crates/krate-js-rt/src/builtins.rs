@@ -67,6 +67,11 @@ impl<'g> Ctx<'g> {
         self.define(self.global(), self.atom(name), v, HIDDEN);
     }
 
+    pub(crate) fn add_species(&'g self, ctor: &'g Obj<'g>) {
+        let get = self.func(&crate::array_api::SPECIES, &[]);
+        self.define_acc(ctor, self.names.species, Some(get), None, C);
+    }
+
     /// A global constructor whose instances have the prototype `p`.
     pub fn add_class(&'g self, info: &'static FnInfo, p: P, statics: List) -> &'g Obj<'g> {
         let f = self.func(info, &[]);
@@ -75,6 +80,9 @@ impl<'g> Ctx<'g> {
             self.add(o, self.names.prototype, V::Obj(proto), 0);
             self.define(proto, self.names.constructor, f, HIDDEN);
             self.add_methods(o, statics);
+            if matches!(p, P::Map | P::Set | P::ArrayBuffer) {
+                self.add_species(o);
+            }
             self.set_global(info.name, f);
             return o;
         }
@@ -371,14 +379,25 @@ static ARRAY: List = methods! {
         Ok(this)
     });
     "toSorted" 1 |cx, this, args| {
-        let sorted = sort(cx, cx.array_like(this)?, arg(args, 0))?;
+        let compare = arg(args, 0);
+        if !matches!(compare, V::Undef) {
+            function(cx, compare)?;
+        }
+        let sorted = sort(cx, cx.array_like(this)?, compare)?;
         Ok(cx.array(sorted))
     };
     "reduce" 1 |cx, this, args| reduce(cx, this, args, false);
     "reduceRight" 1 |cx, this, args| reduce(cx, this, args, true);
     "toReversed" 0 |cx, this, _| {
-        let mut list = cx.array_like(this)?;
-        list.reverse();
+        let o = V::Obj(to_object(cx, this)?);
+        let n = cx.to_num(cx.get_atom(o, cx.names.length)?)? as usize;
+        if n > 16_777_216 {
+            return cx.range_error("Invalid array length");
+        }
+        let mut list = Vec::with_capacity(n);
+        for i in (0..n).rev() {
+            list.push(cx.index(o, V::Num(i as f64))?);
+        }
         Ok(cx.array(list))
     };
     "toSpliced" 2 |cx, this, args| {
@@ -452,7 +471,7 @@ static ARRAY: List = methods! {
     "flatMap" 1 |cx, this, args| {
         let mut list = Vec::new();
         let f = function(cx, arg(args, 0))?;
-        cx.walk(cx.elements(this)?, |x, i| {
+        cx.walk(this, cx.elements(this)?, |x, i| {
             list.push(cx.call(f, arg(args, 1), &[x, V::Num(i as f64), this])?);
             Ok(false)
         })?;
@@ -503,9 +522,10 @@ fn iterate<'g>(cx: Cx<'g>, this: V<'g>, what: u8) -> R<'g> {
 
 fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
     let a = cx.elements(this)?;
+    function(cx, arg(args, 0))?;
     let n = a.len();
     for i in (0..n).rev() {
-        let x = a.get(i).unwrap_or_default().solid();
+        let x = cx.present(this, a, i)?.unwrap_or_default();
         if cx
             .call(arg(args, 0), arg(args, 1), &[x, V::Num(i as f64), this])?
             .truthy()
@@ -518,7 +538,7 @@ fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)>
 
 fn find_first<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
     let (l, f) = (cx.elements(this)?, function(cx, arg(args, 0))?);
-    let found = cx.first_of(l, |x, i| cx.call(f, arg(args, 1), &[x, i, this]))?;
+    let found = cx.first_of(this, l, |x, i| cx.call(f, arg(args, 1), &[x, i, this]))?;
     Ok(found.map_or((-1.0, V::Undef), |r| (r.0 as f64, r.1)))
 }
 
@@ -539,12 +559,12 @@ pub(crate) fn is_of_arrays(f: &'static FnInfo, name: &str) -> bool {
 fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
     let (a, f) = (cx.elements(this)?, function(cx, arg(args, 0))?);
     if !right {
-        return cx.reduce_of(a, args.get(1).copied(), |v, x, i| cx.call(f, V::Undef, &[v, x, i, this]));
+        return cx.reduce_on(this, a, args.get(1).copied(), |v, x, i| cx.call(f, V::Undef, &[v, x, i, this]));
     }
     let mut now = args.get(1).copied();
     for i in (0..a.len()).rev() {
         // Holes are skipped, and the array may shrink while it is read.
-        let Some(x) = a.there(i) else { continue };
+        let Some(x) = cx.present(this, a, i)? else { continue };
         now = Some(match now {
             Some(v) => cx.call(f, V::Undef, &[v, x, V::Num(i as f64), this])?,
             None => x,
@@ -590,9 +610,10 @@ impl<'g> Ctx<'g> {
 
 /// A stable merge sort: the order function may throw or be inconsistent.
 fn sort<'g>(cx: Cx<'g>, a: Vec<V<'g>>, f: V<'g>) -> R<'g, Vec<V<'g>>> {
-    if f.nullish() {
+    if matches!(f, V::Undef) {
         return sort_with(cx, a, None);
     }
+    function(cx, f)?;
     sort_with(cx, a, Some(&mut |x, y| cx.call(f, V::Undef, &[x, y])))
 }
 
@@ -1262,27 +1283,59 @@ static STRING: List = methods! {
     "@@iterator" 0 |cx, this, _| Ok(cx.iter_object(IterState::Str(units(cx, this)?, 0)));
 };
 
-fn table<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g RefCell<Table<'g>>> {
-    match v {
-        V::Obj(Obj {
-            kind: Kind::Map(t) | Kind::Set(t),
-            ..
-        }) => Ok(t),
-        _ => cx.type_error("Method called on incompatible receiver"),
-    }
-}
-fn weak<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g RefCell<FastMap<HashKey<'g>, V<'g>>>> {
-    match v {
-        V::Obj(Obj {
-            kind: Kind::Weak(t),
-            ..
-        }) => Ok(t),
+fn table<'g>(cx: Cx<'g>, v: V<'g>, map: bool) -> R<'g, &'g RefCell<Table<'g>>> {
+    match (v.obj().map(|o| &o.kind), map) {
+        (Some(Kind::Map(t)), true) | (Some(Kind::Set(t)), false) => Ok(t),
         _ => cx.type_error("Method called on incompatible receiver"),
     }
 }
 
-fn table_each<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
-    let t = table(cx, this)?;
+fn table_iter<'g>(cx: Cx<'g>, this: V<'g>, map: bool, what: u8) -> R<'g> {
+    table(cx, this, map)?;
+    iterate(cx, this, what)
+}
+fn weak<'g>(cx: Cx<'g>, v: V<'g>, map: bool) -> R<'g, &'g RefCell<FastMap<HashKey<'g>, V<'g>>>> {
+    match (v.obj().map(|o| &o.kind), map) {
+        (Some(Kind::Weak(t)), true) | (Some(Kind::WeakSet(t)), false) => Ok(t),
+        _ => cx.type_error("Method called on incompatible receiver"),
+    }
+}
+
+fn get_or_insert<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], weak_key: bool, computed: bool) -> R<'g> {
+    let k = match arg(args, 0) {
+        V::Num(n) => V::Num(n + 0.0),
+        k => k,
+    };
+    let prior = if weak_key {
+        let t = weak(cx, this, true)?;
+        if !crate::weak::can_be_weak(cx, k) {
+            return cx.type_error("Invalid value used as weak map key");
+        }
+        t.borrow().get(&HashKey(k)).copied()
+    } else {
+        table(cx, this, true)?.borrow().get(k)
+    };
+    let given = arg(args, 1);
+    if computed {
+        function(cx, given)?;
+    }
+    if let Some(v) = prior {
+        return Ok(v);
+    }
+    // The callback may mutate this same table. Do not hold a borrow
+    // across it, and write its result even if it inserted the key.
+    let value = if computed { cx.call(given, V::Undef, &[k])? } else { given };
+    if weak_key {
+        weak(cx, this, true)?.borrow_mut().insert(HashKey(k), value);
+    } else {
+        table(cx, this, true)?.borrow_mut().set(k, value);
+    }
+    Ok(value)
+}
+
+fn table_each<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], map: bool) -> R<'g> {
+    let t = table(cx, this, map)?;
+    function(cx, arg(args, 0))?;
     let (mut pos, mut last) = (0, 0);
     while let Some((k, v)) = { t.borrow().after(&mut pos, &mut last) } {
         cx.call(arg(args, 0), arg(args, 1), &[v, k, this])?;
@@ -1291,60 +1344,67 @@ fn table_each<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
 }
 
 static MAP: List = methods! {
-    "get" 1 |cx, this, args| Ok(table(cx, this)?.borrow().get(arg(args, 0)).unwrap_or_default());
-    "has" 1 |cx, this, args| boolean(table(cx, this)?.borrow().has(arg(args, 0)));
+    "getOrInsert" 2 |cx, this, args| get_or_insert(cx, this, args, false, false);
+    "getOrInsertComputed" 2 |cx, this, args| get_or_insert(cx, this, args, false, true);
+    "get" 1 |cx, this, args| Ok(table(cx, this, true)?.borrow().get(arg(args, 0)).unwrap_or_default());
+    "has" 1 |cx, this, args| boolean(table(cx, this, true)?.borrow().has(arg(args, 0)));
     "set" 2 |cx, this, args| {
-        table(cx, this)?.borrow_mut().set(arg(args, 0), arg(args, 1));
+        table(cx, this, true)?.borrow_mut().set(arg(args, 0), arg(args, 1));
         Ok(this)
     };
-    "delete" 1 |cx, this, args| boolean(table(cx, this)?.borrow_mut().delete(arg(args, 0)));
+    "delete" 1 |cx, this, args| boolean(table(cx, this, true)?.borrow_mut().delete(arg(args, 0)));
     "clear" 0 |cx, this, _| {
-        table(cx, this)?.borrow_mut().clear();
+        table(cx, this, true)?.borrow_mut().clear();
         Ok(V::Undef)
     };
-    "forEach" 1 |cx, this, args| table_each(cx, this, args);
-    "keys" 0 |cx, this, _| iterate(cx, this, 0);
-    "values" 0 |cx, this, _| iterate(cx, this, 1);
-    "entries" 0 |cx, this, _| iterate(cx, this, 2);
-    "@@iterator" 0 |cx, this, _| iterate(cx, this, 2);
+    "forEach" 1 |cx, this, args| table_each(cx, this, args, true);
+    "keys" 0 |cx, this, _| table_iter(cx, this, true, 0);
+    "values" 0 |cx, this, _| table_iter(cx, this, true, 1);
+    "entries" 0 |cx, this, _| table_iter(cx, this, true, 2);
 };
 static SET: List = methods! {
-    "has" 1 |cx, this, args| boolean(table(cx, this)?.borrow().has(arg(args, 0)));
+    "has" 1 |cx, this, args| boolean(table(cx, this, false)?.borrow().has(arg(args, 0)));
     "add" 1 |cx, this, args| {
-        table(cx, this)?.borrow_mut().set(arg(args, 0), arg(args, 0));
+        table(cx, this, false)?.borrow_mut().set(arg(args, 0), arg(args, 0));
         Ok(this)
     };
-    "delete" 1 |cx, this, args| boolean(table(cx, this)?.borrow_mut().delete(arg(args, 0)));
+    "delete" 1 |cx, this, args| boolean(table(cx, this, false)?.borrow_mut().delete(arg(args, 0)));
     "clear" 0 |cx, this, _| {
-        table(cx, this)?.borrow_mut().clear();
+        table(cx, this, false)?.borrow_mut().clear();
         Ok(V::Undef)
     };
-    "forEach" 1 |cx, this, args| table_each(cx, this, args);
-    "keys" 0 |cx, this, _| iterate(cx, this, 0);
-    "values" 0 |cx, this, _| iterate(cx, this, 0);
-    "entries" 0 |cx, this, _| iterate(cx, this, 2);
-    "@@iterator" 0 |cx, this, _| iterate(cx, this, 0);
+    "forEach" 1 |cx, this, args| table_each(cx, this, args, false);
+    "values" 0 |cx, this, _| table_iter(cx, this, false, 0);
+    "entries" 0 |cx, this, _| table_iter(cx, this, false, 2);
 };
 static WEAK: List = methods! {
-    "get" 1 |cx, this, args| Ok(weak(cx, this)?.borrow().get(&HashKey(arg(args, 0))).copied().unwrap_or_default());
-    "has" 1 |cx, this, args| boolean(weak(cx, this)?.borrow().contains_key(&HashKey(arg(args, 0))));
-    "set" 2 |cx, this, args| weak_set(cx, this, arg(args, 0), arg(args, 1));
-    "add" 1 |cx, this, args| weak_set(cx, this, arg(args, 0), V::Bool(true));
-    "delete" 1 |cx, this, args| boolean(weak(cx, this)?.borrow_mut().remove(&HashKey(arg(args, 0))).is_some());
+    "getOrInsert" 2 |cx, this, args| get_or_insert(cx, this, args, true, false);
+    "getOrInsertComputed" 2 |cx, this, args| get_or_insert(cx, this, args, true, true);
+    "get" 1 |cx, this, args| Ok(weak(cx, this, true)?.borrow().get(&HashKey(arg(args, 0))).copied().unwrap_or_default());
+    "has" 1 |cx, this, args| boolean(weak(cx, this, true)?.borrow().contains_key(&HashKey(arg(args, 0))));
+    "set" 2 |cx, this, args| weak_set(cx, this, arg(args, 0), arg(args, 1), true);
+
+    "delete" 1 |cx, this, args| boolean(weak(cx, this, true)?.borrow_mut().remove(&HashKey(arg(args, 0))).is_some());
 };
 
-fn weak_set<'g>(cx: Cx<'g>, this: V<'g>, k: V<'g>, v: V<'g>) -> R<'g> {
+static WEAK_SET: List = methods! {
+    "has" 1 |cx, this, args| boolean(weak(cx, this, false)?.borrow().contains_key(&HashKey(arg(args, 0))));
+    "add" 1 |cx, this, args| weak_set(cx, this, arg(args, 0), V::Bool(true), false);
+    "delete" 1 |cx, this, args| boolean(weak(cx, this, false)?.borrow_mut().remove(&HashKey(arg(args, 0))).is_some());
+};
+
+fn weak_set<'g>(cx: Cx<'g>, this: V<'g>, k: V<'g>, v: V<'g>, map: bool) -> R<'g> {
     if !crate::weak::can_be_weak(cx, k) {
         return cx.type_error("Invalid value used as weak map key");
     }
-    weak(cx, this)?.borrow_mut().insert(HashKey(k), v);
+    weak(cx, this, map)?.borrow_mut().insert(HashKey(k), v);
     Ok(this)
 }
 
-fn size<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
-    num(table(cx, this)?.borrow().len() as f64)
+fn size<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
+    num(table(cx, this, env[0].truthy())?.borrow().len() as f64)
 }
-static SIZE: FnInfo = FnInfo::new("size", size, 0, FnKind::Arrow);
+static SIZE: FnInfo = FnInfo::new("get size", size, 0, FnKind::Arrow);
 
 static OBJECT: List = methods! {
     "hasOwnProperty" 1 |cx, this, args| {
@@ -1664,8 +1724,9 @@ static NUMBER: List = methods! {
         }
     };
     "toFixed" 1 |cx, this, args| {
-        let (n, d) = (this_num(cx, this)?, cx.to_num(arg(args, 0))?);
-        if d.is_finite() && !(0.0..101.0).contains(&d) || d.is_infinite() {
+        let n = this_num(cx, this)?;
+        let d = cx.to_num(arg(args, 0))?.trunc();
+        if !d.is_nan() && !(0.0..=100.0).contains(&d) {
             return cx.range_error("toFixed() digits argument must be between 0 and 100");
         }
         Ok(cx.str(&text::fixed(n, if d.is_nan() { 0 } else { d as usize })))
@@ -1959,12 +2020,54 @@ fn un_uri<'g>(cx: Cx<'g>, v: V<'g>, keep: &str) -> R<'g> {
     }
 }
 
+/// Annex B operates on UTF-16 code units, including isolated surrogates.
+/// A malformed escape is left verbatim, unlike decodeURIComponent.
+fn unescape<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g> {
+    let input = cx.to_js(v)?.units();
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] == b'%' as u16 {
+            let wide = input.get(i + 1) == Some(&(b'u' as u16));
+            let start = i + 1 + usize::from(wide);
+            let end = start + if wide { 4 } else { 2 };
+            if let Some(digits) = input.get(start..end)
+                && let Some(unit) = digits.iter().try_fold(0u16, |n, &u| {
+                    let digit = char::from_u32(u32::from(u))?.to_digit(16)?;
+                    Some(n * 16 + digit as u16)
+                })
+            {
+                out.push(unit);
+                i = end;
+                continue;
+            }
+        }
+        out.push(input[i]);
+        i += 1;
+    }
+    Ok(cx.utf16(&out))
+}
+
+#[test]
+fn unescape_preserves_malformed_sequences_and_utf16() {
+    crate::Vm::new().enter(|cx| {
+        let input = cx.str("%41%2b%u00e9%uD800%u12%41%g0%+F%%42");
+        let V::Str(output) = unescape(cx, input).expect("unescape") else {
+            panic!("a string");
+        };
+        let mut expected = vec![65, 43, 233, 0xd800];
+        expected.extend("%u12A%g0%+F%B".encode_utf16());
+        assert_eq!(output.units().as_ref(), &expected);
+    });
+}
+
 const MARKS: &str = "-_.!~*'()";
 static GLOBALS: List = methods! {
     "parseInt" 2 |cx, _, args| num(text::parse_int(&cx.to_string(arg(args, 0))?, crate::ops::to_u32(cx.to_num(arg(args, 1))?)));
     "parseFloat" 1 |cx, _, args| num(text::parse_float(&cx.to_string(arg(args, 0))?));
     "isNaN" 1 |cx, _, args| boolean(cx.to_num(arg(args, 0))?.is_nan());
     "isFinite" 1 |cx, _, args| boolean(cx.to_num(arg(args, 0))?.is_finite());
+    "unescape" 1 |cx, _, args| unescape(cx, arg(args, 0));
     "encodeURIComponent" 1 |cx, _, args| uri(cx, arg(args, 0), MARKS);
     "encodeURI" 1 |cx, _, args| uri(cx, arg(args, 0), "-_.!~*'();/?:@&=+$,#");
     "decodeURIComponent" 1 |cx, _, args| un_uri(cx, arg(args, 0), "");
@@ -2037,21 +2140,28 @@ fn make_table<'g>(cx: Cx<'g>, p: P, args: &[V<'g>]) -> R<'g> {
     let kind = match p {
         P::Map => Kind::Map(Box::default()),
         P::Set => Kind::Set(Box::default()),
+        P::WeakSet => Kind::WeakSet(Box::default()),
         _ => Kind::Weak(Box::default()),
     };
     let o = cx.alloc_new(p, kind)?;
     if !arg(args, 0).nullish() {
+        let adder = function(cx, cx.get_named(V::Obj(o), if map { "set" } else { "add" })?)?;
         let mut it = cx.iter(arg(args, 0))?;
         while let Some(e) = cx.step(&mut it)? {
-            let (k, v) = if map {
-                (cx.index(e, V::Num(0.0))?, cx.index(e, V::Num(1.0))?)
-            } else {
-                (e, e)
+            let add = || {
+                if !map {
+                    return cx.call(adder, V::Obj(o), &[e]);
+                }
+                if !matches!(e, V::Obj(_)) {
+                    return cx.type_error("Iterator value is not an entry object");
+                }
+                let key = cx.index(e, V::Num(0.0))?;
+                let value = cx.index(e, V::Num(1.0))?;
+                cx.call(adder, V::Obj(o), &[key, value])
             };
-            match &o.kind {
-                Kind::Weak(_) => drop(weak_set(cx, V::Obj(o), k, v)?),
-                Kind::Map(t) | Kind::Set(t) => t.borrow_mut().set(k, v),
-                _ => {}
+            if let Err(err) = add() {
+                cx.close_thrown(&it);
+                return Err(err);
             }
         }
     }
@@ -2075,16 +2185,24 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(cx.proto(P::Map), MAP);
     cx.add_methods(cx.proto(P::Set), SET);
     cx.add_methods(cx.proto(P::WeakMap), WEAK);
-    cx.add_methods(cx.proto(P::WeakSet), WEAK);
+    cx.add_methods(cx.proto(P::WeakSet), WEAK_SET);
     crate::promise_api::install_prototype(cx);
     cx.add_methods(cx.proto(P::Iterator), ITERATOR);
     cx.add_methods(cx.proto(P::Generator), GENERATOR);
     cx.add_methods(cx.proto(P::AsyncGenerator), ASYNC_GENERATOR);
     for p in [P::Map, P::Set] {
+        let proto = cx.proto(p);
+        let map = matches!(p, P::Map);
+        if let Ok(next) = cx.get_named(V::Obj(proto), if map { "entries" } else { "values" }) {
+            cx.define(proto, cx.names.iterator, next, HIDDEN);
+            if !map {
+                cx.define(proto, cx.atom("keys"), next, HIDDEN);
+            }
+        }
         cx.define_acc(
             cx.proto(p),
             cx.atom("size"),
-            Some(cx.func(&SIZE, &[])),
+            Some(cx.func(&SIZE, &[V::Bool(matches!(p, P::Map))])),
             None,
             C,
         );
@@ -2361,9 +2479,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         }
     }
     cx.set_global("globalThis", V::Obj(cx.global()));
-    cx.set_global("undefined", V::Undef);
-    cx.set_global("NaN", V::Num(f64::NAN));
-    cx.set_global("Infinity", V::Num(f64::INFINITY));
+    cx.define(cx.global(), cx.atom("undefined"), V::Undef, 0);
+    cx.define(cx.global(), cx.atom("NaN"), V::Num(f64::NAN), 0);
+    cx.define(cx.global(), cx.atom("Infinity"), V::Num(f64::INFINITY), 0);
     // Last: it adds to what is made above.
     cx.install_newer();
 }

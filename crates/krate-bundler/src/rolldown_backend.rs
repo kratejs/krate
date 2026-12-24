@@ -410,6 +410,18 @@ async fn generate_once(
         .unwrap_or_default();
     let mut builtins = BTreeSet::new();
     let mut env_reads: BTreeMap<String, BTreeSet<String>> = Default::default();
+    // Hidden source maps are inputs to name extraction. Use Rolldown's
+    // filenames so server chunks and custom extensions are covered too.
+    let mut private_maps = BTreeSet::new();
+    if req.script.is_none() {
+        for asset in &out.assets {
+            if let Output::Chunk(chunk) = asset
+                && let Some(name) = &chunk.sourcemap_filename
+            {
+                private_maps.insert(name.clone());
+            }
+        }
+    }
     for o in out.assets {
         match o {
             Output::Chunk(c) => {
@@ -468,8 +480,7 @@ async fn generate_once(
                     names,
                 });
             }
-            // The source map was only for the names of the chunk.
-            Output::Asset(a) if req.script.is_none() && a.filename.ends_with(".js.map") => {}
+            Output::Asset(a) if private_maps.contains(a.filename.as_str()) => {}
             Output::Asset(a) => files.push(OutputFile {
                 path: a.filename.to_string(),
                 contents: a.source.as_bytes().to_vec(),

@@ -147,6 +147,20 @@ def bounded():
     resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
 
 
+def watch_memory(p):
+    # Darwin rejects the 2 GiB address-space limit. Sample resident KiB
+    # instead. The per-test wall clock below still bounds a hung runner.
+    while p.poll() is None:
+        rss = subprocess.run(['ps', '-o', 'rss=', '-p', str(p.pid)], capture_output=True).stdout.strip()
+        if rss.isdigit() and int(rss) > 2 << 20:
+            p.kill()
+            return
+        try:
+            p.wait(timeout=0.05)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def drive(command, env):
     """Runs a runner from test to test, starting it again after one that ends
     the process or does not return."""
@@ -154,7 +168,9 @@ def drive(command, env):
     errors = tempfile.TemporaryFile()
     while True:
         p = subprocess.Popen(command(first), stdout=subprocess.PIPE, stderr=errors, env=env,
-                             preexec_fn=bounded)
+                             preexec_fn=None if sys.platform == 'darwin' else bounded)
+        if sys.platform == 'darwin':
+            threading.Thread(target=watch_memory, args=(p,), daemon=True).start()
         lines = queue.Queue()
         # Given, not captured: the reader of a killed runner outlives it.
         def read(out, to):

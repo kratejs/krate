@@ -122,6 +122,7 @@ impl Logic for Page {
     fn unload(&self) {}
     fn discard(&self) {}
     fn collect(&self) {}
+    fn still(&self) {}
 }
 
 unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {

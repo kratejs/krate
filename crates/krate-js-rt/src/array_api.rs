@@ -282,7 +282,7 @@ static FROM_ASYNC: FnInfo = FnInfo::new("fromAsync", from_async, 1, FnKind::Arro
 fn species_itself<'g>(_: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     Ok(this)
 }
-static SPECIES: FnInfo = FnInfo::new("get [Symbol.species]", species_itself, 0, FnKind::Arrow);
+pub(crate) static SPECIES: FnInfo = FnInfo::new("get [Symbol.species]", species_itself, 0, FnKind::Arrow);
 
 pub(crate) fn install<'g>(cx: Cx<'g>) {
     let proto = cx.proto(P::Array);

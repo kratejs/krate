@@ -2,7 +2,8 @@
 //! and a choice from the list do to the document, and what they ask of the
 //! window.
 
-use krate_doc::{Button, Doc, EditCommand, Options, MOD_ALT, MOD_CTRL};
+use krate_doc::editing::commands::ACTION;
+use krate_doc::{Button, Doc, EditCommand, Options, MOD_ALT};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -188,7 +189,7 @@ fn the_secondary_button_asks_for_a_context_menu() {
     let mut doc = doc();
     let field = doc.select("#field").unwrap();
     press(&mut doc, "#field", Button::Main);
-    key(&mut doc, "a", MOD_CTRL);
+    key(&mut doc, "a", ACTION);
     doc.take_effects();
     press(&mut doc, "#field", Button::Secondary);
     let effects = doc.take_effects();

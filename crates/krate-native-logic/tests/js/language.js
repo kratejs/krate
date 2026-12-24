@@ -288,6 +288,7 @@ out('date parts', d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.ge
 d.setDate(d.getDate() + 2); d.setHours(25);
 out('date set', d.getMonth(), d.getDate(), d.getHours(), d.toDateString(), Date.UTC(2024, 0, 1), new Date(0).toISOString(), new Date(-1e14).toISOString(), String(new Date(NaN)), new Date(NaN).getTime());
 out('date text', Date.parse('2024-03-07'), Date.parse('2024-03-07T10:00:00Z'), Date.parse('2024-03-07T10:00:00.5+02:30'), Date.parse('Thu, 07 Mar 2024 10:00:00 GMT'), Date.parse('7 March 2024 10:00 GMT+0200'), Date.parse('not a date'), Date.parse('2024-03-07T10:00') === new Date(2024, 2, 7, 10).getTime(), Date.parse('March 7, 2024') === new Date(2024, 2, 7).getTime(), Date.parse(d.toString()) === Math.floor(d / 1000) * 1000, Date.parse(d.toUTCString()) === Math.floor(d / 1000) * 1000);
+out('legacy numeric dates', ['0', '1', '12', '13', '31', '32', '49', '50', '99', '100', '001'].map(s => new Date(s).toDateString()).join('|'));
 out('date prim', typeof (d + 1), typeof (d - 1), d < new Date(), JSON.stringify({ d: new Date(0) }), errors(() => new Date(NaN).toISOString()), new Date(2024, 0).getMonth(), new Date(99, 0).getFullYear());
 out('normalize', 'é'.normalize('NFD').length, 'é'.normalize().length, '①'.normalize('NFKC'), 'abc'.normalize('NFD'), errors(() => 'a'.normalize('x')));
 
@@ -533,6 +534,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   function* over() { yield* [1, 2]; }
   it = over(); it.next(); out('no throw', kind(() => it.throw(7)));
   out('radix', [NaN, Infinity, -Infinity, -0.5, 1e300, 5e-324, 255.5, 0.1].map((n) => n.toString(16).slice(0, 80)), (1 / 3).toString(3), (-1e-7).toString(36));
+  out('fractional digits', (2.5).toFixed(-0.1), (1).toFixed(100.9), (1.25).toFixed(NaN));
   out('fixed', [-0, 1e21, -1e21, Infinity, 1.005, 2.5, -2.5, -1e-7].map((n) => [n.toFixed(0), n.toFixed(2)]));
   out('locale', (-0).toLocaleString('en-US'), (1e21).toLocaleString('en-US'), (6.195).toLocaleString('en-US', { maximumFractionDigits: 1 }), (2).toLocaleString('en-US', { minimumFractionDigits: 2 }), Number.parseInt === parseInt, Number.parseFloat === parseFloat);
   const m = [1, 2, 3], s = [3, 2, 1];
@@ -581,7 +583,7 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   out('named groups of wide text', named);
   out('past the end', 'abc'.indexOf('', 99), 'é'.indexOf('', 99), 'abc'.indexOf('c', 99));
   out('pow of one', Math.pow(1, NaN), Math.pow(-1, Infinity), 1 ** Infinity, Math.pow(NaN, 0));
-  out('parse int', parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
+  out('parse int', parseInt('9007199254740991', 36), parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
 }
 out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)].map((n) => 1 / n), Math.hypot(Infinity, NaN), Math.hypot(3, 4), Math.hypot(1e300, 0));
 {

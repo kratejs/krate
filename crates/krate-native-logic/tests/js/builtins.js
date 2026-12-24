@@ -16,6 +16,7 @@ out('arrays 2', a.slice(-2), a.slice(1, 3), a.concat([6], 7), a.find((x) => x > 
   out('entries', seen);
 }
 out('strings', 'a-b-c'.split('-'), 'abc'.split(''), 'a1b22'.split(/\d+/), 'a1b'.split(/(\d)/), 'abc'.slice(-2), 'abc'.substring(2, 0), 'abc'.at(-1), 'abcabc'.indexOf('c', 3), ' x '.trim(), 'x'.padStart(3, 'ab'), 'x'.repeat(3), 'ABC'.toLowerCase(), 'abc'.charCodeAt(1), 'abc'[1], 'abc'.length);
+out('unescape', unescape('%41%2b%u00e9%uD83D%uDE00'), unescape('%uD800').charCodeAt(0), unescape('%u12%41%g0%+F%%42'), unescape(12));
 out('unicode', '😀a'.length, [...'😀a'].length, '😀'.codePointAt(0), String.fromCharCode(72, 105), String.fromCodePoint(128512), 'é'.toUpperCase(), encodeURIComponent('é &/'), decodeURIComponent('%C3%A9'));
 out('replace', 'aXbX'.replace('X', '-'), 'aXbX'.replaceAll('X', '$&$&'), 'john smith'.replace(/(\w+) (\w+)/, '$2 $1'), 'a1b2'.replace(/\d/g, (m, i) => `[${m}${i}]`), 'x'.replace('x', '$$'));
 {
@@ -176,4 +177,56 @@ console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, 
   out('json values', [undefined, () => 1, Symbol('s'), null, NaN, -0, 1e21, 1 / 3, new Date(0), Object(1), Object('s'), Object(false), new Map([[1, 2]]), Object.create({ up: 1 }), new Proxy([1, 2], {}), new Proxy({ a: 1 }, {}), new (class K { x = 1; #y = 2; get z() { return 3; } })()].map((v) => String(JSON.stringify(v))));
   const loops = []; for (const make of [() => { const a = []; a.push([a]); return a; }, () => 1n, () => ({ a: { toJSON() { throw new RangeError('x'); } } })]) try { loops.push(JSON.stringify(make())); } catch (e) { loops.push(e.name); } const twice = { a: 1 }; out('json fails', loops, JSON.stringify([twice, twice]));
   Object.prototype.toJSON = function () { return 'all'; }; const all = JSON.stringify([{ a: 1 }, 1]); delete Object.prototype.toJSON; console.log('json for all ' + all + JSON.stringify([{ a: 1 }, 1]));
+}
+
+{
+  const error = f => { try { f(); return 'no error'; } catch (e) { return e.name; } };
+  const get = (type, key) => Object.getOwnPropertyDescriptor(type.prototype, key).get;
+  const buffer = new ArrayBuffer(4);
+  const bytes = new Uint8Array(buffer);
+  out('collection brands', error(() => Map.prototype.get.call(new Set(), 1)),
+      error(() => Set.prototype.entries.call(new Map())), error(() => get(Map, 'size').call(new Set())),
+      error(() => get(DataView, 'buffer').call(bytes)), error(() => get(ArrayBuffer, 'byteLength').call(bytes)),
+      error(() => get(Object.getPrototypeOf(Uint8Array), 'byteOffset').call(new DataView(buffer))));
+  out('empty callbacks', error(() => [].findLast(0)), error(() => [].findLastIndex(null)),
+      error(() => [].sort(null)), error(() => [].toSorted(1)), error(() => new Map().forEach(2)));
+  out('species getters', [Map, Set, ArrayBuffer, Uint8Array].map(type => type[Symbol.species] === type));
+  buffer.constructor = { [Symbol.species]: function(n) { bytes[1] = 7; return new ArrayBuffer(n + 1); } };
+  out('slice species', Array.from(new Uint8Array(buffer.slice(1, 3))));
+  buffer.constructor = { [Symbol.species]: function() { return buffer; } };
+  out('slice alias', error(() => buffer.slice(1)));
+}
+
+out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
+  const d = Object.getOwnPropertyDescriptor(globalThis, k);
+  return [d.configurable, d.writable, d.enumerable];
+}));
+{
+  const log = [];
+  const item = [1, 'old'];
+  Object.defineProperty(item, 0, {
+    get() { log.push('get'); throw new RangeError(); },
+    set(v) { log.push(v); }
+  });
+  item[0] = 42;
+  function* entries() { try { yield item; } finally { log.push('closed'); } }
+  try { new Map(entries()); } catch (e) { log.push(e.name); }
+  delete item[0];
+  out('indexed accessor', log, 0 in item);
+  out('iteration aliases', Map.prototype.entries === Map.prototype[Symbol.iterator],
+      Set.prototype.keys === Set.prototype.values, Set.prototype.values === Set.prototype[Symbol.iterator]);
+  for (const m of [new Map(), new WeakMap()]) {
+    const key = {};
+    const first = m.getOrInsertComputed(key, k => { m.set(k, 1); return 2; });
+    out('insert', first, m.getOrInsert(key, 3), m.get(key));
+  }
+  const set = new WeakSet([item]);
+  out('weak set', set.has(item), set.delete(item), set.has(item), typeof set.get);
+}
+{
+  const arr = [0, 1, 2];
+  const seen = [];
+  Object.defineProperty(arr, 0, { get() { seen.push(0); return 9; } });
+  Object.defineProperty(arr, 2, { get() { seen.push(2); return 7; } });
+  out('live array indices', arr.toReversed(), arr.filter(x => x > 1), arr.reduce((sum, x) => sum + x, 0), seen);
 }

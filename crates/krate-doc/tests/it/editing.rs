@@ -1,12 +1,14 @@
 //! Selecting, editing, the clipboard, dragging and list boxes without a script engine.
 //! `krate-script/tools/scriptdiff/editing` compares the same with Chromium.
 
+use krate_doc::editing::commands::ACTION;
 use krate_doc::editing::transfer::{Allowed, Effect, Format, HTML, TEXT, URIS};
 use krate_doc::editing::{field, sel, words};
-use krate_doc::{Button, Doc, EditCommand, MOD_CTRL, MOD_SHIFT, Options};
+use krate_doc::{Button, Doc, EditCommand, MOD_SHIFT, Options};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+const WORD: u32 = if cfg!(target_os = "macos") { krate_doc::MOD_ALT } else { ACTION };
 const CSS: &str = "<style>body{margin:20px;font:16px/24px 'Liberation Sans',sans-serif}p{margin:0 0 12px}</style>";
 
 fn page(body: &str) -> Doc {
@@ -27,11 +29,17 @@ fn keys(d: &mut Doc, list: &[&str]) {
         let (mut mods, mut key) = (0, *key);
         while let Some((m, rest)) = key.split_once('+').filter(|(_, r)| !r.is_empty()) {
             mods |= match m {
-                "C" => MOD_CTRL,
+                "C" => ACTION,
+                "W" => WORD,
                 "S" => MOD_SHIFT,
                 _ => 0,
             };
             key = rest;
+        }
+        // macOS uses Command+Shift+Z for redo.
+        if cfg!(target_os = "macos") && mods == ACTION && key == "y" {
+            key = "z";
+            mods |= MOD_SHIFT;
         }
         d.key_down(key, mods, false);
         d.key_up(key, mods);
@@ -147,7 +155,7 @@ fn one_history_for_all_fields() {
 fn a_selection_that_was_replaced_is_selected_again() {
     let mut d = page("<input id=a value='one two'>");
     focus(&mut d, "#a");
-    keys(&mut d, &["Home", "C+S+ArrowRight"]);
+    keys(&mut d, &["Home", "W+S+ArrowRight"]);
     types(&mut d, "new");
     assert_eq!(value(&d, "#a"), "new two");
     keys(&mut d, &["C+z"]);
@@ -273,7 +281,7 @@ fn an_editor_is_edited_and_undone() {
     assert_eq!(html(&d, "#e"), "<p>one two x~</p><p>ythree</p>");
     keys(&mut d, &["Home", "Backspace"]);
     assert_eq!(html(&d, "#e"), "<p>one two x ythree</p>");
-    keys(&mut d, &["C+Backspace", "S+Enter"]);
+    keys(&mut d, &["W+Backspace", "S+Enter"]);
     assert_eq!(html(&d, "#e"), "<p>one two~<br>ythree</p>");
     for _ in 0..12 {
         keys(&mut d, &["C+z"]);
@@ -301,7 +309,7 @@ fn an_editor_deletes_across_elements_and_keeps_a_line() {
 fn bold_goes_on_and_off() {
     let mut d = page("<div id=e contenteditable><p>one two</p></div>");
     focus(&mut d, "#e");
-    keys(&mut d, &["C+S+ArrowRight", "C+b"]);
+    keys(&mut d, &["W+S+ArrowRight", "C+b"]);
     assert_eq!(html(&d, "#e"), "<p><b>one</b> two</p>");
     keys(&mut d, &["C+b"]);
     assert_eq!(html(&d, "#e"), "<p>one two</p>");
@@ -350,7 +358,7 @@ fn a_list_box_is_chosen_from_by_pointer_and_key() {
     click(&mut d, 1, 0);
     click(&mut d, 3, MOD_SHIFT);
     assert_eq!(chosen(&d), [1, 2, 3]);
-    click(&mut d, 2, MOD_CTRL);
+    click(&mut d, 2, ACTION);
     assert_eq!(chosen(&d), [1, 3]);
     assert_eq!(told.borrow().len(), 6);
     keys(&mut d, &["ArrowDown", "S+ArrowDown"]);
@@ -400,6 +408,8 @@ fn text_is_dragged_from_a_field_to_another_place() {
     d.pointer_up(to.0, to.1, Button::Main, 0);
     assert_eq!((value(&d, "#f").as_str(), caret(&d, "#f")), ("absome", (2, 6)));
     assert_eq!(html(&d, "#p"), "some words", "it stays where it cannot be edited");
+    keys(&mut d, &["C+z"]);
+    assert_eq!((value(&d, "#f").as_str(), caret(&d, "#f")), ("ab", (0, 0)));
 }
 
 #[test]

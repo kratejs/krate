@@ -558,8 +558,20 @@ fn error<'g, T>(cx: Cx<'g>, name: &str, message: &str) -> R<'g, T> {
     cx.throw(e)
 }
 
+// Commit a dirty control before its removal so change can still bubble.
+fn before_remove(cx: Cx<'_>, id: NodeId) {
+    let held = dom(cx).held.borrow().as_ref().map(|(n, _)| *n);
+    if let Some(field) = held
+        && host(cx).active() == Some(field)
+        && std::iter::successors(Some(field), |n| host(cx).parent(*n)).any(|n| n == id)
+    {
+        let _ = element::changed(cx, node(cx, field), field);
+    }
+}
+
 /// Takes a node out of its tree. The tree it was may be garbage then.
 fn detach(cx: Cx<'_>, id: NodeId) {
+    before_remove(cx, id);
     let was = observed(cx).then(|| Neighbours::of(cx, id));
     if host(cx).remove(id) {
         dom(cx).detached.borrow_mut().insert(id);
@@ -756,7 +768,7 @@ pub(crate) fn name_of_child<'g>(cx: Cx<'g>, o: &Obj<'g>, child: &Obj<'g>) -> Str
     name.unwrap_or_else(|| match &o.kind {
         Kind::Array(a) => format!("[item of {}]", a.len()),
         Kind::Map(m) | Kind::Set(m) => format!("[entry of {}]", m.borrow().len()),
-        Kind::Weak(_) => "[weak entry]".into(),
+        Kind::Weak(_) | Kind::WeakSet(_) => "[weak entry]".into(),
         Kind::Func(f) => format!("({} captures)", f.name),
         Kind::Direct(_) => "(direct code)".into(),
         Kind::Promise(_) => "(promise)".into(),
@@ -777,6 +789,7 @@ fn new_text<'g>(cx: Cx<'g>, s: &str) -> V<'g> {
 fn remove_kids(cx: Cx<'_>, id: NodeId) {
     let all = host(cx).children(id);
     for c in &all {
+        before_remove(cx, *c);
         if host(cx).remove(*c) {
             dom(cx).detached.borrow_mut().insert(*c);
         }
@@ -804,8 +817,12 @@ fn set_text<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g> {
         if !old.is_empty() || !new.is_empty() {
             record(cx, Change::Children(id, &new, &old, None, None));
         }
-    } else if !host.set_text(id, &s) {
-        remove_kids(cx, id);
+    } else {
+        // Host.set_text can update one child in place. DOM textContent
+        // instead detaches even a lone text node, moving live ranges.
+        if host.first_child(id, false).is_some() {
+            remove_kids(cx, id);
+        }
         host.set_text(id, &s);
     }
     Ok(V::Undef)
@@ -813,6 +830,7 @@ fn set_text<'g>(cx: Cx<'g>, id: NodeId, v: V<'g>) -> R<'g> {
 
 fn remove_kids_silently(cx: Cx<'_>, id: NodeId) {
     for c in host(cx).children(id) {
+        before_remove(cx, c);
         if host(cx).remove(c) {
             dom(cx).detached.borrow_mut().insert(c);
         }

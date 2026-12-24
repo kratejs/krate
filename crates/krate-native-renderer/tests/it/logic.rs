@@ -47,6 +47,20 @@ impl Logic for Scripted {
         if page == "broken.html" {
             panic!("the test breaks at the start");
         }
+        if page == "clipboard.html" {
+            self.host.set_clipboard("fixture");
+            let text = self.host.clipboard();
+            let formats = self.host.editing("clipFormats", &[], &krate_logic_abi::pack(&[], &[]));
+            let (status, names) = krate_logic_abi::unpack(&formats);
+            let request = krate_logic_abi::pack(&[], &[b"text/plain"]);
+            let data = self.host.editing("clipReadFormat", &[], &request);
+            let denied = text.is_none()
+                && status == [0.0]
+                && names.is_empty()
+                && krate_logic_abi::unpack(&data).1.is_empty();
+            self.say("out", if denied { "denied" } else { "unexpected access" });
+            return true;
+        }
         self.say("out", &format!("opened {page}"));
         let kept = self.host.storage(0);
         if let Some(value) = kept.chunks(2).find(|p| p[0] == "k") {
@@ -255,6 +269,15 @@ pub fn press(
 ) {
     let at = s.middle(v, &format!("#{id}"));
     s.click(w, at, Button::Main);
+}
+
+#[test]
+fn compiled_clipboard_reads_respect_the_permission_decision() {
+    let dir = app_of("clipboard", Some(entry), r#""clipboard.html":"compiled""#);
+    play_in(dir, false, &[("/clipboard", PAGE)], |s| {
+        let (_, v) = s.open("/clipboard");
+        text(s, v, "out", "denied");
+    });
 }
 
 #[test]
@@ -471,7 +494,8 @@ fn marking_library(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let code = format!(
         "fn mark(what: &str) {{\nuse std::io::Write;\n\
          let file = std::fs::OpenOptions::new().append(true).create(true).open({mark:?});\n\
-         let _ = writeln!(file.unwrap(), \"{{what}} {{:?}}\", std::thread::current().id());\n}}\n\
+         let line = format!(\"{{what}} {{:?}}\\n\", std::thread::current().id());\n\
+         file.unwrap().write_all(line.as_bytes()).unwrap();\n}}\n\
          #[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_ahead(_: u32) {{ mark(\"ahead\") }}\n\
          #[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_entry(_: u32, _: *const u8) -> *const u8 {{\n\
          mark(\"entry\");\nstd::ptr::null()\n}}\n"
@@ -534,7 +558,10 @@ fn a_library_prepares_while_the_window_opens() {
         // It has no logic for this version.
         text(s, v, "out", "engine");
         let said = || std::fs::read_to_string(&mark).unwrap_or_default();
-        s.until("the library prepared", || said().contains("ahead"));
+        s.until("the library prepared", || {
+            let log = said();
+            log.ends_with('\n') && log.lines().count() >= 2
+        });
         let said = said();
         let of = |what: &str| -> Vec<&str> {
             said.lines().filter_map(|l| l.strip_prefix(what)).collect()

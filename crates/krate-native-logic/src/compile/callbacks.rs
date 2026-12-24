@@ -86,7 +86,7 @@ impl<'a> Compiler<'_, 'a> {
         let run = self.q(&match method {
             "reduce_of" => {
                 let first = if given { format!("Some(first{n})") } else { "None".into() };
-                format!("cx.reduce_of(l{n}, {first}, |v, x, i| {run})")
+                format!("cx.reduce_on(o{n}, l{n}, {first}, |v, x, i| {run})")
             }
             "sort_of" => format!("cx.sort_of(o{n}, l{n}, &mut |x, i| {run})"),
             _ => format!("cx.{method}(o{n}, l{n}, |x, i| {run})"),

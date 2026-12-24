@@ -496,9 +496,8 @@ impl Editor<'_> {
         }
         if let (Some(f), Some(at)) = (field, field_at) {
             self.focus(f);
-            field::select(self.doc, f, at, at, false);
             let before = field::text(self.doc, f).len();
-            if self.enter_transfer(data, "insertFromDrop", false) {
+            if self.enter_transfer(data, "insertFromDrop", false, Some(at)) {
                 let more = field::text(self.doc, f).len().saturating_sub(before);
                 field::select(self.doc, f, at, at + more, true);
             }
@@ -511,7 +510,7 @@ impl Editor<'_> {
                 sel::set(self.doc, at, at);
                 // What is dropped stays between these two.
                 let start = self.doc.living_mut().places.add(at);
-                let done = self.enter_transfer(data, "insertFromDrop", false);
+                let done = self.enter_transfer(data, "insertFromDrop", false, None);
                 let from = self.doc.living().and_then(|l| l.places.get(start));
                 self.doc.living_mut().places.remove(start);
                 if let (true, Some(from), Some((_, to))) = (done, from, sel::selection(self.doc)) {

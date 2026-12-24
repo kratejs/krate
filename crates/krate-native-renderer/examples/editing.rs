@@ -124,6 +124,9 @@ impl Logic for Harness {
     fn collect(&self) {
         self.0.collect();
     }
+    fn still(&self) {
+        self.0.still();
+    }
     fn heap(&self) -> Vec<f64> {
         self.0.heap()
     }
@@ -341,7 +344,10 @@ fn main() {
     }
     let mut pages = vec![(path, &*html)];
     pages.extend(others.iter().map(|(p, t): &(&'static str, String)| (*p, &**t)));
-    paper::play_under("", app, false, &pages, move |stage| {
+    // Chromium grants clipboard access to the editing scenarios. Only these
+    // scenarios get the same access to the in-memory clipboard, never --app.
+    let editing = value("--app").is_none();
+    paper::play_under("", app, false, editing, &pages, move |stage| {
         let options = WindowOptions {
             width: size.0,
             height: size.1,

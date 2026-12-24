@@ -1,6 +1,7 @@
 //! Input without a window: events go through the listeners, then the
 //! default actions change the document.
 
+use krate_doc::editing::commands::ACTION;
 use krate_doc::{Button, CursorIcon, Doc, Options, Phase, MOD_CTRL, MOD_SHIFT};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -228,19 +229,19 @@ fn typing_selection_and_clipboard() {
     // Select the last two characters with the keyboard and cut them.
     d.key_down("ArrowLeft", MOD_SHIFT, false);
     d.key_down("ArrowLeft", MOD_SHIFT, false);
-    d.key_down("x", MOD_CTRL, false);
+    d.key_down("x", ACTION, false);
     assert_eq!(d.value(field).as_deref(), Some("ab"));
     assert_eq!(d.take_effects().clipboard_write.as_deref(), Some("cd"));
 
     // Paste: the field asks, the window answers.
-    d.key_down("v", MOD_CTRL, false);
+    d.key_down("v", ACTION, false);
     assert!(d.take_effects().clipboard_read);
     d.paste("XY");
     assert_eq!(d.value(field).as_deref(), Some("abXY"));
 
     // Select all and copy.
-    d.key_down("a", MOD_CTRL, false);
-    d.key_down("c", MOD_CTRL, false);
+    d.key_down("a", ACTION, false);
+    d.key_down("c", ACTION, false);
     assert_eq!(d.take_effects().clipboard_write.as_deref(), Some("abXY"));
     assert_eq!(d.value(field).as_deref(), Some("abXY"));
 
@@ -265,7 +266,7 @@ fn mouse_selects_in_a_field() {
     d.pointer_down(r[0] as f32 + 1.0, y, Button::Main, 0);
     d.pointer_move(r[0] as f32 + 200.0, y, 0);
     d.pointer_up(r[0] as f32 + 200.0, y, Button::Main, 0);
-    d.key_down("c", MOD_CTRL, false);
+    d.key_down("c", ACTION, false);
     assert_eq!(d.take_effects().clipboard_write.as_deref(), Some("abc"));
     assert_eq!(d.focused(), Some(field));
 }
@@ -280,14 +281,14 @@ fn mouse_selects_text_in_content() {
     d.pointer_move(r[0] as f32 + 300.0, y, 0);
     d.pointer_up(r[0] as f32 + 300.0, y, Button::Main, 0);
     assert!(d.take_effects().redraw, "the selection is painted");
-    d.key_down("c", MOD_CTRL, false);
+    d.key_down("c", ACTION, false);
     assert_eq!(
         d.take_effects().clipboard_write.as_deref(),
         Some("select me")
     );
     // A click elsewhere drops the selection.
     d.click_at(700.0, 500.0);
-    d.key_down("c", MOD_CTRL, false);
+    d.key_down("c", ACTION, false);
     assert_eq!(d.take_effects().clipboard_write, None);
 }
 

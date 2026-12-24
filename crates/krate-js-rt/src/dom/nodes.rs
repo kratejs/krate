@@ -117,17 +117,22 @@ fn normalize(cx: Cx<'_>, parent: NodeId) {
     let mut at = host(cx).first_child(parent, false);
     while let Some(id) = at {
         if host(cx).node_type(id) == 3 {
+            let mut offset = host(cx).data(id).unwrap_or_default().encode_utf16().count();
+            if offset == 0 {
+                at = host(cx).next_sibling(id, false);
+                detach(cx, id);
+                continue;
+            }
             while let Some(next) = host(cx).next_sibling(id, false)
                 && host(cx).node_type(next) == 3
             {
                 let more = host(cx).data(next).unwrap_or_default();
                 replace_data(cx, id, usize::MAX, 0, &more);
+                host(cx).editing("mergePlaces", &[next.0 as f64, id.0 as f64, offset as f64], &[]);
+                offset += more.encode_utf16().count();
                 detach(cx, next);
             }
             at = host(cx).next_sibling(id, false);
-            if host(cx).data(id).is_some_and(|d| d.is_empty()) {
-                detach(cx, id);
-            }
         } else {
             normalize(cx, id);
             at = host(cx).next_sibling(id, false);

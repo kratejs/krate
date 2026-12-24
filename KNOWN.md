@@ -8,10 +8,9 @@ file is the list of work.
 
 - [ ] Compiled page scripts are off (`native.scripts.compile`). Turn them on
       once a Windows run of the current state is clean.
-- [ ] The full test suites have to run once on the state after the rebase onto
-      `rust`. During the work only the tests of changed crates ran.
-- [ ] CI on Windows and macOS. The macOS windows and the date picker of macOS
-      (`crates/krate-soft/src/mac/date.rs`) are type checked and have never run.
+- [ ] Finish the platform CI matrix after the rebase. On Apple silicon a
+      native window opened, measured text, handled a scripted click and quit.
+      The date picker, physical input and Windows still need live checks.
 - [ ] A new Windows run: frame pacing of compiled pages, exact timers, the
       header that shook at 125 and 150 percent, animation events. Touch, pen,
       tooltips and transparent windows have not been confirmed there.
@@ -20,24 +19,21 @@ file is the list of work.
 ## Compiled page scripts
 
 - Pages that use `eval` or `new Function` run on the script engine (`qs`).
-- `unescape` is missing (`uuid`), and so is `Intl` outside of the document parts
-  (`luxon`).
-- The text of a `Date` has no name of the time zone in brackets (`date-fns`).
-- `yup`: a date given as the number 0 becomes an invalid date. `fflate` differs
-  as well, and it is not known whether that is the test.
-- Two batches of random programs in a row were clean before the last speed
-  changes (loops for callbacks, direct calls of methods). After these, 190
-  programs ran with no wrong value but the number of calls of a sort, which
-  JavaScript leaves open. A batch of 500 on the merged state has not run
-  (`crates/krate-native-logic/tools/fuzz`).
+- `Intl` is missing outside of the document parts (`luxon`).
+- Date rendering adds a long zone name for explicit UTC settings. Other
+  local zone names still vary by host.
+- On Apple silicon all 500 random programs (seeds 1 to 500) matched Node 26.
+  The library drivers matched 31 of 34. Differences remain in curves,
+  luxon and qs. These drivers are separate from the UI pages below.
 - `CSSStyleSheet`, `adoptedStyleSheets`, `attachShadow` and custom elements are
   only on the engine; a page that uses them runs there.
 - Some properties differ in detail; `crates/krate-native-logic/src/lacks.txt`
   lists them (`engine`, `lacks`, `refuses`).
-- test262: 4,047 of 4,817 chosen tests passed at the last count, against 4,631
-  on QuickJS.
-- Editing of text: 227 of 252 scenarios passed at the last count, against 240 on
-  the engine.
+- On Apple silicon 4,219 of 4,817 selected strict-script test262 tests
+  passed compiled and 4,665 passed on QuickJS. See `entries.md`.
+- On macOS with `--mac-shortcuts`, both engines matched 240 of 252 recorded
+  editing scenarios. No probes timed out. Differences remain in date
+  controls, dragging, rich text, selection geometry and undo key events.
 - Speed: the collection between operations costs about what it saves. A
   collector that looks at new objects only was tried and left out: better on some
   pages, worse on others.

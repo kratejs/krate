@@ -697,7 +697,7 @@ pub fn play_in(
     test: impl FnOnce(&Stage) + Send + 'static,
 ) {
     let head = "<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px sans-serif}</style><script>globalThis.el = id => document.getElementById(id)</script>";
-    play_under(head, app_dir, keep_alive, pages, test);
+    play_under(head, app_dir, keep_alive, false, pages, test);
 }
 
 /// The same, with `head` before the text of every page.
@@ -705,6 +705,7 @@ pub fn play_under(
     head: &str,
     app_dir: std::path::PathBuf,
     keep_alive: bool,
+    allow_paper_clipboard: bool,
     pages: &[(&'static str, &str)],
     test: impl FnOnce(&Stage) + Send + 'static,
 ) {
@@ -737,7 +738,11 @@ pub fn play_under(
             events.lock().expect("log").push(text);
         }),
         choose_download: Arc::new(|_| Box::pin(async { None })),
-        decide_permission: Arc::new(|_| Box::pin(async { false })),
+        decide_permission: Arc::new(move |request| {
+            let allow = allow_paper_clipboard
+                && request.kinds == [krate_native_platform::permission::Kind::ClipboardRead];
+            Box::pin(async move { allow })
+        }),
         judge: Default::default(),
         debug: true,
         memory: Default::default(),

@@ -113,6 +113,12 @@ impl Editor<'_> {
         let shift = mods & MOD_SHIFT != 0;
         let action = mods & ACTION != 0;
         let others = mods & !(ACTION | MOD_SHIFT);
+        // Key-only hosts do not receive AppKit's movement selectors.
+        // Use the usual caret and read-only selection rules below.
+        if cfg!(target_os = "macos") && action && others == 0 && matches!(key, "ArrowUp" | "ArrowDown") {
+            let edge = if key == "ArrowUp" { "Home" } else { "End" };
+            return self.key(edge, (mods & MOD_SHIFT) | BY_WORDS);
+        }
         if action && others == 0 {
             match key.to_lowercase().as_str() {
                 "a" if !shift => return self.select_all(),
@@ -624,13 +630,13 @@ impl Editor<'_> {
             transfer.set_mode(Mode::Gone);
             return true;
         }
-        let done = self.enter_transfer(&transfer, "insertFromPaste", plain);
+        let done = self.enter_transfer(&transfer, "insertFromPaste", plain, None);
         transfer.set_mode(Mode::Gone);
         done
     }
 
     /// Puts data at the caret, from the clipboard or a drop.
-    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool) -> bool {
+    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool, field_at: Option<usize>) -> bool {
         let text = transfer.text(TEXT);
         let text = if text.is_empty() { transfer.text(super::transfer::URIS) } else { text };
         match self.target() {
@@ -646,7 +652,13 @@ impl Editor<'_> {
                 }
                 // The end of a list of lines is no line.
                 let edit = Edit::text(input_type, &text);
-                self.insert_in_field(f, &text, &edit, false)
+                // Keep the pre-drop selection for undo. The insertion
+                // range is the drop point, independent of the caret.
+                if let Some(at) = field_at {
+                    self.edit_field(f, at..at, &text, &edit, Join::No)
+                } else {
+                    self.insert_in_field(f, &text, &edit, false)
+                }
             }
             Target::Rich(host) => {
                 let plain = plain_only(self.doc, host);

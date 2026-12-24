@@ -272,6 +272,7 @@ struct Fun {
 }
 
 pub struct Compiler<'c, 'a> {
+    script: bool,
     s: &'c Scoping,
     a: Analysis,
     source: &'a str,
@@ -589,7 +590,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
             f = self.a.fns[f].parent;
         }
         if f == 0 {
-            return "V::Undef".into();
+            // A top-level arrow inherits the script or module receiver.
+            return if self.script { "V::Obj(cx.global())" } else { "V::Undef" }.into();
         }
         let p = self.capture(Cap::This(f));
         if self.a.fns[f].derived {
@@ -4052,6 +4054,7 @@ pub fn compile_with<'a>(
         a.vars += 1;
     }
     let mut c = Compiler {
+        script: program.source_type.is_script(),
         s,
         a,
         source,

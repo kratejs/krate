@@ -442,10 +442,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Keep this invocation separate so Cargo cannot enable QuickJS through the shell.
+      - name: Test the renderer without a script engine
+        run: cargo test --locked -p krate-native-renderer --no-default-features --lib
+
       - name: Build the tests and the shell
         run: |
           cargo test -p krate-soft -p krate-native-renderer --no-run
           cargo build -p krate-native-shell
+
+      - name: Check compiled editing after idle and clipboard access
+        if: matrix.os == 'macos-15'
+        run: |
+          runner=crates/krate-script/tools/scriptdiff/editing/run.mjs
+          node "$runner" --emit "$RUNNER_TEMP/editing-scripts"
+          KRATE_EDITING_SCRIPTS="$RUNNER_TEMP/editing-scripts" cargo build --locked -p krate-native-renderer --example editing
+          node "$runner" --compiled --mac-shortcuts --check --bin target/debug/examples/editing \
+            --only 'checkbox with several states,write and read items,beforeinput of a paste,typing goes on after a blur,a removed field,mutation records,splitText and normalize,rich moving the caret,controls several,selection changes of the document move it,Shift and arrows with a selection' --out "$RUNNER_TEMP/editing-results"
 
       - name: Describe the machine
         if: runner.os == 'macOS'

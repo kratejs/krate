@@ -1,5 +1,5 @@
 const out = document.createElement('div');
-out.innerHTML = '<div style="position:relative"><div id="h" style="display:none"><span id="in" style="display:inline-block;width:40px;height:20px">x</span></div></div>';
+out.innerHTML = '<div style="position:absolute;top:37px;left:0;line-height:0"><div id="h" style="display:none"><span id="in" style="vertical-align:top;display:inline-block;width:40px;height:20px">x</span></div></div>';
 document.body.appendChild(out);
 const el = document.getElementById('in');
 const hide = document.getElementById('h');

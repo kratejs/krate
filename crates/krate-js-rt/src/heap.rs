@@ -729,7 +729,7 @@ impl<'g> Tracer<'g> {
 
     /// Looks at what an object refers to, also when it is marked.
     fn again(&mut self, o: &'g Obj<'g>) {
-        if matches!(o.kind, Kind::Weak(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
+        if matches!(o.kind, Kind::Weak(_) | Kind::WeakSet(_) | Kind::WeakRef(_) | Kind::Registry(_)) {
             self.weak.push(o);
         }
         o.trace(self);

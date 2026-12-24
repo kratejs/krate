@@ -211,6 +211,7 @@ pub enum Kind<'g> {
     Set(Box<RefCell<Table<'g>>>),
     /// `WeakMap` and `WeakSet`.
     Weak(Box<RefCell<FastMap<HashKey<'g>, V<'g>>>>),
+    WeakSet(Box<RefCell<FastMap<HashKey<'g>, V<'g>>>>),
     WeakRef(Slot<'g>),
     Registry(Box<crate::weak::Registry<'g>>),
     Promise(Box<crate::promise::Promise<'g>>),
@@ -314,7 +315,7 @@ impl<'g> Trace<'g> for Obj<'g> {
                 }
             }
             // The tracer visits these when it knows which keys live.
-            Kind::Weak(_) | Kind::WeakRef(_) => {}
+            Kind::Weak(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
             Kind::Registry(r) => r.trace(t),
             Kind::Promise(p) => p.trace(t),
             Kind::Iter(i) => match &*i.borrow() {
@@ -431,7 +432,7 @@ impl<'g> Obj<'g> {
     /// Forgets what the marking did not reach.
     pub fn sweep_weak(&self, cx: &crate::rt::Ctx<'g>) {
         match &self.kind {
-            Kind::Weak(w) => w
+            Kind::Weak(w) | Kind::WeakSet(w) => w
                 .borrow_mut()
                 .retain(|k, _| crate::weak::alive(k.0)),
             Kind::WeakRef(target) => {
@@ -1211,6 +1212,13 @@ impl<'g> crate::rt::Ctx<'g> {
         {
             (g, s) = old;
         }
+        // An indexed accessor replaces the dense value. Otherwise the
+        // fast indexed read bypasses the getter entirely.
+        if let Some(items) = o.array()
+            && let Some(i) = self.place(a)
+        {
+            items.set(i, V::Empty);
+        }
         let pair = [get.unwrap_or(g), set.unwrap_or(s)];
         let pair = self.pools.objs.make(self.no_proto(), Kind::Accessor, &pair, &[], 0);
         self.define(o, a, V::Obj(pair), flags & (E | C) | ACC);
@@ -1586,6 +1594,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 let Some(i) = self.place(a) else {
                     return Ok(false);
                 };
+                if o.shape().find(a).is_some() {
+                    return Ok(false);
+                }
                 self.put(o, i, x)?;
                 Ok(true)
             }
@@ -1639,6 +1650,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 let Some(i) = self.place(a) else {
                     return Ok(None);
                 };
+                if o.shape().find(a).is_some() {
+                    return Ok(None);
+                }
                 items.set(i, V::Empty);
                 Ok(Some(true))
             }
@@ -1880,7 +1894,7 @@ impl<'g> crate::rt::Ctx<'g> {
             && let Kind::Array(items) = &o.kind
         {
             let i = crate::regs::cut(n);
-            if f64::from(i) == n && !o.fixed() && items.set(i as u32 as usize, x) {
+            if f64::from(i) == n && !o.fixed() && (o.shape().len() == 0 || items.there(i as u32 as usize).is_some()) && items.set(i as u32 as usize, x) {
                 return Ok(());
             }
         }
@@ -1901,6 +1915,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 && n >= 0.0
                 && n.fract() == 0.0
             {
+                if o.shape().len() != 0 {
+                    return self.set_atom(v, self.property_key(k)?, x);
+                }
                 return self.put(o, n as usize, x);
             }
             if let Kind::Typed(view) = &o.kind {
