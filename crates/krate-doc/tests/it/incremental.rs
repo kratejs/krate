@@ -514,6 +514,10 @@ fn a_change_after_a_click_reads_no_other_text() {
 
 #[test]
 fn a_change_beside_floats_costs_what_it_changes() {
+    // Which lays out everything.
+    if krate_doc::verifying() {
+        return;
+    }
     let paragraphs: String = (0..100)
         .map(|i| format!("<div><p id=p{i}>paragraph {i} with <b>some</b> words in it</p></div>"))
         .collect();
