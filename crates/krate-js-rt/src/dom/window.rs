@@ -68,6 +68,23 @@ fn visit_part<'g>(cx: Cx<'g>, part: u32, v: V<'g>) -> R<'g> {
     }
     Ok(V::Undef)
 }
+static OWN_LOCATION: FnInfo =
+    FnInfo::new("location", |_cx, env, _, _| Ok(env[0]), 0, FnKind::Arrow);
+static SET_LOCATION: FnInfo = FnInfo::new(
+    "location",
+    |cx, _env, _, args| visit(cx, arg(args, 0), false),
+    1,
+    FnKind::Arrow,
+);
+
+/// The document has the window's `location` of its own.
+pub(super) fn location_of_document<'g>(cx: Cx<'g>, document: V<'g>) {
+    let a = cx.atom("location");
+    if let (V::Obj(document), Some((slot, flags))) = (document, cx.global().shape.get().find(a)) {
+        cx.define(document, a, cx.global().slot(slot), flags);
+    }
+}
+
 pub(super) static LOCATION: &[FnInfo] = methods! {
     "assign" 1 |cx, _, args| visit(cx, arg(args, 0), false);
     "replace" 1 |cx, _, args| visit(cx, arg(args, 0), true);
@@ -128,6 +145,17 @@ pub(super) fn go<'g>(cx: Cx<'g>, args: &[V<'g>], replace: bool) -> R<'g> {
     Ok(V::Undef)
 }
 
+pub(super) static SIGNAL: &[FnInfo] = methods! {
+    "throwIfAborted" 0 |cx, this, _| {
+        if cx.get_named(this, "aborted")?.truthy() {
+            return cx.throw(cx.get_named(this, "reason")?);
+        }
+        Ok(V::Undef)
+    };
+};
+pub(super) static CONTROLLER_PROPS: Props = props! {
+    "signal" |cx, this| cx.get_named(this, "@@signal");
+};
 pub(super) static SIGNAL_PROPS: Props = props! {
     "aborted" |_cx, this| Ok(V::Bool(matches!(this, V::Obj(Obj { kind: Kind::Host(HostKind::Signal(a, _)), .. }) if a.get())));
     "reason" |_cx, this| Ok(match this { V::Obj(Obj { kind: Kind::Host(HostKind::Signal(_, r)), .. }) => r.get(), _ => V::Undef });
@@ -334,8 +362,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         (H::Element, H::Node),
         (H::HtmlElement, H::Element),
         (H::SvgElement, H::Element),
-        (H::Text, H::Node),
-        (H::Comment, H::Node),
+        (H::CharacterData, H::Node),
+        (H::Text, H::CharacterData),
+        (H::Comment, H::CharacterData),
         (H::Document, H::Node),
         (H::Fragment, H::Node),
         (H::UiEvent, H::Event),
@@ -352,7 +381,19 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     // `'onclick' in element` for the name of an event.
     for name in HANDLERS.split(' ') {
         let a = cx.atom(&format!("on{name}"));
-        for o in [p(H::Element), p(H::Document), cx.global()] {
+        for o in [p(H::HtmlElement), p(H::SvgElement), p(H::Document), cx.global()] {
+            if o.shape.get().find(a).is_none() {
+                cx.define(o, a, V::Null, 7);
+            }
+        }
+    }
+    // What only the window and only the document are told.
+    let window = "popstate hashchange beforeunload unload pagehide pageshow message storage \
+                  unhandledrejection rejectionhandled online offline languagechange DOMContentLoaded";
+    let document = "readystatechange visibilitychange selectionchange DOMContentLoaded";
+    for (o, names) in [(cx.global(), window), (p(H::Document), document)] {
+        for name in names.split_whitespace() {
+            let a = cx.atom(&format!("on{name}"));
             if o.shape.get().find(a).is_none() {
                 cx.define(o, a, V::Null, 7);
             }
@@ -362,6 +403,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     class!(cx, "Element", H::Element, |cx, _a| no(cx));
     class!(cx, "HTMLElement", H::HtmlElement, |cx, _a| no(cx));
     class!(cx, "SVGElement", H::SvgElement, |cx, _a| no(cx));
+    class!(cx, "CharacterData", H::CharacterData, |cx, _a| no(cx));
     class!(cx, "Text", H::Text, |cx, a| Ok(new_text(
         cx,
         &cx.to_string(arg(a, 0))?
@@ -467,9 +509,14 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             P::Host(H::Signal),
             Kind::Host(HostKind::Signal(Cell::new(false), Cell::default())),
         );
-        cx.define(o, cx.atom("signal"), V::Obj(s), 7);
+        cx.define(o, cx.atom("@@signal"), V::Obj(s), 0);
         Ok(V::Obj(o))
     });
+
+    class!(cx, "NodeList", H::List, |cx, _a| no(cx));
+    class!(cx, "HTMLCollection", H::Collection, |cx, _a| no(cx));
+    class!(cx, "DOMTokenList", H::ClassList, |cx, _a| no(cx));
+    class!(cx, "CSSStyleDeclaration", H::Style, |cx, _a| no(cx));
 
     cx.add_methods(p(H::EventTarget), TARGET);
     cx.add_methods(p(H::Node), NODE);
@@ -488,10 +535,15 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     add_props(cx, p(H::ClassList), CLASS_PROPS);
     cx.add_methods(p(H::Style), STYLE);
     cx.add_methods(p(H::List), LIST);
+    add_props(cx, p(H::List), LIST_PROPS);
+    cx.add_methods(p(H::Collection), COLLECTION);
+    add_props(cx, p(H::Collection), LIST_PROPS);
     cx.add_methods(p(H::Url), URL_METHODS);
     add_props(cx, p(H::Url), URL_PROPS);
     cx.add_methods(p(H::Controller), CONTROLLER);
     add_props(cx, p(H::Signal), SIGNAL_PROPS);
+    cx.add_methods(p(H::Signal), SIGNAL);
+    add_props(cx, p(H::Controller), CONTROLLER_PROPS);
     let g = cx.global();
     cx.add_methods(g, TARGET);
     cx.add_methods(g, WINDOW);
@@ -503,8 +555,12 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(location, URL_METHODS);
     add_props(cx, location, URL_PROPS);
     cx.add_methods(location, LOCATION);
+    cx.define(location, cx.atom("ancestorOrigins"), cx.array(Vec::new()), E);
     add_props(cx, location, LOCATION_PROPS);
-    cx.set_global("location", V::Obj(location));
+    // A write to `window.location` navigates too.
+    let get = cx.func(&OWN_LOCATION, &[V::Obj(location)]);
+    let set = cx.func(&SET_LOCATION, &[]);
+    cx.define_acc(cx.global(), cx.atom("location"), Some(get), Some(set), C | E);
     let history = cx.object();
     cx.add_methods(history, HISTORY);
     add_props(cx, history, HISTORY_PROPS);
@@ -525,4 +581,5 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     }
     cx.define(navigator, cx.atom("onLine"), V::Bool(true), 7);
     cx.set_global("navigator", V::Obj(navigator));
+    super::shape::install(cx);
 }

@@ -22,6 +22,8 @@ pub(super) struct Hooks<'g> {
     pub user: Cell<V<'g>>,
     /// The part that has popovers: their buttons, light dismiss, Escape.
     pub popover: Cell<V<'g>>,
+    /// The part that has the event classes reads what `new` was given.
+    pub fields: Cell<bool>,
     /// A part asked for a frame.
     pub wanted: Cell<bool>,
     /// Observers are connected: each rendered frame is one for them.
@@ -420,6 +422,59 @@ static NATIVE: &[FnInfo] = methods! {
     "dispatchTrusted" 2 |cx, _, args| {
         let ev = super::events::trust(cx, arg(args, 1))?;
         super::events::dispatch(cx, arg(args, 0), ev).map(V::Bool)
+    };
+    "eventFields" 0 |cx, _, _| {
+        dom(cx).hooks.fields.set(true);
+        Ok(V::Undef)
+    };
+    "initEvent" 4 |cx, _, args| {
+        let e = event_of(cx, arg(args, 0))?;
+        if e.phase.get() == 0 {
+            e.kind.set(cx.to_key(arg(args, 1))?);
+            e.bubbles.set(arg(args, 2).truthy());
+            e.cancelable.set(arg(args, 3).truthy());
+        }
+        Ok(V::Undef)
+    };
+    "attrs" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(strings(cx, host(cx).attributes(id)))
+    };
+    "cookieGet" 0 |cx, _, _| Ok(cx.str(&host(cx).cookies()));
+    "cookieSet" 1 |cx, _, args| {
+        let text = cx.to_string(arg(args, 0))?;
+        host(cx).set_cookie(&text);
+        Ok(V::Undef)
+    };
+    "byId" 1 |cx, _, args| {
+        let name = cx.to_string(arg(args, 0))?;
+        Ok(maybe(cx, host(cx).element_by_id(&name)))
+    };
+    "fromPoint" 2 |cx, _, args| {
+        let (x, y) = (cx.to_num(arg(args, 0))?, cx.to_num(arg(args, 1))?);
+        flush(cx);
+        Ok(maybe(cx, host(cx).element_at(x, y)))
+    };
+    "dialog" 3 |cx, _, args| {
+        let kind = cx.to_num(arg(args, 0))? as u32;
+        let (message, default) = (cx.to_string(arg(args, 1))?, cx.to_string(arg(args, 2))?);
+        Ok(str_or_null(cx, host(cx).dialog(kind, &message, &default)))
+    };
+    "close" 0 |cx, _, _| { host(cx).close(); Ok(V::Undef) };
+    "scrollTo" 2 |cx, _, args| {
+        let (x, y) = (cx.to_num(arg(args, 0))?, cx.to_num(arg(args, 1))?);
+        host(cx).scroll_to(x, y);
+        Ok(V::Undef)
+    };
+    "random" 1 |cx, _, args| {
+        let n = cx.to_num(arg(args, 0))? as u32;
+        let bytes = host(cx).random(n.min(65536));
+        Ok(cx.array(bytes.iter().map(|b| V::Num((*b).into())).collect()))
+    };
+    "openExternal" 1 |cx, _, args| {
+        let url = cx.to_string(arg(args, 0))?;
+        host(cx).open_external(&url);
+        Ok(V::Undef)
     };
     "log" 2 |cx, _, args| {
         cx.log(cx.to_string(arg(args, 1))?);

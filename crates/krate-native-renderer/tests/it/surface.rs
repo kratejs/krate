@@ -1,0 +1,160 @@
+//! The DOM of compiled pages against the DOM of the script engine: the same
+//! classes, members, kinds and prototype chains.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::rc::Rc;
+
+use krate_doc::control::Reply;
+use krate_js_rt::doc_host::DocHost;
+use krate_js_rt::fixtures::FIXTURES;
+use krate_js_rt::{Vm, web_parts};
+use krate_script::{Options, Page, Session};
+
+const HTML: &str = "<!doctype html><title>t</title><body>";
+
+fn pages() -> &'static Path {
+    Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../krate-js-rt/tests/pages"
+    ))
+}
+
+fn engine(name: &str) -> Vec<String> {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&root).expect("a directory");
+    let script = std::fs::read(pages().join(format!("{name}.js"))).expect("the script");
+    std::fs::write(root.join("surface.js"), script).expect("written");
+    let html = format!("{HTML}<script src=surface.js></script>");
+    std::fs::write(root.join("index.html"), html).expect("written");
+    let options = krate_doc::Options::new(&root, "index.html");
+    let session = Rc::new(Session::new(None));
+    let mut page =
+        Page::open(options, Options::default(), session, true, None).expect("the page");
+    let Reply::Ok(json) = page.exec("eval __surface") else {
+        panic!("the script did not run");
+    };
+    let text: String = serde_json::from_str(&json).expect("text");
+    text.lines().map(str::to_string).collect()
+}
+
+fn compiled(name: &str, parts: usize) -> Vec<String> {
+    let (_, _, script) = FIXTURES.iter().find(|f| f.0 == name).expect("a script");
+    let options = krate_doc::Options::new(pages(), "page.html");
+    let doc = krate_doc::Doc::open(&options).expect("the page");
+    let url = format!("{}/page.html", krate_doc::ORIGIN);
+    let host = DocHost::new(doc, &url).expect("an address").virtual_clock();
+    let mut vm = Vm::new();
+    let lines = vm.enter(|cx| {
+        cx.open(Box::new(host), &[]);
+        let parts = web_parts::ALL.iter().take(parts);
+        for m in parts.map(|p| p.1).chain([*script]) {
+            if cx.run_module(m).is_err() {
+                cx.report();
+            }
+            cx.run_jobs();
+        }
+        cx.console.take()
+    });
+    // The console says what kind a line is.
+    let text = lines.join("\n");
+    let text = text.strip_prefix("log: ").unwrap_or(&text);
+    text.lines().map(str::to_string).collect()
+}
+
+/// Lines of `krate-native-logic/src/lacks.txt`: `engine <pattern>` is where
+/// the two differ by design, `lacks <pattern>` is missing compiled (the build
+/// keeps pages that read it on the engine), `compiled <pattern>` is only there
+/// compiled. A pattern is a line, or the start of one up to a `*`.
+fn expected() -> Vec<(bool, String)> {
+    krate_native_logic::lacks::LIST
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (side, pattern) = l.split_once(' ').expect("a side and a pattern");
+            assert!(["engine", "lacks", "compiled"].contains(&side), "{l}");
+            (side != "compiled", pattern.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn the_compiled_dom_has_the_shape_of_the_engines() {
+    let engine: BTreeSet<String> = engine("surface").into_iter().collect();
+    let compiled: BTreeSet<String> = compiled("surface", usize::MAX).into_iter().collect();
+    assert!(engine.len() > 500, "{engine:?}");
+    let expected = expected();
+    let mut used = vec![false; expected.len()];
+    let mut wrong = Vec::new();
+    let sides = [(true, &engine, &compiled), (false, &compiled, &engine)];
+    for (of_engine, this, other) in sides {
+        for line in this.difference(other) {
+            let found = expected.iter().position(|(side, pattern)| {
+                *side == of_engine
+                    && match pattern.strip_suffix('*') {
+                        Some(start) => line.starts_with(start),
+                        None => line == pattern,
+                    }
+            });
+            match found {
+                Some(i) => used[i] = true,
+                None => wrong.push(format!(
+                    "{} {line}",
+                    if of_engine { "engine" } else { "compiled" }
+                )),
+            }
+        }
+    }
+    for (i, (side, pattern)) in expected.iter().enumerate() {
+        if !used[i] {
+            let side = if *side { "engine" } else { "compiled" };
+            wrong.push(format!("no longer differs: {side} {pattern}"));
+        }
+    }
+    if let Some(out) = std::env::var_os("KRATE_SURFACE_OUT") {
+        std::fs::write(out, wrong.join("\n")).expect("written");
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The names of the members and globals in the lines of a walk.
+fn names(lines: &[String]) -> BTreeSet<String> {
+    let name = |l: &String| {
+        let mut words = l.split(' ');
+        let (of, name) = (words.next()?, words.next()?);
+        (of != "class" && of != "tag" && of != "svg").then(|| name.to_string())
+    };
+    lines.iter().filter_map(name).collect()
+}
+
+/// A part is in an app when its scripts name what it has. `provides.txt` of
+/// `krate-native-logic` lists, for each part, the names no script has without
+/// it that are hardly anybody's own; `KRATE_SURFACE_OUT` gets the new list.
+#[test]
+fn what_a_part_adds_brings_the_part() {
+    let mut have = names(&compiled("surface", 0));
+    let mut list = String::new();
+    for (at, (part, _)) in web_parts::ALL.iter().enumerate() {
+        let now = names(&compiled("surface", at + 1));
+        let distinct = |n: &&String| {
+            n.len() >= 6 && n.bytes().skip(1).any(|b| b.is_ascii_uppercase())
+        };
+        let new: Vec<&str> = now.difference(&have).filter(distinct).map(String::as_str).collect();
+        if !new.is_empty() {
+            list.push_str(&format!("{part} {}\n", new.join(" ")));
+        }
+        have.extend(now);
+    }
+    if let Some(out) = std::env::var_os("KRATE_SURFACE_OUT") {
+        std::fs::write(Path::new(&out).with_extension("provides"), &list).expect("written");
+    }
+    let kept = krate_native_logic::web::PROVIDES;
+    assert!(kept == list, "provides.txt is out of date");
+}
+
+#[test]
+fn a_page_does_the_same_with_the_dom_on_both() {
+    let engine = engine("behaviour");
+    assert!(engine.len() > 10, "{engine:?}");
+    assert_eq!(compiled("behaviour", usize::MAX), engine);
+}

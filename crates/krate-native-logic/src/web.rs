@@ -12,6 +12,7 @@ const DOM: &str = include_str!("../../krate-script/src/js/20-dom.js");
 const HTML: &str = include_str!("../../krate-script/src/js/30-html.js");
 const WINDOW: &str = include_str!("../../krate-script/src/js/40-window.js");
 const NET: &str = include_str!("../../krate-script/src/js/50-net.js");
+const BOOT: &str = include_str!("../../krate-script/src/js/60-boot.js");
 
 #[derive(Debug)]
 pub struct Part {
@@ -79,12 +80,368 @@ const checkNode = (v, what) => {
 };
 "#;
 
+/// The text of the members of a class or an object literal of the platform
+/// layer, as an object literal.
+///
+/// # Panics
+/// When the layer lacks one of them.
+fn members(file: &str, owner: &str, names: &str) -> String {
+    use oxc_ast::ast::{ClassElement, Expression, ObjectPropertyKind, Statement};
+    let allocator = oxc_allocator::Allocator::default();
+    let program = oxc_parser::Parser::new(&allocator, file, oxc_span::SourceType::mjs())
+        .parse()
+        .program;
+    let mut found: Vec<(String, oxc_span::Span)> = Vec::new();
+    for statement in &program.body {
+        match statement {
+            Statement::ClassDeclaration(c) if c.id.as_ref().is_some_and(|i| i.name == owner) => {
+                for element in &c.body.body {
+                    if let ClassElement::MethodDefinition(m) = element
+                        && !m.r#static
+                        && let Some(name) = m.key.static_name()
+                        && let Some(name) = name.as_str()
+                    {
+                        found.push((name.to_string(), m.span));
+                    }
+                }
+            }
+            Statement::VariableDeclaration(v) => {
+                for d in &v.declarations {
+                    if d.id.get_identifier_name().is_some_and(|n| n == owner)
+                        && let Some(Expression::ObjectExpression(o)) = &d.init
+                    {
+                        for property in &o.properties {
+                            let (key, span) = match property {
+                                ObjectPropertyKind::ObjectProperty(p) => (&p.key, p.span),
+                                ObjectPropertyKind::MethodProperty(p) => (&p.key, p.span),
+                                ObjectPropertyKind::SpreadProperty(_) => continue,
+                            };
+                            if let Some(name) = key.static_name()
+                                && let Some(name) = name.as_str()
+                            {
+                                found.push((name.to_string(), span));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::from("{\n");
+    for name in names.split_whitespace() {
+        let mut any = false;
+        for (_, span) in found.iter().filter(|f| f.0 == name) {
+            any = true;
+            out.push_str(&file[span.start as usize..span.end as usize]);
+            out.push_str(",\n");
+        }
+        assert!(any, "the platform layer has no `{owner}.{name}`");
+    }
+    out.push('}');
+    out
+}
+
+/// The event classes, the engine's, over the runtime's `Event`.
+fn events() -> String {
+    let classes = passage(CORE, "// Defines read-only attributes", "// Uncaught exceptions");
+    format!(
+        "n.eventFields();
+{classes}
+// Over what the runtime keeps of an event.
+const stopped = Object.getOwnPropertyDescriptor(Event.prototype, 'cancelBubble').get;
+Object.defineProperties(Event.prototype, Object.getOwnPropertyDescriptors({{
+  get composed() {{ return !!(this._i && this._i.composed); }},
+  get returnValue() {{ return !this.defaultPrevented; }},
+  set returnValue(v) {{ if (!v) this.preventDefault(); }},
+  get cancelBubble() {{ return stopped.call(this); }},
+  set cancelBubble(v) {{ if (v) this.stopPropagation(); }},
+  initEvent(type, bubbles, cancelable) {{ n.initEvent(this, String(type), !!bubbles, !!cancelable); }},
+}}));
+for (const [k, v] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) {{
+  Object.defineProperty(Event, k, {{ value: v, enumerable: true }});
+  Object.defineProperty(Event.prototype, k, {{ value: v, enumerable: true }});
+}}
+expose({{
+  CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, DragEvent, KeyboardEvent, InputEvent,
+  CompositionEvent, FocusEvent, SubmitEvent, ErrorEvent, PromiseRejectionEvent, PopStateEvent,
+  HashChangeEvent, StorageEvent, MediaQueryListEvent, PageTransitionEvent, ToggleEvent,
+  AnimationEvent, TransitionEvent, ClipboardEvent, ProgressEvent, MessageEvent,
+}});
+"
+    )
+}
+
+/// Defines of `source` what `target` does not have.
+const ADD: &str = "
+const add = (target, source) => {
+  for (const name of Object.keys(source)) {
+    if (!Object.hasOwn(target, name)) Object.defineProperty(target, name, Object.getOwnPropertyDescriptor(source, name));
+  }
+};
+";
+
+/// Members of elements, documents and nodes that no other part has.
+fn dom() -> String {
+    let attributes = passage(DOM, "class Attr {", "// The last one that was valid");
+    let aria = passage(DOM, "for (const aria of [", "// Tree walking");
+    let element = members(
+        DOM,
+        "Element",
+        "prefix slot role shadowRoot getAttributeNS getAttributeNode setAttributeNode \
+         removeAttributeNS hasAttributeNS webkitMatchesSelector",
+    );
+    let node = members(DOM, "Node", "lookupNamespaceURI isDefaultNamespace");
+    let document = members(
+        DOM,
+        "Document",
+        "compatMode characterSet charset contentType referrer cookie dir designMode styleSheets \
+         scrollingElement hasFocus documentURI currentScript getElementsByName elementFromPoint \
+         elementsFromPoint createAttribute createEvent write writeln open close getAnimations",
+    );
+    let text = members(DOM, "Text", "wholeText");
+    let fonts = passage(WINDOW, "class FontFace {", "const screen = {");
+    let implementation = passage(DOM, "class DOMImplementation", "class Document extends Node");
+    format!(
+        "{ADD}
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const currentScript = null;
+{attributes}
+Object.defineProperty(Element.prototype, 'attributes', {{ get() {{ return new NamedNodeMap(this); }}, configurable: true }});
+add(Element.prototype, {element});
+{aria}
+add(Node.prototype, {node});
+add(Text.prototype, {text});
+{implementation}
+add(Document.prototype, {document});
+// The faces the sheets declare are not listed here.
+n.fontFaces = () => [];
+{fonts}
+add(Document.prototype, {{ get fonts() {{ return fontFaceSet; }} }});
+add(Document.prototype, {{
+  get implementation() {{ return new DOMImplementation(); }},
+  get doctype() {{ return null; }},
+  get images() {{ return this.getElementsByTagName('img'); }},
+  get scripts() {{ return this.getElementsByTagName('script'); }},
+  get links() {{ return this.querySelectorAll('a[href],area[href]'); }},
+  adoptNode(node) {{ checkNode(node, 'adoptNode'); if (node.parentNode !== null) node.remove(); return node; }},
+  moveBefore(node, ref) {{ this.insertBefore(node, ref === undefined ? null : ref); }},
+}});
+add(Element.prototype, {{
+  moveBefore(node, ref) {{ checkNode(node, 'moveBefore'); const active = document.activeElement; this.insertBefore(node, ref === undefined ? null : ref); if (active !== null && document.activeElement !== active) active.focus({{ preventScroll: true }}); }},
+}});
+add(DocumentFragment.prototype, {{
+  moveBefore(node, ref) {{ this.insertBefore(node, ref === undefined ? null : ref); }},
+  getElementById(id) {{ return this.querySelector(`#${{CSS.escape(String(id))}}`); }},
+}});
+expose({{ Attr, NamedNodeMap, DOMImplementation, HTMLDocument: Document }});
+"
+    )
+}
+
+/// The window's classes and what it has besides timers and frames.
+fn window() -> String {
+    let own = members(
+        BOOT,
+        "windowProps",
+        "frames name length closed opener frameElement isSecureContext crossOriginIsolated \
+         alert confirm prompt open close stop print focus blur postMessage scroll scrollBy scrollTo",
+    );
+    let scroll = passage(BOOT, "function scrollWindow", "const windowProps");
+    let getters = members(
+        BOOT,
+        "windowGetters",
+        "outerWidth outerHeight pageXOffset pageYOffset devicePixelRatio screenX screenY screenLeft \
+         screenTop origin innerWidth innerHeight scrollX scrollY",
+    );
+    let crypto = passage(WINDOW, "const crypto = {", "const refused = ");
+    let screen = passage(WINDOW, "const screen = {", "");
+    let navigator = members(
+        WINDOW,
+        "navigator",
+        "appName appVersion product vendor languages cookieEnabled hardwareConcurrency \
+         maxTouchPoints webdriver sendBeacon",
+    );
+    let navigation = passage(WINDOW, "// The navigation timing entry", "const performance = {");
+    let performance = members(
+        WINDOW,
+        "performance",
+        "mark measure clearMarks clearMeasures getEntries getEntriesByType getEntriesByName toJSON",
+    );
+    format!(
+        "{ADD}
+n.userAgent = () => navigator.userAgent;
+n.epoch = () => performance.timeOrigin;
+const documentTargetBase = document;
+const trusted = (ev) => {{ ev._trusted = true; return ev; }};
+const locationOrigin = () => location.origin;
+{scroll}
+add(globalThis, {own});
+const getters = {getters};
+for (const k of Object.keys(getters)) {{
+  Object.defineProperty(globalThis, k, {{ get: getters[k], set() {{}}, configurable: true, enumerable: true }});
+}}
+{crypto}
+{screen}
+globalThis.screen = screen;
+globalThis.crypto = crypto;
+add(navigator, {navigator});
+{navigation}
+add(performance, {performance});
+class Window extends EventTarget {{}}
+class History {{}}
+class Location {{}}
+class Crypto {{}}
+class Navigator {{}}
+class Performance extends EventTarget {{}}
+class Screen {{}}
+Object.defineProperty(globalThis, 'event', {{ set() {{}} }});
+for (const name of ['addEventListener', 'removeEventListener', 'dispatchEvent']) delete globalThis[name];
+for (const name of Object.getOwnPropertyNames(globalThis)) {{
+  if (!name.startsWith('on') || name === 'onerror' || name === 'onunhandledrejection') continue;
+  Object.defineProperty(Window.prototype, name, Object.getOwnPropertyDescriptor(globalThis, name));
+  delete globalThis[name];
+}}
+Object.setPrototypeOf(history, History.prototype);
+Object.setPrototypeOf(location, Location.prototype);
+Object.setPrototypeOf(crypto, Crypto.prototype);
+Object.setPrototypeOf(navigator, Navigator.prototype);
+Object.setPrototypeOf(performance, Performance.prototype);
+Object.setPrototypeOf(screen, Screen.prototype);
+Object.setPrototypeOf(globalThis, Window.prototype);
+expose({{ Window, History, Location, Crypto, Navigator, Performance, Screen }});
+"
+    )
+}
+
+/// The class of each element, the engine's.
+fn elements() -> String {
+    let state = passage(DOM, "function stateOf", "class Element extends");
+    let reflect = passage(HTML, "function reflect", "function focusableByDefault");
+    let own = members(
+        HTML,
+        "HTMLElement",
+        "draggable inert innerText outerText nonce autofocus",
+    );
+    let svg = members(
+        HTML,
+        "SVGElement",
+        "className ownerSVGElement viewportElement getBBox",
+    );
+    let plain = passage(HTML, "function plain(", "// Links:").replace(
+        "define(names, cls);\n  globalThis",
+        "Object.defineProperty(cls, 'name', { value: className, configurable: true });\n  define(names, cls);\n  globalThis",
+    )
+    .replace(
+        "return liveList(HTMLCollection.prototype, () => [...this.querySelectorAll('option')]);",
+        "return this.getElementsByTagName('option');",
+    );
+    let anchor = members(HTML, "HTMLAnchorElement", "toString text");
+    let anchor_reflect = passage(
+        HTML,
+        "reflect(HTMLAnchorElement.prototype, 'href'",
+        "// A stylesheet link that enters",
+    );
+    let link_reflect = passage(
+        HTML,
+        "reflect(HTMLLinkElement.prototype, 'href'",
+        "// An image a script gives",
+    );
+    let script_reflect = passage(
+        HTML,
+        "reflect(HTMLScriptElement.prototype, 'src'",
+        "// A script made by a script",
+    );
+    let media = passage(HTML, "class HTMLMediaElement", "// Dialogs open");
+    let dialog = members(HTML, "HTMLDialogElement", "show returnValue");
+    let constructors = members(BOOT, "windowProps", "Option");
+    format!(
+        "{ADD}
+const define = (names, cls) => {{
+  for (const name of names.split(' ')) n.define(name, cls);
+  return cls;
+}};
+const kState = Symbol('state');
+const documentTargetNodes = document;
+{state}
+{reflect}
+add(HTMLElement.prototype, {own});
+for (const p of ['dir', 'accessKey', 'enterKeyHint', 'inputMode']) reflect(HTMLElement.prototype, p, p.toLowerCase());
+Object.defineProperties(SVGElement.prototype, Object.getOwnPropertyDescriptors({svg}));
+class HTMLUnknownElement extends HTMLElement {{}}
+define('*', HTMLUnknownElement);
+{plain}
+class HTMLAnchorElement extends HTMLElement {{}}
+add(HTMLAnchorElement.prototype, {anchor});
+{anchor_reflect}
+class HTMLLinkElement extends HTMLElement {{
+  get sheet() {{ return null; }}
+}}
+{link_reflect}
+class HTMLTemplateElement extends HTMLElement {{}}
+define('template', HTMLTemplateElement);
+class HTMLScriptElement extends HTMLElement {{
+  get text() {{ return this.textContent; }}
+  set text(v) {{ this.textContent = v; }}
+  get async() {{ return this.hasAttribute('async'); }}
+  set async(v) {{ this.toggleAttribute('async', !!v); }}
+  static supports(type) {{ return type === 'classic' || type === 'module' || type === 'importmap'; }}
+}}
+{script_reflect}
+define('script', HTMLScriptElement);
+{media}
+class HTMLDialogElement extends HTMLElement {{}}
+add(HTMLDialogElement.prototype, {dialog});
+reflect(HTMLDialogElement.prototype, 'open', 'open', 'bool');
+define('dialog', HTMLDialogElement);
+class SVGGraphicsElement extends SVGElement {{}}
+class SVGSVGElement extends SVGGraphicsElement {{}}
+class MathMLElement extends Element {{}}
+// The part of the paths has its members on `SVGElement`; theirs is between.
+Object.setPrototypeOf(SVGGeometryElement.prototype, SVGGraphicsElement.prototype);
+Object.setPrototypeOf(SVGGeometryElement, SVGGraphicsElement);
+class SVGPathElement extends SVGGeometryElement {{}}
+for (const name of Object.getOwnPropertyNames(SVGGeometryElement.prototype)) {{
+  if (name !== 'constructor') delete SVGElement.prototype[name];
+}}
+define('svg:svg', SVGSVGElement);
+define('svg:path', SVGPathElement);
+add(globalThis, {constructors});
+globalThis.Option.prototype = HTMLOptionElement.prototype;
+
+// What the runtime has on `Element` belongs to these.
+const move = (from, names, classes) => {{
+  for (const name of names.split(' ')) {{
+    const found = Object.getOwnPropertyDescriptor(from, name);
+    if (found === undefined) continue;
+    for (const cls of classes) {{
+      if (!Object.hasOwn(cls.prototype, name)) Object.defineProperty(cls.prototype, name, found);
+    }}
+    delete from[name];
+  }}
+}};
+move(Element.prototype, 'close showModal requestClose', [HTMLDialogElement]);
+move(Element.prototype, 'relList', [HTMLAnchorElement, HTMLLinkElement]);
+move(Element.prototype, 'content', [HTMLTemplateElement]);
+Object.defineProperty(HTMLTemplateElement.prototype, 'content', {{ set: undefined }});
+move(Element.prototype, 'files', [HTMLInputElement]);
+move(Element.prototype, 'select selectionStart selectionEnd selectionDirection setSelectionRange setRangeText', [HTMLInputElement, HTMLTextAreaElement]);
+move(Element.prototype, 'elements', [HTMLFormElement, HTMLFieldSetElement]);
+move(Element.prototype, 'form', [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLFieldSetElement]);
+for (const name of 'checked defaultChecked defaultSelected defaultValue disabled hash host hostname href htmlFor multiple name open origin pathname placeholder port protocol readOnly rel required search selected src type value'.split(' ')) {{
+  delete Element.prototype[name];
+}}
+expose({{ HTMLUnknownElement, HTMLAnchorElement, HTMLAreaElement, HTMLLinkElement, HTMLTemplateElement, HTMLScriptElement, HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, HTMLDetailsElement, HTMLDialogElement, SVGGraphicsElement, SVGSVGElement, SVGPathElement, MathMLElement }});
+"
+    )
+}
+
 fn exception() -> String {
     passage(CORE, "class DOMException", "// Events.") + "expose({ DOMException });\n"
 }
 
 fn rect() -> String {
-    passage(DOM, "class DOMRect", "function stateOf") + "expose({ DOMRect });\n"
+    passage(DOM, "class DOMRect", "function stateOf") + "expose({ DOMRect, DOMRectReadOnly });\n"
 }
 
 fn observers() -> String {
@@ -132,10 +489,7 @@ expose({ NodeFilter, TreeWalker, NodeIterator });
 
 fn media() -> String {
     let body = passage(WINDOW, "// Media queries", "function viewportScrolled");
-    "class MediaQueryListEvent extends Event {
-  constructor(type, init) { super(type, init); this.media = init.media; this.matches = init.matches; }
-}
-const defineHandlers = (proto, names) => {
+    "const defineHandlers = (proto, names) => {
   for (const name of names) {
     const slot = Symbol(name);
     Object.defineProperty(proto, `on${name}`, {
@@ -153,7 +507,7 @@ const defineHandlers = (proto, names) => {
     .to_string()
         + &body
         + "n.onEnvironment(() => environmentChanged(false));
-expose({ MediaQueryList, MediaQueryListEvent, matchMedia: (q) => new MediaQueryList(q) });
+expose({ MediaQueryList, matchMedia: (q) => new MediaQueryList(q) });
 "
 }
 
@@ -178,7 +532,10 @@ fn net() -> String {
     let body =
         passage(NET, "// Text encoding", "class UserFile") + &passage(NET, "class FormData", "");
     // Forms come with their own part; without it a `FormData` starts empty.
-    "const defineHandlers = () => {};
+    // The handler properties are slots that the runtime asks for.
+    "const defineHandlers = (proto, names) => {
+  for (const name of names) proto[`on${name}`] = null;
+};
 if (!String.prototype.toWellFormed) {
   // The runtime's text is well formed where it leaves it.
   Object.defineProperty(String.prototype, 'toWellFormed', { value() { return String(this); }, writable: true, configurable: true });
@@ -188,7 +545,7 @@ const formEntries = (form, submitter) => globalThis[Symbol.for('krate.formEntrie
     .to_string()
         + &body
         + "n.onAnswer(fetchEvent);
-expose({ TextDecoder, TextDecoderStream, TextEncoderStream, btoa, atob, Headers, Blob, File, FormData, ReadableStream, WritableStream, TransformStream, Request, Response, fetch, XMLHttpRequest });
+expose({ TextDecoder, TextDecoderStream, TextEncoderStream, btoa, atob, Headers, Blob, File, FormData, ReadableStream, WritableStream, TransformStream, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget });
 "
 }
 
@@ -232,12 +589,6 @@ const define = (names, cls) => {
   for (const name of names.split(' ')) n.define(name, cls);
   return cls;
 };
-class SubmitEvent extends Event {
-  constructor(type, init) {
-    super(type, init);
-    Object.defineProperty(this, 'submitter', { value: (init && init.submitter) || null });
-  }
-}
 const kState = Symbol('state');
 // Lists of files are the part of transfers, which a script that says `files` has.
 const fileList = (files) => n.fileList(files);
@@ -273,7 +624,7 @@ Object.defineProperty(Document.prototype, 'forms', {
   get() { return staticList([...this.querySelectorAll('form')]); }, configurable: true,
 });
 expose({
-  SubmitEvent, HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOptionElement,
+  HTMLInputElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOptionElement,
   HTMLSelectElement, HTMLLabelElement, HTMLFieldSetElement, HTMLFormElement,
 });
 "#;
@@ -287,7 +638,7 @@ fn clone() -> String {
 }
 
 fn parser() -> String {
-    passage(DOM, "class DOMParser", "class XMLSerializer") + "expose({ DOMParser });\n"
+    passage(DOM, "class DOMParser", "") + "expose({ DOMParser, XMLSerializer });\n"
 }
 
 fn svg() -> String {
@@ -401,23 +752,8 @@ n.dtFileBytes = (handle) => n.editing('dtFileBytes', handle);
 const nodeOf = (id) => n.nodeOf(id);
 const StaticRange = globalThis.StaticRange;
 const isTextControl = (el) => el.localName === 'textarea' || el.localName === 'input';
-Object.defineProperty(InputEvent.prototype, 'getTargetRanges', {
-  value() { return this._ranges === undefined ? [] : this._ranges; }, writable: true, configurable: true,
-});
 // What the engine keeps beside a control is the document's here.
 const stateOf = () => ({});
-class ClipboardEvent extends Event {
-  constructor(type, init) {
-    super(type, init);
-    Object.defineProperty(this, 'clipboardData', { value: (init && init.clipboardData) || null, enumerable: true });
-  }
-}
-class DragEvent extends MouseEvent {
-  constructor(type, init) {
-    super(type, init);
-    Object.defineProperty(this, 'dataTransfer', { value: (init && init.dataTransfer) || null, enumerable: true });
-  }
-}
 "#;
 
 const EVENTS_TAIL: &str = r#"
@@ -447,7 +783,7 @@ Object.defineProperty(Element.prototype, 'files', {
   },
   configurable: true,
 });
-expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, ClipboardEvent, DragEvent, StaticRange });
+expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, StaticRange });
 "#;
 
 fn popovers() -> String {
@@ -465,11 +801,10 @@ for (const name of ['popHideUntil', 'topLayer']) n[name] = many(name);
 for (const name of ['popOpen', 'popSet', 'popAncestor', 'setPrevFocus', 'takePrevFocus', 'autofocusIn', 'isModal']) n[name] = one(name);
 n.popKind = one('popKind');
 n.popInvoked = (node) => { const found = n.editing('popInvoked', node); return found.length === 0 ? undefined : found; };
-class ToggleEvent extends Event {}
 "#;
 
 const POPOVER_TAIL: &str = r#"
-Object.defineProperties(Element.prototype, Object.getOwnPropertyDescriptors(members));
+Object.defineProperties(HTMLElement.prototype, Object.getOwnPropertyDescriptors(members));
 n.onPopover((kind, target) => {
   if (kind === 'invoke') return invokePopover(target);
   if (kind === 'escape') {
@@ -479,7 +814,6 @@ n.onPopover((kind, target) => {
   }
   return lightDismiss(kind, target);
 });
-expose({ ToggleEvent });
 "#;
 
 fn clipboard() -> String {
@@ -503,8 +837,24 @@ pub static PARTS: &[Part] = &[
         body: exception,
     },
     Part {
+        name: "web_events",
+        triggers: &[
+            "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "KeyboardEvent", "InputEvent",
+            "FocusEvent", "CompositionEvent", "CustomEvent", "createEvent", "initEvent",
+            "clientX", "clientY", "pageX", "pageY", "offsetX", "offsetY", "screenX", "screenY",
+            "movementX", "movementY", "getModifierState", "relatedTarget", "altKey", "ctrlKey",
+            "metaKey", "shiftKey", "button", "buttons", "detail", "deltaX", "deltaY", "key",
+            "code", "keyCode", "charCode", "which", "repeat", "isComposing", "pointerId",
+            "pointerType", "isPrimary", "pressure", "inputType", "returnValue", "composed",
+            "AT_TARGET", "BUBBLING_PHASE", "CAPTURING_PHASE",
+        ],
+        needs: &[],
+        late: &[],
+        body: events,
+    },
+    Part {
         name: "web_rect",
-        triggers: &["DOMRect"],
+        triggers: &["DOMRect", "DOMRectReadOnly", "getBoundingClientRect", "getClientRects"],
         needs: &[],
         late: &["DOMRect"],
         body: rect,
@@ -518,7 +868,7 @@ pub static PARTS: &[Part] = &[
     },
     Part {
         name: "web_parser",
-        triggers: &["DOMParser"],
+        triggers: &["DOMParser", "XMLSerializer"],
         needs: &[],
         late: &["DOMParser"],
         body: parser,
@@ -569,7 +919,7 @@ pub static PARTS: &[Part] = &[
     Part {
         name: "web_media",
         triggers: &["matchMedia"],
-        needs: &[],
+        needs: &["web_events"],
         late: &["MediaQueryList", "MediaQueryListEvent", "matchMedia"],
         body: media,
     },
@@ -609,7 +959,7 @@ pub static PARTS: &[Part] = &[
             "HTMLLabelElement",
             "forms",
         ],
-        needs: &["web_exception", "web_url"],
+        needs: &["web_events", "web_exception", "web_url"],
         late: &[],
         body: forms,
     },
@@ -736,7 +1086,7 @@ pub static PARTS: &[Part] = &[
             "dragenter",
             "dragend",
         ],
-        needs: &["web_ranges", "web_net"],
+        needs: &["web_events", "web_ranges", "web_net"],
         // It hears what the user does from the start.
         late: &[],
         body: editing,
@@ -751,7 +1101,7 @@ pub static PARTS: &[Part] = &[
             "hidePopover",
             "togglePopover",
         ],
-        needs: &["web_exception"],
+        needs: &["web_events", "web_exception"],
         // So does this one.
         late: &[],
         body: popovers,
@@ -762,6 +1112,173 @@ pub static PARTS: &[Part] = &[
         needs: &[],
         late: &[],
         body: canvas,
+    },
+    Part {
+        name: "web_dom",
+        triggers: &[
+            "attributes", "NamedNodeMap", "Attr", "createAttribute", "getAttributeNode",
+            "setAttributeNode", "getAttributeNS", "hasAttributeNS", "removeAttributeNS", "role",
+            "slot", "prefix", "shadowRoot", "webkitMatchesSelector", "moveBefore",
+            "implementation", "DOMImplementation", "createEvent", "compatMode", "cookie",
+            "referrer", "characterSet", "charset", "contentType", "documentURI", "doctype",
+            "designMode", "styleSheets", "scrollingElement", "hasFocus", "images", "scripts",
+            "links", "adoptNode", "getElementsByName", "elementFromPoint", "elementsFromPoint",
+            "getAnimations", "write", "HTMLDocument", "getElementById", "lookupNamespaceURI",
+            "isDefaultNamespace", "wholeText", "fonts", "currentScript", "ariaLabel", "ariaHidden", "ariaExpanded",
+            "ariaSelected", "ariaChecked", "ariaDisabled", "ariaPressed", "ariaCurrent",
+            "ariaControls", "ariaDescribedBy", "ariaLabelledBy", "ariaLive", "ariaModal",
+            "ariaOrientation", "ariaValueNow", "ariaValueMin", "ariaValueMax", "ariaHasPopup",
+            "ariaBusy", "ariaInvalid", "ariaRequired", "ariaReadOnly",
+        ],
+        needs: &["web_events", "web_exception"],
+        late: &[],
+        body: dom,
+    },
+    Part {
+        name: "web_window",
+        triggers: &[
+            "Window",
+            "History",
+            "Location",
+            "Navigator",
+            "Screen",
+            "Performance",
+            "Crypto",
+            "alert",
+            "confirm",
+            "prompt",
+            "opener",
+            "frames",
+            "frameElement",
+            "isSecureContext",
+            "crossOriginIsolated",
+            "postMessage",
+            "scrollBy",
+            "pageXOffset",
+            "pageYOffset",
+            "devicePixelRatio",
+            "outerWidth",
+            "outerHeight",
+            "screenX",
+            "screenY",
+            "screenLeft",
+            "screenTop",
+            "screen",
+            "crypto",
+            "sendBeacon",
+            "appVersion",
+            "languages",
+            "vendor",
+            "hardwareConcurrency",
+            "maxTouchPoints",
+            "cookieEnabled",
+            "webdriver",
+            "getEntriesByType",
+            "getEntriesByName",
+            "window.open",
+            "window.close",
+            "window.focus",
+            "window.blur",
+            "window.name",
+            "window.length",
+            "window.origin",
+            "window.scroll",
+            "window.stop",
+            "window.print",
+            "window.closed",
+        ],
+        needs: &["web_events", "web_exception", "web_clone"],
+        late: &[],
+        body: window,
+    },
+    Part {
+        name: "web_elements",
+        triggers: &[
+            "HTMLElement",
+            "HTMLUnknownElement",
+            "HTMLHtmlElement",
+            "HTMLHeadElement",
+            "HTMLBodyElement",
+            "HTMLDivElement",
+            "HTMLSpanElement",
+            "HTMLParagraphElement",
+            "HTMLHeadingElement",
+            "HTMLPreElement",
+            "HTMLQuoteElement",
+            "HTMLUListElement",
+            "HTMLOListElement",
+            "HTMLLIElement",
+            "HTMLTableElement",
+            "HTMLTableRowElement",
+            "HTMLTableCellElement",
+            "HTMLTableSectionElement",
+            "HTMLMetaElement",
+            "HTMLStyleElement",
+            "HTMLIFrameElement",
+            "HTMLAnchorElement",
+            "HTMLAreaElement",
+            "HTMLLinkElement",
+            "HTMLTemplateElement",
+            "HTMLScriptElement",
+            "HTMLMediaElement",
+            "HTMLVideoElement",
+            "HTMLAudioElement",
+            "HTMLDetailsElement",
+            "HTMLDialogElement",
+            "HTMLDataListElement",
+            "HTMLSlotElement",
+            "SVGGraphicsElement",
+            "SVGSVGElement",
+            "MathMLElement",
+            "Option",
+            "draggable",
+            "inert",
+            "innerText",
+            "outerText",
+            "nonce",
+            "autofocus",
+            "accessKey",
+            "enterKeyHint",
+            "inputMode",
+            "ownerSVGElement",
+            "viewportElement",
+            "getBBox",
+            "paused",
+            "currentTime",
+            "duration",
+            "readyState",
+            "play",
+            "pause",
+            "canPlayType",
+            "download",
+            "hreflang",
+            "relList",
+            "referrerPolicy",
+            "fetchPriority",
+            "crossOrigin",
+            "integrity",
+            "noModule",
+            "srcdoc",
+            "colSpan",
+            "rowSpan",
+            "dateTime",
+            "srclang",
+            "username",
+            "password",
+            "poster",
+            "playsInline",
+            "autoplay",
+            "muted",
+            "preload",
+            ".dir",
+            "document.dir",
+        ],
+        needs: &[
+            "web_events", "web_exception", "web_rect", "web_url", "web_forms", "web_image",
+            "web_canvas", "web_svg",
+        ],
+        late: &[],
+        body: elements,
     },
 ];
 
@@ -808,12 +1325,21 @@ fn has_word(source: &str, word: &str) -> bool {
     })
 }
 
+/// For each part the names only it has; see the test of the two DOMs.
+pub const PROVIDES: &str = include_str!("provides.txt");
+
+/// Whether a source names something that only the part `name` has.
+fn names_one_of(source: &str, name: &str) -> bool {
+    let found = PROVIDES.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' '));
+    found.is_some_and(|all| all.split(' ').any(|word| has_word(source, word)))
+}
+
 /// The parts that scripts with these sources need, in the order they run.
 pub fn needed<'a>(sources: impl IntoIterator<Item = &'a str>) -> Vec<&'static Part> {
     let mut wanted = std::collections::BTreeSet::new();
     for source in sources {
         for p in PARTS {
-            if p.triggers.iter().any(|t| has_word(source, t)) {
+            if p.triggers.iter().any(|t| has_word(source, t)) || names_one_of(source, p.name) {
                 wanted.insert(p.name);
             }
         }

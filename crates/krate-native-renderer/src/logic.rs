@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use krate_doc::profile::mark;
 use krate_doc::{
-    BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook, UserEvent,
+    BaseDocument, Doc, DomEvent, DomEventData, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook, UserEvent,
     UserHook, UserKind, window_node,
 };
 use krate_logic_abi::{Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
@@ -839,6 +839,16 @@ fn merge(tick: &mut Tick, more: Tick) {
 }
 
 /// What the logic is told of one event.
+/// The key of a keyboard event with its code after a U+0001, and whether it
+/// repeats: the payload has the key alone.
+fn key_of(data: &DomEventData, key: &str) -> Option<(String, bool)> {
+    use DomEventData as D;
+    let (D::KeyDown(e) | D::KeyUp(e) | D::KeyPress(e)) = data else {
+        return None;
+    };
+    Some((format!("{key}\u{1}{}", e.code), e.is_auto_repeating))
+}
+
 fn data(name: &str, p: &Payload) -> [f64; 8] {
     let detail = match name {
         "click" | "mousedown" | "mouseup" => 1.0,
@@ -967,8 +977,13 @@ fn listen(
                         return;
                     }
                     let payload = event.payload();
+                    let key = key_of(event.data, &payload.text);
                     let send = |doc: &mut BaseDocument, name: &str, cancelable, data: &[f64]| {
-                        let text = if name == "change" { "" } else { &payload.text };
+                        let text = match (name, &key) {
+                            ("change", _) => "",
+                            (_, Some((text, _))) => text,
+                            _ => &payload.text,
+                        };
                         let outcome = state.enter_base(doc, || {
                             logic.event(name, host::out(target), cancelable, data, text)
                         });
@@ -977,7 +992,11 @@ fn listen(
                         }
                         outcome
                     };
-                    let data = data(name, &payload);
+                    let mut data = data(name, &payload);
+                    if key.as_ref().is_some_and(|k| k.1) {
+                        // Above the four modifiers: the key repeats.
+                        data[4] += 16.0;
+                    }
                     if name == "blur" && changed(&held, doc, target) {
                         send(doc, "change", false, &data);
                     }

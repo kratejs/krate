@@ -1,6 +1,6 @@
 //! Which pages of a site run on compiled scripts, and why the others do not.
 
-use crate::{site, survey};
+use crate::{lacks, site, survey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -38,6 +38,8 @@ pub struct Plan {
     /// What the bundler said of the functions in them, by script. A script
     /// with names has direct code for the runtime in it.
     pub names: BTreeMap<String, crate::direct::Names>,
+    /// Reads that may be of a member compiled pages lack.
+    pub warnings: BTreeSet<String>,
 }
 
 impl Plan {
@@ -80,9 +82,19 @@ fn foreign(u: &survey::Uses, platform: &BTreeSet<&str>) -> Vec<String> {
 /// Reads the built site in `root`. `platform` has the names compiled pages
 /// find on `globalThis`.
 pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
+    plan_lacking(root, platform, &lacks::table())
+}
+
+/// [`plan`] with the members that compiled pages lack.
+pub fn plan_lacking(
+    root: &Path,
+    platform: &BTreeSet<&str>,
+    lacking: &BTreeSet<(&str, &str)>,
+) -> std::io::Result<Plan> {
     let site = site::load(root)?;
     let mut uses: BTreeMap<String, survey::Uses> = BTreeMap::new();
     let mut out = Plan::default();
+    let mut modules = BTreeMap::new();
     let mut queue: Vec<String> = site.scripts.keys().cloned().collect();
     while let Some(key) = queue.pop() {
         if uses.contains_key(&key) {
@@ -96,6 +108,7 @@ pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
             },
         };
         let u = survey::survey(&source, module);
+        modules.insert(key.clone(), module);
         queue.extend(
             u.imports
                 .iter()
@@ -136,6 +149,16 @@ pub fn plan(root: &Path, platform: &BTreeSet<&str>) -> std::io::Result<Plan> {
                     .filter_map(|i| site::resolve(&k, i)),
             );
         }
+        let scripts: Vec<(&str, &str, bool)> = seen
+            .iter()
+            .filter_map(|k| {
+                let source = out.scripts.get(k)?;
+                Some((k.as_str(), source.as_str(), *modules.get(k)?))
+            })
+            .collect();
+        let found = lacks::check(&scripts, lacking);
+        why.extend(found.stays);
+        out.warnings.extend(found.may);
         let runs = if !why.is_empty() {
             Runs::Engine(why.into_iter().collect())
         } else if !p.remote.is_empty() {

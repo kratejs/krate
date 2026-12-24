@@ -743,6 +743,15 @@ impl Host for DocHost {
             (None, _) => area.clear(),
         }
     }
+    /// Not random: tests print what they were given.
+    fn random(&self, bytes: u32) -> Vec<u8> {
+        (0..bytes.min(65536)).map(|i| (i * 37 + 11) as u8).collect()
+    }
+    fn element_at(&self, x: f64, y: f64) -> Option<Node> {
+        self.flush();
+        let found = self.with(|doc| doc.element_from_point(x as f32, y as f32));
+        found.map(|n| Node(n.as_u64()))
+    }
     fn cookies(&self) -> String {
         let jar = self.cookies.borrow();
         let mut all: Vec<String> = jar.iter().map(|(k, v)| format!("{k}={v}")).collect();

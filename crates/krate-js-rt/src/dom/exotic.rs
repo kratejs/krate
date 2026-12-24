@@ -7,6 +7,10 @@ impl<'g> Ctx<'g> {
         let i = n as usize;
         match h {
             HostKind::List(l) => l.get(i).copied(),
+            HostKind::Select(id, s) => {
+                let found = host(self).query(*id, s, 0).unwrap_or_default();
+                found.get(i).map(|c| node(self, *c))
+            }
             HostKind::Children(id, elements) => {
                 let c = host(self).child_at(*id, i as u32, *elements);
                 c.map(|c| node(self, c))
@@ -26,13 +30,14 @@ impl<'g> Ctx<'g> {
             return Ok(None);
         }
         Ok(match h {
-            HostKind::List(_) | HostKind::Children(..) => {
+            HostKind::List(_) | HostKind::Children(..) | HostKind::Select(..) => {
                 if a == self.names.length {
                     let n = match h {
                         HostKind::List(l) => l.len(),
                         HostKind::Children(id, elements) => {
                             host(self).child_count(*id, *elements) as usize
                         }
+                        HostKind::Select(id, s) => host(self).query(*id, s, 0).map_or(0, |l| l.len()),
                         _ => 0,
                     };
                     return Ok(Some(V::Num(n as f64)));

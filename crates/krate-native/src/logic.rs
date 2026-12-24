@@ -179,6 +179,20 @@ impl<'a> Scripts<'a> {
             plan.read_names(&names_dir(self.root));
         }
         let mut notes = self.budget(&mut plan);
+        // Which pages left compiled code for a member it lacks, and why.
+        for page in plan.pages.values() {
+            if let Runs::Engine(why) = &page.runs {
+                for said in why.iter().filter(|w| w.contains("compiled pages lack")) {
+                    let note = format!("{said}: its pages run on the script engine");
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                }
+            }
+        }
+        notes.extend(plan.warnings.iter().map(|w| {
+            format!("warning: {w}; compiled anyway, as it may be a property of your own")
+        }));
         let made = self.toolchain(&work).map_err(failed)?.and_then(|tools| {
             match self.cargo_build(&tools, &work, &mut plan, &mut notes, mode == "always") {
                 Ok(made) => Ok(made),

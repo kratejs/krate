@@ -1,6 +1,6 @@
 //! Which pages are compiled, and what the build writes for them.
 
-use krate_native_logic::plan::{Budget, Keep, Runs, budget, plan, script_name};
+use krate_native_logic::plan::{Budget, Keep, Runs, budget, plan, plan_lacking, script_name};
 use krate_native_logic::project::{Runtime, write};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -180,4 +180,48 @@ fn names_without_the_hash() {
     assert_eq!(script_name("assets/data-BOR_ww-s.js"), "data");
     assert_eq!(script_name("assets/search.js"), "search");
     assert_eq!(script_name("index.html#0"), "index.html#0");
+}
+
+#[test]
+fn a_member_the_compiled_dom_lacks_keeps_the_page_on_the_engine() {
+    use krate_native_logic::lacks::check;
+    let table = [
+        ("HTMLAnchorElement", "relList"),
+        ("Document", "fonts"),
+        ("window", "XMLSerializer"),
+        ("Element", "text"),
+    ]
+    .into();
+    let source = "\nconst a = b.relList;\ndocument.fonts.ready;\nnew XMLSerializer();\nc.text;";
+    let found = check(&[("assets/a.js", source, true)], &table);
+    assert_eq!(found.stays.len(), 3, "{found:?}");
+    assert!(
+        found.stays[0].starts_with("assets/a.js:2:13 reads `relList`"),
+        "{found:?}"
+    );
+    // A short word may be a property of the page's own.
+    assert!(found.may[0].contains("`text`"), "{found:?}");
+    // The same name as a property of the script's own object is one, and a
+    // receiver that is not the document does not have its members.
+    let own = "const o = { relList: 1 }; o.relList; const fonts = x => x.fonts; let XMLSerializer; XMLSerializer;";
+    let found = check(&[("a.js", own, true)], &table);
+    assert!(found.stays.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_page_that_reads_what_compiled_pages_lack_is_not_compiled() {
+    let root = site(
+        "lacks",
+        &[
+            ("index.html", r#"<script src="/a.js"></script>"#),
+            ("a.js", "for (const a of document.links) a.webkitThing.add('x');"),
+        ],
+    );
+    let platform = PLATFORM.iter().copied().collect::<BTreeSet<_>>();
+    let lacking = [("HTMLAnchorElement", "webkitThing")].into();
+    let p = plan_lacking(&root.join("dist"), &platform, &lacking).unwrap();
+    let Runs::Engine(why) = &p.pages["index.html"].runs else {
+        panic!("{:?}", p.pages["index.html"].runs)
+    };
+    assert!(why[0].starts_with("a.js:1:35 reads `webkitThing`"), "{why:?}");
 }

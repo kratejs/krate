@@ -1,6 +1,7 @@
 //! What nobody caught, told to the window: the `error` event, `onerror`,
 //! `reportError` and `unhandledrejection`.
 
+use super::events::class_proto;
 use super::*;
 use crate::object::{HIDDEN, W};
 
@@ -37,7 +38,17 @@ fn with_fields<'g>(
     Ok(ev)
 }
 
+/// The event of the class the parts have under `name`, when they are there:
+/// its members are on the prototype.
+fn of_part<'g>(cx: Cx<'g>, name: &str, kind: Atom, init: V<'g>) -> Option<R<'g>> {
+    let class = dom(cx).hooks.fields.get().then(|| class_proto(cx, name))??;
+    Some(super::events::construct(cx, class, kind, init))
+}
+
 fn error_event<'g>(cx: Cx<'g>, kind: Atom, init: V<'g>) -> R<'g> {
+    if let Some(ev) = of_part(cx, "ErrorEvent", kind, init) {
+        return ev;
+    }
     with_fields(
         cx,
         H::ErrorEvent,
@@ -54,6 +65,9 @@ fn error_event<'g>(cx: Cx<'g>, kind: Atom, init: V<'g>) -> R<'g> {
 }
 
 fn rejection_event<'g>(cx: Cx<'g>, kind: Atom, init: V<'g>) -> R<'g> {
+    if let Some(ev) = of_part(cx, "PromiseRejectionEvent", kind, init) {
+        return ev;
+    }
     with_fields(
         cx,
         H::RejectionEvent,

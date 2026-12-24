@@ -6,6 +6,7 @@ pub mod compile;
 mod data;
 pub mod direct;
 pub mod plan;
+pub mod lacks;
 pub mod project;
 pub mod site;
 pub mod survey;

@@ -1,0 +1,54 @@
+# Where the DOM of compiled pages and the script engine's differ. Checked by
+# krate-native-renderer, tests/it/surface.rs: every line has to differ, and
+# nothing that is not here may.
+#
+# `lacks`: compiled pages do not have it. The build keeps a page that reads it
+# on the engine.
+
+# Members a browser has on `Node` alone, which the engine also puts on the
+# classes under it.
+engine CharacterData nodeValue accessor
+engine CharacterData textContent accessor
+engine Comment nodeName readonly
+engine Comment nodeType readonly
+engine Document baseURI readonly
+engine Document nodeName readonly
+engine Document nodeType readonly
+engine Document ownerDocument readonly
+engine Document textContent accessor
+engine DocumentFragment nodeName readonly
+engine DocumentFragment nodeType readonly
+engine Element nodeName readonly
+engine Element nodeType readonly
+engine HTMLDocument baseURI readonly
+engine HTMLDocument nodeName readonly
+engine HTMLDocument nodeType readonly
+engine HTMLDocument ownerDocument readonly
+engine HTMLDocument textContent accessor
+engine Text nodeName readonly
+engine Text nodeType readonly
+
+# The same member made another way.
+# The properties of a style are answered by the object itself.
+engine CSSStyleDeclaration cssText accessor
+engine CSSStyleDeclaration length readonly
+engine HTMLTemplateElement innerHTML accessor
+engine location.own ancestorOrigins readonly
+compiled location.own ancestorOrigins constant
+engine HTMLAnchorElement relList readonly
+compiled HTMLAnchorElement relList accessor
+engine HTMLLinkElement relList readonly
+compiled HTMLLinkElement relList accessor
+engine navigator.own clipboard data
+compiled navigator.own clipboard constant
+engine Window onunhandledrejection handler
+compiled window onunhandledrejection accessor
+# Elements that keep state beside an attribute write it their own way.
+compiled HTMLImageElement setAttribute method
+compiled HTMLInputElement removeAttribute method
+compiled HTMLInputElement setAttribute method
+compiled HTMLOptionElement removeAttribute method
+compiled HTMLOptionElement setAttribute method
+compiled Image setAttribute method
+compiled Option removeAttribute method
+compiled Option setAttribute method

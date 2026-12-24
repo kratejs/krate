@@ -225,7 +225,7 @@ fn escape_closes_a_dialog_and_enter_submits_a_form() {
     vm.enter(|cx| {
         cx.open(Box::new(host), &[]);
         for (name, m) in krate_js_rt::web_parts::ALL {
-            if ["web_exception", "web_url", "web_forms"].contains(name) {
+            if ["web_events", "web_exception", "web_url", "web_forms"].contains(name) {
                 cx.run_module(m).ok().expect("a part");
             }
         }

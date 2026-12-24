@@ -107,6 +107,19 @@ pub(super) fn class_proto<'g>(cx: Cx<'g>, name: &str) -> Option<&'g Obj<'g>> {
     }
 }
 
+/// Which of several keys with one name it is.
+fn key_location(code: &str) -> f64 {
+    let side = ["Shift", "Control", "Alt", "Meta"]
+        .iter()
+        .find_map(|k| code.strip_prefix(k));
+    match side {
+        Some("Left") => 1.0,
+        Some("Right") => 2.0,
+        _ if code.starts_with("Numpad") => 3.0,
+        _ => 0.0,
+    }
+}
+
 /// The class of an event the runtime raises, by its name.
 fn class_of(name: &str, edit: bool) -> &'static str {
     match name {
@@ -114,6 +127,7 @@ fn class_of(name: &str, edit: bool) -> &'static str {
         "dblclick" => "MouseEvent",
         "focus" | "blur" | "focusin" | "focusout" => "FocusEvent",
         "input" | "beforeinput" if edit => "InputEvent",
+        "wheel" => "WheelEvent",
         _ if name.starts_with("pointer") => "PointerEvent",
         _ if name.starts_with("mouse") => "MouseEvent",
         _ if name.starts_with("key") => "KeyboardEvent",
@@ -179,7 +193,14 @@ fn event_object<'g>(
     };
     // What the constructor was given and `Event` does not have, as members
     // of the object: `detail`, `key`, `inputType`.
-    if let V::Obj(init) = init {
+    if dom(cx).hooks.fields.get() {
+        // The classes of the part read the dictionary under `_i`.
+        let init = match init {
+            V::Obj(_) => init,
+            _ => V::Obj(cx.object()),
+        };
+        cx.define(o, cx.atom("_i"), init, C | crate::object::W);
+    } else if let V::Obj(init) = init {
         for a in cx.own_keys(init)? {
             if cx.proto(P::Host(H::Event)).shape().find(a).is_none() {
                 cx.define(o, a, cx.get_atom(V::Obj(init), a)?, E | C);
@@ -344,6 +365,17 @@ impl<'g> Ctx<'g> {
         }
         let init = self.object();
         let set = |n: &str, v: V<'g>| self.define(init, self.atom(n), v, 7);
+        set("view", V::Obj(self.global()));
+        set("composed", V::Bool(true));
+        if kind.starts_with("pointer") || matches!(kind, "click" | "contextmenu" | "auxclick") {
+            set("pointerId", V::Num(1.0));
+            set("pointerType", self.str("mouse"));
+            set("isPrimary", V::Bool(true));
+        }
+        if let [x, y, ..] = *data {
+            set("screenX", V::Num(x));
+            set("screenY", V::Num(y));
+        }
         for (n, v) in [
             "clientX",
             "clientY",
@@ -365,6 +397,18 @@ impl<'g> Ctx<'g> {
             .enumerate()
         {
             set(n, V::Bool(mods >> i & 1 != 0));
+        }
+        // A key has its code after it, and says when it repeats.
+        let (text, code) = text.split_once('\u{1}').unwrap_or((text, ""));
+        if kind.starts_with("key") {
+            set("code", self.str(code));
+            set("location", V::Num(key_location(code)));
+            set("repeat", V::Bool(mods >> 4 & 1 != 0));
+            if kind == "keypress" {
+                let unit = if text == "Enter" { 13 } else { text.chars().next().map_or(0, u32::from) };
+                set("keyCode", V::Num(unit.into()));
+                set("charCode", V::Num(unit.into()));
+            }
         }
         if !text.is_empty() {
             set(

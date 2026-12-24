@@ -9,6 +9,7 @@ mod logic;
 mod menus;
 mod pages;
 mod paper;
+mod surface;
 mod system;
 mod taskbar;
 mod web;

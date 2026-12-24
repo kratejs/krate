@@ -36,7 +36,8 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 url = "2"
 
 [dev-dependencies]
+krate-native-logic = { path = "../krate-native-logic" }
 accesskit_consumer = "0.39"
 # Compiled scripts, for tests and the runner of the editing comparison.
-krate-js-rt = { path = "../krate-js-rt", features = ["dom", "web-parts"] }
+krate-js-rt = { path = "../krate-js-rt", features = ["doc", "web-parts"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }

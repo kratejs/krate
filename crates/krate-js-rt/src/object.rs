@@ -555,7 +555,7 @@ impl<'g> Obj<'g> {
     }
 
     #[inline(always)]
-    fn slot(&self, i: usize) -> V<'g> {
+    pub(crate) fn slot(&self, i: usize) -> V<'g> {
         self.slots.get(i)
     }
 }

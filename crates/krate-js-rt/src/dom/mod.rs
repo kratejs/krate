@@ -52,6 +52,7 @@ mod late;
 mod loads;
 mod nodes;
 mod page;
+mod shape;
 mod web;
 mod window;
 
@@ -93,9 +94,11 @@ pub enum H {
     Rect,
     ErrorEvent,
     RejectionEvent,
+    CharacterData,
+    Collection,
 }
 impl H {
-    pub const COUNT: usize = H::RejectionEvent as usize + 1;
+    pub const COUNT: usize = H::Collection as usize + 1;
 }
 
 pub enum HostKind<'g> {
@@ -103,6 +106,8 @@ pub enum HostKind<'g> {
     /// The children of a node as they are now; only elements when set.
     Children(NodeId, bool),
     List(Vec<V<'g>>),
+    /// The elements under a node that a selector finds, as they are now.
+    Select(NodeId, Box<str>),
     Dataset(NodeId),
     /// The declarations of the `style` attribute.
     Style(NodeId),
@@ -140,6 +145,7 @@ impl<'g> HostKind<'g> {
             self,
             HostKind::Children(..)
                 | HostKind::List(_)
+                | HostKind::Select(..)
                 | HostKind::Dataset(_)
                 | HostKind::Style(_)
                 | HostKind::Computed(_)
@@ -457,8 +463,16 @@ pub fn node<'g>(cx: Cx<'g>, id: NodeId) -> V<'g> {
         _ => H::Node,
     };
     let tags = dm.hooks.tags.borrow();
-    let proto = (!tags.is_empty() && h == H::HtmlElement)
-        .then(|| tags.get(&host(cx).local_name(id)).copied())
+    let proto = (!tags.is_empty() && matches!(h, H::HtmlElement | H::SvgElement))
+        .then(|| {
+            let name = host(cx).local_name(id);
+            if h == H::SvgElement {
+                return tags.get(&format!("svg:{name}")).copied();
+            }
+            // Under `*` is what a name has that the parts do not know.
+            let unknown = || (!name.contains('-')).then(|| tags.get("*")).flatten();
+            tags.get(&name).or_else(unknown).copied()
+        })
         .flatten();
     let kind = Kind::Host(HostKind::Node(id));
     let o = match proto {

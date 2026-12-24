@@ -1,5 +1,5 @@
 use super::exotic::{declarations, value_of};
-use super::events::{dispatch, make_event};
+use super::events::{class_proto, dispatch, make_event};
 use super::*;
 
 pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
@@ -154,6 +154,16 @@ pub(super) static ELEMENT_PROPS: Props = props! {
     "outerHTML" |cx, this| {
         let id = id_of(cx, this)?;
         Ok(cx.str(&host(cx).outer_html(id)))
+    }, set |cx, this, v| {
+        let id = id_of(cx, this)?;
+        let Some(parent) = host(cx).parent(id) else {
+            return Ok(V::Undef);
+        };
+        let context = (host(cx).node_type(parent) == 1).then_some(parent);
+        let html = cx.to_string(v)?;
+        let fragment = new_node(cx, host(cx).parse_fragment(context, &html));
+        cx.call_named(this, "replaceWith", &[fragment])?;
+        Ok(V::Undef)
     };
     "content" |cx, this| {
         let id = id_of(cx, this)?;
@@ -185,7 +195,8 @@ pub(super) static ELEMENT_PROPS: Props = props! {
             _ => error(cx, "SyntaxError", "contentEditable is 'true', 'false', 'plaintext-only' or 'inherit'"),
         }
     };
-    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?, "class")))));
+    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?, "class"))))),
+        set |cx, this, v| set_attr(cx, this, "class", v);
     "relList" |cx, this| {
         let id = id_of(cx, this)?;
         if !matches!(host(cx).local_name(id).as_str(), "a" | "area" | "form" | "link") {
@@ -417,10 +428,16 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
     };
     "getBoundingClientRect" 0 |cx, this, _| {
         let r = rect(cx, this)?;
-        let o = cx.alloc(P::Host(H::Rect), Kind::Plain);
-        for (n, v) in [("x", r[0]), ("y", r[1]), ("width", r[2]), ("height", r[3]), ("left", r[0]), ("top", r[1]),
-            ("right", r[0] + r[2]), ("bottom", r[1] + r[3])] {
-            cx.define(o, cx.atom(n), V::Num(v), 7);
+        // With the part that has `DOMRect` it is one, which works out the rest.
+        let class = class_proto(cx, "DOMRect");
+        let o = match class {
+            Some(proto) => cx.alloc_with(proto, Kind::Plain),
+            None => cx.alloc(P::Host(H::Rect), Kind::Plain),
+        };
+        let edges = [("left", r[0]), ("top", r[1]), ("right", r[0] + r[2]), ("bottom", r[1] + r[3])];
+        let edges = if class.is_some() { &edges[..0] } else { &edges[..] };
+        for (n, v) in [("x", r[0]), ("y", r[1]), ("width", r[2]), ("height", r[3])].iter().chain(edges) {
+            cx.define(o, cx.atom(n), V::Num(*v), 7);
         }
         Ok(V::Obj(o))
     };
@@ -537,6 +554,9 @@ pub(super) static CLASS_PROPS: Props = props! {
 };
 
 pub(super) static CLASS_LIST: &[FnInfo] = methods! {
+    "keys" 0 |cx, this, _| cx.call_named(token_array(cx, this)?, "keys", &[]);
+    "values" 0 |cx, this, _| cx.call_named(token_array(cx, this)?, "values", &[]);
+    "entries" 0 |cx, this, _| cx.call_named(token_array(cx, this)?, "entries", &[]);
     "item" 1 |cx, this, args| {
         let i = cx.to_num(arg(args, 0))?;
         let (_, names) = class_names(cx, this)?;
@@ -654,7 +674,129 @@ pub(super) static STYLE: &[FnInfo] = methods! {
     };
 };
 
+fn listed<'g>(cx: Cx<'g>, this: V<'g>, method: &str) -> R<'g> {
+    let all = cx.array_like(this)?;
+    cx.call_named(cx.array(all.into_iter().collect()), method, &[])
+}
+
+fn length<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
+    cx.get_named(this, "length")
+}
+pub(super) static LIST_PROPS: Props = props! {
+    "length" |cx, this| length(cx, this);
+};
+
+/// The elements under a node that `selector` finds, as they are now.
+fn live<'g>(cx: Cx<'g>, id: NodeId, selector: &str) -> V<'g> {
+    let kind = HostKind::Select(id, selector.into());
+    V::Obj(cx.alloc(P::Host(H::Collection), Kind::Host(kind)))
+}
+
+fn by_tag<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let name = cx.to_string(arg(args, 0))?;
+    let plain = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    let selector = match &*name {
+        "*" => "*".to_string(),
+        n if !n.is_empty() && n.chars().all(plain) => n.to_string(),
+        _ => ":not(*)".to_string(),
+    };
+    Ok(live(cx, id, &selector))
+}
+
+fn by_class<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
+    let id = id_of(cx, this)?;
+    let names = cx.to_string(arg(args, 0))?;
+    let mut selector = String::new();
+    for name in names.split_ascii_whitespace() {
+        selector.push('.');
+        for c in name.chars() {
+            if !(c.is_alphanumeric() || c == '-' || c == '_') || !c.is_ascii() {
+                selector.push_str(&format!("\\{:x} ", c as u32));
+            } else {
+                selector.push(c);
+            }
+        }
+    }
+    if selector.is_empty() {
+        selector.push_str(":not(*)");
+    }
+    Ok(live(cx, id, &selector))
+}
+
+/// `getElementsByTagName` and `getElementsByClassName`, on elements and the
+/// document.
+pub(super) static BY_NAME: &[FnInfo] = methods! {
+    "getElementsByTagName" 1 |cx, this, args| by_tag(cx, this, args);
+    "getElementsByClassName" 1 |cx, this, args| by_class(cx, this, args);
+};
+
+/// `scrollTo` of an element, or `scrollBy` from where it is.
+fn scroll_element<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], by: bool) -> R<'g> {
+    let id = id_of(cx, this)?;
+    flush(cx);
+    let now = host(cx).scroll(id);
+    let now = [
+        now.first().copied().unwrap_or(0.0),
+        now.get(1).copied().unwrap_or(0.0),
+    ];
+    let (x, y) = match arg(args, 0) {
+        o @ V::Obj(_) => (cx.get_named(o, "left")?, cx.get_named(o, "top")?),
+        x => (x, arg(args, 1)),
+    };
+    let at = |v: V<'g>, i: usize| -> R<'g, f64> {
+        if matches!(v, V::Undef) {
+            return Ok(now[i]);
+        }
+        let n = cx.to_num(v)?;
+        let n = if n.is_nan() { 0.0 } else { n };
+        Ok(if by { now[i] + n } else { n })
+    };
+    let (x, y) = (at(x, 0)?, at(y, 1)?);
+    host(cx).set_scroll(id, x, y);
+    Ok(V::Undef)
+}
+
+pub(super) static SCROLLING: &[FnInfo] = methods! {
+    "scrollTo" 2 |cx, this, args| scroll_element(cx, this, args, false);
+    "scroll" 2 |cx, this, args| scroll_element(cx, this, args, false);
+    "scrollBy" 2 |cx, this, args| scroll_element(cx, this, args, true);
+    "scrollIntoViewIfNeeded" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        flush(cx);
+        let box_of = host(cx).visible_rect(id);
+        // Nothing of it in view: brought to the middle.
+        if box_of.get(3).is_none_or(|h| *h <= 0.0) {
+            host(cx).scroll_into_view(id, "center", "nearest");
+        }
+        Ok(V::Undef)
+    };
+};
+
+/// What `HTMLCollection` has.
+pub(super) static COLLECTION: &[FnInfo] = methods! {
+    "item" 1 |cx, this, args| { let v = cx.index(this, arg(args, 0))?; Ok(if v.nullish() { V::Null } else { v }) };
+    "namedItem" 1 |cx, this, args| {
+        let name = cx.to_string(arg(args, 0))?;
+        for el in cx.array_like(this)? {
+            let id = id_of(cx, el)?;
+            let has = |a: &str| host(cx).attribute(id, a).is_some_and(|v| v == name);
+            if has("id") || has("name") {
+                return Ok(el);
+            }
+        }
+        Ok(V::Null)
+    };
+    "@@iterator" 0 |cx, this, _| match this {
+        V::Obj(o) => Ok(cx.iter_object(IterState::Array(o, 0, 1))),
+        _ => cx.type_error("not a collection"),
+    };
+};
+
 pub(super) static LIST: &[FnInfo] = methods! {
+    "keys" 0 |cx, this, _| listed(cx, this, "keys");
+    "values" 0 |cx, this, _| listed(cx, this, "values");
+    "entries" 0 |cx, this, _| listed(cx, this, "entries");
     "item" 1 |cx, this, args| { let v = cx.index(this, arg(args, 0))?; Ok(if v.nullish() { V::Null } else { v }) };
     "forEach" 1 |cx, this, args| {
         for (i, v) in cx.array_like(this)?.into_iter().enumerate() {

@@ -71,7 +71,9 @@ impl<'g> Ctx<'g> {
             dom(self).state.set(state);
         }
         window::begin(self);
-        self.set_global("document", node(self, host(self).document()));
+        let document = node(self, host(self).document());
+        self.set_global("document", document);
+        window::location_of_document(self, document);
         loads::platform(self, &HashSet::new());
     }
 

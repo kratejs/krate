@@ -57,7 +57,7 @@ pub(super) static NODE_PROPS: Props = props! {
     "firstElementChild" |cx, this| tree!(cx, this, |h, id| h.first_child(id, true));
     "lastElementChild" |cx, this| tree!(cx, this, |h, id| h.last_child(id, true));
     "childNodes" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, false)))));
-    "children" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::Children(id_of(cx, this)?, true)))));
+    "children" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::Collection), Kind::Host(HostKind::Children(id_of(cx, this)?, true)))));
     "ownerDocument" |cx, _this| Ok(node(cx, host(cx).document()));
     "isConnected" |cx, this| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).is_connected(id))) };
     "nodeName" |cx, this| {
