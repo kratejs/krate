@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dev-dependencies]
+# Its cache, which the one of vendor/blitz-dom is compared with.
+taffy = { version = "0.16", default-features = false }
+
 [lints]
 workspace = true
 

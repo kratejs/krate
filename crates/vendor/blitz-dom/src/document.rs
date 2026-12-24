@@ -2271,7 +2271,7 @@ impl BaseDocument {
         if self.scrollbar_platform() == crate::ScrollbarPlatform::Classic
             || self
                 .get_node(node_id)
-                .is_some_and(|node| node.scrollbar_state.get().custom.is_some())
+                .is_some_and(|node| node.scrollbar_state().custom.is_some())
         {
             return 1.0;
         }

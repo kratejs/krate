@@ -5,6 +5,7 @@ mod attributes;
 mod custom_widget;
 mod element;
 mod node;
+mod rare;
 pub(crate) mod scrollbar;
 mod serialize;
 mod shared;

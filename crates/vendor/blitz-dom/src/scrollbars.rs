@@ -537,7 +537,7 @@ impl Node {
         room(
             style,
             overflow,
-            self.scrollbar_state.get(),
+            self.scrollbar_state(),
             self.tree().scrollbars.platform(),
         )
     }
@@ -548,7 +548,7 @@ impl Node {
         if (!ox.is_scrollable() && !oy.is_scrollable()) || self.overflow_is_viewports() {
             return None;
         }
-        let state = self.scrollbar_state.get();
+        let state = self.scrollbar_state();
         let platform = self.tree().scrollbars.platform();
         let layout = self.final_layout();
         let port = Rect::new(
@@ -899,7 +899,7 @@ impl BaseDocument {
             let Some(style) = node.primary_styles().map(|s| s.clone()) else {
                 continue;
             };
-            let old = node.scrollbar_state.get();
+            let old = node.scrollbar_state();
             let mut new = BarState {
                 custom: self.webkit_thickness(id),
                 ..old
@@ -932,7 +932,7 @@ impl BaseDocument {
             if new == old {
                 continue;
             }
-            node.scrollbar_state.set(new);
+            node.set_scrollbar_state(new);
             // Room that did not change needs no layout.
             let overflow = node.scroll_overflow(&style);
             if room(&style, overflow, new, platform) != room(&style, overflow, old, platform) {
@@ -1001,7 +1001,7 @@ impl BaseDocument {
     pub(crate) fn text_area_bars_outdated(&self) -> bool {
         self.nodes.scrollbars.text_areas.lock().unwrap().iter().any(|&id| {
             self.nodes.get(id).is_some_and(|node| {
-                let state = node.scrollbar_state.get();
+                let state = node.scrollbar_state();
                 let classic = self.scrollbar_platform() == ScrollbarPlatform::Classic
                     || state.custom.is_some();
                 classic

@@ -183,7 +183,10 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
+    let children = node.flat_children();
+    // Krate patch: no room for four when there is one.
+    layout_children.reserve_exact(children.len());
+    layout_children.extend(children.iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
         child_node.data.kind() != NodeKind::Comment
     }));
@@ -283,7 +286,10 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
         layout_children.push(before);
     }
     let marks = &node.tree().marks;
-    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
+    let children = node.flat_children();
+    // Krate patch: no room for four when there is one.
+    layout_children.reserve_exact(children.len());
+    layout_children.extend(children.iter().copied().filter(|child_id| {
         let mark = marks.of(*child_id);
         if mark & (PLAIN | COMMENT) != 0 {
             return mark & PLAIN != 0;

@@ -548,7 +548,7 @@ impl BaseDocument {
             }
         }
         let hoisted_children =
-            std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
+            (self.nodes[node_id].rare.get()).map_or_else(ThinVec::new, |r| r.hoisted_children.take());
         for &child_id in &hoisted_children {
             if !self.nodes.contains_key(child_id) {
                 continue;
@@ -556,7 +556,9 @@ impl BaseDocument {
             let child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
             overflow = overflow.union(child_rect_in_self);
         }
-        *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
+        if let Some(rare) = self.nodes[node_id].rare.get() {
+            rare.hoisted_children.replace(hoisted_children);
+        }
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
             let Some(pseudo) = pseudo else { continue };
             if self.nodes[pseudo].is_out_of_flow() {

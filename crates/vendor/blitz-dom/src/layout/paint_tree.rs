@@ -247,7 +247,10 @@ impl BaseDocument {
                 && !node.is_anonymous();
             if clean {
                 if let Some(stacking_context) = stacking_context {
-                    stacking_context.extend(node.sc_contribution_cache.borrow().iter().cloned());
+                    if let Some(rare) = node.rare.get() {
+                        let entries = rare.sc_contribution_cache.borrow();
+                        stacking_context.extend(entries.iter().cloned());
+                    }
                 }
                 return;
             }
@@ -269,7 +272,7 @@ impl BaseDocument {
                     .take()
                     .map(|sc| sc.children)
                     .unwrap_or_default(),
-                Some(_) => std::mem::take(&mut *node.sc_contribution_cache.borrow_mut()),
+                Some(_) => node.take_contribution(),
             };
             entries.clear();
             entries
@@ -287,8 +290,7 @@ impl BaseDocument {
             // its layout parent neither visits nor lists it.
             let owned_here = |doc: &Self, child_id: NodeId| -> bool {
                 doc.nodes[child_id]
-                    .oof_containing_block
-                    .get()
+                    .oof_containing_block()
                     .is_none_or(|cb| cb == node_id)
             };
             // Boxes hoisted to this node from further down the tree, keyed by
@@ -296,11 +298,10 @@ impl BaseDocument {
             // and listed in tree order, directly after that child (CSS 2.1
             // Appendix E). Boxes whose layout-parent chain does not lead through
             // a layout child of this node come after all of them.
-            let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
-                .hoisted_children
-                .borrow()
+            let hoisted = (self.nodes[node_id].rare.get()).map(|rare| rare.hoisted_children.borrow());
+            let mut hoisted_past_parent: Vec<(usize, NodeId)> = hoisted
                 .iter()
-                .copied()
+                .flat_map(|hoisted| hoisted.iter().copied())
                 .filter(|&id| {
                     self.nodes
                         .get(id)
@@ -314,6 +315,7 @@ impl BaseDocument {
                     (anchor, id)
                 })
                 .collect();
+            drop(hoisted);
             hoisted_past_parent.sort_by_key(|&(anchor, _)| anchor);
             let mut next_hoisted = 0;
 
@@ -350,7 +352,8 @@ impl BaseDocument {
                         && !is_sc_root
                         && paint_order == (0, 0)
                         && entries.len() == first_entry
-                        && child.sc_contribution_cache.borrow().is_empty();
+                        && (child.rare.get())
+                            .is_none_or(|rare| rare.sc_contribution_cache.borrow().is_empty());
                     self.nodes.marks.put(child_id, marks::PAINTS_IN_ORDER, in_order);
                     if is_sc_root && z_index != 0 {
                         entries.push(HoistedPaintChild::new(child_id, z_index))
@@ -404,6 +407,7 @@ impl BaseDocument {
                 .take()
                 .unwrap_or_default();
             paint_children.clear();
+            paint_children.reserve_exact(self.scratch.keyed_children.len() - keyed_base);
             paint_children.extend(
                 self.scratch
                     .keyed_children
@@ -421,9 +425,9 @@ impl BaseDocument {
         if let Some(stacking_context) = stacking_context {
             node.stacking_context = None;
             stacking_context.extend(entries.iter().cloned());
-            *node.sc_contribution_cache.borrow_mut() = entries;
+            node.set_contribution(entries);
         } else {
-            node.sc_contribution_cache.borrow_mut().clear();
+            node.set_contribution(ThinVec::new());
             node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
         }
     }

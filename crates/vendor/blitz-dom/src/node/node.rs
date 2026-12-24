@@ -1,5 +1,5 @@
 use crate::Document;
-use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
+use crate::layout::paint_tree::StackingContext;
 use bitflags::bitflags;
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, DomEventData, HitResult, PointerCoords,
@@ -37,7 +37,8 @@ use style_dom::ElementState;
 use style_traits::values::ToCss;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::WritingModeExt;
-use taffy::{Cache, prelude::Layout};
+use crate::layout::cache::Cache;
+use taffy::prelude::Layout;
 use thin_vec::ThinVec;
 
 use super::stylo_data::{ComputedStyleRef, StyloData};
@@ -102,18 +103,8 @@ pub struct Node {
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
     pub layout_children: RefCell<Option<ThinVec<NodeId>>>,
-    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
-    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
-    /// `Layout.location` of these boxes is relative to this node's border box.
-    pub hoisted_children: RefCell<ThinVec<NodeId>>,
-
-    /// Krate patch: see `crate::scrollbars`.
-    pub(crate) scrollbar_state: Cell<crate::scrollbars::BarState>,
-    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
-    /// pass, the node whose `hoisted_children` list contains it (its containing
-    /// block). The box's `Layout.location` is relative to this node rather than
-    /// to its `layout_parent`. `None` for in-flow boxes.
-    pub oof_containing_block: Cell<Option<NodeId>>,
+    /// Krate patch: what few nodes have.
+    pub rare: super::rare::RareCell,
     /// Anonymous block boxes created for this node during layout construction.
     ///
     /// Anonymous blocks live only in the slab (they are not part of the DOM
@@ -122,13 +113,7 @@ pub struct Node {
     pub anonymous_blocks: ThinVec<NodeId>,
     /// The same as layout_children, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
-    /// Krate patch: see `Node::paint_children_near`.
-    pub(crate) paint_index: RefCell<Option<Box<crate::layout::paint_index::PaintIndex>>>,
     pub stacking_context: Option<Box<StackingContext>>,
-    /// The hoisted entries this node's subtree pushed into the enclosing
-    /// stacking context on its last (non-skipped) paint-tree build. Replayed
-    /// when the subtree is skipped as clean. Empty for stacking-context roots.
-    pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
 
     // Flags
     pub flags: NodeFlags,
@@ -445,15 +430,11 @@ impl Node {
             parent: None,
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
-            oof_containing_block: Cell::new(None),
-            scrollbar_state: Default::default(),
+            rare: Default::default(),
             layout_children: RefCell::new(None),
-            hoisted_children: RefCell::new(ThinVec::new()),
             anonymous_blocks: ThinVec::new(),
             paint_children: RefCell::new(None),
-            paint_index: RefCell::new(None),
             stacking_context: None,
-            sc_contribution_cache: RefCell::new(ThinVec::new()),
 
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
@@ -2171,8 +2152,7 @@ impl Node {
         // to may have been dropped since (an anonymous block rebuilt while
         // the box was not displayed, as a closed popover's): such a link is
         // not followed.
-        self.oof_containing_block
-            .get()
+        self.oof_containing_block()
             .filter(|id| self.tree().get(*id).is_some())
             .or_else(|| self.layout_parent.get())
             .filter(|id| self.tree().get(*id).is_some())

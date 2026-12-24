@@ -3230,6 +3230,7 @@ dependencies = [
  "stylo",
  "stylo_dom",
  "stylo_static_prefs",
+ "taffy",
  "unicode-segmentation",
  "url",
 ]

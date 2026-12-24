@@ -1059,6 +1059,15 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   then the original.
 - Upstreamable: yes.
 
+### 70. The sizes a box was asked for are a list
+
+- What: `blitz-dom` `layout/cache.rs` (new, after `taffy::Cache`), `node/element.rs`
+  (`LayoutData::cache`).
+- `taffy::Cache` has room for nine sizes in each box, 360 bytes. Most boxes of a
+  page are never asked for one. What is found and what is replaced is the same.
+- Test: `as_the_cache_of_taffy` in `memory.rs` of `../krate-doc/tests/it`.
+- Upstreamable: to taffy.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

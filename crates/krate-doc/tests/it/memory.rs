@@ -1,7 +1,11 @@
 //! What a page that is loaded keeps.
 
 use crate::work::load;
+use blitz_dom::node::LayoutData;
 use krate_doc::{Doc, NodeId};
+use taffy::{
+    AvailableSpace, LayoutInput, LayoutOutput, Line, RequestedAxis, RunMode, Size, SizingMode,
+};
 
 /// The nodes whose text layout has room that nothing is in, of all with one.
 fn roomy(doc: &Doc) -> (Vec<NodeId>, usize) {
@@ -67,6 +71,79 @@ fn a_cluster_of_very_many_marks_keeps_its_text() {
         }
     }
     assert_eq!(end, text.text.len());
+}
+
+/// Both caches answer the same through many stores, reads and clears.
+#[test]
+fn as_the_cache_of_taffy() {
+    let (mut ours, mut theirs) = (LayoutData::new().cache, taffy::Cache::new());
+    let mut seed = 7u32;
+    let mut pick = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let mut found = [0; 2];
+    for step in 0..200_000 {
+        let mut side = |known: u32| match pick(known) {
+            0 => None,
+            n => Some(n as f32 * 10.0),
+        };
+        let known_dimensions = Size {
+            width: side(5),
+            height: side(3),
+        };
+        let parent_size = Size {
+            width: side(3),
+            height: side(3),
+        };
+        let mut space = || match pick(4) {
+            0 => AvailableSpace::MinContent,
+            1 => AvailableSpace::MaxContent,
+            n => AvailableSpace::Definite(n as f32 * 20.0),
+        };
+        let input = LayoutInput {
+            run_mode: if space() == AvailableSpace::MinContent {
+                RunMode::PerformLayout
+            } else {
+                RunMode::ComputeSize
+            },
+            known_dimensions,
+            parent_size,
+            available_space: Size {
+                width: space(),
+                height: space(),
+            },
+            axis: [
+                RequestedAxis::Horizontal,
+                RequestedAxis::Vertical,
+                RequestedAxis::Both,
+            ][pick(3) as usize],
+            known_dimensions_are_definite: Size {
+                width: pick(2) == 0,
+                height: true,
+            },
+            sizing_mode: [SizingMode::ContentSize, SizingMode::InherentSize]
+                [(pick(40) == 0) as usize],
+            vertical_margins_are_collapsible: Line::FALSE,
+        };
+        let (a, b) = (ours.get(&input), theirs.get(&input));
+        assert_eq!(a, b, "step {step}");
+        let at = matches!(input.run_mode, RunMode::ComputeSize) as usize;
+        found[at] += a.is_some() as u32;
+        if a.is_none() || pick(9) == 0 {
+            let output = LayoutOutput::from_outer_size(Size {
+                width: step as f32,
+                height: 1.0,
+            });
+            ours.store(&input, output.clone());
+            theirs.store(&input, output);
+        }
+        if pick(500) == 0 {
+            ours.clear();
+            theirs.clear();
+        }
+    }
+    assert!(found[0] > 20 && found[1] > 1000, "{found:?}");
 }
 
 /// Widths that are kept are forgotten when a box in the text or the indent changes.

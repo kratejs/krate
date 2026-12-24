@@ -114,7 +114,7 @@ impl Node {
         if children.len() < MIN || !known {
             return SmallVec::from_iter([0..children.len()]);
         }
-        let mut index = self.paint_index.borrow_mut();
+        let mut index = self.rare.make().paint_index.borrow_mut();
         let tree = self.tree();
         let index = index.get_or_insert_with(|| {
             tree.work.indexed.add(children.len() as u64);
@@ -148,7 +148,9 @@ impl Node {
 
     /// The children are other ones now, or elsewhere.
     pub(crate) fn forget_paint_index(&mut self) {
-        *self.paint_index.get_mut() = None;
+        if let Some(rare) = self.rare.get() {
+            rare.paint_index.replace(None);
+        }
     }
 }
 
