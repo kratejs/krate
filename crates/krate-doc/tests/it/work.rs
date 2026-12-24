@@ -49,6 +49,27 @@ fn hovered_row(doc: &Doc) -> NodeId {
     doc.select(".row:hover").expect("a row under the pointer")
 }
 
+/// Scripts read the layout again and again, mostly with no change in between.
+#[test]
+fn a_layout_read_without_a_change_lays_out_nothing() {
+    // Which lays out all the same, to compare.
+    if krate_doc::verifying() {
+        return;
+    }
+    let mut doc = load("<p id=p>text</p>");
+    let resolved = |doc: &Doc| doc.inner().tree().work.resolved.get();
+    let before = resolved(&doc);
+    for _ in 0..100 {
+        doc.resolve_for_script();
+    }
+    assert_eq!(resolved(&doc), before);
+    let p = doc.select("#p").unwrap();
+    doc.set_attribute(p, "style", "height: 77px");
+    doc.resolve_for_script();
+    assert_eq!(resolved(&doc), before + 1);
+    assert_eq!(doc.rect(p).unwrap()[3], 77.0);
+}
+
 fn scroll_and_draw(doc: &mut Doc, y: f64) {
     doc.scroll_viewport_to(0.0, y);
     doc.resolve();

@@ -318,13 +318,24 @@ impl Doc {
         // A response can start further requests (a stylesheet names fonts),
         // so run until nothing new arrives.
         for _ in 0..8 {
-            let before = self.net.log().loaded.len();
+            let before = self.net.loaded();
             self.doc.resolve(self.now);
-            if self.net.log().loaded.len() == before {
+            if self.net.loaded() == before {
                 break;
             }
         }
         editing::paint(&mut self.doc);
+    }
+
+    /// The same for a script that reads the layout. Most reads follow no change and
+    /// cost nothing; what only shows waits for the next `resolve`.
+    pub fn resolve_for_script(&mut self) {
+        let work = self.doc.needs_resolve_at(self.now);
+        profile::count(|c| {
+            c.flushes += 1;
+            c.resolves += work as u64;
+        });
+        self.doc.resolve_for_script(self.now);
     }
 
     /// Nobody does anything with the document for a while: it takes less memory

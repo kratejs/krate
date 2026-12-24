@@ -93,6 +93,11 @@ impl DirProvider {
         self.log.lock().unwrap().clone()
     }
 
+    /// How many answers came so far.
+    pub fn loaded(&self) -> usize {
+        self.log.lock().unwrap().loaded.len()
+    }
+
     /// The bytes behind a URL of the site (`ORIGIN` or a site-root path),
     /// as a static server would answer: the file, or a directory's
     /// `index.html`. The query and the fragment are ignored.

@@ -616,7 +616,7 @@ impl Host for DocHost {
     }
 
     fn flush(&self) {
-        self.doc.borrow_mut().resolve();
+        self.doc.borrow_mut().resolve_for_script();
     }
     fn rect(&self, n: Node) -> Vec<f64> {
         self.flush();
