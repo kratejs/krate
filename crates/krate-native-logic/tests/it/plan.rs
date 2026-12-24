@@ -259,53 +259,87 @@ fn the_runtime_of_krate_reads_nothing_compiled_pages_lack() {
     assert!(found.stays.is_empty(), "{:#?}", found.stays);
 }
 
-/// A script that asks for a global first runs without it, as the runtime of
-/// Krate does with custom elements.
+/// A script that asks for a global first runs without it.
 #[test]
 fn asking_for_a_global_keeps_no_page_on_the_engine() {
     let engine = |source: &str| {
         let root = site("asks", &[("index.html", r#"<script src="/a.js"></script>"#), ("a.js", source)]);
         let platform = PLATFORM.iter().copied().collect::<BTreeSet<_>>();
-        let p = plan(&root.join("dist"), &platform).unwrap();
+        let lacking = [("window", "gadgets")].into_iter().collect();
+        let p = plan_lacking(&root.join("dist"), &platform, &lacking).unwrap();
         matches!(p.pages["index.html"].runs, Runs::Engine(_))
     };
     for fine in [
-        "const reg = typeof customElements !== 'undefined' ? customElements : null;",
-        "let i = typeof customElements<`u`?customElements:null; i && i.get('a-b');",
-        "typeof customElements > 'u' || customElements.get('a-b');",
-        "'u' > typeof customElements && customElements.get('a-b');",
-        "if (typeof customElements === 'undefined') { console.log(1); } else { customElements.get('a-b'); }",
-        "if (1 && !(typeof customElements === 'undefined')) customElements.get('a-b');",
-        "console.log(typeof customElements);",
-        "'customElements' in window && customElements.get('a-b');",
-        "if (!('customElements' in globalThis)) { console.log(1); } else customElements.get('a-b');",
-        "window.customElements?.get('a-b');",
-        "window.customElements?.get('a-b').observedAttributes.map((x) => x);",
-        "window['customElements']?.get('a-b');",
-        "globalThis.customElements && globalThis.customElements.get('a-b');",
-        "self.customElements ? customElements.get('a-b') : 0;",
-        "const c = window.customElements || null; const d = window.customElements ?? 1;",
-        "if (window.customElements !== undefined && 1) customElements.get('a-b');",
-        "window.customElements == null || customElements.get('a-b');",
-        "if (typeof window.customElements == 'object') customElements.get('a-b');",
-        "if (!window.customElements) console.log(1);",
+        "const reg = typeof gadgets !== 'undefined' ? gadgets : null;",
+        "let i = typeof gadgets<`u`?gadgets:null; i && i.get('a-b');",
+        "typeof gadgets > 'u' || gadgets.get('a-b');",
+        "'u' > typeof gadgets && gadgets.get('a-b');",
+        "if (typeof gadgets === 'undefined') { console.log(1); } else { gadgets.get('a-b'); }",
+        "if (1 && !(typeof gadgets === 'undefined')) gadgets.get('a-b');",
+        "console.log(typeof gadgets);",
+        "'gadgets' in window && gadgets.get('a-b');",
+        "if (!('gadgets' in globalThis)) { console.log(1); } else gadgets.get('a-b');",
+        "window.gadgets?.get('a-b');",
+        "window.gadgets?.get('a-b').observedAttributes.map((x) => x);",
+        "window['gadgets']?.get('a-b');",
+        "globalThis.gadgets && globalThis.gadgets.get('a-b');",
+        "self.gadgets ? gadgets.get('a-b') : 0;",
+        "const c = window.gadgets || null; const d = window.gadgets ?? 1;",
+        "if (window.gadgets !== undefined && 1) gadgets.get('a-b');",
+        "window.gadgets == null || gadgets.get('a-b');",
+        "if (typeof window.gadgets == 'object') gadgets.get('a-b');",
+        "if (!window.gadgets) console.log(1);",
     ] {
         assert!(!engine(fine), "{fine}");
     }
     for not in [
-        "customElements.get('a-b');",
-        "typeof customElements === 'undefined' ? customElements : null;",
-        "typeof customElements !== 'undefined' ? 1 : customElements;",
-        "typeof Map !== 'undefined' && customElements.get('a-b');",
-        "typeof customElements !== 'undefined' && 1; customElements.get('a-b');",
-        "(typeof customElements !== 'undefined' || 1) && customElements.get('a-b');",
-        "window.customElements.get('a-b');",
-        "const c = window.customElements;",
-        "'customElements' in window || customElements.get('a-b');",
-        "document.body.customElements?.get('a-b'); customElements.get('a-b');",
-        "globalThis.Map && customElements.get('a-b');",
+        "gadgets.get('a-b');",
+        "typeof gadgets === 'undefined' ? gadgets : null;",
+        "typeof gadgets !== 'undefined' ? 1 : gadgets;",
+        "typeof Map !== 'undefined' && gadgets.get('a-b');",
+        "typeof gadgets !== 'undefined' && 1; gadgets.get('a-b');",
+        "(typeof gadgets !== 'undefined' || 1) && gadgets.get('a-b');",
+        "window.gadgets.get('a-b');",
+        "const c = window.gadgets;",
+        "'gadgets' in window || gadgets.get('a-b');",
+        "document.body.gadgets?.get('a-b'); gadgets.get('a-b');",
+        "globalThis.Map && gadgets.get('a-b');",
     ] {
         assert!(engine(not), "{not}");
+    }
+}
+
+/// Whether a page is inside a shadow tree is what many libraries ask, and what
+/// makes one is what compiled pages do not have.
+#[test]
+fn only_what_makes_shadow_trees_and_custom_elements_stays() {
+    let plan_of = |source: &str| {
+        let root = site("makes", &[("index.html", r#"<script src="/a.js"></script>"#), ("a.js", source)]);
+        let platform = krate_native_logic::plan::platform();
+        plan(&root.join("dist"), &platform).unwrap()
+    };
+    for fine in [
+        "const r = document.body.getRootNode(); r instanceof ShadowRoot && r.host;",
+        "for (let n = document.body; n; n = n.assignedSlot || n.parentNode) console.log(n.shadowRoot);",
+        "document.querySelector('slot').assignedNodes({ flatten: true }).concat(document.querySelector('slot').assignedElements());",
+        "customElements.get('a-b') || customElements.whenDefined('a-b').then(() => 1);",
+        "const reg = typeof customElements<`u`?customElements:null; reg && reg.get('a-b');",
+        "class Facet { static define() {} } Facet.define({}); const c = { upgrade() {} }; c.upgrade(1);",
+    ] {
+        let p = plan_of(fine);
+        assert_eq!(p.pages["index.html"].runs, Runs::Compiled, "{fine}");
+        assert!(p.warnings.is_empty(), "{fine}: {:?}", p.warnings);
+    }
+    for not in [
+        "customElements.define('a-b', class extends HTMLElement {});",
+        "window.customElements.define('a-b', class extends HTMLElement {});",
+        "typeof customElements !== 'undefined' && customElements.define('a-b', class extends HTMLElement {});",
+        "const r=typeof customElements<`u`?customElements:null; r&&r.define('a-b', class extends HTMLElement {});",
+        "let r; r = globalThis.customElements; const s = r; s.upgrade(document.body);",
+        "(window.customElements || {}).define('a-b', class extends HTMLElement {});",
+        "document.querySelector('div').attachShadow({ mode: 'open' });",
+    ] {
+        assert!(matches!(plan_of(not).pages["index.html"].runs, Runs::Engine(_)), "{not}");
     }
 }
 
@@ -328,7 +362,7 @@ fn shadow_roots_and_custom_elements_stay_on_the_engine() {
         Runs::Engine(why) => why.join("; "),
         runs => panic!("{page}: {runs:?}"),
     };
-    assert!(why("index.html").contains("a.js:2:1 reads `customElements`"), "{}", why("index.html"));
+    assert!(why("index.html").contains("a.js:2:16 reads `define`"), "{}", why("index.html"));
     assert!(why("b.html").contains("b.js:2:"), "{}", why("b.html"));
     assert!(why("b.html").contains("`attachShadow`"), "{}", why("b.html"));
     assert!(why("c.html").contains("declares a shadow root"), "{}", why("c.html"));

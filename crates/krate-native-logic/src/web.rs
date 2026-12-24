@@ -10,6 +10,7 @@
 const CORE: &str = include_str!("../../krate-script/src/js/10-core.js");
 const DOM: &str = include_str!("../../krate-script/src/js/20-dom.js");
 const HTML: &str = include_str!("../../krate-script/src/js/30-html.js");
+const SHADOW: &str = include_str!("../../krate-script/src/js/35-shadow.js");
 const WINDOW: &str = include_str!("../../krate-script/src/js/40-window.js");
 const NET: &str = include_str!("../../krate-script/src/js/50-net.js");
 const BOOT: &str = include_str!("../../krate-script/src/js/60-boot.js");
@@ -233,6 +234,42 @@ expose({{ Attr, NamedNodeMap, DOMImplementation, HTMLDocument: Document }});
     )
 }
 
+/// The answers of a page without shadow trees and custom elements. Many scripts
+/// only ask whether they are inside of one. What makes one keeps a page on the
+/// engine (`refuses` in `lacks.txt`), so nothing is a `ShadowRoot`; when the
+/// planner missed it, the call moves the page there.
+fn shadow() -> String {
+    let named = passage(SHADOW, "const RESERVED", "function react(");
+    format!(
+        "{named}
+class ShadowRoot extends DocumentFragment {{
+  constructor() {{
+    super();
+    throw new TypeError('Illegal constructor');
+  }}
+}}
+const waits = new Map();
+class CustomElementRegistry {{
+  get() {{ return undefined; }}
+  getName() {{ return null; }}
+  define() {{ n.refuse('customElements.define'); }}
+  upgrade() {{ n.refuse('customElements.upgrade'); }}
+  whenDefined(name) {{
+    name = String(name);
+    if (!customName(name)) return Promise.reject(domError('SyntaxError', `\"${{name}}\" is not a valid custom element name`));
+    if (!waits.has(name)) waits.set(name, new Promise(() => {{}}));
+    return waits.get(name);
+  }}
+}}
+const customElements = new CustomElementRegistry();
+Object.defineProperty(Element.prototype, 'attachShadow', {{ value: function attachShadow() {{ n.refuse('attachShadow'); }}, writable: true, configurable: true }});
+Object.defineProperty(Element.prototype, 'assignedSlot', {{ get() {{ return null; }}, configurable: true }});
+Object.defineProperty(Text.prototype, 'assignedSlot', {{ get() {{ return null; }}, configurable: true }});
+expose({{ ShadowRoot, CustomElementRegistry, customElements }});
+"
+    )
+}
+
 /// `crypto`, a part of its own: many scripts only want an id of it.
 fn crypto() -> String {
     let crypto = passage(WINDOW, "const crypto = {", "const refused = ");
@@ -378,6 +415,9 @@ Object.defineProperties(SVGElement.prototype, Object.getOwnPropertyDescriptors({
 class HTMLUnknownElement extends HTMLElement {{}}
 define('*', HTMLUnknownElement);
 {plain}
+// No slot has anything without a shadow tree.
+HTMLSlotElement.prototype.assignedNodes = function assignedNodes() {{ return []; }};
+HTMLSlotElement.prototype.assignedElements = function assignedElements() {{ return []; }};
 class HTMLAnchorElement extends HTMLElement {{}}
 add(HTMLAnchorElement.prototype, {anchor});
 {anchor_reflect}
@@ -1199,6 +1239,26 @@ pub static PARTS: &[Part] = &[
         body: dom,
     },
     Part {
+        name: "web_shadow",
+        triggers: &[
+            "ShadowRoot",
+            "CustomElementRegistry",
+            "customElements",
+            "assignedSlot",
+            "attachShadow",
+        ],
+        needs: &["web_exception"],
+        late: &[
+            "ShadowRoot",
+            "CustomElementRegistry",
+            "customElements",
+            "Element.assignedSlot",
+            "Element.attachShadow",
+            "Text.assignedSlot",
+        ],
+        body: shadow,
+    },
+    Part {
         name: "web_crypto",
         triggers: &["crypto", "Crypto"],
         needs: &["web_exception"],
@@ -1298,6 +1358,8 @@ pub static PARTS: &[Part] = &[
             "HTMLDialogElement",
             "HTMLDataListElement",
             "HTMLSlotElement",
+            "assignedNodes",
+            "assignedElements",
             "SVGGraphicsElement",
             "SVGSVGElement",
             "MathMLElement",

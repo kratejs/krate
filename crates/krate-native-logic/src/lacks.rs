@@ -7,9 +7,10 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::symbol::SymbolId;
 use std::collections::BTreeSet;
 
-/// What compiled pages lack: `lacks <interface> <member>` lines. The test of
+/// What compiled pages lack: `lacks <interface> <member>` lines, or `refuses`. The test of
 /// the two DOMs (krate-native-renderer, tests/it/surface.rs) keeps it true.
 pub const LIST: &str = include_str!("lacks.txt");
 
@@ -17,7 +18,8 @@ pub const LIST: &str = include_str!("lacks.txt");
 pub fn table() -> BTreeSet<(&'static str, &'static str)> {
     let entry = |l: &'static str| {
         let mut words = l.split_whitespace();
-        (words.next() == Some("lacks")).then(|| Some((words.next()?, words.next()?)))?
+        let side = words.next();
+        matches!(side, Some("lacks" | "refuses")).then(|| Some((words.next()?, words.next()?)))?
     };
     LIST.lines().filter_map(entry).collect()
 }
@@ -65,11 +67,43 @@ struct Walk<'s, 'a> {
     out: Reads,
     /// The globals that are there where the walk is, as the script asked.
     behind: Vec<String>,
+    /// The variables that may be the registry of custom elements.
+    registries: BTreeSet<SymbolId>,
     semantic: &'s Semantic<'a>,
+}
+
+/// Variables that get the registry of custom elements, for `define` on them.
+struct Registries<'w, 's, 'a>(&'w mut Walk<'s, 'a>);
+
+impl<'a> Registries<'_, '_, 'a> {
+    fn gives(&mut self, id: Option<SymbolId>, e: &Expression<'a>) {
+        if self.0.receiver(e) == Some(REGISTRY) {
+            self.0.registries.extend(id);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Registries<'_, '_, 'a> {
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(e)) = (&d.id, &d.init) {
+            self.gives(Some(id.symbol_id()), e);
+        }
+        walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_assignment_expression(&mut self, a: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left {
+            let scoping = self.0.semantic.scoping();
+            let id = scoping.get_reference(id.reference_id()).symbol_id();
+            self.gives(id, &a.right);
+        }
+        walk::walk_assignment_expression(self, a);
+    }
 }
 
 const DOCUMENT: &[&str] = &["Document", "Node", "EventTarget"];
 const WINDOW: &[&str] = &["window", "Window", "EventTarget"];
+const REGISTRY: &[&str] = &["CustomElementRegistry"];
 const ELEMENT: &[&str] = &[
     "Element",
     "HTMLElement",
@@ -86,11 +120,12 @@ impl<'a> Walk<'_, 'a> {
         match e.get_inner_expression() {
             Expression::Identifier(id) => {
                 let reference = self.semantic.scoping().get_reference(id.reference_id());
-                if reference.symbol_id().is_some() {
-                    return None;
+                if let Some(id) = reference.symbol_id() {
+                    return self.registries.contains(&id).then_some(REGISTRY);
                 }
                 Some(match id.name.as_str() {
                     "document" => DOCUMENT,
+                    "customElements" => REGISTRY,
                     "window" | "globalThis" | "self" => WINDOW,
                     "navigator" => &["navigator", "Navigator"],
                     "location" => &["location", "Location"],
@@ -101,6 +136,22 @@ impl<'a> Walk<'_, 'a> {
                     _ => return None,
                 })
             }
+            Expression::StaticMemberExpression(m)
+                if m.property.name == "customElements"
+                    && self.receiver(&m.object) == Some(WINDOW) =>
+            {
+                Some(REGISTRY)
+            }
+            // `typeof customElements < "u" ? customElements : null`
+            Expression::ConditionalExpression(c) => {
+                let of = [&c.consequent, &c.alternate].map(|e| self.receiver(e));
+                of.contains(&Some(REGISTRY)).then_some(REGISTRY)
+            }
+            Expression::LogicalExpression(l) => {
+                let of = [&l.left, &l.right].map(|e| self.receiver(e));
+                of.contains(&Some(REGISTRY)).then_some(REGISTRY)
+            }
+            Expression::AssignmentExpression(a) => self.receiver(&a.right),
             Expression::StaticMemberExpression(m) => {
                 let on_document = self.receiver(&m.object) == Some(DOCUMENT);
                 let element = matches!(
@@ -411,8 +462,13 @@ fn reads(name: &str, source: &str, module: bool) -> Reads {
     let mut walk = Walk {
         out: Reads::default(),
         behind: Vec::new(),
+        registries: BTreeSet::new(),
         semantic: &built.semantic,
     };
+    // Twice, for one that gets it from another that comes later.
+    if source.contains("customElements") {
+        (0..2).for_each(|_| Registries(&mut walk).visit_program(&parsed.program));
+    }
     walk.visit_program(&parsed.program);
     walk.out.failed = !parsed.diagnostics.is_empty();
     walk.out
@@ -476,7 +532,11 @@ pub fn check(scripts: &[(&str, &str, bool)], table: &BTreeSet<(&str, &str)>) -> 
             let lacking = table.iter().filter(|(_, member)| *member == name);
             let interfaces: Vec<&str> = match read.of {
                 Some(of) => lacking.map(|l| l.0).filter(|c| of.contains(c)).collect(),
-                None => lacking.map(|l| l.0).filter(|c| *c != "window").collect(),
+                // What may be the registry of custom elements is known as such.
+                None => lacking
+                    .map(|l| l.0)
+                    .filter(|c| *c != "window" && *c != REGISTRY[0])
+                    .collect(),
             };
             if interfaces.is_empty() || !seen.insert((name.to_string(), read.of.is_some())) {
                 continue;

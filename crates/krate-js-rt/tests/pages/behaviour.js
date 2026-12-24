@@ -82,5 +82,15 @@ const half = Object.defineProperty({}, 'a', { configurable: true, get: () => 1 }
 Object.defineProperty(half, 'a', { set: undefined });
 say(half.a, document.createElement('template').content.childNodes.length);
 say(document.fonts.size, typeof document.getElementsByName, document.compatMode, document.location === window.location);
+div.addEventListener('touchmove', (e) => say(e.constructor.name, e instanceof UIEvent, e.touches.length, e.touches instanceof TouchList, e.changedTouches.item(0).clientX, e.targetTouches.item(3), e.shiftKey));
+div.dispatchEvent(new TouchEvent('touchmove', { changedTouches: TouchList.of(new Touch({ identifier: 1, target: div, clientX: 4 })), shiftKey: true }));
+// A page without shadow trees and custom elements says so.
+const slot = document.createElement('slot');
+slot.append('text');
+document.body.append(slot);
+say(document.body.getRootNode() === document, document.body.getRootNode() instanceof ShadowRoot, div.shadowRoot, div.assignedSlot, new Text('x').assignedSlot);
+say(slot instanceof HTMLSlotElement, slot.assignedNodes().length, slot.assignedNodes({ flatten: true }).length, slot.assignedElements().length);
+say('customElements' in window, customElements.get('a-b'), customElements.getName(HTMLElement), customElements.whenDefined('a-b') instanceof Promise, customElements.whenDefined('a-b') === customElements.whenDefined('a-b'));
+try { new ShadowRoot(); } catch (e) { say(e.name, e.message); }
 globalThis.__surface = out.join('\n');
 console.log(out.join('\n'));

@@ -281,6 +281,11 @@ static NATIVE: &[FnInfo] = methods! {
         dom(cx).hooks.mutation.set(arg(args, 0));
         Ok(V::Undef)
     };
+    // Compiled pages cannot do it. A fault moves the page to the script engine.
+    "refuse" 1 |cx, _, args| {
+        let what = cx.to_string(arg(args, 0))?;
+        panic!("the page called `{what}`, which only the script engine has")
+    };
     "queueTask" 1 |cx, _, args| {
         dom(cx).tasks.borrow_mut().push_back((arg(args, 0), V::Undef, Vec::new()));
         host(cx).wake(0.0);
