@@ -55,7 +55,7 @@ pub fn detach<'g>(cx: Cx<'g>, value: V<'g>) -> R<'g> {
 }
 
 /// The constructors, in the order of `Ctx::typed_protos`.
-pub(crate) const KINDS: usize = 11;
+pub(crate) const KINDS: usize = 12;
 
 /// A typed array: where its elements are.
 #[derive(Clone, Copy)]
@@ -73,7 +73,7 @@ impl Elem {
     pub fn size(self) -> usize {
         match self {
             Elem::I8 | Elem::U8 | Elem::Clamped => 1,
-            Elem::I16 | Elem::U16 => 2,
+            Elem::I16 | Elem::U16 | Elem::F16 => 2,
             Elem::I32 | Elem::U32 | Elem::F32 => 4,
             Elem::F64 | Elem::I64 | Elem::U64 => 8,
         }
@@ -92,6 +92,7 @@ impl Elem {
             Elem::U16 => "Uint16Array",
             Elem::I32 => "Int32Array",
             Elem::U32 => "Uint32Array",
+            Elem::F16 => "Float16Array",
             Elem::F32 => "Float32Array",
             Elem::F64 => "Float64Array",
             Elem::I64 => "BigInt64Array",
@@ -102,6 +103,40 @@ impl Elem {
 
 fn integer(n: f64) -> i64 {
     i64::from(crate::ops::to_int32(n))
+}
+
+// Round binary64 directly to binary16 to avoid a second rounding through f32.
+fn to_half(n: f64) -> u16 {
+    let sign = u16::from(n.is_sign_negative()) << 15;
+    let n = n.abs();
+    if n.is_nan() { return sign | 0x7e00; }
+    if n >= 65520.0 { return sign | 0x7c00; }
+    let exponent = ((n.to_bits() >> 52) as i32 - 1023).max(-14);
+    let units = (n * 2.0f64.powi(10 - exponent)).round_ties_even() as u16;
+    sign | ((((exponent + 14) as u16) << 10) + units)
+}
+
+fn from_half(bits: u16) -> f64 {
+    let exponent = (bits >> 10) & 31;
+    let fraction = f64::from(bits & 1023);
+    let n = match exponent {
+        0 => fraction * 2.0f64.powi(-24),
+        31 if fraction == 0.0 => f64::INFINITY,
+        31 => f64::NAN,
+        e => (1024.0 + fraction) * 2.0f64.powi(i32::from(e) - 25),
+    };
+    if bits & 0x8000 == 0 { n } else { -n }
+}
+
+#[cfg(test)]
+#[test]
+fn half_round_trip() {
+    for bits in 0..=u16::MAX {
+        let n = from_half(bits);
+        if !n.is_nan() { assert_eq!(to_half(n), bits); }
+    }
+    assert_eq!(to_half(1.0 + 2.0f64.powi(-11)), 0x3c00);
+    assert_eq!(to_half(1.0 + 2.0f64.powi(-11) + f64::EPSILON), 0x3c01);
 }
 
 /// The bytes of a value of this type, least first.
@@ -119,6 +154,7 @@ fn encode<'g>(cx: Cx<'g>, e: Elem, v: V<'g>) -> R<'g, [u8; 8]> {
         Elem::Clamped => out[0] = n.clamp(0.0, 255.0).round_ties_even() as u8,
         Elem::I16 | Elem::U16 => out[..2].copy_from_slice(&(integer(n) as u16).to_le_bytes()),
         Elem::I32 | Elem::U32 => out[..4].copy_from_slice(&(integer(n) as u32).to_le_bytes()),
+        Elem::F16 => out[..2].copy_from_slice(&to_half(n).to_le_bytes()),
         Elem::F32 => out[..4].copy_from_slice(&(n as f32).to_le_bytes()),
         _ => out.copy_from_slice(&n.to_le_bytes()),
     }
@@ -134,6 +170,7 @@ fn decode<'g>(cx: Cx<'g>, e: Elem, b: [u8; 8]) -> V<'g> {
         Elem::U16 => f64::from(u16::from_le_bytes([b[0], b[1]])),
         Elem::I32 => f64::from(i32::from_le_bytes(four)),
         Elem::U32 => f64::from(u32::from_le_bytes(four)),
+        Elem::F16 => from_half(u16::from_le_bytes([b[0], b[1]])),
         Elem::F32 => f64::from(f32::from_le_bytes(four)),
         Elem::F64 => f64::from_le_bytes(b),
         Elem::I64 => return cx.big(i64::from_le_bytes(b).into()),
@@ -387,27 +424,7 @@ fn as_array<'g>(cx: Cx<'g>, this: V<'g>, name: &str, args: &[V<'g>]) -> R<'g> {
     let len = v.live_len();
     // Argument coercion may detach the buffer or change the elements.
     if matches!(name, "includes" | "indexOf" | "lastIndexOf") {
-        let includes = name == "includes";
-        let missing = if includes { V::Bool(false) } else { V::Num(-1.0) };
-        if len == 0 { return Ok(missing); }
-        let reverse = name == "lastIndexOf";
-        let start = if reverse {
-            let n = if args.len() < 2 { len as f64 - 1.0 } else { cx.to_num(args[1])? };
-            let n = if n.is_nan() { 0.0 } else { n.trunc() };
-            let at = if n < 0.0 { len as f64 + n } else { n.min(len as f64 - 1.0) };
-            if at < 0.0 { return Ok(missing); }
-            len - 1 - at as usize
-        } else {
-            cx.relative(arg(args, 1), len, 0)?
-        };
-        let needle = arg(args, 0);
-        for step in start..len {
-            let i = if reverse { len - 1 - step } else { step };
-            let value = v.get(cx, i);
-            if includes && value.unwrap_or_default().same_value_zero(needle) { return Ok(V::Bool(true)); }
-            if !includes && value.is_some_and(|x| x.strict_eq(needle)) { return Ok(V::Num(i as f64)); }
-        }
-        return Ok(missing);
+        return crate::builtins::search_items(cx, len, name, args, |i, _| Ok(v.get(cx, i)));
     }
     if name == "join" {
         let sep = match arg(args, 0) {
@@ -849,6 +866,7 @@ static DATA: &[FnInfo] = accessors! {
     "getUint16" "setUint16" U16
     "getInt32" "setInt32" I32
     "getUint32" "setUint32" U32
+    "getFloat16" "setFloat16" F16
     "getFloat32" "setFloat32" F32
     "getFloat64" "setFloat64" F64
     "getBigInt64" "setBigInt64" I64
@@ -901,11 +919,7 @@ fn layout<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     };
     let what = cx.to_num(env[0])? as u8;
     if let Some(v) = view && what != 3 && bytes(v.buffer).detached.get() {
-        return if matches!(kind, Some(Kind::DataView(_))) {
-            cx.type_error("ArrayBuffer is detached")
-        } else {
-            Ok(V::Num(0.0))
-        };
+        return Ok(V::Num(0.0));
     }
     Ok(match (what, view, kind) {
         (6, _, Some(Kind::Buffer(_))) => V::Bool(false),
@@ -1000,7 +1014,7 @@ impl<'g> Ctx<'g> {
             self.add_species(base);
             self.add_methods(base, STATICS);
         }
-        for (e, info) in constructors!(I8 U8 Clamped I16 U16 I32 U32 F32 F64 I64 U64) {
+        for (e, info) in constructors!(I8 U8 Clamped I16 U16 I32 U32 F16 F32 F64 I64 U64) {
             let proto = self.alloc_with(typed, Kind::Plain);
             proto.set_proto_of_some();
             self.typed_protos[e as usize].set(Some(proto));

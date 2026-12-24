@@ -643,7 +643,7 @@ impl Editor<'_> {
     }
 
     /// Puts data at the caret, from the clipboard or a drop.
-    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool, field_at: Option<usize>) -> bool {
+    pub(crate) fn enter_transfer(&mut self, transfer: &Transfer, input_type: &'static str, bare: bool, field_at: Option<(usize, Join)>) -> bool {
         let text = transfer.text(TEXT);
         let text = if text.is_empty() { transfer.text(super::transfer::URIS) } else { text };
         match self.target() {
@@ -661,8 +661,8 @@ impl Editor<'_> {
                 let edit = Edit::text(input_type, &text);
                 // Keep the pre-drop selection for undo. The insertion
                 // range is the drop point, independent of the caret.
-                if let Some(at) = field_at {
-                    self.edit_field(f, at..at, &text, &edit, Join::No)
+                if let Some((at, join)) = field_at {
+                    self.edit_field(f, at..at, &text, &edit, join)
                 } else {
                     self.insert_in_field(f, &text, &edit, false)
                 }

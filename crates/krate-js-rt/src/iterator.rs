@@ -179,7 +179,12 @@ impl<'g> Ctx<'g> {
             return Ok(());
         }
         if let Some((o, next)) = h.inner {
-            self.close(&IterState::Js(o, next))?;
+            if let Err(thrown) = self.close(&IterState::Js(o, next)) {
+                let error = self.caught();
+                let _ = self.close(&IterState::Js(h.source, h.next));
+                self.exc.set(error);
+                return Err(thrown);
+            }
         }
         self.close(&IterState::Js(h.source, h.next))
     }
@@ -203,13 +208,31 @@ impl<'g> Ctx<'g> {
         self.add_methods(proto, HELPERS);
         static ITER: FnInfo = FnInfo::new("[Symbol.iterator]", |_, _, this, _| Ok(this), 0, FnKind::Arrow);
         self.define(proto, self.names.iterator, self.func(&ITER, &[]), crate::object::HIDDEN);
-        self.define(
-            proto,
-            self.names.to_string_tag,
-            self.str("Iterator"),
-            crate::object::C,
-        );
-        self.add_class(&CONSTRUCTOR, P::Iterator, STATICS);
+        let ctor = self.add_class(&CONSTRUCTOR, P::Iterator, STATICS);
+        static GET: FnInfo = FnInfo::new("", |_, env, _, _| Ok(env[0]), 0, FnKind::Arrow);
+        static SET: FnInfo = FnInfo::new("", |cx, env, this, args| {
+            let V::Obj(o) = this else { return cx.type_error("Expected an object"); };
+            if std::ptr::eq(o, cx.proto(P::Iterator)) { return cx.type_error("Cannot overwrite iterator property"); }
+            let key = cx.to_key(env[0])?;
+            let value = arg(args, 0);
+            if cx.own(o, key)?.is_some() {
+                cx.set_atom(this, key, value)?;
+            } else {
+                if !cx.extensible(o)? { return cx.type_error("Object is not extensible"); }
+                cx.define(o, key, value, crate::object::DEFAULT);
+            }
+            Ok(V::Undef)
+        }, 1, FnKind::Arrow);
+        for (key, name, value) in [
+            (self.names.constructor, "constructor", V::Obj(ctor)),
+            (self.names.to_string_tag, "[Symbol.toStringTag]", self.str("Iterator")),
+        ] {
+            let get = self.func(&GET, &[value]);
+            let set = self.func(&SET, &[self.atom_value(key)]);
+            self.name_function(get, self.str(&format!("get {name}")));
+            self.name_function(set, self.str(&format!("set {name}")));
+            self.define_acc(proto, key, Some(get), Some(set), crate::object::C);
+        }
         let helper = self.proto(P::Helper);
         self.set_proto(helper, Some(proto));
         self.add_methods(helper, HELPER);
@@ -376,12 +399,222 @@ static HELPER: &[FnInfo] = methods! {
         Ok(cx.iter_result(r.unwrap_or_default(), r.is_none()))
     };
     "return" 0 |cx, this, _| {
+        if let V::Obj(o) = this && let Kind::Iter(state) = &o.kind {
+            let source = match &*state.borrow() {
+                IterState::Helper(h) if h.does == Does::Wrap => Some(h.source),
+                _ => None,
+            };
+            if let Some(o) = source {
+                return match cx.iter_return(V::Obj(o))? {
+                    Some(v @ V::Obj(_)) => Ok(v),
+                    Some(_) => cx.type_error("Iterator return must return an object"),
+                    None => Ok(cx.iter_result(V::Undef, true)),
+                };
+            }
+        }
         cx.close_object(this)?;
         Ok(cx.iter_result(V::Undef, true))
     };
 };
 
+type Record<'g> = (&'g Obj<'g>, V<'g>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Concat,
+    Shortest,
+    Strict,
+    Longest,
+}
+
+/// A concat holds unopened iterables and at most one active iterator.
+/// A zip opens all its inputs up front and closes them in reverse order.
+pub struct Joint<'g> {
+    mode: Mode,
+    pending: Vec<Record<'g>>,
+    open: Vec<Option<Record<'g>>>,
+    padding: Vec<V<'g>>,
+    keys: Option<Vec<crate::value::Atom>>,
+}
+
+impl<'g> Joint<'g> {
+    fn new(mode: Mode) -> Self {
+        Self { mode, pending: Vec::new(), open: Vec::new(), padding: Vec::new(), keys: None }
+    }
+
+    pub(crate) fn trace(&self, t: &mut Tracer<'g>) {
+        for &(object, method) in self.pending.iter().chain(self.open.iter().flatten()) {
+            t.obj(object);
+            t.value(method);
+        }
+        for &value in &self.padding { t.value(value); }
+    }
+
+    fn into_value(self, cx: Cx<'g>) -> V<'g> {
+        let state = IterState::Joint(Box::new(self));
+        V::Obj(cx.alloc(P::Helper, Kind::Iter(Box::new(RefCell::new(state)))))
+    }
+
+    pub(crate) fn close(&self, cx: Cx<'g>, mut result: R<'g, ()>) -> R<'g, ()> {
+        for &(o, next) in self.open.iter().rev().flatten() {
+            let it = IterState::Js(o, next);
+            if result.is_err() {
+                cx.close_thrown(&it);
+            } else {
+                result = cx.close(&it);
+            }
+        }
+        result
+    }
+
+    fn finish(&mut self, cx: Cx<'g>, result: R<'g, ()>) -> R<'g, Option<V<'g>>> {
+        let closed = self.close(cx, result);
+        self.open.clear();
+        self.pending.clear();
+        closed.map(|_| None)
+    }
+
+    pub(crate) fn step(&mut self, cx: Cx<'g>) -> R<'g, Option<V<'g>>> {
+        if self.mode == Mode::Concat {
+            loop {
+                if let Some(Some((o, next))) = self.open.pop() {
+                    match cx.step(&mut IterState::Js(o, next)) {
+                        Ok(Some(v)) => {
+                            self.open.push(Some((o, next)));
+                            return Ok(Some(v));
+                        }
+                        Ok(None) => {}
+                        Err(e) => return self.finish(cx, Err(e)),
+                    }
+                }
+                let Some((iterable, method)) = self.pending.pop() else { return Ok(None) };
+                match cx.call(method, V::Obj(iterable), &[]).and_then(|it| direct(cx, it)) {
+                    Ok(record) => self.open.push(Some(record)),
+                    Err(e) => return self.finish(cx, Err(e)),
+                }
+            }
+        }
+        let mut row = Vec::with_capacity(self.open.len());
+        let mut any = false;
+        let mut ended = false;
+        for i in 0..self.open.len() {
+            let result = match self.open[i].take() {
+                Some((o, next)) => match cx.step(&mut IterState::Js(o, next)) {
+                    Ok(Some(value)) => {
+                        self.open[i] = Some((o, next));
+                        Some(value)
+                    }
+                    Ok(None) => None,
+                    Err(e) => return self.finish(cx, Err(e)),
+                },
+                None => None,
+            };
+            any |= result.is_some();
+            ended |= result.is_none();
+            if ended && self.mode == Mode::Shortest { return self.finish(cx, Ok(())); }
+            if ended && any && self.mode == Mode::Strict {
+                return self.finish(cx, cx.type_error("Iterator lengths differ"));
+            }
+            row.push(result.unwrap_or(self.padding[i]));
+        }
+        if !any { return self.finish(cx, Ok(())); }
+        if let Some(keys) = &self.keys {
+            let out = cx.alloc(None, Kind::Plain);
+            for (&key, value) in keys.iter().zip(row) {
+                cx.define(out, key, value, crate::object::DEFAULT);
+            }
+            Ok(Some(V::Obj(out)))
+        } else {
+            Ok(Some(cx.array(row)))
+        }
+    }
+}
+
+fn concat<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
+    let mut joint = Joint::new(Mode::Concat);
+    for &value in args {
+        let V::Obj(o) = value else { return cx.type_error("Expected an iterable object"); };
+        let method = cx.get_atom(value, cx.names.iterator)?;
+        if cx.type_of(method) != "function" { return cx.type_error("Expected an iterator method"); }
+        joint.pending.push((o, method));
+    }
+    joint.pending.reverse();
+    Ok(joint.into_value(cx))
+}
+
+fn zip<'g>(cx: Cx<'g>, args: &[V<'g>], keyed: bool) -> R<'g> {
+    let input = arg(args, 0);
+    let V::Obj(o) = input else { return cx.type_error("Expected an object of iterables"); };
+    let options = arg(args, 1);
+    let mode = match options {
+        V::Undef => Mode::Shortest,
+        V::Obj(_) => match cx.get_named(options, "mode")? {
+            V::Undef => Mode::Shortest,
+            V::Str(s) if s.utf8() == "shortest" => Mode::Shortest,
+            V::Str(s) if s.utf8() == "strict" => Mode::Strict,
+            V::Str(s) if s.utf8() == "longest" => Mode::Longest,
+            _ => return cx.type_error("Invalid zip mode"),
+        },
+        _ => return cx.type_error("Expected zip options"),
+    };
+    let padding = if mode == Mode::Longest { cx.get_named(options, "padding")? } else { V::Undef };
+    if !matches!(padding, V::Undef | V::Obj(_)) { return cx.type_error("Invalid zip padding"); }
+    let mut joint = Joint::new(mode);
+    let mut outer = None;
+    let init = (|| -> R<'g, ()> {
+        if keyed {
+            let mut keys = Vec::new();
+            for key in cx.own_keys(o)? {
+                if !cx.own(o, key)?.is_some_and(|p| p.flags() & crate::object::E != 0) { continue; }
+                let value = cx.get_atom(input, key)?;
+                if matches!(value, V::Undef) { continue; }
+                if !matches!(value, V::Obj(_)) { return cx.type_error("Expected iterator object"); }
+                joint.open.push(Some(cx.flattened(value)?));
+                keys.push(key);
+            }
+            joint.keys = Some(keys);
+        } else {
+            let mut it = cx.iter_by_method(input)?;
+            while let Some(value) = cx.step(&mut it)? {
+                let record = if matches!(value, V::Obj(_)) { cx.flattened(value) } else { cx.type_error("Expected iterator object") };
+                match record {
+                    Ok(record) => joint.open.push(Some(record)),
+                    Err(e) => {
+                        outer = Some(it);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        joint.padding.resize(joint.open.len(), V::Undef);
+        if let V::Obj(_) = padding {
+            if let Some(keys) = &joint.keys {
+                for (&key, slot) in keys.iter().zip(&mut joint.padding) {
+                    *slot = cx.get_atom(padding, key)?;
+                }
+            } else {
+                let mut it = cx.iter_by_method(padding)?;
+                for slot in &mut joint.padding {
+                    let Some(value) = cx.step(&mut it)? else { return Ok(()) };
+                    *slot = value;
+                }
+                cx.close(&it)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = init {
+        let _ = joint.close(cx, Err(e));
+        if let Some(it) = outer { cx.close_thrown(&it); }
+        return Err(e);
+    }
+    Ok(joint.into_value(cx))
+}
+
 static STATICS: &[FnInfo] = methods! {
+    "concat" 0 |cx, _, args| concat(cx, args);
+    "zip" 1 |cx, _, args| zip(cx, args, false);
+    "zipKeyed" 1 |cx, _, args| zip(cx, args, true);
     "from" 1 |cx, _, args| {
         let v = arg(args, 0);
         if !matches!(v, V::Obj(_) | V::Str(_)) {

@@ -55,7 +55,7 @@ def meta(source):
         if m.group(1):
             return [x.strip() for x in m.group(1)[1:-1].split(',') if x.strip()]
         return [x.strip()[2:] for x in m.group(2).splitlines()]
-    negative = re.search(r'^negative:\n((?:[ \t]+.*\n)+)', text, re.M)
+    negative = re.search(r'^negative:[ \t]*\n((?:[ \t]+.*\n)+)', text, re.M)
     negative = dict(re.findall(r'(phase|type):\s*(\S+)', negative.group(1))) if negative else None
     return listed('flags'), listed('features'), negative
 
@@ -106,10 +106,14 @@ def build(suite, work):
     subprocess.run(['cargo', 'run', '-q', '-p', 'krate-native-logic', '--bin', 'test262', '--', suite, gen,
                     os.path.join(REPO, 'crates/krate-js-rt'), LIST], cwd=REPO, check=True)
     negative = []
+    parse_errors = []
     for p in tests():
         _, _, n = meta(open(os.path.join(suite, 'test', p), errors='replace').read())
+        if n and n.get("phase") == "parse" and n.get("type") == "SyntaxError":
+            parse_errors.append(p + "\n")
         if n:
             negative.append(f"{p}\t{n['type']}\n")
+    write(os.path.join(work, 'parse-errors.txt'), ''.join(parse_errors))
     write(os.path.join(work, 'negative.tsv'), ''.join(negative))
     qjs = os.path.join(work, 'qjs')
     write(os.path.join(qjs, 'Cargo.toml'), '[package]\nname = "qjs262"\nversion = "0.0.0"\nedition = "2024"\n'
@@ -223,9 +227,15 @@ def run(suite, work, update):
         for l in open(os.path.join(work, f)).read().splitlines():
             path, _, why = l.partition('\t')
             missing[path] = why
+    # The pinned sample includes negative syntax cases. Only a parser
+    # rejection satisfies them, never a Rust build error or runtime throw.
+    parse_errors = set(open(os.path.join(work, 'parse-errors.txt')).read().splitlines())
     failed, counts = {}, collections.defaultdict(lambda: [0, 0, 0, 0])
     for n, path in enumerate(names):
         why = missing.get(path, compiled.get(n, 'not run'))
+        if path in parse_errors:
+            rejected = missing.get(path, '').startswith('does not parse: ')
+            why = None if rejected else why or 'expected a parse-time SyntaxError'
         c = counts[area(path)]
         c[0] += 1
         c[1] += why is None

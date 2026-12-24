@@ -497,7 +497,11 @@ impl Editor<'_> {
         if let (Some(f), Some(at)) = (field, field_at) {
             self.focus(f);
             let before = field::text(self.doc, f).len();
-            if self.enter_transfer(data, "insertFromDrop", false, Some(at)) {
+            let join = match from {
+                Some(Source::Page(a, _)) if host_of(self.doc, a.node).is_none() => Join::PageDrop,
+                _ => Join::No,
+            };
+            if self.enter_transfer(data, "insertFromDrop", false, Some((at, join))) {
                 let more = field::text(self.doc, f).len().saturating_sub(before);
                 field::select(self.doc, f, at, at + more, true);
             }

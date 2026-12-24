@@ -462,22 +462,6 @@ fn regex_part<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> 
 }
 static REGEX_PART: FnInfo = FnInfo::new("", regex_part, 0, FnKind::Arrow);
 
-fn description<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
-    let a = match this {
-        V::Sym(a) => a,
-        V::Obj(Obj {
-            kind: Kind::Boxed(v),
-            ..
-        }) if let V::Sym(a) = v.get() => a,
-        _ => return cx.type_error("this is not a Symbol"),
-    };
-    // The name as `Symbol(name)` shows it.
-    let shown = cx.atom_name(a);
-    let name = shown.strip_prefix("Symbol(").and_then(|s| s.strip_suffix(')'));
-    Ok(cx.str(name.unwrap_or_default()))
-}
-static DESCRIPTION: FnInfo = FnInfo::new("description", description, 0, FnKind::Arrow);
-
 impl<'g> Ctx<'g> {
     /// Adds `list` to the global constructor `name`.
     fn add_statics(&'g self, name: &str, list: &'static [FnInfo]) {
@@ -490,8 +474,6 @@ impl<'g> Ctx<'g> {
         self.add_methods(self.proto(P::Set), SET);
         self.add_methods(self.proto(P::Number), NUMBER);
         self.add_methods(self.proto(P::String), STRING);
-        let f = self.func(&DESCRIPTION, &[]);
-        self.define_acc(self.proto(P::Symbol), self.atom("description"), Some(f), None, C);
         let regex = self.proto(P::RegExp);
         for (name, what) in [
             ("source", "source"),
@@ -505,6 +487,7 @@ impl<'g> Ctx<'g> {
             ("sticky", "y"),
         ] {
             let f = self.func(&REGEX_PART, &[self.str(what)]);
+            self.name_function(f, self.str(&format!("get {name}")));
             self.define_acc(regex, self.atom(name), Some(f), None, C);
         }
         crate::regexp_api::install_flags(self);

@@ -432,7 +432,7 @@ impl<'g> Ctx<'g> {
             | (V::Big(_), V::Big(_)) => {
                 a.strict_eq(b)
             }
-            (V::Obj(_), V::Obj(_)) | (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
+            (V::Obj(_), V::Obj(_)) => a.strict_eq(b),
             (V::Obj(_), _) => {
                 let a = self.to_prim(a, "default")?;
                 self.loose_eq(a, b)?
@@ -441,6 +441,7 @@ impl<'g> Ctx<'g> {
                 let b = self.to_prim(b, "default")?;
                 self.loose_eq(a, b)?
             }
+            (V::Sym(_), _) | (_, V::Sym(_)) => a.strict_eq(b),
             _ => self.to_num(a)? == self.to_num(b)?,
         })
     }
@@ -607,7 +608,8 @@ impl<'g> Ctx<'g> {
     #[inline(always)]
     pub fn iter(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
         match v {
-            V::Obj(o) if matches!(o.kind, Kind::Array(_)) => Ok(IterState::Array(o, 0, 1)),
+            V::Obj(o) if matches!(o.kind, Kind::Array(_))
+                && o.shape().find(self.names.iterator).is_none() => Ok(IterState::Array(o, 0, 1)),
             v => self.iter_other(In::of(v)),
         }
     }
@@ -625,6 +627,10 @@ impl<'g> Ctx<'g> {
             V::Str(s) => return Ok(IterState::Str(s, 0)),
             _ => {}
         }
+        self.iter_by_method(v)
+    }
+
+    pub(crate) fn iter_by_method(&'g self, v: V<'g>) -> R<'g, IterState<'g>> {
         if v.nullish() {
             let what = self.show(v);
             return self.type_error(&format!("{what} is not iterable"));
@@ -779,7 +785,7 @@ impl<'g> Ctx<'g> {
             IterState::Js(o, next) => {
                 if let Kind::Iter(inner) = &o.kind {
                     // Taken out: the step may run code that uses it again.
-                    let helper = matches!(*inner.borrow(), IterState::Helper(_));
+                    let helper = matches!(*inner.borrow(), IterState::Helper(_) | IterState::Joint(_));
                     let mut state = inner.replace(if helper {
                         IterState::Running
                     } else {
@@ -808,6 +814,7 @@ impl<'g> Ctx<'g> {
             }
             IterState::Running => return self.type_error("Iterator helper is running"),
             IterState::Helper(h) => self.helper_step(h)?,
+            IterState::Joint(joint) => joint.step(self)?,
             IterState::Matches(re, s, how) => crate::regexp_api::next_match(self, re, s, how)?,
         })
     }
@@ -816,7 +823,7 @@ impl<'g> Ctx<'g> {
     #[inline(always)]
     pub fn close(&'g self, it: &IterState<'g>) -> R<'g, ()> {
         match it {
-            IterState::Helper(_) | IterState::Js(..) => self.close_other(it),
+            IterState::Helper(_) | IterState::Joint(_) | IterState::Js(..) => self.close_other(it),
             _ => Ok(()),
         }
     }
@@ -825,6 +832,7 @@ impl<'g> Ctx<'g> {
     fn close_other(&'g self, it: &IterState<'g>) -> R<'g, ()> {
         match it {
             IterState::Helper(h) => return self.helper_close(h),
+            IterState::Joint(joint) => return joint.close(self, Ok(())),
             IterState::Js(o, _) if let Kind::Iter(inner) = &o.kind => {
                 if let Ok(inner) = inner.try_borrow() {
                     return self.close(&inner);
@@ -837,7 +845,9 @@ impl<'g> Ctx<'g> {
         {
             let f = self.get_named(V::Obj(o), "return")?;
             if !f.nullish() {
-                self.call(f, V::Obj(o), &[])?;
+                if !matches!(self.call(f, V::Obj(o), &[])?, V::Obj(_)) {
+                    return self.type_error("Iterator return must return an object");
+                }
             }
         }
         Ok(())
@@ -870,7 +880,13 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::CollectionIterator, Kind::Iter(Box::new(RefCell::new(s)))))
+        let proto = match &s {
+            IterState::Table(o, ..) if matches!(o.kind, Kind::Map(_)) => P::MapIterator,
+            IterState::Table(..) => P::SetIterator,
+            IterState::Str(..) => P::StringIterator,
+            _ => P::CollectionIterator,
+        };
+        V::Obj(self.alloc(proto, Kind::Iter(Box::new(RefCell::new(s)))))
     }
 
     /// The iterator of `matchAll`.
@@ -895,8 +911,10 @@ impl<'g> Ctx<'g> {
             if matches!(*s.borrow(), IterState::Running) {
                 return self.type_error("Iterator helper is running");
             }
-            let s = s.replace(IterState::List(Vec::new(), 0));
-            self.close(&s)?;
+            let previous = s.replace(IterState::Running);
+            let result = self.close(&previous);
+            s.replace(IterState::List(Vec::new(), 0));
+            result?;
         }
         Ok(())
     }

@@ -38,6 +38,8 @@ pub(crate) enum Join {
     Typing,
     /// Deleting by keys goes on with deleting only.
     Deleting,
+    /// A field insertion whose starting selection was in non-editable page text.
+    PageDrop,
     /// A step of its own.
     No,
 }
@@ -109,7 +111,7 @@ impl History {
                 && match join {
                     Join::Typing => e.join != Join::No,
                     Join::Deleting => e.join == Join::Deleting,
-                    Join::No => false,
+                    Join::No | Join::PageDrop => false,
                 }
         });
         if let Some(last) = last {
@@ -131,7 +133,7 @@ impl History {
         } else {
             self.undo.push(Entry { what, before, after, join, stale: false });
         }
-        self.open = join != Join::No;
+        self.open = matches!(join, Join::Typing | Join::Deleting);
         if self.undo.len() > MOST {
             self.undo.remove(0);
         }
@@ -187,6 +189,9 @@ impl Editor<'_> {
         let history = &mut self.state().undo;
         history.open = false;
         let last = if again { history.redo.last() } else { history.undo.last() };
+        // A drop from ordinary page text has no editable starting root to
+        // receive beforeinput on undo. The field still receives input.
+        let page_drop = !again && last.is_some_and(|e| e.join == Join::PageDrop);
         let Some(target) = last.map(|e| match &e.what {
             What::Field(f, _) => *f,
             What::Rich(h, _) => *h,
@@ -197,7 +202,7 @@ impl Editor<'_> {
             if super::focused(self.doc).is_some() {
                 self.focus(target);
             }
-            if !self.before_input(target, &edit) {
+            if !page_drop && !self.before_input(target, &edit) {
                 return false;
             }
         }

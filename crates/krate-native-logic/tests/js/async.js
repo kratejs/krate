@@ -138,3 +138,23 @@ closing();
   const o = { __proto__: base, n: 'o', hi() { return super.hi() + '!'; }, get who() { return super.who; }, later() { return () => super.hi(); } };
   console.log('super', o.hi(), o.who, o.later()());
 }
+
+(async () => {
+  const log = [];
+  const source = {
+    [Symbol.iterator]() { return this; },
+    next() { return { done: false, value: 1 }; },
+    return(v) { log.push(arguments.length); return { done: true, value: Promise.resolve(v) }; }
+  };
+  for await (const value of source) {
+    log.push(value);
+    if (value) break;
+  }
+  const delegate = async function* () { yield* source; };
+  const it = delegate();
+  await it.next();
+  log.push((await it.return(4)).value);
+  const unopened = delegate();
+  log.push((await unopened.return(Promise.resolve(5))).value);
+  console.log('async delegation', JSON.stringify(log));
+})();

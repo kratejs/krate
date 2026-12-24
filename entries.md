@@ -10,7 +10,7 @@ finding K05 concerns navigation.
 ## Rust native renderer on macOS · 24 December 2026
 
 Apple silicon, macOS 27.2.1, Rust 1.100.1, Node 26.0.0, based on `728f51ddb`.
-The default locked workspace test run reported 2,476 passes, 0 failures and
+The default locked workspace test run reported 2,478 passes, 0 failures and
 8 ignored. Both ignored native compilation tests also passed separately.
 The separate stress test rendered 250,000 Markdown entries into one page,
 edited the last entry and confirmed all 250,000 rows after the rebuild.
@@ -31,23 +31,30 @@ input, the live date picker and the complete CI matrix remain unverified.
   nested build layout. The test checks that the runtime artifact survives.
 - The runtime handles NaN in the integer conversion fast path on ARM and
   truncates fractional digit counts before checking the range of `toFixed`.
-  Strict-script test262 passed 4,219 of 4,817 compiled and 4,665 on
-  QuickJS. Both use the global receiver at script scope. The runtime now
-  honors indexed accessors in array loops, closes iterators on collection
-  constructor errors and validates collection and buffer receivers.
-  The expected list lost 171 confirmed fixes and gained no failures.
-- Compiled and QuickJS editing both matched 240 of 252 prerecorded
-  Chromium cases with `--mac-shortcuts` and 164 with literal input.
-  Neither timed out. Scripted blur closes a typing group, removal commits
-  a dirty field, observers run after input and normalization preserves
-  live selection offsets. Drop undo restores the previous field caret.
-- The comparison maps command and word shortcuts and modified clicks
-  for macOS. Returned DOM nodes use Playwright's node reference format.
-  The recorded Chromium results are unchanged. All 12 editing cases in
-  the macOS CI selection passed locally.
-- JSON serialization now walks nested containers iteratively. All three
-  language fixtures matched Node, including 100,000 nested arrays and
-  objects. The seeded library comparison reached 31 of 34 matches.
+  The compiled runtime now handles detached and immutable buffers,
+  half-precision views, iterator helpers, keyed promises, async delegation,
+  parameter initialization order and proxy receivers. Indexed getters and
+  setters can change later elements during a sort.
+- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,715
+  compiled and from 4,665 to 4,786 on QuickJS. The 496 compiled gains
+  include three negative syntax tests whose metadata used extra spaces.
+  These count only when the parser rejects the source. The retained 102
+  IDs were already failing before this follow-up.
+- Compiled and QuickJS editing went from 240 to 247 matches in 252 recorded
+  Chromium cases with `--mac-shortcuts`, Liberation Sans and US date order.
+  Literal input matched 169. The 12 macOS CI cases passed. The original
+  recording is unchanged. A concurrent QuickJS run also delivered one
+  duplicate select event. A full retry matched the compiled run.
+- The editing changes cover date keys, range geometry, rich text commands
+  and dragging selected page text into a field. Remaining differences cover
+  link hit testing, two editor drops, Tab leaving a field and raw undo keys.
+- All three language fixtures matched Node, including 100,000 nested arrays
+  and objects. The library drivers reached 34 of 34 from 31. All 500 seeded
+  programs matched. Nested destructuring, a limited numeric date formatter
+  and references to eval account for the three library fixes.
+- The native runtime pack now declares every external source it reads as a
+  build dependency. Fresh install jobs had failed to find thin-vec in Cargo's
+  registry while a warm workspace build succeeded.
 - A concurrent workspace run exposed a missing idle callback in two
   mixed-engine tests and a cache sweep failure.
   The fixture now implements `still`. A second run exposed a regression

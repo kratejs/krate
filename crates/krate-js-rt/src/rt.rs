@@ -39,6 +39,7 @@ pub enum FnKind {
     /// A built-in constructor: makes the object itself.
     Ctor,
     Generator,
+    AsyncGenerator,
 }
 
 impl FnKind {
@@ -51,7 +52,7 @@ impl FnKind {
         matches!(self, FnKind::Class | FnKind::Derived)
     }
     pub fn is_generator(self) -> bool {
-        self == FnKind::Generator
+        matches!(self, FnKind::Generator | FnKind::AsyncGenerator)
     }
 }
 
@@ -133,10 +134,17 @@ pub enum P {
     AggregateError,
     MatchIterator,
     CollectionIterator,
+    GeneratorFunction,
+    AsyncGeneratorFunction,
+    AsyncIterator,
+    StringIterator,
+    MapIterator,
+    SetIterator,
+
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 34;
+const BUILTINS: usize = 40;
 /// Powers of two, so that a masked number needs no check.
 const PROTOS: usize = 128;
 const MODULES: usize = 1024;
@@ -180,6 +188,13 @@ impl P {
             P::EvalError => 31,
             P::URIError => 32,
             P::CollectionIterator => 33,
+            P::GeneratorFunction => 34,
+            P::AsyncGeneratorFunction => 35,
+            P::AsyncIterator => 36,
+            P::StringIterator => 37,
+            P::MapIterator => 38,
+            P::SetIterator => 39,
+
         }
     }
 }
@@ -564,8 +579,19 @@ impl<'g> Ctx<'g> {
         let count = BUILTINS;
         assert!(count <= PROTOS);
         self.protos[0].set(Some(object));
-        for slot in &self.protos[1..count] {
-            let p = self.alloc_with(object, Kind::Plain);
+        for (index, slot) in self.protos.iter().enumerate().take(count).skip(1) {
+            let kind = if index == P::Array.at() {
+                Kind::Array(Items::default())
+            } else if index == P::Number.at() {
+                Kind::Boxed(crate::slot::Slot::of(V::Num(0.0)))
+            } else if index == P::Boolean.at() {
+                Kind::Boxed(crate::slot::Slot::of(V::Bool(false)))
+            } else if index == P::String.at() {
+                Kind::Boxed(crate::slot::Slot::of(self.str("")))
+            } else {
+                Kind::Plain
+            };
+            let p = self.alloc_with(object, kind);
             p.set_proto_of_some();
             slot.set(Some(p));
         }
@@ -1228,7 +1254,12 @@ impl<'g> Ctx<'g> {
     }
 
     fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
-        self.pools.objs.make(self.root_at(P::Function), Kind::Func(info), env, &[], 0)
+        let proto = match info.kind {
+            FnKind::Generator => P::GeneratorFunction,
+            FnKind::AsyncGenerator => P::AsyncGeneratorFunction,
+            _ => P::Function,
+        };
+        self.pools.objs.make(self.root_at(proto), Kind::Func(info), env, &[], 0)
     }
 
     /// A class: the constructor and its prototype.
@@ -1372,7 +1403,18 @@ impl<'g> Ctx<'g> {
         if let Err(e) = self.check_stack() {
             return Out::of(Err(e));
         }
-        (func.code)(self, me, this, args)
+        let result = (func.code)(self, me, this, args);
+        if func.kind.is_generator() {
+            return Out::of(result.r().and_then(|value| {
+                if let V::Obj(o) = value
+                    && let V::Obj(proto) = self.get_atom(V::Obj(me), self.names.prototype)?
+                {
+                    self.set_proto(o, Some(proto));
+                }
+                Ok(value)
+            }));
+        }
+        result
     }
 
     fn run(
@@ -1564,7 +1606,7 @@ impl<'g> Ctx<'g> {
             return self.construct_as(bound, &args, target);
         }
         match func.kind {
-            FnKind::Arrow | FnKind::Generator => {
+            FnKind::Arrow | FnKind::Generator | FnKind::AsyncGenerator => {
                 self.type_error(&format!("{} is not a constructor", func.name))
             }
             FnKind::Ctor => {

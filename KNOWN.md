@@ -18,22 +18,26 @@ file is the list of work.
 
 ## Compiled page scripts
 
-- Pages that use `eval` or `new Function` run on the script engine (`qs`).
-- `Intl` is missing outside of the document parts (`luxon`).
+- Dynamic code generation through `eval` and `new Function` still needs the script engine.
+- Compiled `Intl.DateTimeFormat` covers default US numeric dates in local time or UTC.
+  Other locales, formatting options and named time zones remain incomplete.
+  Error stack strings do not contain JavaScript frames.
 - Date rendering adds a long zone name for explicit UTC settings. Other
   local zone names still vary by host.
 - On Apple silicon all 500 random programs (seeds 1 to 500) matched Node 26.
-  The library drivers matched 31 of 34. Differences remain in curves,
-  luxon and qs. These drivers are separate from the UI pages below.
+  All 34 library drivers matched, including curves, luxon and qs.
+  These drivers are separate from the UI pages below.
 - `CSSStyleSheet`, `adoptedStyleSheets`, `attachShadow` and custom elements are
   only on the engine; a page that uses them runs there.
 - Some properties differ in detail; `crates/krate-native-logic/src/lacks.txt`
   lists them (`engine`, `lacks`, `refuses`).
-- On Apple silicon 4,219 of 4,817 selected strict-script test262 tests
-  passed compiled and 4,665 passed on QuickJS. See `entries.md`.
-- On macOS with `--mac-shortcuts`, both engines matched 240 of 252 recorded
-  editing scenarios. No probes timed out. Differences remain in date
-  controls, dragging, rich text, selection geometry and undo key events.
+- On Apple silicon 4,715 of 4,817 selected strict-script test262 tests
+  passed compiled and 4,786 passed on QuickJS. The 102 compiled failures
+  remain in `crates/krate-native-logic/tools/test262/expected.tsv`.
+- With Mac shortcuts, US date order and Liberation Sans, both engines matched
+  247 of 252 Chromium editing traces. Link drag entry, whitespace and selection
+  after two editor drops, Tab focus transfer and raw undo keys still differ.
+  QuickJS also delivered a duplicate select event once under load.
 - Speed: the collection between operations costs about what it saves. A
   collector that looks at new objects only was tried and left out: better on some
   pages, worse on others.

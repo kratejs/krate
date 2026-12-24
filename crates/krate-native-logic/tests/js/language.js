@@ -534,7 +534,8 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   function* over() { yield* [1, 2]; }
   it = over(); it.next(); out('no throw', kind(() => it.throw(7)));
   out('radix', [NaN, Infinity, -Infinity, -0.5, 1e300, 5e-324, 255.5, 0.1].map((n) => n.toString(16).slice(0, 80)), (1 / 3).toString(3), (-1e-7).toString(36));
-  out('fractional digits', (2.5).toFixed(-0.1), (1).toFixed(100.9), (1.25).toFixed(NaN));
+  const highPrecision = 100.9;
+  out('fractional digits', (2.5).toFixed(-0.1), (1).toFixed(highPrecision), (1.25).toFixed(NaN));
   out('fixed', [-0, 1e21, -1e21, Infinity, 1.005, 2.5, -2.5, -1e-7].map((n) => [n.toFixed(0), n.toFixed(2)]));
   out('locale', (-0).toLocaleString('en-US'), (1e21).toLocaleString('en-US'), (6.195).toLocaleString('en-US', { maximumFractionDigits: 1 }), (2).toLocaleString('en-US', { minimumFractionDigits: 2 }), Number.parseInt === parseInt, Number.parseFloat === parseFloat);
   const m = [1, 2, 3], s = [3, 2, 1];
@@ -667,8 +668,22 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
 }
 
 {
-  function nested([[a, b], [c, d]]) { return String(a * d + b * c); }
+  const nested = function([[a, b], [c, d]]) { return String(a * d + b * c); };
   const [[head], [, last]] = [[1], [2, 3]];
-  function afterLoop() { for (var [k, v] of [['a', 7]]) {} return k + v; }
+  const afterLoop = function() {
+    // The destructured var bindings must remain in function scope.
+    for (var [k, v] of [['a', 7]]) { /* exhaust the loop */ }
+    // oxlint-disable-next-line eslint/block-scoped-var
+    return k + v;
+  };
   out('nested bindings', nested([[2n, 3n], [4n, 5n]]), head, last, afterLoop());
+}
+
+{
+  const later = (a = b, b = 1) => a + b;
+  const capture = (a = () => b, b = 1) => a();
+  try { later(); } catch (e) { out('later parameter', e.name); }
+  out('deferred default', capture(), later(2, 3));
+  const generator = function* () { yield 1; };
+  out('generator prototype', Object.getPrototypeOf(generator()) === generator.prototype);
 }

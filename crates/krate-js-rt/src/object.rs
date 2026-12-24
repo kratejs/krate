@@ -179,6 +179,7 @@ pub enum Elem {
     U32,
     F32,
     F64,
+    F16,
     I64,
     U64,
 }
@@ -196,6 +197,7 @@ pub enum IterState<'g> {
     /// Any object with `next`.
     Js(&'g Obj<'g>, V<'g>),
     Matches(&'g Obj<'g>, &'g JsStr, u8),
+    Joint(Box<crate::iterator::Joint<'g>>),
     Helper(Box<crate::iterator::Helper<'g>>),
 }
 
@@ -334,6 +336,7 @@ impl<'g> Trace<'g> for Obj<'g> {
                     t.str(s);
                 }
                 IterState::Helper(h) => h.trace(t),
+                IterState::Joint(j) => j.trace(t),
             },
             Kind::Boxed(v) => t.slot(v),
             Kind::Co(c) => c.trace(t),
@@ -730,7 +733,7 @@ impl<'g> crate::rt::Ctx<'g> {
     }
 
     #[inline(never)]
-    fn get_slow(&'g self, v: V<'g>, base: &'g Obj<'g>, a: Atom, ic: Option<&Ic>) -> R<'g> {
+    pub(crate) fn get_slow(&'g self, v: V<'g>, base: &'g Obj<'g>, a: Atom, ic: Option<&Ic>) -> R<'g> {
         if let (V::Str(s), true) = (v, !a.is_symbol()) {
             if a == self.names.length {
                 return Ok(V::Num(s.len() as f64));
@@ -757,7 +760,15 @@ impl<'g> crate::rt::Ctx<'g> {
                         return self.get_slow(v, target, a, None);
                     }
                     let key = self.atom_value(a);
-                    return self.call(trap, V::Obj(handler), &[V::Obj(target), key, v]);
+                    let result = self.call(trap, V::Obj(handler), &[V::Obj(target), key, v])?;
+                    match self.own(target, a)? {
+                        Some(Prop::Data(x, f)) if f & (C | W) == 0 && !x.same_value(result) =>
+                            return self.type_error("Proxy returned a different value for a frozen property"),
+                        Some(Prop::Acc(V::Undef, _, f)) if f & C == 0 && !matches!(result, V::Undef) =>
+                            return self.type_error("Proxy returned a value for a property without a getter"),
+                        _ => {}
+                    }
+                    return Ok(result);
                 }
                 if let Kind::Typed(view) = &o.kind && let Some(i) = self.typed_index(a) {
                     return Ok(view.get(self, i).unwrap_or_default());
@@ -1028,7 +1039,10 @@ impl<'g> crate::rt::Ctx<'g> {
                     self.check_stack()?;
                     let trap = self.get_named(V::Obj(handler), "set")?;
                     if trap.nullish() {
-                        return self.set_atom(V::Obj(target), a, x);
+                        let key = self.atom_value(a);
+                        let ok = crate::builtins::reflect_set(self, &[V::Obj(target), key, x, v])?;
+                        if !ok.truthy() { return self.type_error("Proxy receiver refused the write"); }
+                        return Ok(());
                     }
                     let key = self.atom_value(a);
                     let ok = self.call(trap, V::Obj(handler), &[V::Obj(target), key, x, v])?;
@@ -1223,7 +1237,9 @@ impl<'g> crate::rt::Ctx<'g> {
         if let Some(items) = o.array()
             && let Some(i) = self.place(a)
         {
-            items.set(i, V::Empty);
+            if !items.set(i, V::Empty) && i < items.len() + (1 << 26) {
+                items.resize(i + 1, V::Empty);
+            }
         }
         let pair = [get.unwrap_or(g), set.unwrap_or(s)];
         let pair = self.pools.objs.make(self.no_proto(), Kind::Accessor, &pair, &[], 0);
@@ -1239,9 +1255,13 @@ impl<'g> crate::rt::Ctx<'g> {
             if trap.nullish() {
                 return self.delete(target, a);
             }
-            return Ok(self
-                .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
-                .truthy());
+            let removed = self.call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?.truthy();
+            if removed && let Some(desc) = self.own(target, a)?
+                && (desc.flags() & C == 0 || !self.extensible(target)?)
+            {
+                return self.type_error("Proxy cannot delete a protected property");
+            }
+            return Ok(removed);
         }
         if o.is_exotic()
             && let Some(done) = self.exotic_delete(o, a)?
@@ -1281,10 +1301,25 @@ impl<'g> crate::rt::Ctx<'g> {
                 return self.own(target, a);
             }
             let d = self.call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?;
-            return match d {
-                V::Obj(d) => self.read_descriptor(d).map(Some),
-                _ => Ok(None),
+            if !matches!(d, V::Obj(_) | V::Undef) {
+                return self.type_error("Proxy descriptor must be an object or undefined");
+            }
+            let old = self.own(target, a)?;
+            let V::Obj(d) = d else {
+                if let Some(prop) = old && (prop.flags() & C == 0 || !self.extensible(target)?) {
+                    return self.type_error("Proxy cannot hide a protected property");
+                }
+                return Ok(None);
             };
+            let extensible = self.extensible(target)?;
+            let descriptor = self.read_descriptor(d)?;
+            if (old.is_none() && !extensible)
+                || (descriptor.flags() & C == 0 && old.is_none_or(|p| p.flags() & C != 0))
+                || (descriptor.flags() & C != 0 && old.is_some_and(|p| p.flags() & C == 0))
+            {
+                return self.type_error("Proxy descriptor conflicts with its target");
+            }
+            return Ok(Some(descriptor));
         }
         if o.is_exotic()
             && let Some(p) = self.exotic_own(o, a)?
@@ -1316,9 +1351,13 @@ impl<'g> crate::rt::Ctx<'g> {
                 if trap.nullish() {
                     return self.has(target, a);
                 }
-                return Ok(self
-                    .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
-                    .truthy());
+                let found = self.call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?.truthy();
+                if !found && let Some(desc) = self.own(target, a)?
+                    && (desc.flags() & C == 0 || !self.extensible(target)?)
+                {
+                    return self.type_error("Proxy cannot hide a protected property");
+                }
+                return Ok(found);
             }
             if let Kind::Typed(view) = &o.kind && let Some(i) = self.typed_index(a) {
                 return Ok(i < view.live_len());
@@ -1343,11 +1382,26 @@ impl<'g> crate::rt::Ctx<'g> {
                 return self.own_keys(target);
             }
             let list = self.call(trap, V::Obj(handler), &[V::Obj(target)])?;
-            return self
-                .list(list)?
-                .into_iter()
-                .map(|k| self.to_key(k))
-                .collect();
+            if !matches!(list, V::Obj(_)) { return self.type_error("Expected a list of property keys"); }
+            let mut keys = Vec::new();
+            let mut unique = std::collections::HashSet::new();
+            for value in self.array_like(list)? {
+                if !matches!(value, V::Str(_) | V::Sym(_)) {
+                    return self.type_error("Property keys must be strings or symbols");
+                }
+                let key = self.to_key(value)?;
+                if !unique.insert(key.0) { return self.type_error("Duplicate proxy key"); }
+                keys.push(key);
+            }
+            let extensible = self.extensible(target)?;
+            for key in self.own_keys(target)? {
+                let prop = self.own(target, key)?;
+                if !unique.remove(&key.0) && (!extensible || prop.is_some_and(|p| p.flags() & C == 0)) {
+                    return self.type_error("Proxy omitted a required property key");
+                }
+            }
+            if !extensible && !unique.is_empty() { return self.type_error("Unexpected proxy key"); }
+            return Ok(keys);
         }
         let mut keys = self.exotic_keys(o);
         let named = keys.len();
@@ -1453,6 +1507,7 @@ impl<'g> Obj<'g> {
     /// Has own properties that are not in its shape.
     pub fn is_exotic(&self) -> bool {
         match &self.kind {
+            Kind::Boxed(v) if matches!(v.get(), V::Str(_)) => true,
             Kind::Array(_)
             | Kind::Func(..)
             | Kind::Proxy
@@ -1505,6 +1560,13 @@ impl<'g> crate::rt::Ctx<'g> {
                 return crate::direct::own_of_view(self, o, a);
             }
             Kind::Direct(_) => crate::direct::own(self, o, a),
+            Kind::Boxed(v) if let V::Str(s) = v.get() => {
+                if a == self.names.length {
+                    Some(Prop::Data(V::Num(s.len() as f64), 0))
+                } else {
+                    self.atom_index(a).and_then(|i| s.unit(i)).map(|u| Prop::Data(self.unit_str(u), E))
+                }
+            }
             Kind::Array(items) => {
                 if a == self.names.length {
                     return Ok(Some(Prop::Data(V::Num(items.len() as f64), W)));
@@ -1523,7 +1585,11 @@ impl<'g> crate::rt::Ctx<'g> {
                     return Ok(None);
                 }
                 if a == self.names.prototype && f.kind.has_prototype() {
-                    let p = self.object();
+                    let p = match f.kind {
+                        crate::rt::FnKind::Generator => self.alloc(crate::rt::P::Generator, Kind::Plain),
+                        crate::rt::FnKind::AsyncGenerator => self.alloc(crate::rt::P::AsyncGenerator, Kind::Plain),
+                        _ => self.object(),
+                    };
                     if !f.kind.is_generator() {
                         self.define(p, self.names.constructor, V::Obj(o), HIDDEN);
                     }
@@ -1582,6 +1648,7 @@ impl<'g> crate::rt::Ctx<'g> {
             n if !a.is_symbol() => n,
             n => match n.strip_prefix("Symbol(").and_then(|n| n.strip_suffix(')')) {
                 None | Some("") => String::new(),
+                Some(n) if a.is_private() => n.to_owned(),
                 Some(n) => format!("[{n}]"),
             },
         };
@@ -1664,6 +1731,9 @@ impl<'g> crate::rt::Ctx<'g> {
 
     fn exotic_delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<bool>> {
         match &o.kind {
+            Kind::Boxed(v) if let V::Str(s) = v.get()
+                && (a == self.names.length || self.atom_index(a).is_some_and(|i| i < s.len())) =>
+                Ok(Some(false)),
             Kind::Func(f) => {
                 if a == self.names.name || a == self.names.length {
                     self.settle_function(o, f);

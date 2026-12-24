@@ -191,9 +191,11 @@ console.log(JSON.stringify(table[1]), Object.keys(table[1]).join(), table[2].k, 
   out('empty callbacks', error(() => [].findLast(0)), error(() => [].findLastIndex(null)),
       error(() => [].sort(null)), error(() => [].toSorted(1)), error(() => new Map().forEach(2)));
   out('species getters', [Map, Set, ArrayBuffer, Uint8Array].map(type => type[Symbol.species] === type));
-  buffer.constructor = { [Symbol.species]: function(n) { bytes[1] = 7; return new ArrayBuffer(n + 1); } };
+  const allocate = function(n) { bytes[1] = 7; return new ArrayBuffer(n + 1); };
+  buffer.constructor = { [Symbol.species]: allocate };
   out('slice species', Array.from(new Uint8Array(buffer.slice(1, 3))));
-  buffer.constructor = { [Symbol.species]: function() { return buffer; } };
+  const alias = function() { return buffer; };
+  buffer.constructor = { [Symbol.species]: alias };
   out('slice alias', error(() => buffer.slice(1)));
 }
 
@@ -205,12 +207,12 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   const log = [];
   const item = [1, 'old'];
   Object.defineProperty(item, 0, {
-    get() { log.push('get'); throw new RangeError(); },
+    get() { log.push('get'); throw new RangeError('entry'); },
     set(v) { log.push(v); }
   });
   item[0] = 42;
-  function* entries() { try { yield item; } finally { log.push('closed'); } }
-  try { new Map(entries()); } catch (e) { log.push(e.name); }
+  const entries = function* () { try { yield item; } finally { log.push('closed'); } };
+  try { log.push(new Map(entries()).size); } catch (e) { log.push(e.name); }
   delete item[0];
   out('indexed accessor', log, 0 in item);
   out('iteration aliases', Map.prototype.entries === Map.prototype[Symbol.iterator],
@@ -236,13 +238,13 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   const copied = a.map(x => x + 1).filter(x => x > 4);
   const moved = a.buffer.transfer(5);
   out('buffer ownership', a.buffer.detached, a.length, b.byteLength, [...new Uint8Array(moved)], [...copied]);
-  const ctor = function () {}.bind(null);
+  const ctor = Object.bind(null);
   let read = false;
   Object.defineProperty(ctor, 'prototype', { get() { read = true; return {}; } });
-  try { Reflect.construct(Uint8Array, [Symbol()], ctor); } catch (e) { out('invalid length', e.name, read); }
+  try { Reflect.construct(Uint8Array, [Symbol("length")], ctor); } catch (e) { out('invalid length', e.name, read); }
 }
 {
-  out('native errors', new EvalError().name, Object.getPrototypeOf(URIError) === Error);
+  out('native errors', new EvalError('eval').name, Object.getPrototypeOf(URIError) === Error);
   try { decodeURIComponent('%'); } catch (e) { out('uri error', e instanceof URIError, e.name); }
   const f = new Intl.DateTimeFormat('en-US', {timeZone: 'UTC'});
   out('default date', f.format(0), f.resolvedOptions().timeZone);
@@ -250,4 +252,38 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   out('raw JSON', JSON.isRawJSON(raw), Object.isFrozen(raw), JSON.stringify({raw}));
   const it = [1,2,3].values();
   out('iterator', it[Symbol.iterator]() === it, Object.getPrototypeOf(Object.getPrototypeOf(it)) === Iterator.prototype, it.take(2).toArray());
+}
+{
+  const a = Uint8Array.of(3, 4);
+  const receiver = {};
+  out('typed receiver', Reflect.set(a, 0, 9, receiver), receiver[0], a[0], Reflect.deleteProperty(a, 0));
+  out('typed indices', Reflect.defineProperty(a, 1, {value: 10}), a[1], '-0' in a, '1.0' in a);
+  const sym = Symbol('');
+  out('symbol descriptions', Symbol(undefined).description, sym.description, Symbol.iterator.description);
+  const list = [1, 2, 3];
+  delete list[1];
+  out('array search', list.includes(undefined), list.indexOf(undefined), list.lastIndexOf(3, -2));
+  const it = [1, 2];
+  it[Symbol.iterator] = function* () { yield 42; };
+  const values = [];
+  for (const x of it) values.push(x);
+  out('custom iteration', values);
+}
+{
+  const calls = [];
+  const target = { existing: 1 };
+  const proxy = new Proxy(target, {
+    set(o, key, value, receiver) {
+      calls.push('set ' + key);
+      if (calls.length > 6) throw new Error('recursive set');
+      return Reflect.set(o, key, value, receiver);
+    },
+    defineProperty(o, key, desc) {
+      calls.push('define ' + key);
+      return Reflect.defineProperty(o, key, desc);
+    }
+  });
+  proxy.existing = 2;
+  proxy.fresh = 3;
+  out('proxy receiver', target, calls);
 }

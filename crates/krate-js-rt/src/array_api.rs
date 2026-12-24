@@ -74,7 +74,7 @@ pub(crate) fn of_class<'g>(cx: Cx<'g>, this: V<'g>, items: Vec<V<'g>>) -> R<'g> 
     let other = this
         .obj()
         .and_then(Obj::func)
-        .is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator))
+        .is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator | FnKind::AsyncGenerator))
         && !intrinsic(this);
     if !other {
         return Ok(cx.array(items));

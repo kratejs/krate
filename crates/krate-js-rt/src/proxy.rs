@@ -107,11 +107,14 @@ impl<'g> Ctx<'g> {
         let Some((handler, trap)) = trap else {
             return self.prototype_of(target);
         };
-        match self.call(trap, handler, &[V::Obj(target)])? {
-            V::Obj(p) => Ok(Some(p)),
-            V::Null => Ok(None),
-            _ => self.type_error("'getPrototypeOf' on proxy: not an object or null"),
+        let result = self.call(trap, handler, &[V::Obj(target)])?;
+        if !matches!(result, V::Obj(_) | V::Null) {
+            return self.type_error("'getPrototypeOf' on proxy: not an object or null");
         }
+        if !self.extensible(target)? && !result.strict_eq(self.prototype_of(target)?.map_or(V::Null, V::Obj)) {
+            return self.type_error("Proxy cannot change the prototype of a non-extensible target");
+        }
+        Ok(result.obj())
     }
 
     pub(crate) fn extensible(&'g self, o: &'g Obj<'g>) -> R<'g, bool> {
@@ -157,9 +160,11 @@ impl<'g> Ctx<'g> {
             return self.change_prototype(target, proto);
         };
         let proto = proto.map_or(V::Null, V::Obj);
-        Ok(self
-            .call(trap, handler, &[V::Obj(target), proto])?
-            .truthy())
+        let done = self.call(trap, handler, &[V::Obj(target), proto])?.truthy();
+        if done && !self.extensible(target)? && !proto.strict_eq(self.prototype_of(target)?.map_or(V::Null, V::Obj)) {
+            return self.type_error("Proxy cannot change the prototype of a non-extensible target");
+        }
+        Ok(done)
     }
 
     /// `new` of a proxy.

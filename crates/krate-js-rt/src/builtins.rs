@@ -59,7 +59,11 @@ impl<'g> Ctx<'g> {
                 Some("asyncIterator") => self.names.async_iterator,
                 _ => self.atom(f.name),
             };
-            self.define(o, a, self.func(f, &[]), HIDDEN);
+            let method = self.func(f, &[]);
+            if a.is_symbol() {
+                self.name_function(method, self.str(&format!("[Symbol.{}]", &f.name[2..])));
+            }
+            self.define(o, a, method, HIDDEN);
         }
     }
 
@@ -103,7 +107,8 @@ impl<'g> Ctx<'g> {
                 let list = self.list(v)?;
                 self.elements(self.array(list))
             }
-            _ => self.type_error("Array method called on null or undefined"),
+            v if v.nullish() => self.type_error("Array method called on null or undefined"),
+            v => self.elements(V::Obj(to_object(self, v)?)),
         }
     }
 
@@ -115,7 +120,7 @@ impl<'g> Ctx<'g> {
         f: impl FnOnce(&'g Items<'g>) -> R<'g>,
     ) -> R<'g> {
         let V::Obj(o) = this else {
-            return f(self.elements(this)?);
+            return self.writing(V::Obj(to_object(self, this)?), f);
         };
         if let Kind::Array(a) = &o.kind {
             if o.fixed() {
@@ -212,21 +217,26 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn define_from(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, ()> {
+        if self.define_result(o, a, d)? { return Ok(()); }
+        self.type_error(&format!("Cannot define property {}", self.atom_name(a)))
+    }
+
+    /// A refusal is distinct from an exception thrown by a trap or descriptor getter.
+    fn define_result(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, bool> {
         let V::Obj(d) = d else {
             return self.type_error("Property description must be an object");
         };
         if matches!(o.kind, Kind::Typed(_)) && let Some(i) = self.typed_index(a) {
-            if self.define_element(o, i, V::Obj(d))? { return Ok(()); }
-            return self.type_error("Cannot redefine a typed array element");
+            return self.define_element(o, i, V::Obj(d));
         }
         if let Some((target, trap)) = self.trap(o, "defineProperty")? {
             let Some((handler, trap)) = trap else {
-                return self.define_from(target, a, V::Obj(d));
+                return self.define_result(target, a, V::Obj(d));
             };
             let key = self.atom_value(a);
             let ok = self.call(trap, handler, &[V::Obj(target), key, V::Obj(d)])?;
             if !ok.truthy() {
-                return self.type_error("'defineProperty' on proxy: trap returned falsish");
+                return Ok(false);
             }
             // The trap may not claim what the target cannot have.
             let lasting = self.has(d, self.atom("configurable"))?
@@ -241,21 +251,29 @@ impl<'g> Ctx<'g> {
             if !allowed {
                 return self.type_error("'defineProperty' on proxy: the target does not allow it");
             }
-            return Ok(());
+            return Ok(true);
         }
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
         if old.is_none() && o.fixed() {
-            return self.type_error(&format!(
-                "Cannot define property {}, object is not extensible",
-                self.atom_name(a)
-            ));
+            return Ok(false);
         }
-        if let Some(old) = &old
-            && old.flags() & C == 0
-            && old.flags() & (W | ACC) != W
-        {
-            return self.type_error(&format!("Cannot redefine property: {}", self.atom_name(a)));
+        if let Some(previous) = old && previous.flags() & C == 0 {
+            let present = |name| self.has(d, self.atom(name));
+            if new.flags() & C != 0 || (present("enumerable")? && (new.flags() ^ previous.flags()) & E != 0) {
+                return Ok(false);
+            }
+            match (previous, new) {
+                (Prop::Data(..), Prop::Acc(..)) => return Ok(false),
+                (Prop::Acc(..), Prop::Data(..)) => return Ok(!present("value")? && !present("writable")?),
+                (Prop::Acc(g, s, _), Prop::Acc(get, set, _)) => {
+                    return Ok((!present("get")? || g.same_value(get)) && (!present("set")? || s.same_value(set)));
+                }
+                (Prop::Data(value, flags), Prop::Data(next, _)) if flags & W == 0 => {
+                    return Ok(new.flags() & W == 0 && (!present("value")? || value.same_value(next)));
+                }
+                _ => {}
+            }
         }
         // What the description does not say stays as it was.
         let mut flags = new.flags();
@@ -263,6 +281,13 @@ impl<'g> Ctx<'g> {
             if !self.has(d, self.atom(name))? {
                 flags = flags & !bit | old.as_ref().map_or(0, |o| o.flags() & bit);
             }
+        }
+        if let (Some(Prop::Acc(g, s, _)), Prop::Data(..)) = (old, new)
+            && !self.has(d, self.atom("value"))?
+            && !self.has(d, self.atom("writable"))?
+        {
+            self.define_acc(o, a, Some(g), Some(s), flags);
+            return Ok(true);
         }
         match new {
             Prop::Acc(g, s, _) => {
@@ -279,7 +304,7 @@ impl<'g> Ctx<'g> {
                 self.define(o, a, v, flags & !ACC);
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -300,14 +325,40 @@ macro_rules! called {
 }
 
 static ARRAY: List = methods! {
-    "push" 1 |cx, this, args| cx.writing(this, |a| {
-        match args {
-            [one] => a.push(*one),
-            all => a.extend(all),
+    "push" 1 |cx, this, args| {
+        let o = to_object(cx, this)?;
+        if let Some(items) = o.array() && !o.fixed() {
+            items.extend(args);
+            return num(items.len() as f64);
         }
-        num(a.len() as f64)
-    });
-    "pop" 0 |cx, this, _| cx.writing(this, |a| Ok(a.pop().unwrap_or_default().solid()));
+        let target = V::Obj(o);
+        let len = array_length(cx, target)?;
+        if len + args.len() > 9007199254740991 {
+            return cx.type_error("Invalid array length");
+        }
+        for (i, value) in args.iter().enumerate() {
+            cx.set_atom(target, cx.index_atom(len + i), *value)?;
+        }
+        let length = V::Num((len + args.len()) as f64);
+        cx.set_atom(target, cx.names.length, length)?;
+        Ok(length)
+    };
+    "pop" 0 |cx, this, _| {
+        let o = to_object(cx, this)?;
+        let target = V::Obj(o);
+        let len = array_length(cx, target)?;
+        let n = len.saturating_sub(1);
+        let result = if len == 0 {
+            V::Undef
+        } else {
+            let key = cx.index_atom(n);
+            let value = cx.get_atom(target, key)?;
+            if !cx.delete(o, key)? { return cx.type_error("Cannot delete last element"); }
+            value
+        };
+        cx.set_atom(target, cx.names.length, V::Num(n as f64))?;
+        Ok(result)
+    };
     "shift" 0 |cx, this, _| cx.writing(this, |a| {
         let first = a.get(0);
         if first.is_some() {
@@ -339,18 +390,47 @@ static ARRAY: List = methods! {
         array_api::made(cx, this, gone)
     });
     "concat" 1 |cx, this, args| {
-        // Holes stay holes.
-        let mine = cx.elements(this)?;
-        let more = |v: &V<'_>| v.obj().and_then(|o| o.array()).map_or(1, Items::len);
-        let out = Items::with_room(mine.len() + args.iter().map(more).sum::<usize>());
-        out.extend_from(mine);
-        for v in args {
-            match v {
-                V::Obj(o) if let Some(a) = o.array() => out.extend_from(a),
-                v => out.push(*v),
+        let first = V::Obj(to_object(cx, this)?);
+        let result = array_api::made(cx, first, Items::default())?;
+        let Some(o) = result.obj() else { return cx.type_error("Expected concat result object"); };
+        let mut at = 0;
+        for value in std::iter::once(first).chain(args.iter().copied()) {
+            let spread = match value {
+                V::Obj(item) => match cx.get_atom(value, cx.names.spreadable)? {
+                    V::Undef => array_api::is_array(item),
+                    flag => flag.truthy(),
+                },
+                _ => false,
+            };
+            let len = if spread { array_length(cx, value)? } else { 1 };
+            if at + len > 9007199254740991 { return cx.type_error("Invalid concat length"); }
+            if at + len > 1 << 26 { return cx.range_error("Invalid array length"); }
+            if spread && let Some(items) = value.obj().and_then(|v| v.array())
+                && let Some(out) = o.array() && !o.fixed() && out.len() == at
+                && !std::ptr::eq(out, items) && items.len() == len
+                && items.borrow().iter().all(|slot| !matches!(slot.get(), V::Empty))
+            {
+                out.extend_from(items);
+                at += len;
+                continue;
             }
+            for i in 0..len {
+                let x = if spread {
+                    let key = cx.index_atom(i);
+                    if !cx.has(value.obj().expect("spreadable object"), key)? { continue; }
+                    cx.get_atom(value, key)?
+                } else { value };
+                if let Some(items) = o.array() && items.len() == at + i && !o.fixed() {
+                    items.push(x);
+                } else {
+                    let d = cx.descriptor(Prop::Data(x, DEFAULT));
+                    cx.define_from(o, cx.index_atom(at + i), d)?;
+                }
+            }
+            at += len;
         }
-        array_api::made(cx, this, out)
+        cx.set_atom(result, cx.names.length, V::Num(at as f64))?;
+        Ok(result)
     };
     "map" 1 |cx, this, args| called!(cx, this, args, map_of);
     "filter" 1 |cx, this, args| called!(cx, this, args, filter_of);
@@ -361,24 +441,9 @@ static ARRAY: List = methods! {
     "findIndex" 1 |cx, this, args| find_first(cx, this, args).map(|r| V::Num(r.0));
     "findLastIndex" 1 |cx, this, args| find_last(cx, this, args).map(|r| V::Num(r.0));
     "findLast" 1 |cx, this, args| find_last(cx, this, args).map(|r| r.1);
-    "indexOf" 1 |cx, this, args| {
-        let a = cx.elements(this)?.borrow();
-        let from = cx.relative(arg(args, 1), a.len(), 0)?;
-        let x = arg(args, 0);
-        num(place_of(&a[from..], x).map_or(-1.0, |i| (i + from) as f64))
-    };
-    "lastIndexOf" 1 |cx, this, args| {
-        let a = cx.elements(this)?.borrow();
-        let x = arg(args, 0);
-        num(a.iter().rposition(|v| v.get().strict_eq(x)).map_or(-1.0, |i| i as f64))
-    };
-    "includes" 1 |cx, this, args| {
-        let a = cx.elements(this)?.borrow();
-        boolean(match arg(args, 0) {
-            x @ (V::Undef | V::Num(_)) => a.iter().any(|v| v.get().solid().same_value_zero(x)),
-            x => place_of(&a, x).is_some(),
-        })
-    };
+    "indexOf" 1 |cx, this, args| array_search(cx, this, "indexOf", args);
+    "lastIndexOf" 1 |cx, this, args| array_search(cx, this, "lastIndexOf", args);
+    "includes" 1 |cx, this, args| array_search(cx, this, "includes", args);
     "join" 1 |cx, this, args| {
         let list = cx.array_like(this)?;
         let sep = match arg(args, 0) {
@@ -403,24 +468,31 @@ static ARRAY: List = methods! {
             object_api::tag(cx, this)
         }
     };
-    "reverse" 0 |cx, this, _| cx.writing(this, |a| {
-        let mut list = a.list();
-        list.reverse();
-        list.iter().enumerate().for_each(|(i, v)| _ = a.set(i, *v));
-        Ok(this)
-    });
-    "sort" 1 |cx, this, args| cx.writing(this, |a| {
-        put_sorted(a, sort(cx, a.list(), arg(args, 0))?);
-        Ok(this)
-    });
-    "toSorted" 1 |cx, this, args| {
-        let compare = arg(args, 0);
-        if !matches!(compare, V::Undef) {
-            function(cx, compare)?;
+    "reverse" 0 |cx, this, _| {
+        let o = to_object(cx, this)?;
+        let target = V::Obj(o);
+        let len = array_length(cx, target)?;
+        for low in 0..len / 2 {
+            let high = len - 1 - low;
+            if let Some(items) = o.array() && !o.fixed()
+                && let (Some(a), Some(b)) = (items.there(low), items.there(high))
+            {
+                items.set(low, b);
+                items.set(high, a);
+                continue;
+            }
+            let (a, b) = (cx.index_atom(low), cx.index_atom(high));
+            let left = if cx.has(o, a)? { Some(cx.get_atom(target, a)?) } else { None };
+            let right = if cx.has(o, b)? { Some(cx.get_atom(target, b)?) } else { None };
+            if let Some(v) = right { cx.set_atom(target, a, v)?; }
+            else if left.is_some() && !cx.delete(o, a)? { return cx.type_error("Cannot delete element"); }
+            if let Some(v) = left { cx.set_atom(target, b, v)?; }
+            else if right.is_some() && !cx.delete(o, b)? { return cx.type_error("Cannot delete element"); }
         }
-        let sorted = sort(cx, cx.array_like(this)?, compare)?;
-        Ok(cx.array(sorted))
+        Ok(target)
     };
+    "sort" 1 |cx, this, args| sort_indexed(cx, this, arg(args, 0), false);
+    "toSorted" 1 |cx, this, args| sort_indexed(cx, this, arg(args, 0), true);
     "reduce" 1 |cx, this, args| reduce(cx, this, args, false);
     "reduceRight" 1 |cx, this, args| reduce(cx, this, args, true);
     "toReversed" 0 |cx, this, _| {
@@ -457,7 +529,9 @@ static ARRAY: List = methods! {
         list[i as usize] = arg(args, 1);
         Ok(cx.array(list))
     };
-    "copyWithin" 2 |cx, this, args| cx.writing(this, |a| {
+    "copyWithin" 2 |cx, this, args| {
+        let this = V::Obj(to_object(cx, this)?);
+        cx.writing(this, |a| {
         let n = a.len();
         let to = cx.relative(arg(args, 0), n, 0)?;
         let from = cx.relative(arg(args, 1), n, 0)?;
@@ -469,10 +543,13 @@ static ARRAY: List = methods! {
             part.iter().enumerate().for_each(|(i, v)| _ = a.set(to + i, *v));
         }
         Ok(this)
-    });
+        })
+    };
     "toLocaleString" 0 |cx, this, _| {
         let mut out = Builder::default();
-        for (i, v) in cx.array_like(this)?.into_iter().enumerate() {
+        let target = V::Obj(to_object(cx, this)?);
+        for i in 0..array_length(cx, target)? {
+            let v = cx.get_atom(target, cx.index_atom(i))?;
             if i > 0 {
                 out.str(",");
             }
@@ -483,13 +560,17 @@ static ARRAY: List = methods! {
         }
         Ok(cx.text(out.finish()))
     };
-    "fill" 1 |cx, this, args| cx.writing(this, |a| {
-        let n = a.len();
-        let (from, to) = (cx.relative(arg(args, 1), n, 0)?, cx.relative(arg(args, 2), n, n)?);
-        // The length is that of now.
-        (from..to).for_each(|i| _ = a.set(i, arg(args, 0)));
-        Ok(this)
-    });
+    "fill" 1 |cx, this, args| {
+        let o = to_object(cx, this)?;
+        let target = V::Obj(o);
+        let len = cx.to_num(cx.get_atom(target, cx.names.length)?)?.clamp(0.0, 9007199254740991.0) as usize;
+        let from = cx.relative(arg(args, 1), len, 0)?;
+        let to = cx.relative(arg(args, 2), len, len)?;
+        for i in from..to {
+            cx.set_index(target, V::Num(i as f64), arg(args, 0))?;
+        }
+        Ok(target)
+    };
     "at" 1 |cx, this, args| {
         let a = cx.elements(this)?;
         let len = a.len() as f64;
@@ -498,21 +579,20 @@ static ARRAY: List = methods! {
         Ok(if i < 0.0 { V::Undef } else { a.get(i as usize).unwrap_or_default().solid() })
     };
     "flat" 0 |cx, this, args| {
+        let source = V::Obj(to_object(cx, this)?);
+        let len = array_length(cx, source)?;
         let depth = if args.is_empty() { 1.0 } else { cx.to_num(args[0])? };
-        let mut out = Vec::new();
-        flatten(cx, this, depth, &mut out)?;
-        array_api::made(cx, this, out.into())
+        let out = array_api::made(cx, source, Items::default())?;
+        flatten(cx, source, len, depth, out, &mut 0, None)?;
+        Ok(out)
     };
     "flatMap" 1 |cx, this, args| {
-        let mut list = Vec::new();
-        let f = function(cx, arg(args, 0))?;
-        cx.walk(this, cx.elements(this)?, |x, i| {
-            list.push(cx.call(f, arg(args, 1), &[x, V::Num(i as f64), this])?);
-            Ok(false)
-        })?;
-        let mut out = Vec::new();
-        flatten(cx, cx.array(list), 1.0, &mut out)?;
-        array_api::made(cx, this, out.into())
+        let source = V::Obj(to_object(cx, this)?);
+        let len = array_length(cx, source)?;
+        let mapper = function(cx, arg(args, 0))?;
+        let out = array_api::made(cx, source, Items::default())?;
+        flatten(cx, source, len, 1.0, out, &mut 0, Some((mapper, arg(args, 1))))?;
+        Ok(out)
     };
     "keys" 0 |cx, this, _| iterate(cx, this, 0);
     "values" 0 |cx, this, _| iterate(cx, this, 1);
@@ -520,16 +600,50 @@ static ARRAY: List = methods! {
     "@@iterator" 0 |cx, this, _| iterate(cx, this, 1);
 };
 
-/// Where the first element is that is `===` to `x`.
-fn place_of<'g>(list: &[Slot<'g>], x: V<'g>) -> Option<usize> {
-    match x {
-        V::Num(_) | V::Str(_) | V::Big(_) => list.iter().position(|v| v.get().strict_eq(x)),
-        // Equal to nothing but itself.
-        _ => {
-            let x = Slot::of(x);
-            list.iter().position(|v| v.same(&x))
+fn array_length<'g>(cx: Cx<'g>, target: V<'g>) -> R<'g, usize> {
+    let n = cx.to_num(cx.get_atom(target, cx.names.length)?)?;
+    Ok(n.clamp(0.0, 9007199254740991.0) as usize)
+}
+
+fn array_search<'g>(cx: Cx<'g>, this: V<'g>, name: &str, args: &[V<'g>]) -> R<'g> {
+    let o = to_object(cx, this)?;
+    let len = array_length(cx, V::Obj(o))?;
+    search_items(cx, len, name, args, |i, includes| {
+        if let Some(value) = o.array().and_then(|a| a.there(i)) {
+            return Ok(Some(value));
         }
+        let key = cx.index_atom(i);
+        if !includes && !cx.has(o, key)? { return Ok(None); }
+        cx.get_atom(V::Obj(o), key).map(Some)
+    })
+}
+
+/// Search in iteration order, without borrowing elements across argument or getter calls.
+pub(crate) fn search_items<'g>(
+    cx: Cx<'g>, len: usize, name: &str, args: &[V<'g>],
+    mut read: impl FnMut(usize, bool) -> R<'g, Option<V<'g>>>,
+) -> R<'g> {
+    let includes = name == "includes";
+    let missing = if includes { V::Bool(false) } else { V::Num(-1.0) };
+    if len == 0 { return Ok(missing); }
+    let reverse = name == "lastIndexOf";
+    let start = if reverse {
+        let n = if args.len() < 2 { len as f64 - 1.0 } else { cx.to_num(args[1])? };
+        let n = if n.is_nan() { 0.0 } else { n.trunc() };
+        let at = if n < 0.0 { len as f64 + n } else { n.min(len as f64 - 1.0) };
+        if at < 0.0 { return Ok(missing); }
+        len - 1 - at as usize
+    } else {
+        cx.relative(arg(args, 1), len, 0)?
+    };
+    let needle = arg(args, 0);
+    for step in start..len {
+        let i = if reverse { len - 1 - step } else { step };
+        let value = read(i, includes)?;
+        if includes && value.unwrap_or_default().same_value_zero(needle) { return Ok(V::Bool(true)); }
+        if !includes && value.is_some_and(|x| x.strict_eq(needle)) { return Ok(V::Num(i as f64)); }
     }
+    Ok(missing)
 }
 
 fn join<'g>(cx: Cx<'g>, list: Vec<V<'g>>, sep: V<'g>) -> R<'g> {
@@ -556,11 +670,11 @@ fn iterate<'g>(cx: Cx<'g>, this: V<'g>, what: u8) -> R<'g> {
 }
 
 fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
-    let a = cx.elements(this)?;
+    let this = V::Obj(to_object(cx, this)?);
+    let n = array_length(cx, this)?;
     function(cx, arg(args, 0))?;
-    let n = a.len();
     for i in (0..n).rev() {
-        let x = cx.present(this, a, i)?.unwrap_or_default();
+        let x = cx.get_atom(this, cx.index_atom(i))?;
         if cx
             .call(arg(args, 0), arg(args, 1), &[x, V::Num(i as f64), this])?
             .truthy()
@@ -611,17 +725,72 @@ fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
     }
 }
 
-fn flatten<'g>(cx: Cx<'g>, v: V<'g>, depth: f64, out: &mut Vec<V<'g>>) -> R<'g, ()> {
+fn flatten<'g>(
+    cx: Cx<'g>, source: V<'g>, len: usize, depth: f64, out: V<'g>, at: &mut usize,
+    mapper: Option<(V<'g>, V<'g>)>,
+) -> R<'g, ()> {
     cx.check_stack()?;
-    let items = cx.elements(v)?.list();
-    for x in items {
-        match x {
-            V::Empty => {}
-            V::Obj(o) if o.array().is_some() && depth >= 1.0 => flatten(cx, x, depth - 1.0, out)?,
-            x => out.push(x),
+    let input = source.obj().expect("flatten source object");
+    let target = out.obj().expect("flatten target object");
+    for i in 0..len {
+        let key = cx.index_atom(i);
+        if !cx.has(input, key)? {
+            continue;
+        }
+        let mut x = cx.get_atom(source, key)?;
+        if let Some((f, receiver)) = mapper {
+            x = cx.call(f, receiver, &[x, V::Num(i as f64), source])?;
+        }
+        if depth >= 1.0 && x.obj().is_some_and(array_api::is_array) {
+            flatten(cx, x, array_length(cx, x)?, depth - 1.0, out, at, None)?;
+        } else {
+            if *at >= 9007199254740991 {
+                return cx.type_error("Invalid flattened length");
+            }
+            if let Some(items) = target.array() && !target.fixed() && items.len() == *at {
+                items.push(x);
+            } else {
+                let d = cx.descriptor(Prop::Data(x, DEFAULT));
+                cx.define_from(target, cx.index_atom(*at), d)?;
+            }
+            *at += 1;
         }
     }
     Ok(())
+}
+
+// Read in index order before comparing. Accessors may change later elements.
+fn sort_indexed<'g>(cx: Cx<'g>, this: V<'g>, compare: V<'g>, copy: bool) -> R<'g> {
+    if !matches!(compare, V::Undef) {
+        function(cx, compare)?;
+    }
+    let o = to_object(cx, this)?;
+    let target = V::Obj(o);
+    let len = array_length(cx, target)?;
+    if len > 1 << 26 {
+        return cx.range_error("Invalid array length");
+    }
+    let mut values = Vec::new();
+    for i in 0..len {
+        let key = cx.index_atom(i);
+        if copy || cx.has(o, key)? {
+            values.push(cx.get_atom(target, key)?);
+        }
+    }
+    let sorted = sort(cx, values, compare)?;
+    if copy {
+        return Ok(cx.array(sorted));
+    }
+    let count = sorted.len();
+    for (i, x) in sorted.into_iter().enumerate() {
+        cx.set_atom(target, cx.index_atom(i), x)?;
+    }
+    for i in count..len {
+        if !cx.delete(o, cx.index_atom(i))? {
+            return cx.type_error("Cannot delete sorted element");
+        }
+    }
+    Ok(target)
 }
 
 fn put_sorted<'g>(a: &Items<'g>, sorted: Vec<V<'g>>) {
@@ -1143,8 +1312,8 @@ static STRING: List = methods! {
     "trim" 0 |cx, this, _| Ok(cx.str(units(cx, this)?.utf8().trim_matches(text::is_space)));
     "trimStart" 0 |cx, this, _| Ok(cx.str(units(cx, this)?.utf8().trim_start_matches(text::is_space)));
     "trimEnd" 0 |cx, this, _| Ok(cx.str(units(cx, this)?.utf8().trim_end_matches(text::is_space)));
-    "padStart" 2 |cx, this, args| pad(cx, this, args, true);
-    "padEnd" 2 |cx, this, args| pad(cx, this, args, false);
+    "padStart" 1 |cx, this, args| pad(cx, this, args, true);
+    "padEnd" 1 |cx, this, args| pad(cx, this, args, false);
     "repeat" 1 |cx, this, args| {
         let s = units(cx, this)?;
         let n = cx.to_num(arg(args, 0))?;
@@ -1450,12 +1619,12 @@ static OBJECT: List = methods! {
     "isPrototypeOf" 1 |cx, this, args| {
         let Some(v) = arg(args, 0).obj() else { return boolean(false) };
         let this = V::Obj(to_object(cx, this)?);
-        let mut at = v.proto();
+        let mut at = cx.prototype_of(v)?;
         while let Some(o) = at {
             if V::Obj(o).strict_eq(this) {
                 return boolean(true);
             }
-            at = o.proto();
+            at = cx.prototype_of(o)?;
         }
         boolean(false)
     };
@@ -1863,7 +2032,55 @@ pub fn random() -> f64 {
         (x >> 11) as f64 / (1u64 << 53) as f64
     })
 }
+// Binary64 numbers are multiples of 2^-1074. Sum those integer units
+// exactly, then round once, including results that overflow to infinity.
+fn sum_precise<'g>(cx: Cx<'g>, input: V<'g>) -> R<'g> {
+    use num_bigint::{BigInt, Sign};
+    let mut it = cx.iter_by_method(input)?;
+    let mut total = BigInt::default();
+    let mut negative_zero = true;
+    let mut special = 0.0;
+    let mut count = 0u64;
+    while let Some(value) = cx.step(&mut it)? {
+        count += 1;
+        if count >= 1 << 53 {
+            let error = cx.range_error("Too many numbers");
+            cx.close_thrown(&it);
+            return error;
+        }
+        let V::Num(n) = value else {
+            let error = cx.type_error("Expected a number");
+            cx.close_thrown(&it);
+            return error;
+        };
+        if !n.is_finite() {
+            special += n;
+            continue;
+        }
+        negative_zero &= n.to_bits() == (-0.0f64).to_bits();
+        let bits = n.to_bits();
+        let exponent = ((bits >> 52) & 2047) as usize;
+        let significand = (bits & ((1 << 52) - 1)) | (u64::from(exponent != 0) << 52);
+        let units = BigInt::from(significand) << exponent.saturating_sub(1);
+        if n.is_sign_negative() { total -= units; } else { total += units; }
+    }
+    if !special.is_finite() { return num(special); }
+    if negative_zero { return num(-0.0); }
+    let magnitude = total.magnitude();
+    let sign = u64::from(total.sign() == Sign::Minus) << 63;
+    let shift = magnitude.bits().saturating_sub(53);
+    let mut mantissa = u64::try_from(magnitude >> shift).expect("at most 53 bits");
+    if shift > 0 && magnitude.bit(shift - 1)
+        && (mantissa & 1 != 0 || magnitude.trailing_zeros().is_some_and(|z| z < shift - 1))
+    {
+        mantissa += 1;
+    }
+    let encoded = ((shift << 52) + mantissa).min(f64::INFINITY.to_bits());
+    num(f64::from_bits(sign | encoded))
+}
+
 static MATH: List = methods! {
+    "sumPrecise" 1 |cx, _, args| sum_precise(cx, arg(args, 0));
     "floor" 1 |cx, _, args| math1(cx, args, f64::floor);
     "fround" 1 |cx, _, args| math1(cx, args, |n| f64::from(n as f32));
     "ceil" 1 |cx, _, args| math1(cx, args, f64::ceil);
@@ -1919,6 +2136,9 @@ static MATH: List = methods! {
 
 pub(crate) static ITERATOR: List = methods! {
     "next" 0 |cx, this, _| {
+        if !matches!(this, V::Obj(o) if matches!(o.kind, Kind::Iter(_))) {
+            return cx.type_error("Expected an iterator");
+        }
         let r = cx.step_object(this)?;
         Ok(cx.iter_result(r.unwrap_or_default(), r.is_none()))
     };
@@ -1931,16 +2151,20 @@ pub(crate) static GENERATOR: List = methods! {
 };
 /// A sync generator is no async iterable, and the other way round.
 static ASYNC_GENERATOR: List = methods! {
-    "next" 1 |cx, this, args| cx.generator_call(this, In::Value(arg(args, 0)));
-    "throw" 1 |cx, this, args| cx.generator_call(this, In::Throw(arg(args, 0)));
-    "return" 1 |cx, this, args| cx.generator_call(this, In::Return(arg(args, 0)));
-    "@@asyncIterator" 0 |_cx, this, _| Ok(this);
+    "next" 1 |cx, this, args| cx.async_generator_call(this, In::Value(arg(args, 0)));
+    "throw" 1 |cx, this, args| cx.async_generator_call(this, In::Throw(arg(args, 0)));
+    "return" 1 |cx, this, args| cx.async_generator_call(this, In::Return(arg(args, 0)));
 };
 static ERROR: List = methods! {
     "toString" 0 |cx, this, _| {
-        let (n, m) = (cx.get_atom(this, cx.names.name)?, cx.get_atom(this, cx.names.message)?);
-        let (n, m) = (cx.to_string(n)?, cx.to_string(m)?);
-        Ok(cx.str(&if m.is_empty() { n } else { format!("{n}: {m}") }))
+        if !matches!(this, V::Obj(_)) { return cx.type_error("Expected an error object"); }
+        let part = |key, fallback: &str| match cx.get_atom(this, key)? {
+            V::Undef => Ok(fallback.to_owned()),
+            value => cx.to_string(value),
+        };
+        let name = part(cx.names.name, "Error")?;
+        let message = part(cx.names.message, "")?;
+        Ok(cx.str(&if name.is_empty() { message } else if message.is_empty() { name } else { format!("{name}: {message}") }))
     };
 };
 
@@ -1951,7 +2175,7 @@ pub(crate) fn constructible(mut v: V<'_>) -> bool {
         } else if o.func().is_some_and(|f| std::ptr::eq(f, &BOUND)) {
             v = o.env()[0];
         } else {
-            return o.func().is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator));
+            return o.func().is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator | FnKind::AsyncGenerator));
         }
     }
     false
@@ -1961,9 +2185,78 @@ static HAS_INSTANCE: FnInfo = FnInfo::new("[Symbol.hasInstance]", |cx, _, this, 
     boolean(cx.ordinary_instance(arg(args, 0), this)?)
 }, 1, FnKind::Arrow);
 
+/// Reflect.set uses the receiver for setters and new own properties. A
+/// refused write returns false, whereas a throwing setter still propagates.
+pub(crate) fn reflect_set<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
+    let mut target = arg_obj(cx, args, 0)?;
+    let key = cx.to_key(arg(args, 1))?;
+    let value = arg(args, 2);
+    let receiver = args.get(3).copied().unwrap_or(V::Obj(target));
+    loop {
+        if let Some((base, handler)) = target.proxied() {
+            let trap = cx.get_named(V::Obj(handler), "set")?;
+            if !trap.nullish() {
+                let result = cx.call(trap, V::Obj(handler), &[V::Obj(base), cx.atom_value(key), value, receiver])?;
+                return boolean(result.truthy());
+            }
+            target = base;
+            continue;
+        }
+        if let Kind::Typed(view) = &target.kind && let Some(i) = cx.typed_index(key) {
+            if receiver.strict_eq(V::Obj(target)) {
+                if view.immutable() && i < view.live_len() { return boolean(false); }
+                view.set(cx, i, value)?;
+                return boolean(true);
+            }
+            if i >= view.live_len() { return boolean(true); }
+        }
+        match cx.own(target, key)? {
+            Some(Prop::Acc(_, setter, _)) => {
+                if setter.nullish() { return boolean(false); }
+                cx.call(setter, receiver, &[value])?;
+                return boolean(true);
+            }
+            Some(Prop::Data(_, flags)) if flags & W == 0 => return boolean(false),
+            None if let Some(p) = target.proto() => target = p,
+            _ => break,
+        }
+    }
+    let V::Obj(o) = receiver else { return boolean(false) };
+    if let Kind::Typed(view) = &o.kind && let Some(i) = cx.typed_index(key) {
+        if i >= view.live_len() || view.immutable() { return boolean(false); }
+        view.set(cx, i, value)?;
+        return boolean(true);
+    }
+    let current = cx.own(o, key)?;
+    match current {
+        Some(Prop::Acc(..)) => return boolean(false),
+        Some(Prop::Data(_, flags)) if flags & W == 0 => return boolean(false),
+        None if o.fixed() => return boolean(false),
+        None if !o.is_exotic() => {
+            cx.add(o, key, value, DEFAULT);
+            return boolean(true);
+        }
+        _ => {}
+    }
+    // OrdinarySetWithOwnDescriptor writes through [[DefineOwnProperty]]
+    // on a proxy receiver. Calling [[Set]] here re-enters its set trap.
+    if o.proxied().is_some() {
+        let descriptor = cx.object();
+        cx.define(descriptor, cx.names.value, value, DEFAULT);
+        if current.is_none() {
+            for flag in ["configurable", "enumerable", "writable"] {
+                cx.define(descriptor, cx.atom(flag), V::Bool(true), DEFAULT);
+            }
+        }
+        return boolean(cx.define_result(o, key, V::Obj(descriptor))?);
+    }
+    cx.set_atom(receiver, key, value)?;
+    boolean(true)
+}
+
 static REFLECT: List = methods! {
     "apply" 3 |cx, _, args| {
-        let list = cx.array_like(arg(args, 2))?;
+        let list = cx.array_like(V::Obj(arg_obj(cx, args, 2)?))?;
         cx.call(arg(args, 0), arg(args, 1), &list)
     };
     "construct" 2 |cx, _, args| {
@@ -1977,18 +2270,7 @@ static REFLECT: List = methods! {
     "defineProperty" 3 |cx, _, args| {
         let o = arg_obj(cx, args, 0)?;
         let a = cx.to_key(arg(args, 1))?;
-        if matches!(o.kind, Kind::Typed(_)) && let Some(i) = cx.typed_index(a) {
-            return boolean(cx.define_element(o, i, arg(args, 2))?);
-        }
-        match cx.define_from(o, a, arg(args, 2)) {
-            Ok(()) => boolean(true),
-            // Refused is `false` here; a bad description still throws.
-            Err(_) if arg(args, 2).obj().is_some() => {
-                cx.caught();
-                boolean(false)
-            }
-            Err(e) => Err(e),
-        }
+        boolean(cx.define_result(o, a, arg(args, 2))?)
     };
     "getOwnPropertyDescriptor" 2 |cx, _, args| {
         let o = arg_obj(cx, args, 0)?;
@@ -2013,10 +2295,15 @@ static REFLECT: List = methods! {
         };
         boolean(cx.change_prototype(o, proto)?)
     };
-    "get" 2 |cx, _, args| cx.index(arg(args, 0), arg(args, 1));
-    "set" 3 |cx, _, args| cx.set_index(arg(args, 0), arg(args, 1), arg(args, 2)).map(|_| V::Bool(true));
+    "get" 2 |cx, _, args| {
+        let target = arg_obj(cx, args, 0)?;
+        let key = cx.to_key(arg(args, 1))?;
+        let receiver = args.get(2).copied().unwrap_or(V::Obj(target));
+        cx.get_slow(receiver, target, key, None)
+    };
+    "set" 3 |cx, _, args| reflect_set(cx, args);
     "has" 2 |cx, _, args| boolean(cx.has_in(arg(args, 1), arg(args, 0))?);
-    "deleteProperty" 2 |cx, _, args| boolean(cx.delete_key(arg(args, 0), arg(args, 1))?);
+    "deleteProperty" 2 |cx, _, args| boolean(cx.delete_key(V::Obj(arg_obj(cx, args, 0)?), arg(args, 1))?);
     "ownKeys" 1 |cx, _, args| {
         let keys = cx.own_keys(arg_obj(cx, args, 0)?)?;
         Ok(cx.array(keys.into_iter().map(|a| cx.atom_value(a)).collect()))
@@ -2028,7 +2315,11 @@ static REFLECT: List = methods! {
 };
 
 fn uri<'g>(cx: Cx<'g>, v: V<'g>, keep: &str) -> R<'g> {
-    let s = cx.to_string(v)?;
+    let source = cx.to_js(v)?;
+    if source.ascii().is_none() && char::decode_utf16(source.units().iter().copied()).any(|x| x.is_err()) {
+        return cx.throw(cx.error(P::URIError, "URI malformed"));
+    }
+    let s = source.utf8();
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || keep.contains(b as char) {
@@ -2270,14 +2561,66 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.define_acc(proto, cx.atom("description"), Some(cx.func(&DESCRIPTION, &[])), None, C);
     cx.define(proto, cx.names.to_primitive, cx.func(&TO_SYMBOL, &[]), C);
     cx.define(proto, cx.names.to_string_tag, cx.str("Symbol"), C);
+    // Compiled scripts do not retain JS frames. Use the error's own message
+    // without invoking user accessors or consulting a shadowing stack property.
+    static STACK_GET: FnInfo = FnInfo::new("get stack", |cx, _, this, _| {
+        let V::Obj(o) = this else { return cx.type_error("Expected object"); };
+        if !matches!(o.kind, Kind::Error) {
+            return Ok(V::Undef);
+        }
+        match cx.own(o, cx.names.message)? {
+            Some(Prop::Data(V::Str(s), _)) => Ok(cx.str(&format!("Error: {}", s.utf8()))),
+            _ => Ok(cx.str("Error")),
+        }
+    }, 0, FnKind::Arrow);
+    static STACK_SET: FnInfo = FnInfo::new("set stack", |cx, _, this, args| {
+        let value = arg(args, 0);
+        let (V::Obj(o), V::Str(_)) = (this, value) else {
+            return cx.type_error("Expected an object and a stack string");
+        };
+        if std::ptr::eq(o, cx.proto(P::Error)) {
+            return cx.type_error("Cannot assign Error.prototype.stack");
+        }
+        let key = cx.atom("stack");
+        if cx.own(o, key)?.is_some() {
+            cx.set_atom(this, key, value)?;
+        } else {
+            cx.define_from(o, key, cx.descriptor(Prop::Data(value, DEFAULT)))?;
+        }
+        Ok(V::Undef)
+    }, 1, FnKind::Arrow);
+    cx.define_acc(cx.proto(P::Error), cx.atom("stack"),
+        Some(cx.func(&STACK_GET, &[])), Some(cx.func(&STACK_SET, &[])), C);
     cx.add_methods(cx.proto(P::Error), ERROR);
     cx.add_methods(cx.proto(P::Map), MAP);
     cx.add_methods(cx.proto(P::Set), SET);
     cx.add_methods(cx.proto(P::WeakMap), WEAK);
     cx.add_methods(cx.proto(P::WeakSet), WEAK_SET);
     crate::promise_api::install_prototype(cx);
-    cx.set_proto(cx.proto(P::CollectionIterator), Some(cx.proto(P::Iterator)));
-    cx.add_methods(cx.proto(P::CollectionIterator), ITERATOR);
+    for (kind, name) in [
+        (P::CollectionIterator, "Array Iterator"), (P::MapIterator, "Map Iterator"),
+        (P::SetIterator, "Set Iterator"), (P::StringIterator, "String Iterator"),
+    ] {
+        let proto = cx.proto(kind);
+        cx.set_proto(proto, Some(cx.proto(P::Iterator)));
+        cx.define(proto, cx.names.to_string_tag, cx.str(name), C);
+        cx.add_methods(proto, ITERATOR);
+    }
+    for (kind, parent, name) in [
+        (P::Generator, P::GeneratorFunction, "Generator"),
+        (P::AsyncGenerator, P::AsyncGeneratorFunction, "AsyncGenerator"),
+    ] {
+        let proto = cx.proto(kind);
+        let function = cx.proto(parent);
+        cx.set_proto(function, Some(cx.proto(P::Function)));
+        cx.define(function, cx.names.prototype, V::Obj(proto), C);
+        cx.define(function, cx.names.to_string_tag, cx.str(&format!("{name}Function")), C);
+        cx.define(proto, cx.names.to_string_tag, cx.str(name), C);
+        cx.define(proto, cx.names.constructor, V::Obj(function), C);
+    }
+    static ASYNC_ITER: FnInfo = FnInfo::new("[Symbol.asyncIterator]", |_, _, this, _| Ok(this), 0, FnKind::Arrow);
+    cx.define(cx.proto(P::AsyncIterator), cx.names.async_iterator, cx.func(&ASYNC_ITER, &[]), HIDDEN);
+    cx.set_proto(cx.proto(P::AsyncGenerator), Some(cx.proto(P::AsyncIterator)));
     cx.add_methods(cx.proto(P::Generator), GENERATOR);
     cx.add_methods(cx.proto(P::AsyncGenerator), ASYNC_GENERATOR);
     for p in [P::Map, P::Set] {
@@ -2429,6 +2772,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     );
     let symbol = cx.add_class(
         ctor!("Symbol" 0 |cx, args| {
+            if !cx.new_target.get().nullish() { return cx.type_error("Symbol is not a constructor"); }
             let name = match arg(args, 0) {
                 V::Undef => None,
                 v => Some(cx.to_string(v)?),

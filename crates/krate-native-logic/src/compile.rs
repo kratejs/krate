@@ -768,7 +768,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 forms(fid, &format!("{guard}{m}{pre}{body}{end}"))
             );
         }
-        let kind = if generator {
+        let kind = if generator && is_async {
+            "AsyncGenerator"
+        } else if generator {
             "Generator"
         } else if is_async {
             "Arrow"
@@ -790,6 +792,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let mut plain = Vec::new();
         for (i, q) in p.items.iter().enumerate() {
             if let (BindingPattern::BindingIdentifier(id), None) = (&q.pattern, &q.initializer) {
+                if self.early(id.symbol_id()) {
+                    continue;
+                }
                 plain.push(id.symbol_id());
                 let d = self.declare(id.symbol_id(), &format!("arg(args, {i})"));
                 out.push_str(&d);
@@ -801,7 +806,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         for (i, q) in p.items.iter().enumerate() {
             if matches!(
                 (&q.pattern, &q.initializer),
-                (BindingPattern::BindingIdentifier(_), None)
+                (BindingPattern::BindingIdentifier(id), None) if !self.early(id.symbol_id())
             ) {
                 continue;
             }
@@ -1412,7 +1417,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let done = self.q("cx.get_atom(r, cx.names.done)");
             let value = self.q("cx.get_atom(r, cx.names.value)");
             // The values of a sync iterable are waited for too.
-            let w = self.q("co.wait(cx, x).await");
+            let w = self.q(&format!("co.wait(cx, x).await.inspect_err(|_| cx.close_thrown_object(co.s({k})))"));
             format!(
                 "let x = {{ let r = {r}; if {done}.truthy() {{ break; }} {value} }};\nlet x = if cx.is_steps(co.s({k})) {{ {w} }} else {{ x }};\n"
             )
@@ -1795,7 +1800,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             Iter::Async(k, _) => {
                 let r = self.q(&format!("cx.iter_return(co.s({k}))"));
                 let w = self.q("co.wait(cx, r).await");
-                format!("if let Some(r) = {r} {{ {w}; }}")
+                let close = self.q(&format!("cx.close_object(co.s({k}))"));
+                let wait = self.q("co.wait(cx, V::Undef).await");
+                format!("if cx.is_steps(co.s({k})) {{ {close}; {wait}; }} else if let Some(r) = {r} {{ {w}; }}")
             }
         };
         let rethrow = self.rethrow();
@@ -2473,7 +2480,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         // `new.target` is cleared where a value is called.
         let data = &self.a.fns[f];
-        (data.captures.is_empty() && !data.target).then(|| format!("f{f}"))
+        (data.captures.is_empty() && !data.target && !data.generator).then(|| format!("f{f}"))
     }
 
     /// The number of the only function a name is given.
@@ -2481,7 +2488,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let sym = self.s.get_reference(id.reference_id()).symbol_id()?;
         let f = *self.a.at.get(&self.a.syms.get(&sym)?.only()?)?;
         // `new.target` is cleared where a value is called.
-        (!self.a.fns[f].target).then_some(f)
+        (!self.a.fns[f].target && !self.a.fns[f].generator).then_some(f)
     }
 
     /// Whether the arguments may be read before the method: neither do they
@@ -2515,7 +2522,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             });
         // A function called where it is written needs no object.
         let written = match callee {
-            Expression::FunctionExpression(f) => f.id.is_none(),
+            Expression::FunctionExpression(f) => f.id.is_none() && !f.generator,
             Expression::ArrowFunctionExpression(_) => true,
             _ => false,
         };
@@ -3419,7 +3426,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     } else {
                         let nameless = match &p.value {
                             Expression::ArrowFunctionExpression(_) => true,
-                            Expression::FunctionExpression(f) => f.id.is_none(),
+                            Expression::FunctionExpression(f) => f.id.is_none() && !f.generator,
                             _ => false,
                         };
                         let by_key = if nameless { "cx.name_by_key(v, k, \"\"); " } else { "" };
@@ -3795,9 +3802,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let answer = self.q("cx.answered(r)");
                 let last = self.q("co.wait(cx, v).await");
                 // What a sync iterable gives is awaited.
-                let value = self.q("co.wait(cx, v).await");
+                let value = self.q(&format!("co.wait(cx, v).await.inspect_err(|_| {{ if ended.is_none() && !done {{ let e = cx.caught(); let _ = cx.iter_return(co.s({k})); cx.exc.set(e); }} }})"));
+                // Async-from-sync first unwraps the value, then the generator
+                // awaits the resulting iterator record (a separate promise job).
+                let record = self.q("co.wait(cx, cx.iter_result(v, done)).await");
                 format!(
-                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = {r}; let (mut v, done) = {answer}; if sync {{ v = {value}; }}"
+                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = if sync {{ r }} else {{ {r} }}; let (v, done) = {answer}; let (v, done) = if sync {{ let v = {value}; let r = {record}; {answer} }} else {{ (v, done) }};"
                 )
             } else {
                 // A generator that goes on needs no object for its answer.
@@ -4129,7 +4139,8 @@ pub fn compile_with<'a>(
             c.a.syms
                 .get(&id.symbol_id())
                 .is_none_or(|s| s.as_value || s.written)
-                // Not called by name: it reads `new.target`.
+                // Generators need the function's own prototype on every call.
+                || f.generator
                 || c.a.at.get(&f.span).is_some_and(|f| c.a.fns[*f].target);
         let e = c.func_expr(f, "", "Function");
         // Functions that are only called need no object.
