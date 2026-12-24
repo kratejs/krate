@@ -10,6 +10,11 @@ use std::rc::Rc;
 
 use krate_js_rt::fixtures as built;
 
+thread_local! {
+    /// What keeps a node outside of the document at the end of a run.
+    static KEPT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn run(name: &str) -> Vec<String> {
     run_collecting(name, false)
 }
@@ -57,6 +62,7 @@ fn run_collecting(name: &str, stress: bool) -> Vec<String> {
     });
     advance(&mut vm, &shared, 500.0);
     let lines = vm.enter(|cx| cx.console.take());
+    KEPT.with(|k| k.replace(vm.path_to_detached()));
     lines
         .iter()
         .map(|l| {
@@ -82,6 +88,13 @@ fn tree_walkers_and_ranges() {
 #[test]
 fn layout_observers_fire() {
     check("observers");
+}
+
+/// 41 elements were watched and are gone.
+#[test]
+fn observers_do_not_outlive_what_they_watch() {
+    check("watchers");
+    assert_eq!(KEPT.with(std::cell::RefCell::take), None);
 }
 
 #[test]

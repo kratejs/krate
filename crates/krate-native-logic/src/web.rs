@@ -46,9 +46,6 @@ fn passage(file: &str, from: &str, to: &str) -> String {
 /// What the passages stand on.
 const SHIM: &str = r#"
 const n = globalThis[Symbol.for('krate.native')];
-// The runtime has neither; what would be freed by them lives as long as the page.
-const FinalizationRegistry = class { register() {} unregister() {} };
-const WeakRef = class { constructor(value) { this.value = value; } deref() { return this.value; } };
 const kId = Symbol('node');
 Object.defineProperty(Node.prototype, kId, { get() { return this; }, configurable: true });
 const kLocal = Symbol('local');
@@ -91,6 +88,7 @@ fn observers() -> String {
         + r#"
 n.onFrame(() => {
   let ran = false;
+  if (waitingObservers.size > 0) wakeObservers();
   if (resizeObservers.size > 0) ran = deliverResize() || ran;
   if (intersectionObservers.size > 0) ran = deliverIntersections() || ran;
   n.observing(resizeObservers.size + intersectionObservers.size > 0);

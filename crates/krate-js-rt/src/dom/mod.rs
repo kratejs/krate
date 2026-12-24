@@ -227,6 +227,45 @@ pub struct Dom<'g> {
 }
 
 impl<'g> Dom<'g> {
+    #[cfg(feature = "doc")]
+    pub(crate) fn name_roots(&self, f: &mut dyn FnMut(String, &mut dyn FnMut(&mut Tracer<'g>))) {
+        for x in self.timers.borrow().iter() {
+            f("a timer".into(), &mut |t| {
+                t.value(x.f);
+                x.args.iter().for_each(|v| t.value(*v));
+            });
+        }
+        f("frames".into(), &mut |t| {
+            self.frames.borrow().iter().for_each(|x| t.value(x.1));
+        });
+        f("the hooks of the parts".into(), &mut |t| {
+            self.hooks.trace(t)
+        });
+        f("the last event or the state".into(), &mut |t| {
+            t.value(self.event.get());
+            t.value(self.state.get());
+        });
+        for (who, list) in self.listeners.borrow().iter() {
+            let Who::Node(id) = who else { continue };
+            if self.host.is_connected(*id) {
+                let label = format!("a listener on <{}>", self.host.local_name(*id));
+                f(label, &mut |t| list.iter().for_each(|l| t.value(l.f)));
+            }
+        }
+        for (id, list) in self.ties.borrow().iter() {
+            if self.host.is_connected(*id) {
+                let what = format!("what ends with a node {}", self.host.node_type(*id));
+                f(what, &mut |t| list.iter().for_each(|c| c.trace(t)));
+            }
+        }
+        for (id, o) in self.wrappers.borrow().iter() {
+            if self.host.is_connected(*id) {
+                f(format!("<{}>", self.host.local_name(*id)), &mut |t| {
+                    t.obj(o)
+                });
+            }
+        }
+    }
     pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
         self.seen.borrow_mut().clear();
         for (id, o) in self.wrappers.borrow().iter() {
@@ -606,6 +645,35 @@ fn as_node<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g> {
     cx.caught();
     let s = cx.to_string(v)?;
     Ok(new_text(cx, &s))
+}
+
+/// Whether an object is that of a node outside of the document.
+#[cfg(feature = "doc")]
+pub(crate) fn is_detached<'g>(cx: Cx<'g>, o: &Obj<'g>) -> bool {
+    matches!(&o.kind, Kind::Host(HostKind::Node(id)) if !host(cx).is_connected(*id))
+}
+
+/// The property of `o` that has `child`, or what `o` is.
+#[cfg(feature = "doc")]
+pub(crate) fn name_of_child<'g>(cx: Cx<'g>, o: &Obj<'g>, child: &Obj<'g>) -> String {
+    let mut name = None;
+    let mut slot = 0;
+    o.shape().each_name(|a| {
+        if matches!(o.slots.get(slot), V::Obj(x) if std::ptr::eq(x, child)) {
+            name = Some(format!(".{}", cx.atom_name(a)));
+        }
+        slot += 1;
+    });
+    name.unwrap_or_else(|| match &o.kind {
+        Kind::Array(a) => format!("[item of {}]", a.borrow().len()),
+        Kind::Map(m) | Kind::Set(m) => format!("[entry of {}]", m.borrow().len()),
+        Kind::Weak(_) => "[weak entry]".into(),
+        Kind::Func(f) => format!("({} captures)", f.info.name),
+        Kind::Direct(_) => "(direct code)".into(),
+        Kind::Promise(_) => "(promise)".into(),
+        Kind::Host(HostKind::Node(id)) => format!("<{}>", host(cx).local_name(*id)),
+        _ => "(inside)".into(),
+    })
 }
 
 fn new_node<'g>(cx: Cx<'g>, id: NodeId) -> V<'g> {

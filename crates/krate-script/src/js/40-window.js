@@ -104,6 +104,7 @@ function frame() {
     }
     inTimer = false;
   }
+  if (waitingObservers.size > 0) wakeObservers();
   if (resizeObservers.size > 0) ran = deliverResize() || ran;
   if (intersectionObservers.size > 0) ran = deliverIntersections() || ran;
   return ran;
@@ -718,6 +719,28 @@ function viewportScrolled() {
 
 // Observers that need layout: checked once per frame.
 
+// An observer lives as long as what it watches. One whose targets have all
+// left the document is kept by them alone, and works again when one is back.
+const kWatchers = Symbol('watchers');
+const waitingObservers = new Set();
+function letWait(observer, all) {
+  for (const t of observer._targets.keys()) if (t.isConnected) return;
+  all.delete(observer);
+  for (const t of observer._targets.keys()) (t[kWatchers] ||= new Set()).add(observer);
+  waitingObservers.add({ observer: new WeakRef(observer), all });
+}
+function wakeObservers() {
+  for (const w of [...waitingObservers]) {
+    const o = w.observer.deref();
+    const back = o !== undefined && [...o._targets.keys()].some((t) => t.isConnected);
+    if (o !== undefined && o._targets.size > 0 && !back) continue;
+    waitingObservers.delete(w);
+    if (!back) continue;
+    for (const t of o._targets.keys()) t[kWatchers]?.delete(o);
+    w.all.add(o);
+  }
+}
+
 const resizeObservers = new Set();
 class ResizeObserver {
   constructor(callback) {
@@ -737,6 +760,7 @@ class ResizeObserver {
   unobserve(target) {
     this._targets.delete(target);
     this._list = null;
+    target[kWatchers]?.delete(this);
     if (this._targets.size === 0) resizeObservers.delete(this);
   }
   disconnect() {
@@ -774,6 +798,7 @@ function deliverResize() {
         devicePixelContentBoxSize: size(b[0] * n.vp()[4], b[1] * n.vp()[4]),
       });
     }
+    letWait(o, resizeObservers);
     if (entries.length === 0) continue;
     ran = true;
     try {
@@ -821,6 +846,7 @@ class IntersectionObserver {
   unobserve(target) {
     this._targets.delete(target);
     this._list = null;
+    target[kWatchers]?.delete(this);
     if (this._targets.size === 0) intersectionObservers.delete(this);
   }
   disconnect() {
@@ -891,6 +917,7 @@ function deliverIntersections() {
         time: n.now(),
       });
     }
+    letWait(o, intersectionObservers);
     if (entries.length === 0) continue;
     ran = true;
     try {

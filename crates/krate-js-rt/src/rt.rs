@@ -515,6 +515,26 @@ impl<'g> Ctx<'g> {
 
     // Roots and collection.
 
+    /// The roots with their names, for `Vm::path_to_detached`.
+    #[cfg(feature = "doc")]
+    pub(crate) fn name_roots(&self, f: &mut dyn FnMut(String, &mut dyn FnMut(&mut Tracer<'g>))) {
+        if let Some(d) = self.dom.get() {
+            d.name_roots(f);
+        }
+        for m in self.modules.borrow().iter() {
+            for (i, v) in m.vars.iter().enumerate() {
+                f(format!("{} variable {i}", m.info.url), &mut |t| {
+                    t.value(v.get())
+                });
+            }
+        }
+        f("the window".into(), &mut |t| {
+            if let Some(g) = self.global.get() {
+                t.obj(g);
+            }
+        });
+    }
+
     pub(crate) fn trace_roots(&self, t: &mut Tracer<'g>) {
         self.protos
             .iter()

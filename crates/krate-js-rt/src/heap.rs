@@ -435,11 +435,61 @@ impl Vm {
     }
 
     /// Frees what no root reaches.
+    /// Why a node outside of the document is kept: the way to one from a root,
+    /// each step with the property that has the next. For tests and tools.
+    #[cfg(feature = "doc")]
+    pub fn path_to_detached(&mut self) -> Option<String> {
+        use std::collections::HashMap;
+        self.collect();
+        // SAFETY: as in `collect`.
+        let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
+        let at = |o: &Obj<'static>| std::ptr::from_ref(o) as usize;
+        let mut from: HashMap<usize, (Option<&Obj<'static>>, String)> = HashMap::new();
+        let mut found = None;
+        let mut queue: std::collections::VecDeque<&Obj<'static>> = Default::default();
+        cx.name_roots(&mut |label, trace| {
+            let mut t = Tracer::default();
+            trace(&mut t);
+            for o in t.gray {
+                from.entry(at(o)).or_insert((None, label.clone()));
+                queue.push_back(o);
+            }
+        });
+        while let Some(o) = queue.pop_front() {
+            if found.is_none() && crate::dom::is_detached(cx, o) {
+                found = Some(o);
+            }
+            let mut t = Tracer::default();
+            o.trace(&mut t);
+            for child in t.gray {
+                let name = crate::dom::name_of_child(cx, o, child);
+                from.entry(at(child)).or_insert((Some(o), name));
+                queue.push_back(child);
+            }
+        }
+        // Everything reachable is marked now; what the nodes keep follows, as
+        // in a collection.
+        self.collect_marked(Tracer::default());
+        let mut path = Vec::new();
+        let mut now = found;
+        while let Some(o) = now {
+            let (before, name) = from.get(&at(o))?;
+            path.push(name.clone());
+            now = *before;
+        }
+        path.reverse();
+        found.map(|_| path.join(" > "))
+    }
+
     pub fn collect(&mut self) {
+        self.collect_marked(Tracer::default());
+    }
+
+    /// Collects, with what `t` has met so far marked already.
+    fn collect_marked(&mut self, mut t: Tracer<'static>) {
         // SAFETY: as in `enter`. `&mut self` shows that no `enter` runs, so
         // the only references are in the heap and in the roots traced here.
         let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
-        let mut t = Tracer::default();
         cx.trace_roots(&mut t);
         t.drain();
         loop {
