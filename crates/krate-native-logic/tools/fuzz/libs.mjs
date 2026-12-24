@@ -117,7 +117,7 @@ for (let i = 0; i < 60; i++) { const s = Array.from({ length: 1 + rnd(3) }, () =
   sourcemap: ['source-map-js', `import { SourceMapGenerator, SourceMapConsumer, SourceNode } from 'source-map-js';
 for (let i = 0; i < 12; i++) out('s', () => { const g = new SourceMapGenerator({ file: 'o.js' }); let col = 0; for (let k = 0; k < 40; k++) g.addMapping({ generated: { line: 1 + (k >> 3), column: (col = (col + rnd(9)) % 80) }, original: { line: 1 + rnd(50), column: rnd(200) }, source: pick(['a.js', 'b.js']), name: pick([undefined, 'x', 'yy']) });
   const j = g.toJSON(), c = new SourceMapConsumer(j); const found = []; for (let k = 0; k < 10; k++) found.push(JSON.stringify(c.originalPositionFor({ line: 1 + rnd(5), column: rnd(80) }))); const n = SourceNode.fromStringWithSourceMap(word(200, 'ab\\n;'), c); return j.mappings + sum(found.join()) + sum(n.toString()); });`],
-  lodash: ['lodash.clonedeep', `import d from 'lodash.clonedeep';
+  clonedeep: ['lodash.clonedeep', `import d from 'lodash.clonedeep';
 for (let i = 0; i < 20; i++) out('d', () => { const a = { n: rnd(9), l: [1, , { m: new Map([[1, { s: new Set([word(3)]) }]]) }], t: new Int16Array([rnd(70000)]), dt: new Date(rnd(1e6)), re: /a/g, b: Object(1), sym: { [Symbol.for('k')]: 1 } }; a.self = a; const c = d(a); return show(c) + (c.self === c) + (c.l !== a.l) + show([...c.l[2].m]) + show(c.t) + c.dt.getTime() + c.re.source + String(c.b) + (1 in c.l); });`],
   decimal: ['decimal.js', `import D from 'decimal.js';
 const num = () => pick(['', '-']) + rnd(1e6) + pick(['', '.' + rnd(1e6), 'e' + (rnd(40) - 20), '.000001', '.5']);

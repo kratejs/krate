@@ -15,4 +15,4 @@ const li = document.querySelector('#list') && document.createElement('li');
 li.className = 'a b';
 console.log(li.classList.toggle('a', true), li.className, li.classList.toggle('c', false), li.classList.toggle('a'), li.className);
 const like = { 0: 'x', 1: 'y', length: 2 };
-console.log([...{ [Symbol.iterator]: () => Array.prototype[Symbol.iterator].call(like) }].join());
+console.log([...{ [Symbol.iterator]: () => Array.prototype[Symbol.iterator].call(like) }].join(","));

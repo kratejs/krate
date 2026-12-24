@@ -25,7 +25,7 @@ function scriptName(el, url) {
   }
   if (n.attr(el[kId], 'src') !== undefined) return '';
   const text = el.textContent;
-  let h = 0x811c9dc5;
+  let h = 0x811C9DC5;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
@@ -238,6 +238,8 @@ function evalStart(source) {
     box.json = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   };
   try {
+    // The script engine evaluates this source in the document realm.
+    // oxlint-disable-next-line eslint/no-eval
     const v = (0, eval)(source);
     if (v !== null && typeof v === 'object' && typeof v.then === 'function') v.then(finish, fail);
     else finish(v);
@@ -269,6 +271,8 @@ defineHandlers(Document.prototype, HANDLER_NAMES.concat(['readystatechange', 'vi
 // As browsers write a date in en-US, without the zeros the engine pads with.
 for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
   const padded = Date.prototype[name];
+  // Install browser date formatting in this document realm.
+  // oxlint-disable-next-line eslint/no-extend-native
   Object.defineProperty(Date.prototype, name, {
     value() {
       return padded.call(this).replace(/(^|, )0?(\d+)([/:])/g, '$1$2$3').replace(/^(\d+)\/0/, '$1/');
@@ -364,7 +368,7 @@ const windowProps = {
   },
   requestAnimationFrame,
   cancelAnimationFrame,
-  requestIdleCallback: (fn, options) => setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 0, undefined, false),
+  requestIdleCallback: (fn, _options) => setTimer(() => fn({ didTimeout: false, timeRemaining: () => 50 }), 0, undefined, false),
   cancelIdleCallback: (id) => {
     timers.delete(id);
   },
@@ -622,13 +626,13 @@ for (const k of Object.keys(windowGetters)) {
 }
 Object.defineProperty(globalThis, 'location', {
   get: () => location,
-  set: (v) => navigateTo(String(v), false),
+  set: (v) => { navigateTo(String(v), false); },
   configurable: false,
   enumerable: true,
 });
 Object.defineProperty(documentTarget, 'location', {
   get: () => location,
-  set: (v) => navigateTo(String(v), false),
+  set: (v) => { navigateTo(String(v), false); },
   configurable: true,
   enumerable: true,
 });

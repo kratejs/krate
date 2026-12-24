@@ -70,6 +70,8 @@ function focusableByDefault(el) {
 class HTMLElement extends Element {
   constructor() {
     super();
+    // Upgrade the existing element through the custom element constructor.
+    // oxlint-disable-next-line eslint/no-constructor-return
     return constructCustom(new.target);
   }
   get style() {
@@ -131,6 +133,10 @@ class HTMLElement extends Element {
   get inert() {
     return n.attr(this[kId], 'inert') !== undefined;
   }
+  set inert(v) {
+    if (v) this.setAttribute('inert', '');
+    else this.removeAttribute('inert');
+  }
   get popover() {
     const k = n.popKind(this[kId]);
     return k === undefined ? null : k;
@@ -154,10 +160,6 @@ class HTMLElement extends Element {
     else if (!open && force !== false) showPopover(this, source, true);
     else checkPopover(this, open, true);
     return n.popOpen(this[kId]) === 1;
-  }
-  set inert(v) {
-    if (v) this.setAttribute('inert', '');
-    else this.removeAttribute('inert');
   }
   get innerText() {
     return this.textContent;
@@ -981,7 +983,7 @@ const validity = (el) => {
     if (el.type === 'email') typeMismatch = !/^[^\s@]+@[^\s@]+$/.test(v);
     if (el.type === 'url') {
       try {
-        new URL(v);
+        void new URL(v);
       } catch {
         typeMismatch = true;
       }
@@ -1027,7 +1029,7 @@ function validationMessage(el, v) {
   }
   if (v.typeMismatch && type === 'email') {
     const at = value.indexOf('@');
-    if (at < 0) return `Please include an '@' in the email address. '${value}' is missing an '@'.`;
+    if (at === -1) return `Please include an '@' in the email address. '${value}' is missing an '@'.`;
     if (at === 0) return `Please enter a part followed by '@'. '${value}' is incomplete.`;
     if (at === value.length - 1) return `Please enter a part following '@'. '${value}' is incomplete.`;
     return 'Please enter an email address.';
@@ -1631,7 +1633,7 @@ class HTMLFormElement extends HTMLElement {
     return this.elements.length;
   }
   submit() {
-    submitForm(this, null, true);
+    submitForm(this, null);
   }
   requestSubmit(submitter) {
     requestSubmit(this, submitter || null);
@@ -1715,10 +1717,10 @@ function requestSubmit(form, submitter) {
   if (!novalidate && !validateForSubmit(form)) return;
   const ev = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter });
   ev._trusted = true;
-  if (dispatch(form, ev, false)) submitForm(form, submitter, false);
+  if (dispatch(form, ev, false)) submitForm(form, submitter);
 }
 
-function submitForm(form, submitter, fromScript) {
+function submitForm(form, submitter) {
   const method = ((submitter && n.attr(submitter[kId], 'formmethod')) || n.attr(form[kId], 'method') || 'get').toLowerCase();
   if (method === 'dialog') {
     const dialog = form.closest('dialog');

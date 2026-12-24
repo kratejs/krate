@@ -6,6 +6,6 @@ p.style.setProperty('stroke-width', '2');
 p.style.strokeDashoffset = '-3';
 console.log(p.getAttribute('style'));
 const d = document.createElement('div');
-d.textContent = 'a\u00a0<b>';
-d.title = 'x\u00a0<y>';
+d.textContent = 'a\u00A0<b>';
+d.title = 'x\u00A0<y>';
 console.log(d.outerHTML);

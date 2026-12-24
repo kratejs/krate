@@ -31,6 +31,8 @@ mixin(Element.prototype, {
 mixin(Document.prototype, {
   get timeline() {
     animationsOfScripts();
+    // Loading animations replaces this getter before the second read.
+    // oxlint-disable-next-line unicorn/no-accessor-recursion
     return this.timeline;
   },
   getAnimations() {

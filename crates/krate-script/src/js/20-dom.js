@@ -161,7 +161,7 @@ function moDeliver() {
     const records = o._records.splice(0);
     if (records.length === 0) continue;
     try {
-      o._callback.call(o, records, o);
+      o._callback(records, o);
     } catch (e) {
       reportError(e);
     }
@@ -215,7 +215,7 @@ class MutationObserver {
       const regs = node[kObservers];
       if (regs === undefined) continue;
       const i = regs.findIndex((r) => r.observer === this);
-      if (i >= 0) {
+      if (i !== -1) {
         regs.splice(i, 1);
         moCount--;
       }
@@ -250,7 +250,7 @@ const indexProp = (p) => {
 };
 
 const liveHandler = {
-  get(target, p, receiver) {
+  get(target, p) {
     const i = indexProp(p);
     if (i >= 0) return target.item(i) || undefined;
     return Reflect.get(target, p, target);
@@ -344,7 +344,7 @@ function selectorError(sel, method) {
 }
 
 // Turns the arguments of append/prepend/before/after into one node.
-function nodesOf(args, owner) {
+function nodesOf(args) {
   if (args.length === 1) {
     const a = args[0];
     return a !== null && a !== undefined && a[kId] !== undefined ? a : documentTarget.createTextNode(String(a));
@@ -429,7 +429,10 @@ class Node extends EventTarget {
   }
   set textContent(v) {
     const text = v === null || v === undefined ? '' : String(v);
-    if (moCount > 0) return replaceAll(this, text === '' ? null : documentTarget.createTextNode(text));
+    if (moCount > 0) {
+      replaceAll(this, text === '' ? null : documentTarget.createTextNode(text));
+      return;
+    }
     const left = customCount > 0 ? customsLeaving(this).filter((el) => el !== this) : null;
     regroupRemoved(n.setText(this[kId], text));
     if (left !== null) customsRemoved(left);
@@ -647,6 +650,8 @@ class CharacterData extends Node {
 class Text extends CharacterData {
   constructor(data = '') {
     super();
+    // The document owns the wrapper returned by this constructor.
+    // oxlint-disable-next-line eslint/no-constructor-return
     return documentTarget.createTextNode(data);
   }
   get nodeType() {
@@ -678,6 +683,8 @@ class Text extends CharacterData {
 class Comment extends CharacterData {
   constructor(data = '') {
     super();
+    // The document owns the wrapper returned by this constructor.
+    // oxlint-disable-next-line eslint/no-constructor-return
     return documentTarget.createComment(data);
   }
   get nodeType() {
@@ -739,6 +746,8 @@ function mixin(proto, source) {
 class DocumentFragment extends Node {
   constructor() {
     super();
+    // The document owns the wrapper returned by this constructor.
+    // oxlint-disable-next-line eslint/no-constructor-return
     return documentTarget.createDocumentFragment();
   }
   get nodeType() {
@@ -888,7 +897,7 @@ class DOMTokenList {
     this._check(b, 'replace');
     const list = this._tokens();
     const i = list.indexOf(a);
-    if (i < 0) return false;
+    if (i === -1) return false;
     if (list.includes(b)) list.splice(i, 1);
     else list[i] = b;
     this._write(list);
@@ -989,7 +998,7 @@ class CSSStyleDeclaration {
     if (order) {
       const at = (name) => {
         const i = order.indexOf(name);
-        return i < 0 ? order.length : i;
+        return i === -1 ? order.length : i;
       };
       const sorted = decls.map((d, i) => [d, i]).sort((a, b) => at(a[0][0]) - at(b[0][0]) || a[1] - b[1]);
       if (sorted.some((x, i) => x[1] !== i)) changed = true;
@@ -1549,7 +1558,7 @@ const NodeFilter = {
   FILTER_ACCEPT: 1,
   FILTER_REJECT: 2,
   FILTER_SKIP: 3,
-  SHOW_ALL: 0xffffffff,
+  SHOW_ALL: 0xFFFFFFFF,
   SHOW_ELEMENT: 1,
   SHOW_ATTRIBUTE: 2,
   SHOW_TEXT: 4,
@@ -1564,7 +1573,7 @@ const NodeFilter = {
 class TreeWalker {
   constructor(root, whatToShow, filter) {
     this.root = root;
-    this.whatToShow = whatToShow === undefined ? 0xffffffff : whatToShow >>> 0;
+    this.whatToShow = whatToShow === undefined ? 0xFFFFFFFF : whatToShow >>> 0;
     this.filter = filter === undefined ? null : filter;
     this.currentNode = root;
   }
@@ -2247,9 +2256,7 @@ class Document extends Node {
 mixin(Document.prototype, ParentNode);
 
 class Selection {
-  constructor() {
-    this._range = null;
-  }
+  _range = null;
   _now() {
     return n.selGet();
   }
@@ -2394,7 +2401,7 @@ class Selection {
   }
   modify(alter, direction, granularity) {
     const toward = ['forward', 'backward', 'left', 'right'].indexOf(String(direction).toLowerCase());
-    if (toward >= 0) n.selModify(String(alter).toLowerCase() === 'extend' ? 1 : 0, toward, String(granularity));
+    if (toward !== -1) n.selModify(String(alter).toLowerCase() === 'extend' ? 1 : 0, toward, String(granularity));
   }
   getComposedRanges() {
     return this.rangeCount === 0 ? [] : [new StaticRange(this.getRangeAt(0))];

@@ -103,7 +103,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-26.04
+          # Match release.yml so the native shell links against glibc 2.35.
+          - os: ubuntu-22.04
             platform: core-linux-x64
           # The arm64 runners are scarce; the release packs and signs that
           # package on whichever Mac is free.

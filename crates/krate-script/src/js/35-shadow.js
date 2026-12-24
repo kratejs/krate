@@ -40,8 +40,8 @@ const adopters = new WeakMap();
 class CSSStyleSheet {
   #rules = [];
   #users = new Set();
+  disabled = false;
   constructor() {
-    this.disabled = false;
     adopters.set(this, this.#users);
   }
   get cssRules() {
@@ -295,7 +295,7 @@ function slotsChanged() {
         continue;
       }
       for (const slot of root.querySelectorAll('slot')) {
-        const now = n.assigned(slot[kId]).join();
+        const now = n.assigned(slot[kId]).join(',');
         if ((slotLists.get(slot) || '') !== now) {
           slotLists.set(slot, now);
           changed.push(slot);
@@ -351,7 +351,7 @@ function upgrade(el) {
   el[kUpgraded] = def;
   constructing.push(el);
   try {
-    new def.ctor();
+    void new def.ctor();
   } catch (e) {
     reportError(e);
     return;

@@ -16,7 +16,7 @@ const prelude = fs.readFileSync(new URL('./prelude.js', import.meta.url), 'utf8'
 const ROUNDS = 200;
 
 export const hash = (lines) => {
-  let h = 0x811c9dc5;
+  let h = 0x811C9DC5;
   for (const b of Buffer.from(lines.map((l) => l + '\n').join(''))) h = Math.imul(h ^ b, 0x01000193) >>> 0;
   return h;
 };

@@ -26,6 +26,8 @@ function setTimer(fn, delay, args, repeat) {
   if (delay === 0 && virtualClock && inTimer) delay = 1;
   if (typeof fn !== 'function') {
     const src = String(fn);
+    // The script engine evaluates this source in the document realm.
+    // oxlint-disable-next-line eslint/no-eval
     fn = () => (0, eval)(src);
   }
   timers.set(id, { id, fn, args, due: n.now() + delay, delay, repeat, seq: id });
@@ -231,7 +233,7 @@ class URLSearchParams {
     for (const part of query.split('&')) {
       if (part === '') continue;
       const i = part.indexOf('=');
-      this._list.push(i < 0 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]);
+      this._list.push(i === -1 ? [formDecode(part), ''] : [formDecode(part.slice(0, i)), formDecode(part.slice(i + 1))]);
     }
   }
   _update() {
@@ -270,7 +272,7 @@ class URLSearchParams {
     k = String(k);
     v = String(v);
     const i = this._list.findIndex((x) => x[0] === k);
-    if (i < 0) this._list.push([k, v]);
+    if (i === -1) this._list.push([k, v]);
     else {
       this._list[i][1] = v;
       this._list = this._list.filter((x, j) => j <= i || x[0] !== k);
@@ -822,7 +824,7 @@ function deliverResize() {
     if (entries.length === 0) continue;
     ran = true;
     try {
-      o._callback.call(o, entries, o);
+      o._callback(entries, o);
     } catch (e) {
       reportError(e);
     }
@@ -944,7 +946,7 @@ function deliverIntersections() {
     if (entries.length === 0) continue;
     ran = true;
     try {
-      o._callback.call(o, entries, o);
+      o._callback(entries, o);
     } catch (e) {
       reportError(e);
     }
@@ -1000,7 +1002,7 @@ const CSS = {
     let out = '';
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
-      if (c === 0) out += String.fromCharCode(0xfffd);
+      if (c === 0) out += String.fromCharCode(0xFFFD);
       else if ((c >= 1 && c <= 31) || c === 127 || (i === 0 && c >= 48 && c <= 57) || (i === 1 && c >= 48 && c <= 57 && s.charCodeAt(0) === 45)) out += `\\${c.toString(16)} `;
       else if (i === 0 && s.length === 1 && c === 45) out += `\\${s[i]}`;
       else if (c >= 128 || c === 45 || c === 95 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) out += s[i];
@@ -1059,7 +1061,7 @@ function inspect(v, depth, seen) {
 
 function formatArgs(args) {
   if (args.length === 0) return '';
-  let out = [];
+  const out = [];
   let i = 0;
   if (typeof args[0] === 'string' && args[0].includes('%')) {
     i = 1;
@@ -1088,6 +1090,8 @@ const console = {
   debug: (...a) => n.log(0, formatArgs(a), ''),
   warn: (...a) => n.log(2, formatArgs(a), ''),
   error: (...a) => n.log(3, formatArgs(a), a.length > 0 && a[0] instanceof Error ? String(a[0].stack || '') : ''),
+  // Only the stack is part of console.trace output.
+  // oxlint-disable-next-line unicorn/error-message
   trace: (...a) => n.log(1, `Trace: ${formatArgs(a)}`, String(new Error().stack || '')),
   dir: (v) => n.log(1, inspect(v, 1, []), ''),
   dirxml: (v) => n.log(1, inspect(v, 1, []), ''),
@@ -1129,6 +1133,8 @@ function structuredClone(value, options, seen) {
   if (seen.has(value)) return seen.get(value);
   if (value[kId] !== undefined || value instanceof EventTarget) throw domError('DataCloneError', 'The object could not be cloned.');
   let out;
+  // Clone the timestamp without invoking user conversion hooks.
+  // oxlint-disable-next-line unicorn/consistent-date-clone
   if (value instanceof Date) return new Date(value.getTime());
   if (value instanceof RegExp) return new RegExp(value.source, value.flags);
   if (value instanceof ArrayBuffer) return value.slice(0);
@@ -1216,8 +1222,8 @@ const crypto = {
   },
   randomUUID() {
     const b = n.random(16);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
+    b[6] = (b[6] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
     const h = b.map((x) => x.toString(16).padStart(2, '0'));
     return `${h.slice(0, 4).join('')}-${h.slice(4, 6).join('')}-${h.slice(6, 8).join('')}-${h.slice(8, 10).join('')}-${h.slice(10).join('')}`;
   },

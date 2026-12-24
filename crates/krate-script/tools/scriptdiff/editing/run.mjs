@@ -49,7 +49,7 @@ for (const s of all) {
   names.add(n);
 }
 
-const page = (s) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>${STYLE}${s.css || ''}</style></head><body>${s.html}${s.script || s.record !== undefined || true ? `<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;__record(${(s.record || ['edit', 'clip']).map((k) => `'${k}'`)});${s.script || ''}</script>` : ''}</body></html>`;
+const page = (s) => `<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>${STYLE}${s.css || ''}</style></head><body>${s.html}<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;__record(${(s.record || ['edit', 'clip']).map((k) => `'${k}'`)});${s.script || ''}</script></body></html>`;
 
 const MODS = { Shift: 1, Control: 2, Alt: 4, Meta: 8 };
 
@@ -131,7 +131,7 @@ class Native {
   async eval(source) {
     if (this.texts) {
       const n = this.texts.indexOf(source);
-      if (n < 0) throw new Error(`not compiled: ${source.slice(0, 80)}`);
+      if (n === -1) throw new Error(`not compiled: ${source.slice(0, 80)}`);
       return JSON.parse((await this.ok(`eval krate:${n}`)) || 'null');
     }
     return JSON.parse((await this.ok(`eval (0,eval)(${JSON.stringify(source)})`)) || 'null');
@@ -184,6 +184,7 @@ async function textsOf(s) {
   const texts = [];
   const fake = {
     dry: true,
+    get clicked() { return 0; },
     set clicked(_) {},
     async eval(source) {
       if (!texts.includes(source)) texts.push(source);

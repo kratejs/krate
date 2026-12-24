@@ -7,6 +7,17 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native CI follow-up · 24 December 2026
+
+PR #168 at `51878d0c3` failed lint with 2,100 diagnostics, also reproducible
+on the base. The Linux smoke package linked against glibc 2.43, exceeding
+the 2.35 limit. Build it on Ubuntu 22.04 as in the release workflow.
+Lint the JavaScript fragments together in their two runtime scopes and
+limit exceptions to deliberate test constructs and browser semantics.
+Moving the inert setter initially broke the compiler's extraction boundary.
+The updated boundary passed 287 targeted Rust tests. All three JavaScript
+fixtures retained identical Node output and matched compiled execution.
+
 ## Rust native renderer on macOS · 24 December 2026
 
 Apple silicon, macOS 27.2.1, Rust 1.100.1, Node 26.0.0, based on `728f51ddb`.

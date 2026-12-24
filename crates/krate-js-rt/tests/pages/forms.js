@@ -9,7 +9,7 @@ console.log(form instanceof HTMLFormElement, form.method, form.elements.length, 
 console.log(select.value, select.selectedIndex, select.options.length, form.elements.t.value);
 console.log(form.checkValidity(), who.validity.valueMissing, who.validationMessage);
 who.value = 'me';
-console.log(form.checkValidity(), new FormData(form).get('who'), [...new FormData(form).keys()].join());
+console.log(form.checkValidity(), new FormData(form).get('who'), [...new FormData(form).keys()].join(","));
 form.addEventListener('submit', (e) => {
   e.preventDefault();
   console.log('submit', e.submitter.name, new URLSearchParams(new FormData(e.target, e.submitter)).toString());

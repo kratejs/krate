@@ -62,7 +62,7 @@ class TextDecoder {
     let out = read[0];
     if (!this._started && out.length > 0) {
       this._started = true;
-      if (!this._ignoreBOM && out.charCodeAt(0) === 0xfeff) out = out.slice(1);
+      if (!this._ignoreBOM && out.charCodeAt(0) === 0xFEFF) out = out.slice(1);
     }
     if (!stream) this._started = false;
     return out;
@@ -466,7 +466,7 @@ class FormData {
     k = String(k);
     const value = FormData._value(v, filename);
     const i = this._list.findIndex((x) => x[0] === k);
-    if (i < 0) this._list.push([k, value]);
+    if (i === -1) this._list.push([k, value]);
     else {
       this._list[i][1] = value;
       this._list = this._list.filter((x, j) => j <= i || x[0] !== k);
@@ -538,8 +538,8 @@ class ReadableStreamDefaultController {
 }
 
 class ReadableStream {
+  _state = 'readable';
   constructor(source = {}) {
-    this._state = 'readable';
     this._queue = [];
     this._waiting = [];
     this._closing = false;
@@ -901,7 +901,7 @@ class Request {
     this.keepalive = !!init.keepalive;
     this.duplex = init.duplex || 'half';
     this.destination = '';
-    let body = init.body;
+    const body = init.body;
     if ((body === undefined || body === null) && from) {
       this._bytes = from._bytes;
       this._stream = from._stream;

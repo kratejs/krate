@@ -21,14 +21,14 @@ const mac = process.platform === 'darwin';
 
 const texts = {
   latin: 'Sphinx of black quartz',
-  greek: '\u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac',
-  arabic: '\u0627\u0644\u0639\u0631\u0628\u064a\u0629',
-  hindi: '\u0939\u093f\u0928\u094d\u0926\u0940',
-  thai: '\u0e44\u0e17\u0e22',
-  japanese: '\u65e5\u672c\u8a9e\u304b\u306a',
-  chinese: '\u7b80\u4f53\u4e2d\u6587',
-  korean: '\ud55c\uad6d\uc5b4',
-  emoji: '\u{1f600}\u{1f680}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}',
+  greek: '\u0395\u03BB\u03BB\u03B7\u03BD\u03B9\u03BA\u03AC',
+  arabic: '\u0627\u0644\u0639\u0631\u0628\u064A\u0629',
+  hindi: '\u0939\u093F\u0928\u094D\u0926\u0940',
+  thai: '\u0E44\u0E17\u0E22',
+  japanese: '\u65E5\u672C\u8A9E\u304B\u306A',
+  chinese: '\u7B80\u4F53\u4E2D\u6587',
+  korean: '\uD55C\uAD6D\uC5B4',
+  emoji: '\u{1F600}\u{1F680}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}',
 };
 const fonts = ['system-ui', '-apple-system', 'BlinkMacSystemFont', 'ui-sans-serif', 'ui-serif', 'ui-rounded', 'ui-monospace', 'serif', 'sans-serif', 'monospace'];
 const page = `<!doctype html><html><head><meta charset="utf-8"><title>native ok</title><style>
@@ -39,7 +39,7 @@ ${Object.entries(texts).map(([id, text]) => `<div><span id="${id}">${text}</span
 ${fonts.map((f, n) => `<div style="font-family: ${f}"><span id="f${n}">iiiWWW ${f}</span> <span id="i${n}">iii</span> <span id="m${n}">MMM</span></div>`).join('')}
 </body></html>`;
 
-const dir = mkdtempSync(join(tmpdir(), 'krate native \u00e9 '));
+const dir = mkdtempSync(join(tmpdir(), 'krate native \u00E9 '));
 mkdirSync(join(dir, 'dist'));
 writeFileSync(join(dir, 'dist', 'index.html'), page);
 writeFileSync(join(dir, 'app.json'), JSON.stringify({ appId: 'dev.krate.nativetest', renderer: 'native', window: { title: 'Native', width: 640, height: 720 } }));

@@ -216,7 +216,7 @@ let complaints = '';
 helper.stderr.on('data', (d) => { complaints = (complaints + d).slice(-2000); });
 const helperLine = lines(helper, TestError);
 const ps = async (what) => {
-  const ascii = JSON.stringify(what).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const ascii = JSON.stringify(what).replace(/[\u0080-\uFFFF]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   helper.stdin.write(`${ascii}\n`);
   let answer;
   try {
@@ -273,7 +273,7 @@ const type = async (text) => {
 
 let win;
 const scale = () => win.dpi / 96;
-const refresh = async () => { [win] = (await ps({ do: 'windows' })).filter((w) => w.id === win.id); };
+const refresh = async () => { win = (await ps({ do: 'windows' })).find((w) => w.id === win.id); };
 // A place of the page, in its pixels, on the screen.
 const move = async (x, y) => ps({ do: 'move', x: Math.round(win.x + x * scale()), y: Math.round(win.y + y * scale()) });
 const button = async (flags) => { await ps({ do: 'button', flags }); await rest(60); };
@@ -322,7 +322,7 @@ try {
     expect(await logged('click field'), 'no click');
   });
   await check('characters of any script', async () => {
-    const text = 'aZ 09 \u00e9\u00fc \u65e5\u672c \u{1f600}';
+    const text = 'aZ 09 \u00E9\u00FC \u65E5\u672C \u{1F600}';
     await type(text);
     await eventually('the text', async () => (await value('field')) === text || value('field'));
   });
@@ -348,10 +348,10 @@ try {
     await press('a', 'Control');
     await press('c', 'Control');
     await eventually('the clipboard', async () => (await ps({ do: 'getclip' })) === 'q');
-    await ps({ do: 'setclip', text: 'from outside \u00e9' });
+    await ps({ do: 'setclip', text: 'from outside \u00E9' });
     await press('a', 'Control');
     await press('v', 'Control');
-    await eventually('the paste', async () => (await value('field')) === 'from outside \u00e9' || value('field'));
+    await eventually('the paste', async () => (await value('field')) === 'from outside \u00E9' || value('field'));
   });
   await check('Tab moves the focus', async () => {
     await press('Tab');

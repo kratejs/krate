@@ -84,6 +84,8 @@
     if (!field(active)) out.selection = place(getSelection());
     if (what.html) out.html = [...document.querySelectorAll(what.html)].map((e) => e.innerHTML).join('\n');
     if (what.values) out.values = [...document.querySelectorAll(what.values)].map((e) => (e.localName === 'select' ? [...e.selectedOptions].map((o) => o.value).join(',') : e.value));
+    // Evaluate the scenario expression inside the recorded document.
+    // oxlint-disable-next-line eslint/no-eval
     if (what.also) out.also = (0, eval)(what.also);
     return out;
   };
