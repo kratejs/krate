@@ -15,6 +15,20 @@ for (const input of document.querySelectorAll('input[type=file]')) {
   });
 }
 document.getElementById('pick').addEventListener('click', () => document.getElementById('one').click());
+const by = (id) => document.getElementById(id);
+const fill = (button, field, value) =>
+  by(button)?.addEventListener('click', () => {
+    by(field).focus();
+    if (value !== undefined) by(field).value = value;
+  });
+fill('fill', 'filled', 'a');
+fill('into', 'typed');
+fill('prefill', 'prefilled', 'zz');
+by('masked')?.addEventListener('input', (e) => (e.target.value = 'M' + e.target.value.replace(/M/g, '')));
+by('again')?.addEventListener('input', (e) => (e.target.value = String(e.target.value)));
+for (const input of document.querySelectorAll('input:not([type=file])')) {
+  input.addEventListener('change', () => say('changes', input.id + ' ' + input.value));
+}
 new MutationObserver((records) => {
   for (const r of records) {
     say('records', r.type + ' ' + r.target.nodeName + (r.type === 'characterData' ? ' ' + r.target.data : ''));

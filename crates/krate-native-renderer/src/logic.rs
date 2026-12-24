@@ -413,7 +413,7 @@ impl Scripts {
             doc.scroll_viewport_to(x, y);
         }
         state.scrolled_to(doc.viewport_scroll());
-        let held = Held::default();
+        let held = state.held.clone();
         let listeners = listen(doc, &state, &logic, &held);
         doc.set_user_hook(Some(told(&state, &logic, held)));
         self.page = Some(Compiled {

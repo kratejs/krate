@@ -1220,7 +1220,10 @@ class HTMLInputElement extends HTMLElement {
     v = v.replace(/[\r\n]/g, '');
     if (t === 'email' || t === 'url') v = v.trim();
     const old = watched.selection ? this.value : '';
+    // The user has not typed since `change` was last measured.
+    const unedited = stateOf(this).focusValue === this.value;
     n.setValue(this[kId], PLAIN_TYPES.has(t) ? v : n.sanitize(this[kId], t, v));
+    if (unedited) stateOf(this).focusValue = this.value;
     if (watched.selection && old !== this.value) caretMoved(this);
   }
   get defaultValue() {
@@ -1351,7 +1354,9 @@ class HTMLTextAreaElement extends HTMLElement {
   set value(v) {
     const s = stateOf(this);
     s.dirty = true;
+    const unedited = s.focusValue === this.value;
     n.setValue(this[kId], v === null || v === undefined ? '' : String(v).replace(/\r\n?/g, '\n'));
+    if (unedited) s.focusValue = this.value;
   }
   get defaultValue() {
     return this.textContent;

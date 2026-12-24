@@ -148,7 +148,7 @@ static NATIVE: &[FnInfo] = methods! {
     };
     "setValue" 2 |cx, _, args| {
         let (id, value) = (id_of(cx, arg(args, 0))?, cx.to_string(arg(args, 1))?);
-        host(cx).set_value(id, &value);
+        super::element::set_value(cx, id, &value);
         Ok(V::Undef)
     };
     "checked" 1 |cx, _, args| {

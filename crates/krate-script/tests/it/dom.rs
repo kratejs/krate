@@ -1202,3 +1202,27 @@ fn submitting_an_invalid_form_focuses_the_first_control_that_takes_it() {
     ok(&mut page, "click #go");
     assert_eq!(eval(&mut page, "document.activeElement.id"), "\"b\"");
 }
+
+#[test]
+fn change_is_said_for_what_the_user_typed() {
+    let script = "const by = (id) => document.getElementById(id); window.said = [];
+        const fill = (button, field, value) => by(button).onclick = () => { by(field).focus(); if (value !== undefined) by(field).value = value; };
+        fill('fill', 'filled', 'a'); fill('into', 'typed'); fill('prefill', 'prefilled', 'zz');
+        by('masked').oninput = (e) => (e.target.value = 'M' + e.target.value.replace(/M/g, ''));
+        by('again').oninput = (e) => (e.target.value = String(e.target.value));
+        for (const i of document.querySelectorAll('input')) i.onchange = () => said.push(i.id + ' ' + i.value);";
+    let html = "<button id=away>away</button><button id=fill>fill</button><button id=into>into</button><button id=prefill>prefill</button>
+        <input id=filled><input id=typed><input id=masked><input id=again><input id=undone><input id=prefilled>";
+    let root = site("changes", &[("index.html", &format!("{DOC}{html}<script>{script}</script>"))]);
+    let mut page = open(&root, "index.html");
+    let steps = [
+        "click #fill", "click #away", "click #into", "key x", "click #away",
+        "click #masked", "key a", "click #away", "click #again", "key a", "click #away",
+        "click #undone", "key a", "key Backspace", "click #away",
+        "click #prefill", "key a", "key Backspace", "click #away",
+    ];
+    for step in steps {
+        ok(&mut page, step);
+    }
+    assert_eq!(eval(&mut page, "said.join(';')"), "\"typed x;masked Ma;again a\"");
+}

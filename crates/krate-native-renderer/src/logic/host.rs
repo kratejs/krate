@@ -171,6 +171,8 @@ pub struct State {
     manual: Cell<bool>,
     navigation: RefCell<Option<Navigation>>,
     frame: Cell<bool>,
+    /// What `change` of the text control with the focus is measured from.
+    pub(super) held: super::Held,
     /// Reads the files of the site, as the document does.
     files: RefCell<Option<Arc<krate_doc::DirProvider>>>,
     answers: RefCell<Answers>,
@@ -206,6 +208,7 @@ impl State {
             manual: Cell::default(),
             navigation: RefCell::default(),
             frame: Cell::new(false),
+            held: Default::default(),
             files: RefCell::default(),
             answers: RefCell::default(),
             traversals: RefCell::default(),
@@ -926,7 +929,18 @@ impl Host for Bridge {
     }
     fn set_value(&self, n: Node, text: &str) {
         self.0.redraw();
+        // What a script sets is what `change` is measured from, unless the user
+        // has typed since.
+        let value = || d::value(self.doc(), id(n));
+        let unedited = matches!(
+            &*self.0.held.borrow(),
+            Some((held, was)) if *held == id(n) && value().as_ref() == Some(was)
+        );
         d::set_value(self.doc(), id(n), text);
+        if unedited {
+            let now = value().unwrap_or_default();
+            self.0.held.replace(Some((id(n), now)));
+        }
     }
     fn checked(&self, n: Node) -> Option<bool> {
         d::checked(self.doc(), id(n))
@@ -982,6 +996,10 @@ impl Host for Bridge {
         doc.set_focus_to(id(n));
         // The logic sends the events.
         while doc.pop_pending_event().is_some() {}
+        if matches!(super::control(doc, id(n)), Some(super::Control::Text)) {
+            let value = d::value(doc, id(n)).unwrap_or_default();
+            self.0.held.replace(Some((id(n), value)));
+        }
         1
     }
     fn blur(&self) {

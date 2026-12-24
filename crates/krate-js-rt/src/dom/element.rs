@@ -74,6 +74,19 @@ pub(super) fn hold(cx: Cx<'_>, id: NodeId) {
     dom(cx).held.replace(held);
 }
 
+/// Sets the value of a control for a script. `change` is measured from what a
+/// script sets, unless the user has typed since.
+pub(crate) fn set_value(cx: Cx<'_>, id: NodeId, text: &str) {
+    let unedited = matches!(
+        &*dom(cx).held.borrow(),
+        Some((held, was)) if *held == id && host(cx).value(id).as_ref() == Some(was)
+    );
+    host(cx).set_value(id, text);
+    if unedited {
+        hold(cx, id);
+    }
+}
+
 /// `change` for a control that a script takes the focus from with another
 /// value than it had; the renderer says it for what the user does.
 fn changed<'g>(cx: Cx<'g>, this: V<'g>, id: NodeId) -> R<'g, ()> {
@@ -260,7 +273,7 @@ pub(super) static ELEMENT_PROPS: Props = props! {
     }, set |cx, this, v| {
         let (id, s) = (id_of(cx, this)?, if v.nullish() { cx.str("") } else { v });
         let s = cx.to_js(s)?;
-        host(cx).set_value(id, &s.utf8());
+        set_value(cx, id, &s.utf8());
         Ok(V::Undef)
     };
     "checked" |cx, this| {

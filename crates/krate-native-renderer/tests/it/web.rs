@@ -50,6 +50,9 @@ const PAGE: &str = r#"<style>#pop{top:150px}#editor{height:20px}</style>
 <div id=pop popover><button id=more popovertarget=inner>more</button><div id=inner popover>inner</div></div>
 <input type=file id=one> <input type=file id=many multiple style="display:block;width:200px;height:30px">
 <div id=editor contenteditable>ab</div>
+<button id=fill>fill</button> <button id=into>into</button> <button id=prefill>prefill</button>
+<input id=filled> <input id=typed> <input id=masked> <input id=again> <input id=undone> <input id=prefilled>
+<p id=changes></p>
 <p id=toggles></p><p id=chosen></p><p id=records></p>"#;
 
 fn entry() -> Entry {
@@ -117,5 +120,35 @@ fn mutation_observers_hear_what_the_user_types() {
         s.key(w, "End", Default::default());
         s.key(w, "c", Default::default());
         text(s, v, "records", "characterData #text abc;");
+    });
+}
+
+/// `change` is measured from what a script set last, unless the user typed
+/// since, as in Chromium.
+#[test]
+fn change_is_said_for_what_the_user_typed() {
+    let dir = app_of("changes", Some(entry()), r#""index.html":"compiled""#);
+    play_in(dir, false, &[("/", PAGE)], |s| {
+        let (w, v) = s.open("/");
+        let key = |key: &str| s.key(w, key, Default::default());
+        press(s, w, v, "fill");
+        press(s, w, v, "away");
+        press(s, w, v, "into");
+        key("x");
+        press(s, w, v, "away");
+        for id in ["masked", "again"] {
+            press(s, w, v, id);
+            key("a");
+            press(s, w, v, "away");
+        }
+        press(s, w, v, "undone");
+        key("a");
+        key("Backspace");
+        press(s, w, v, "away");
+        press(s, w, v, "prefill");
+        key("a");
+        key("Backspace");
+        press(s, w, v, "away");
+        text(s, v, "changes", "typed x;masked Ma;again a;");
     });
 }
