@@ -465,6 +465,25 @@ fn a_library_prepares_while_the_window_opens() {
 }
 
 #[test]
+fn a_query_learns_the_times_of_the_page_not_of_the_engine_it_starts() {
+    let work = app_of("times", Some(entry), r#""times.html":"compiled""#);
+    play_in(work, false, &[("/times", PAGE)], |s| {
+        let (_, v) = s.open("/times");
+        s.until("the page opened", || {
+            asked("times.html").contains(&"open".to_owned())
+        });
+        let wait = std::time::Instant::now();
+        s.until("half a second later", || wait.elapsed().as_millis() > 500);
+        let js = "(() => { const n = performance.getEntriesByType('navigation')[0]; \
+                  return n.loadEventEnd > 0 && performance.now() - n.loadEventEnd > 450; })()";
+        assert_eq!(s.query(v, js).as_deref(), Ok("true"));
+        let js = "Date.now() - performance.timeOrigin - performance.now()";
+        let off: f64 = s.query(v, js).expect("a number").parse().expect("a number");
+        assert!(off.abs() < 50.0, "{off}");
+    });
+}
+
+#[test]
 fn a_click_before_the_first_picture_finds_the_scripts() {
     let work = app_of("early", Some(entry), r#""early.html":"compiled""#);
     let page = r#"<style>body{margin:0} button{width:300px;height:200px}</style>

@@ -251,6 +251,15 @@ struct Compiled {
     number: u64,
     /// The address and state the engine beside was last told.
     engine_at: (String, String),
+    /// When the document began and when its load event ended, in milliseconds
+    /// of the system's clock.
+    times: (f64, f64),
+}
+
+/// The system's clock in milliseconds.
+fn clock() -> f64 {
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed();
+    since.map_or(0.0, |t| t.as_secs_f64() * 1000.0)
 }
 
 /// The scripts of a view's documents, one after another.
@@ -360,6 +369,7 @@ impl Scripts {
         let Some(app) = self.app.clone() else {
             return false;
         };
+        let began = clock();
         let Some(Library { entry, .. }) = app.library.get() else {
             return false;
         };
@@ -415,6 +425,7 @@ impl Scripts {
             beside: false,
             number,
             engine_at: Default::default(),
+            times: (began, began),
         });
         // The listeners of the logic are there first, so it hears every event
         // before the engine does, which learns whether the logic prevented it.
@@ -501,6 +512,7 @@ impl Scripts {
         if !state.enter(doc, || page.logic.open(&page.page)) && page.logic.fault().is_none() {
             eprintln!("krate: the compiled code has no page {}", page.page);
         }
+        page.times.1 = clock();
     }
 
     pub fn unloading(&mut self, doc: &mut Doc) {
@@ -720,6 +732,11 @@ impl Scripts {
             if !started {
                 return None;
             }
+            // Its clock and its entry for the navigation are those of the page,
+            // not of this engine, which starts when it is first asked.
+            if let Err(e) = engine.eval_detached(doc, &timing(page.times)) {
+                eprintln!("krate: the times of the page: {e}");
+            }
             // What the user does is for the compiled code and the document to act
             // on. The engine's listeners hear it, as those of a test or a tool
             // do, and are told that its default is prevented, so that the engine
@@ -790,6 +807,20 @@ impl Scripts {
             state.pushed(doc, url);
         }
     }
+}
+
+/// A script that gives an engine the times of the compiled page.
+fn timing((began, loaded): (f64, f64)) -> String {
+    let after = loaded - began;
+    format!(
+        "{{const p = performance, now = p.now, late = p.timeOrigin - {began};
+p.timeOrigin = {began};
+p.now = () => now() + late;
+const entry = p.getEntriesByType('navigation')[0];
+for (const name of ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd',
+  'domComplete', 'loadEventStart', 'loadEventEnd', 'duration'])
+  Object.defineProperty(entry, name, {{ get: () => {after}, set() {{}}, enumerable: true, configurable: true }});}}"
+    )
 }
 
 /// The address and state of the current history entry.
