@@ -51,8 +51,8 @@ pub(crate) const WRITTEN: u8 = 3;
 const CHUNK: usize = 16 * 1024;
 /// The first object begins at a cache line, for those of 64 bytes to be one.
 const FIRST: usize = 64;
-/// Free chunks a pool keeps for the next task.
-const SPARE: usize = 48;
+/// Free chunks that all pools together keep for the next task: 1.5 MB.
+const SPARE: usize = 96;
 
 /// At the start of each chunk.
 struct Head {
@@ -344,13 +344,13 @@ impl<T> Pool<T> {
     }
 
     /// Frees the values without a mark: all, or those made since the last
-    /// time. Gives back chunks that are all free but for `keep` of them.
-    fn sweep<'g>(&self, all: bool, keep: usize)
+    /// time. Gives back chunks that are all free, unless they are among the
+    /// `keep` that the pools may have together.
+    fn sweep<'g>(&self, all: bool, keep: &Cell<usize>)
     where
         T: Trace<'g>,
     {
         self.stop_filling();
-        let mut spare = 0;
         let mut rest = 0;
         self.parts.borrow_mut().retain_mut(|part| {
             if all || part.touched {
@@ -381,10 +381,10 @@ impl<T> Pool<T> {
             }
             let free: usize = part.runs.iter().map(|r| self.length(*r)).sum();
             if free == self.count() {
-                spare += 1;
-                if spare > keep {
+                let Some(left) = keep.get().checked_sub(1) else {
                     return false;
-                }
+                };
+                keep.set(left);
             }
             rest += free;
             true
@@ -598,7 +598,7 @@ impl<'g> Objs<'g> {
         self.large.borrow().iter().for_each(|c| c.head().written.set(false));
     }
 
-    fn sweep(&self, all: bool, keep: usize) {
+    fn sweep(&self, all: bool, keep: &Cell<usize>) {
         self.pools().for_each(|p| p.sweep(all, keep));
         self.large.borrow_mut().retain(|c| {
             let p = c.first::<Obj<'g>>();
@@ -962,6 +962,7 @@ impl Vm {
     fn sweep(&mut self, all: bool, keep: usize) {
         // SAFETY: as in `collect_all`.
         let cx: &Ctx<'static> = unsafe { self.ctx.as_ref() };
+        let keep = &Cell::new(keep);
         cx.sweep_host();
         if all {
             cx.sweep_shapes();
