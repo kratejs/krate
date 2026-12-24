@@ -4,6 +4,8 @@ use krate_js_rt::object::{Ic, Kind};
 use krate_js_rt::rt::{FnInfo, FnKind};
 use krate_js_rt::{Cx, V, Vm};
 
+#[cfg(feature = "doc")]
+mod direct;
 mod language;
 
 fn code<'g>(cx: Cx<'g>, f: krate_js_rt::rt::Code, args: &[V<'g>]) -> V<'g> {

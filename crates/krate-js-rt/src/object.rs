@@ -834,6 +834,11 @@ impl<'g> crate::rt::Ctx<'g> {
         let mut everywhere = true;
         loop {
             if o.is_exotic() {
+                #[cfg(feature = "dom")]
+                if let Some(view) = crate::direct::view(o) {
+                    self.check_stack()?;
+                    return view.get(self, a);
+                }
                 if let Kind::Proxy(target, handler) = &o.kind {
                     self.check_stack()?;
                     let handler = handler.get();
@@ -1299,6 +1304,10 @@ impl<'g> crate::rt::Ctx<'g> {
     pub fn has(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
         let mut at = Some(o);
         while let Some(o) = at {
+            #[cfg(feature = "dom")]
+            if let Some(view) = crate::direct::view(o) {
+                return view.has(self, a);
+            }
             if let Kind::Proxy(target, handler) = &o.kind {
                 let handler = handler.get();
                 let trap = self.get_named(V::Obj(handler), "has")?;
@@ -1319,6 +1328,10 @@ impl<'g> crate::rt::Ctx<'g> {
 
     /// The own names in the order of the language, without private ones.
     pub fn own_keys(&'g self, o: &'g Obj<'g>) -> R<'g, Vec<Atom>> {
+        #[cfg(feature = "dom")]
+        if let Some(view) = crate::direct::view(o) {
+            return view.keys(self);
+        }
         if let Kind::Proxy(target, handler) = &o.kind {
             let handler = handler.get();
             let trap = self.get_named(V::Obj(handler), "ownKeys")?;
@@ -1393,6 +1406,11 @@ impl<'g> crate::rt::Ctx<'g> {
         if let Some(names) = self.listed(o) {
             return Ok(names.to_vec());
         }
+        // All names of a view are enumerable.
+        #[cfg(feature = "dom")]
+        if let Some(view) = crate::direct::view(o) {
+            return view.keys(self);
+        }
         let mut out = Vec::new();
         for a in self.own_keys(o)? {
             if !a.is_symbol() && self.own(o, a)?.is_some_and(|p| p.flags() & E != 0) {
@@ -1460,6 +1478,10 @@ impl<'g> crate::rt::Ctx<'g> {
 
     fn exotic_own(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
         Ok(match &o.kind {
+            #[cfg(feature = "dom")]
+            Kind::Direct(_) if crate::direct::view(o).is_some() => {
+                return crate::direct::own_of_view(self, o, a);
+            }
             Kind::Direct(_) => crate::direct::own(self, o, a),
             Kind::Array(items) => {
                 if a == self.names.length {
@@ -1630,6 +1652,7 @@ impl<'g> crate::rt::Ctx<'g> {
                     .collect()
             }
             Kind::Module(_, exports) => exports.iter().map(|e| self.atom(e.0)).collect(),
+            Kind::Direct(_) => crate::direct::keys(self, o),
             Kind::Func(f) => {
                 self.settle_function(o, f);
                 Vec::new()

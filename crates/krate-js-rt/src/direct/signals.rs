@@ -155,6 +155,12 @@ pub enum Body<'g> {
     /// Writes an attribute (`elements.rs`).
     #[cfg(feature = "dom")]
     Binding(&'g Obj<'g>),
+    /// Looks at what a hook depends on (`hooks.rs`).
+    #[cfg(feature = "dom")]
+    Hook(&'g Obj<'g>),
+    /// Applies the properties of a spread (`spread.rs`).
+    #[cfg(feature = "dom")]
+    Spread(&'g Obj<'g>),
     /// Brings a memo up to date.
     Memo(&'g Obj<'g>),
     Nothing,
@@ -207,7 +213,7 @@ impl<'g> Effect<'g> {
         match self.body {
             Body::Js(f) => t.value(f),
             #[cfg(feature = "dom")]
-            Body::Region(r) | Body::Binding(r) => t.obj(r),
+            Body::Region(r) | Body::Binding(r) | Body::Spread(r) | Body::Hook(r) => t.obj(r),
             Body::Memo(m) => t.obj(m),
             Body::Nothing => {}
         }
@@ -578,7 +584,7 @@ pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, e: &Effect<'g>, name: &str)
 
 // Owners and scopes.
 
-fn current_scope<'g>(c: Core<'g>) -> V<'g> {
+pub(super) fn current_scope<'g>(c: Core<'g>) -> V<'g> {
     if let Some(e) = c.arr(Var::Context).borrow().last().and_then(|t| effect(*t)) {
         return e.scope;
     }
@@ -599,7 +605,7 @@ pub fn krate_current_scope<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'
     Ok(current_scope(core(cx, m)))
 }
 
-fn tag_owner<'g>(c: Core<'g>, owner: V<'g>, scope: V<'g>) {
+pub(super) fn tag_owner<'g>(c: Core<'g>, owner: V<'g>, scope: V<'g>) {
     let mut t = c.table(Var::OwnerScopes).borrow_mut();
     if !matches!(owner, V::Null) && !t.has(owner) {
         t.set(owner, scope);
@@ -674,7 +680,10 @@ pub(super) fn run_cleanup<'g>(c: Core<'g>, f: Cleanup<'g>) -> R<'g, ()> {
             end_root(c.cx, o);
             Ok(())
         }
-        Cleanup::Unmount(o) => c.call(Fun::Unmount, &[o]).map(drop),
+        #[cfg(feature = "dom")]
+        Cleanup::Unmount(o) => super::render::end_owner(c, o),
+        #[cfg(not(feature = "dom"))]
+        Cleanup::Unmount(_) => Ok(()),
         Cleanup::Effect(e) => {
             let r = dispose_effect(c, e);
             c.table(Var::AllEffects).borrow_mut().delete(V::Obj(e));
@@ -916,6 +925,16 @@ fn body<'g>(c: Core<'g>, e: &Effect<'g>) -> R<'g> {
             V::Undef
         }
         #[cfg(feature = "dom")]
+        Body::Hook(h) => {
+            super::hooks::check(c, h)?;
+            V::Undef
+        }
+        #[cfg(feature = "dom")]
+        Body::Spread(s) => {
+            super::spread::apply(c, s)?;
+            V::Undef
+        }
+        #[cfg(feature = "dom")]
         Body::Binding(b) => {
             super::elements::bind(c, b)?;
             V::Undef
@@ -1084,7 +1103,7 @@ pub fn on_mount<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> 
     Ok(V::Undef)
 }
 
-fn module_of<'g>(v: V<'g>) -> Option<&'g Module<'g>> {
+pub(super) fn module_of<'g>(v: V<'g>) -> Option<&'g Module<'g>> {
     match v {
         V::Obj(Obj {
             kind: Kind::Module(m, _),
@@ -1794,7 +1813,7 @@ fn remember<'g>(c: Core<'g>, list: Var, getter: V<'g>) {
     }
 }
 
-fn untracked<'g>(c: Core<'g>, f: impl FnOnce() -> R<'g>) -> R<'g> {
+pub(super) fn untracked<'g>(c: Core<'g>, f: impl FnOnce() -> R<'g>) -> R<'g> {
     let context = c.arr(Var::Context);
     context.borrow_mut().push(V::Null);
     let r = f();
@@ -1807,7 +1826,12 @@ pub fn untrack<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R
 }
 
 pub fn dispose_owner<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    let (c, owner) = (core(cx, m), arg(args, 0));
+    end_owned(core(cx, m), arg(args, 0)).map(|()| V::Undef)
+}
+
+/// `krateDisposeOwner`: the effects and cleanups of an owner.
+pub(super) fn end_owned<'g>(c: Core<'g>, owner: V<'g>) -> R<'g, ()> {
+    let cx = c.cx;
     let effects = c.table(Var::OwnerEffects).borrow().get(owner);
     c.table(Var::OwnerEffects).borrow_mut().delete(owner);
     if let Some(V::Obj(Obj {
@@ -1848,5 +1872,5 @@ pub fn dispose_owner<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]
             }
         }
     }
-    Ok(V::Undef)
+    Ok(())
 }

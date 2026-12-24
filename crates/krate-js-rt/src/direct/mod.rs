@@ -8,16 +8,25 @@
 //! and effects are Rust values of their own (`Kind::Direct`).
 
 #[cfg(feature = "dom")]
+pub mod adopt;
+pub mod classes;
+#[cfg(feature = "dom")]
 pub mod elements;
 #[cfg(feature = "dom")]
 pub mod events;
+#[cfg(feature = "dom")]
+pub mod hooks;
 #[cfg(feature = "dom")]
 pub mod list;
 #[cfg(feature = "dom")]
 pub mod nodes;
 #[cfg(feature = "dom")]
 pub mod region;
+#[cfg(feature = "dom")]
+pub mod render;
 pub mod signals;
+#[cfg(feature = "dom")]
+pub mod spread;
 
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj, Prop, Table};
@@ -85,6 +94,8 @@ names!(Var {
     SettleDepth "signal#settleDepth" zero,
     Muted "events#muted" zero,
     Captured "events#captured",
+    AllTypes "events#allTypes",
+    Roots "events#roots",
     HasCaught "events#hasCaught" no,
     Caught "events#caught",
     EventProto "events#proto",
@@ -100,6 +111,21 @@ names!(Var {
     ObjectIds "list#objectIds",
     NextObjectId "list#nextObjectId" zero,
     WarnedObjectKey "list#warnedObjectKey" no,
+    AdoptingCursor "client#adoptingCursor",
+    OnceCache "client#onceCache" weak,
+    SpreadKeys "dom#spreadKeys" weak,
+    AppliedStyles "dom#appliedStyles" weak,
+    Merged "class-helpers#-merged" map,
+    Merging "class-helpers#-merging" no,
+    Dirty "effects#dirty" set,
+    UnmountHooks "effects#unmountHooks" array,
+    PassiveCleanups "effects#passiveCleanups" array,
+    PassiveSetups "effects#passiveSetups" array,
+    PassiveTimer "effects#passiveTimer" null,
+    CommitQueued "effects#commitQueued" no,
+    LiveEpochs "effects#liveEpochs" map,
+    Updater "effects#updater" null,
+    HookSeq "effects#seq" zero,
 });
 
 // Compiled functions direct code calls for the rare cases.
@@ -108,16 +134,25 @@ names!(Fun {
     RunAfterFlush "signal#runAfterFlush",
     ChangePlugin "events#changePlugin",
     BeforeInputPlugin "events#beforeInputPlugin",
-    SafeInsertAt "client#safeInsertAt",
     InScene "client#inScene",
     MountFields "client#mountFields",
     IsSuspend "client#isSuspend",
     RefsBatch "refs#krateRefsBatch",
-    AdoptValue "dom#adoptValue",
-    AdoptRange "dom#adoptRange",
-    Lookup "effects#krateLookup",
-    NewOwner "effects#newOwner",
-    Unmount "effects#krateUnmount",
+    AdoptRegion "dom#adoptRegion",
+    BuildElement "dom#buildElement",
+    SceneElement "client#sceneElement",
+    Placeholder "client#placeholder",
+    BindSpreadAction "client#bindSpreadAction",
+    FieldEdit "client#fieldEdit",
+    TwMerge "class-helpers#twMerge",
+    KrateList "list#krateList",
+    ReportHookError "effects#reportHookError",
+    LinkHref "dom#linkHref",
+    SetLinkHref "dom#setLinkHref",
+    ReleaseEpoch "effects#releaseEpoch",
+    TakePassiveCleanup "effects#takePassiveCleanup",
+    RunCleanup "effects#runCleanup",
+    SchedulePassive "effects#schedulePassive",
     UseId "use-id#__krate_useId",
     AppendChild "dom#appendChild",
     ApplyProps "dom#applyProps",
@@ -129,7 +164,7 @@ names!(Fun {
 });
 
 /// Shapes of objects that direct code makes, kept by the module.
-pub(crate) const RECORDS: usize = 1;
+pub(crate) const RECORDS: usize = 5;
 
 macro_rules! known {
     ($($f:ident $s:literal),* $(,)?) => {
@@ -146,7 +181,10 @@ macro_rules! known {
 known! {
     handlers "__kh", portal "__kpp", captured_flag "__kdc", bubbled_flag "__kdb",
     stopped "_s", current_target "currentTarget", value "__kv", controls "__kc",
-    hooks "hooks", children "children",
+    hooks "hooks", children "children", vnode "__kv", tag "tag", props "props", owner "o",
+    unmounts "u", adoptable "__ka", mount "mount", adopt "adopt", kind "type", read "__read",
+    parent "parent", next "next", end "end", retry "retry", retry_owner "retryOwner",
+    provided "provided", h "h", page_h "__kdom",
 }
 
 /// The tables of a chunk, made once when its module is registered.
@@ -158,6 +196,9 @@ pub struct Tables {
     known: Known,
     /// The types of discrete events, as numbers of their names.
     discrete: Vec<u32>,
+    /// Names of properties that are handlers, as they were met.
+    #[cfg(feature = "dom")]
+    handlers: RefCell<crate::value::FastMap<u32, events::Named>>,
 }
 
 impl Tables {
@@ -165,6 +206,8 @@ impl Tables {
         let slot = |n: &str| info.vars.iter().find(|v| v.0 == n).map(|v| v.1);
         let named = Var::ALL.iter().enumerate();
         Tables {
+            #[cfg(feature = "dom")]
+            handlers: RefCell::default(),
             known: Known::new(),
             discrete: signals::DISCRETE
                 .iter()
@@ -189,6 +232,7 @@ impl Tables {
                 "array" => cx.array(Vec::new()),
                 "set" => V::Obj(cx.alloc(P::Set, Kind::Set(RefCell::default()))),
                 "map" => V::Obj(cx.alloc(P::Map, Kind::Map(RefCell::default()))),
+                "weak" => V::Obj(cx.alloc(P::WeakMap, Kind::Weak(RefCell::default()))),
                 "zero" => V::Num(0.0),
                 "null" => V::Null,
                 "no" => V::Bool(false),
@@ -254,6 +298,20 @@ impl<'g> Core<'g> {
     pub fn discrete(self, kind: Atom) -> bool {
         let all = self.m.direct.as_ref().map(|t| &t.discrete);
         all.is_some_and(|d| d.contains(&kind.0))
+    }
+    #[cfg(feature = "dom")]
+    fn handler_name(
+        self,
+        prop: Atom,
+        make: impl FnOnce() -> Option<events::Named>,
+    ) -> Option<events::Named> {
+        let known = &self.m.direct.as_ref()?.handlers;
+        if let Some(n) = known.borrow().get(&prop.0) {
+            return Some(*n);
+        }
+        let n = make()?;
+        known.borrow_mut().insert(prop.0, n);
+        Some(n)
     }
     pub fn has(self, x: Var) -> bool {
         self.m.direct.as_ref().is_some_and(|t| t.has[x as usize])
@@ -334,6 +392,16 @@ pub enum Direct<'g> {
     Ranged(region::Ranged<'g>),
     #[cfg(feature = "dom")]
     Binding(elements::Binding<'g>),
+    #[cfg(feature = "dom")]
+    Element(render::Element<'g>),
+    #[cfg(feature = "dom")]
+    Cursor(adopt::Cursor<'g>),
+    #[cfg(feature = "dom")]
+    View(spread::View<'g>),
+    #[cfg(feature = "dom")]
+    Spread(spread::Spread<'g>),
+    #[cfg(feature = "dom")]
+    Spreading(spread::Spreading<'g>),
 }
 
 impl<'g> Direct<'g> {
@@ -348,8 +416,23 @@ impl<'g> Direct<'g> {
             Direct::Ranged(r) => r.trace(t),
             #[cfg(feature = "dom")]
             Direct::Binding(b) => b.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Element(e) => e.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Cursor(_) => {}
+            #[cfg(feature = "dom")]
+            Direct::View(v) => v.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Spread(s) => s.trace(t),
+            #[cfg(feature = "dom")]
+            Direct::Spreading(s) => s.trace(t),
         }
     }
+}
+
+/// An item of a list that code may change between two looks.
+fn at<'g>(list: &RefCell<Vec<V<'g>>>, i: usize) -> Option<V<'g>> {
+    list.borrow().get(i).copied()
 }
 
 /// An own property of an object that was given it, without a prototype walk.
@@ -390,11 +473,25 @@ pub fn signal_of<'g>(v: V<'g>) -> Option<&'g Signal<'g>> {
 
 /// What compiled code of the runtime reads of an effect.
 pub(crate) fn own<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> Option<Prop<'g>> {
+    let Kind::Direct(d) = &o.kind else {
+        return None;
+    };
     #[cfg(feature = "dom")]
-    if let Some(v) = region::member(cx, o, &cx.atom_name(a)) {
-        return Some(Prop::Data(v, crate::object::E));
+    {
+        let v = match &**d {
+            Direct::Ranged(r) => region::member(cx, o, r, a),
+            Direct::Element(e) => render::member(cx, o, e, a),
+            Direct::Cursor(c) => adopt::member(cx, c, a),
+            Direct::Spreading(s) => spread::member(cx, o, s, a),
+            _ => None,
+        };
+        if let Some(v) = v {
+            return Some(Prop::Data(v, crate::object::DEFAULT));
+        }
     }
-    let e = effect_of(o)?;
+    let Direct::Effect(e) = &**d else {
+        return None;
+    };
     let v = match cx.atom_name(a).as_str() {
         n @ ("sources" | "mark" | "cleanups" | "fn") => signals::member(cx, o, e, n),
         "rerun" => V::Bool(e.rerun.get()),
@@ -414,6 +511,12 @@ pub(crate) fn own<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> Option<Prop<'g>> {
 
 /// What compiled code of the runtime writes of an effect.
 pub(crate) fn put<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
+    #[cfg(feature = "dom")]
+    if let Kind::Direct(d) = &o.kind
+        && let Direct::Cursor(c) = &**d
+    {
+        return adopt::put(cx, c, a, x);
+    }
     let Some(e) = effect_of(o) else { return false };
     let of = match cx.atom_name(a).as_str() {
         "disposed" => &e.disposed,
@@ -426,6 +529,32 @@ pub(crate) fn put<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> bool {
     };
     of.set(x.truthy());
     true
+}
+
+/// A value that answers for every name itself, with no prototype behind it.
+#[cfg(feature = "dom")]
+pub(crate) fn view<'g>(o: &'g Obj<'g>) -> Option<&'g spread::View<'g>> {
+    spread::view_of(o)
+}
+
+#[cfg(feature = "dom")]
+pub(crate) fn own_of_view<'g>(cx: Cx<'g>, o: &'g Obj<'g>, a: Atom) -> R<'g, Option<Prop<'g>>> {
+    match spread::view_of(o) {
+        Some(v) => spread::own(cx, o, v, a),
+        None => Ok(None),
+    }
+}
+
+/// The names of a value of direct code that pages may copy.
+pub(crate) fn keys<'g>(cx: Cx<'g>, o: &'g Obj<'g>) -> Vec<Atom> {
+    #[cfg(feature = "dom")]
+    if let Kind::Direct(d) = &o.kind
+        && let Direct::Element(e) = &**d
+    {
+        return render::keys(cx, e);
+    }
+    let _ = (cx, o);
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -441,7 +570,10 @@ mod tests {
         id: std::sync::atomic::AtomicU32::new(0),
         vars: 0,
         shapes: 0,
-        names: crate::rt::NameList { text: "", ends: &[] },
+        names: crate::rt::NameList {
+            text: "",
+            ends: &[],
+        },
         lits: &[],
         exports: &[],
         deps: &[],

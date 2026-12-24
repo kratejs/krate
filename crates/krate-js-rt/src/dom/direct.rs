@@ -93,6 +93,11 @@ pub(crate) fn create_html<'g>(cx: Cx<'g>, name: &str) -> V<'g> {
     create(cx, HTML, name)
 }
 
+/// Writes one property of an inline style.
+pub(crate) fn write_style(cx: Cx<'_>, id: NodeId, name: &str, value: &str) {
+    put_style(cx, id, name, value);
+}
+
 /// Every write of an attribute, so that observers hear it.
 pub(crate) fn write_attribute(cx: Cx<'_>, id: NodeId, name: &str, value: Option<&str>) {
     put_attribute(cx, id, name, value);

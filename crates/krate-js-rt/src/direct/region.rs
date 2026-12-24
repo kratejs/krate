@@ -3,23 +3,88 @@
 //! everything else is what the compiled runtime does, with the value that was
 //! already computed.
 
+use super::adopt::{self, At};
 use super::signals::{Body, Cleanup, new_signal, read, start_effect, write};
-use super::{Core, Direct, Fun, Var, nodes};
-use crate::dom::direct::{host_of, marks, node_id, put_in, put_text};
+use super::{Core, Direct, Fun, Var, nodes, render as components};
+use crate::dom::direct::{host_of, marks, put_in, put_text};
 use crate::dom::node;
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj};
 use crate::rt::{Cx, FnInfo, FnKind, Module, arg};
-use crate::value::{R, Thrown, V};
+use crate::value::{Atom, R, Thrown, V};
 use krate_logic_abi::Node;
 use std::cell::Cell;
+
+/// What a region makes of the value it reads.
+#[derive(Clone, Copy)]
+pub enum How<'g> {
+    /// The value itself is shown.
+    Value,
+    /// It is not read again: `owned`.
+    Held,
+    Build(V<'g>),
+    /// `test ? a : b`
+    Cond(V<'g>, V<'g>),
+    /// `test && a`
+    And(V<'g>),
+    /// `test || b`
+    Or(V<'g>),
+    /// `test ?? b`
+    Nullish(V<'g>),
+    /// A new key renders again.
+    Keyed(V<'g>),
+}
+
+impl<'g> How<'g> {
+    fn trace(self, t: &mut Tracer<'g>) {
+        match self {
+            How::Value | How::Held => {}
+            How::Build(a) | How::And(a) | How::Or(a) | How::Nullish(a) | How::Keyed(a) => {
+                t.value(a)
+            }
+            How::Cond(a, b) => {
+                t.value(a);
+                t.value(b);
+            }
+        }
+    }
+
+    /// The part of the value that decides what is rendered.
+    fn pick(self, v: V<'g>) -> V<'g> {
+        match self {
+            How::Cond(..) => V::Bool(v.truthy()),
+            How::And(_) if v.truthy() => V::Bool(true),
+            How::Or(_) if !v.truthy() => V::Bool(false),
+            // No value that is there is this one.
+            How::Nullish(_) if v.nullish() => V::Empty,
+            _ => v,
+        }
+    }
+
+    fn build(self, cx: Cx<'g>, v: V<'g>) -> R<'g> {
+        let f = match self {
+            How::Value | How::Held => return Ok(v),
+            How::Build(f) => return cx.call(f, V::Undef, &[v]),
+            How::Cond(a, b) => match v {
+                V::Bool(true) => a,
+                _ if b.truthy() => b,
+                _ => return Ok(V::Null),
+            },
+            How::And(a) if matches!(v, V::Bool(true)) => a,
+            How::Or(b) if matches!(v, V::Bool(false)) => b,
+            How::Nullish(b) if matches!(v, V::Empty) => b,
+            How::Keyed(f) => f,
+            _ => return Ok(v),
+        };
+        cx.call(f, V::Undef, &[])
+    }
+}
 
 pub struct Region<'g> {
     pub m: &'g Module<'g>,
     owner: V<'g>,
     read: V<'g>,
-    /// What makes nodes of the value; undefined when it is the value itself.
-    build: V<'g>,
+    how: How<'g>,
     start: Node,
     end: Node,
     cursor: V<'g>,
@@ -34,13 +99,13 @@ impl<'g> Region<'g> {
         for v in [
             self.owner,
             self.read,
-            self.build,
             self.cursor,
             self.prev.get(),
             self.retry.get(),
         ] {
             t.value(v);
         }
+        self.how.trace(t);
     }
 }
 
@@ -60,14 +125,13 @@ pub struct Ranged<'g> {
     m: &'g Module<'g>,
     owner: V<'g>,
     read: V<'g>,
-    build: V<'g>,
+    how: How<'g>,
 }
 
 impl<'g> Ranged<'g> {
     pub fn trace(&self, t: &mut Tracer<'g>) {
-        [self.owner, self.read, self.build]
-            .iter()
-            .for_each(|v| t.value(*v));
+        [self.owner, self.read].iter().for_each(|v| t.value(*v));
+        self.how.trace(t);
     }
 }
 
@@ -81,12 +145,6 @@ fn ranged_of<'g>(o: &'g Obj<'g>) -> Option<&'g Ranged<'g>> {
     }
 }
 
-/// The region, when no component is tied to it.
-pub fn plain<'g>(o: &'g Obj<'g>) -> Option<&'g Ranged<'g>> {
-    // Its only own names are `__read` and, with components, `u`.
-    ranged_of(o).filter(|_| o.named() < 2)
-}
-
 fn markers<'g>(c: Core<'g>) -> (Node, Node) {
     let host = host_of(c.cx);
     let (start, end) = (host.create_comment(""), host.create_comment(""));
@@ -95,11 +153,17 @@ fn markers<'g>(c: Core<'g>) -> (Node, Node) {
 }
 
 fn fill<'g>(c: Core<'g>, of: &Ranged<'g>, start: Node, end: Node, cursor: V<'g>) -> R<'g, ()> {
+    if matches!(of.how, How::Held) {
+        return match cursor {
+            V::Null => adopt::range(c, of.read, start, end),
+            _ => adopt::value(c, of.read, At(cursor)),
+        };
+    }
     let r = Region {
         m: of.m,
         owner: of.owner,
         read: of.read,
-        build: of.build,
+        how: of.how,
         start,
         end,
         cursor,
@@ -113,21 +177,6 @@ fn fill<'g>(c: Core<'g>, of: &Ranged<'g>, start: Node, end: Node, cursor: V<'g>)
     Ok(())
 }
 
-static FILL: FnInfo = FnInfo::new(
-    "",
-    |cx, env, _, _| {
-        if let V::Obj(o) = env[0]
-            && let Some(of) = ranged_of(o)
-            && let (Some(start), Some(end)) = (node_id(env[1]), node_id(env[2]))
-        {
-            fill(Core::new(cx, of.m), of, start, end, env[3])?;
-        }
-        Ok(V::Undef)
-    },
-    0,
-    FnKind::Arrow,
-);
-
 /// Renders between new markers at the end of `into`.
 pub fn mount<'g>(c: Core<'g>, of: &Ranged<'g>, into: Node) -> R<'g, ()> {
     let (start, end) = markers(c);
@@ -139,7 +188,7 @@ pub fn mount<'g>(c: Core<'g>, of: &Ranged<'g>, into: Node) -> R<'g, ()> {
 static NOTHING: FnInfo = FnInfo::new("", |_, _, _, _| Ok(V::Undef), 0, FnKind::Arrow);
 
 /// `krateRefsBatch`, when the build has refs.
-fn batch<'g>(c: Core<'g>, f: impl FnOnce() -> R<'g, ()>) -> R<'g, ()> {
+pub fn batch<'g>(c: Core<'g>, f: impl FnOnce() -> R<'g, ()>) -> R<'g, ()> {
     if !c.has(Var::RefsDepth) || c.fun(Fun::RefsBatch).is_none() {
         return f();
     }
@@ -167,77 +216,144 @@ static MOUNT: FnInfo = FnInfo::new(
     FnKind::Arrow,
 );
 
+/// Renders onto the nodes at a cursor, between new markers.
+pub fn adopt<'g>(c: Core<'g>, of: &Ranged<'g>, at: At<'g>) -> R<'g, ()> {
+    let cx = c.cx;
+    adopt::drop_stale(c, at)?;
+    let (start, end) = markers(c);
+    adopt::insert(c, at, start)?;
+    let inner = At::new(c, at.parent(c)?, at.next(c)?, at.end(c)?);
+    batch(c, || fill(c, of, start, end, inner.0))?;
+    // The retry threw again: the fallback stays inside the region.
+    let retry = cx.get_atom(at.0, c.known().retry_owner)?;
+    if !retry.nullish() && cx.get_named(retry, "inError")?.truthy() {
+        inner.go(c, at.end(c)?)?;
+    }
+    adopt::insert(c, inner, end)?;
+    at.go(c, host_of(cx).next_sibling(end, false))
+}
+
 static ADOPT: FnInfo = FnInfo::new(
     "adopt",
     |cx, env, _, args| {
-        let V::Obj(o) = env[0] else {
-            return Ok(V::Undef);
-        };
-        let (Some(of), at) = (ranged_of(o), arg(args, 0)) else {
-            return Ok(V::Undef);
-        };
-        let c = Core::new(cx, of.m);
-        nodes::stale(cx, of.m, V::Undef, &[at])?;
-        let (start, end) = markers(c);
-        let (start, end) = (node(cx, start), node(cx, end));
-        c.call(Fun::SafeInsertAt, &[at, start])?;
-        let inner = cx.object();
-        for name in ["parent", "next", "end"] {
-            cx.define(inner, cx.atom(name), cx.get_named(at, name)?, 7);
+        if let V::Obj(o) = env[0]
+            && let Some(of) = ranged_of(o)
+        {
+            adopt(Core::new(cx, of.m), of, At(arg(args, 0)))?;
         }
-        let inner = V::Obj(inner);
-        let run = cx.func(&FILL, &[env[0], start, end, inner]);
-        batch(c, || cx.call(run, V::Undef, &[]).map(drop))?;
-        // The retry threw again: the fallback stays inside the region.
-        let retry = cx.get_named(at, "retryOwner")?;
-        if !retry.nullish() && cx.get_named(retry, "inError")?.truthy() {
-            cx.set_named(inner, "next", cx.get_named(at, "end")?)?;
-        }
-        c.call(Fun::SafeInsertAt, &[inner, end])?;
-        cx.set_named(at, "next", cx.get_named(end, "nextSibling")?)?;
         Ok(V::Undef)
     },
     1,
     FnKind::Arrow,
 );
 
+static READ: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| {
+        let Some(of) = env[0].obj().and_then(ranged_of) else {
+            return Ok(V::Undef);
+        };
+        let v = cx.call(of.read, V::Undef, &[])?;
+        of.how.build(cx, of.how.pick(v))
+    },
+    0,
+    FnKind::Arrow,
+);
+
 /// What compiled code reads of a region.
-pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, name: &str) -> Option<V<'g>> {
-    ranged_of(o)?;
-    match name {
-        "__ka" => Some(V::Num(1.0)),
-        "mount" => Some(cx.func(&MOUNT, &[V::Obj(o)])),
-        "adopt" => Some(cx.func(&ADOPT, &[V::Obj(o)])),
+pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, of: &Ranged<'g>, a: Atom) -> Option<V<'g>> {
+    let known = Core::new(cx, of.m).known();
+    match a {
+        _ if a == known.adoptable => Some(V::Num(1.0)),
+        _ if a == known.mount => Some(cx.func(&MOUNT, &[V::Obj(o)])),
+        _ if a == known.adopt => Some(cx.func(&ADOPT, &[V::Obj(o)])),
+        // What it reads, for `<Slot>`, which renders the element itself.
+        _ if a == known.read => match of.how {
+            How::Value => Some(of.read),
+            How::Held | How::Build(_) => None,
+            _ => Some(cx.func(&READ, &[V::Obj(o)])),
+        },
         _ => None,
     }
 }
 
-fn make<'g>(c: Core<'g>, read: V<'g>, build: V<'g>) -> V<'g> {
+fn make<'g>(c: Core<'g>, read: V<'g>, how: How<'g>) -> V<'g> {
     let of = Ranged {
         m: c.m,
         owner: c.v(Var::CurrentOwner),
         read,
-        build,
+        how,
     };
     V::Obj(c.cx.alloc_direct(Direct::Ranged(of)))
 }
 
+/// `owned(value)` of what gets markers.
+pub fn holding<'g>(c: Core<'g>, v: V<'g>) -> V<'g> {
+    make(c, v, How::Held)
+}
+
 /// `region(read, build)`.
 pub fn region<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    Ok(make(Core::new(cx, m), arg(args, 0), arg(args, 1)))
+    let how = How::Build(arg(args, 1));
+    Ok(make(Core::new(cx, m), arg(args, 0), how))
+}
+
+/// A renderer runs these itself, as a function of what they show.
+static IN_SCENE: FnInfo = FnInfo::new(
+    "",
+    |cx, env, _, _| {
+        let v = cx.call(env[0], V::Undef, &[])?;
+        let V::Num(kind) = env[1] else { return Ok(v) };
+        let how = kind_of(kind as u8, env[2], env[3]);
+        how.build(cx, how.pick(v))
+    },
+    0,
+    FnKind::Arrow,
+);
+
+fn kind_of<'g>(kind: u8, a: V<'g>, b: V<'g>) -> How<'g> {
+    match kind {
+        0 => How::Cond(a, b),
+        1 => How::And(a),
+        2 => How::Or(a),
+        3 => How::Nullish(a),
+        _ => How::Keyed(a),
+    }
+}
+
+fn choice<'g>(cx: Cx<'g>, m: &'g Module<'g>, kind: u8, args: &[V<'g>]) -> R<'g> {
+    let c = Core::new(cx, m);
+    let (read, a, b) = (arg(args, 0), arg(args, 1), arg(args, 2));
+    if components::in_scene(c)? {
+        let kind = V::Num(f64::from(kind));
+        return Ok(cx.func(&IN_SCENE, &[read, kind, a, b]));
+    }
+    Ok(make(c, read, kind_of(kind, a, b)))
+}
+
+pub fn cond<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    choice(cx, m, 0, args)
+}
+pub fn and<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    choice(cx, m, 1, args)
+}
+pub fn or<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    choice(cx, m, 2, args)
+}
+pub fn nullish<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    choice(cx, m, 3, args)
+}
+pub fn keyed<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    choice(cx, m, 4, args)
 }
 
 /// `dyn(read)`.
 pub fn dynamic<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     let (c, read) = (Core::new(cx, m), arg(args, 0));
-    if c.call(Fun::InScene, &[])?.truthy() {
+    if components::in_scene(c)? {
         return Ok(read);
     }
-    let r = make(c, read, V::Undef);
-    if let V::Obj(o) = r {
-        cx.add(o, cx.atom("__read"), read, crate::object::DEFAULT);
-    }
-    Ok(r)
+    Ok(make(c, read, How::Value))
 }
 
 /// Runs `f` under an owner, with `h` making descriptions when `nodes`.
@@ -263,22 +379,36 @@ static AGAIN: FnInfo = FnInfo::new(
     FnKind::Arrow,
 );
 
+/// The nearest boundary waits for a promise; what reads the signal runs again
+/// when it settles.
+pub fn wait<'g>(c: Core<'g>, thenable: V<'g>, owner: V<'g>, retry: V<'g>) -> R<'g> {
+    let cx = c.cx;
+    let owner = match owner {
+        // `krateLookup` takes the current owner for none.
+        V::Undef => c.v(Var::CurrentOwner),
+        v => v,
+    };
+    let boundary = components::find(c, c.v(Var::Suspense), owner)?;
+    if boundary.truthy() {
+        cx.call_named(boundary, "suspend", &[thenable])?;
+    }
+    let retry = match retry {
+        v if v.nullish() => new_signal(c, V::Num(0.0), false),
+        v => v,
+    };
+    read(cx, retry);
+    let again = cx.func(&AGAIN, &[retry]);
+    cx.call_named(thenable, "then", &[again, again])?;
+    Ok(retry)
+}
+
 /// An error of the read: a promise is waited for, others go to the owner.
 fn failed<'g>(c: Core<'g>, r: &Region<'g>) -> R<'g, ()> {
     let cx = c.cx;
     let e = cx.caught();
     if c.call(Fun::IsSuspend, &[e])?.truthy() {
         let thenable = cx.get_named(e, "thenable")?;
-        let boundary = c.call(Fun::Lookup, &[c.v(Var::Suspense), r.owner])?;
-        if boundary.truthy() {
-            cx.call_named(boundary, "suspend", &[thenable])?;
-        }
-        if r.retry.get().nullish() {
-            r.retry.set(new_signal(c, V::Num(0.0), false));
-            read(cx, r.retry.get());
-        }
-        let again = cx.func(&AGAIN, &[r.retry.get()]);
-        cx.call_named(thenable, "then", &[again, again])?;
+        r.retry.set(wait(c, thenable, r.owner, r.retry.get())?);
         return Ok(());
     }
     let route = c.v(Var::RouteError);
@@ -309,16 +439,16 @@ pub fn render<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
         read(cx, r.retry.get());
     }
     let v = match under(c, r.owner, true, || value(cx, r.read)) {
-        Ok(v) => v,
+        Ok(v) => r.how.pick(v),
         Err(Thrown) => return failed(c, r),
     };
     let first = r.first.get();
     // The same value renders the same nodes.
-    if !first && v.strict_eq(r.prev.get()) {
+    if !first && same(v, r.prev.get()) {
         return Ok(());
     }
     r.prev.set(v);
-    if !r.build.nullish() || !in_place(c, r, v)? {
+    if !matches!(r.how, How::Value) || !in_place(c, r, v)? {
         let context = c.arr(Var::Context);
         context.borrow_mut().push(V::Null);
         let done = under(c, r.owner, false, || build(c, r, v));
@@ -329,9 +459,13 @@ pub fn render<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     Ok(())
 }
 
+fn same<'g>(a: V<'g>, b: V<'g>) -> bool {
+    matches!((a, b), (V::Empty, V::Empty)) || a.strict_eq(b)
+}
+
 /// Calls a getter; one of a signal needs no call.
 #[inline]
-pub(super) fn value<'g>(cx: Cx<'g>, f: V<'g>) -> R<'g> {
+pub fn value<'g>(cx: Cx<'g>, f: V<'g>) -> R<'g> {
     match super::signals::getter_of(f) {
         Some(s) => Ok(read(cx, s)),
         None => cx.call(f, V::Undef, &[]),
@@ -385,14 +519,31 @@ fn build<'g>(c: Core<'g>, r: &Region<'g>, v: V<'g>) -> R<'g> {
 
 fn place<'g>(c: Core<'g>, r: &Region<'g>, v: V<'g>) -> R<'g> {
     let owner = c.v(Var::CurrentOwner);
-    let tree = under(c, owner, true, || match r.build {
-        V::Undef => Ok(v),
-        f => c.cx.call(f, V::Undef, &[v]),
-    })?;
+    let tree = under(c, owner, true, || r.how.build(c.cx, v))?;
     if r.first.get() && r.cursor.truthy() {
-        return c.call(Fun::AdoptValue, &[tree, r.cursor]);
+        return adopt::value(c, tree, At(r.cursor)).map(|()| V::Undef);
     }
-    let (start, end) = (node(c.cx, r.start), node(c.cx, r.end));
-    c.call(Fun::AdoptRange, &[tree, start, end])?;
-    c.call(Fun::MountFields, &[start, end])
+    adopt::range(c, tree, r.start, r.end)?;
+    fields(c, r.start, r.end)?;
+    Ok(V::Undef)
+}
+
+/// `mountFields`: fields that were made here get their value as a property.
+/// Most regions have none.
+fn fields<'g>(c: Core<'g>, start: Node, end: Node) -> R<'g, ()> {
+    let host = host_of(c.cx);
+    let mut at = host.next_sibling(start, false);
+    while let Some(id) = at.filter(|id| *id != end) {
+        if host.node_type(id) == 1
+            && (host.local_name(id) == "input"
+                || host
+                    .query(id, "input[value]", 1)
+                    .is_none_or(|l| !l.is_empty()))
+        {
+            let around = [node(c.cx, start), node(c.cx, end)];
+            return c.call(Fun::MountFields, &around).map(drop);
+        }
+        at = host.next_sibling(id, false);
+    }
+    Ok(())
 }

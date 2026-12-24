@@ -46,8 +46,24 @@ fn a_port_needs_what_it_calls() {
     assert!(
         c.without
             .iter()
-            .any(|w| w.starts_with("client#region needs"))
+            .any(|w| w.ends_with("is not a function of its own"))
     );
+}
+
+#[test]
+fn parts_that_call_each_other_go_together() {
+    // An adopted element is made by a compiled function when it is unusual.
+    let names = format!(
+        "{SIGNALS}is v dom#adoptValue\nis g dom#adoptRegion\nis t dom#retrack\nis x dom#insertAt\n"
+    );
+    let c = choose(&Names::parse(&names));
+    assert!(!c.ports.contains_key("v") && !c.ports.contains_key("x"));
+    assert!(c.ports.contains_key("t") && c.ports.contains_key("a"));
+    let c = choose(&Names::parse(&format!(
+        "{names}is b dom#buildElement\nis p dom#applyProps\nis c dom#appendChild\n\
+         is d dom#setAttr\nis e events#krateOn\n"
+    )));
+    assert_eq!(c.ports["v"], Port::Whole("adopt::adopt_value"));
 }
 
 #[test]

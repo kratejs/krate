@@ -2,7 +2,7 @@
 
 use super::Core;
 use super::signals::{Cleanup, run_cleanup};
-use crate::dom::direct::{host_of, marks, node_id, take_out, ties};
+use crate::dom::direct::{host_of, node_id, ties};
 use crate::dom::node;
 use crate::rt::{Cx, Module, arg};
 use crate::value::{R, V};
@@ -82,31 +82,9 @@ pub fn end_between<'g>(c: Core<'g>, start: Node, stop: Node) -> R<'g, ()> {
     Ok(())
 }
 
-/// `dropStale`: markers of regions that a render around them left behind.
-fn drop_stale<'g>(c: Core<'g>, cursor: V<'g>) -> R<'g, ()> {
-    let cx = c.cx;
-    let mark = V::Sym(cx.symbol_for("krate.client.marker".to_string()));
-    let end = cx.get_named(cursor, "end")?;
-    loop {
-        let next = cx.get_named(cursor, "next")?;
-        let Some(id) = node_id(next).filter(|_| !next.strict_eq(end)) else {
-            return Ok(());
-        };
-        let host = host_of(cx);
-        if host.node_type(id) != 8
-            || !(marks(cx).borrow().contains(&id) || cx.index(next, mark)?.truthy())
-        {
-            return Ok(());
-        }
-        let after = host.next_sibling(id, false);
-        cx.set_named(cursor, "next", object(cx, after))?;
-        end_node(c, id)?;
-        take_out(cx, id);
-    }
-}
-
 pub fn stale<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
-    drop_stale(Core::new(cx, m), arg(args, 0)).map(|()| V::Undef)
+    let at = super::adopt::At(arg(args, 0));
+    super::adopt::drop_stale(Core::new(cx, m), at).map(|()| V::Undef)
 }
 
 /// The object of a node, for compiled code.

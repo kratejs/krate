@@ -3,13 +3,13 @@
 //! refs, custom elements and SVG are left to the compiled functions.
 
 use super::signals::{Body, Cleanup, start_effect};
-use super::{Core, Direct, Fun, Var, nodes};
-use crate::dom::direct::{create_html, host_of, node_id, put_in, write_attribute};
+use super::{Core, Direct, Fun, Var, adopt, nodes};
+use crate::dom::direct::{create_html, host_of, node_id, put_in, write_attribute, write_style};
 use crate::dom::node;
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj};
 use crate::rt::{Cx, Module, P, arg};
-use crate::value::{R, V};
+use crate::value::{Atom, HashKey, R, V};
 use krate_logic_abi::Node;
 
 /// What a property is to an element.
@@ -51,8 +51,138 @@ fn kind_of(key: &str) -> Is {
     }
 }
 
+const UNITLESS: &[&str] = &[
+    "animation-iteration-count",
+    "aspect-ratio",
+    "border-image-outset",
+    "border-image-slice",
+    "border-image-width",
+    "box-flex",
+    "box-flex-group",
+    "box-ordinal-group",
+    "column-count",
+    "columns",
+    "flex",
+    "flex-grow",
+    "flex-positive",
+    "flex-shrink",
+    "flex-negative",
+    "flex-order",
+    "grid-area",
+    "grid-row",
+    "grid-row-end",
+    "grid-row-span",
+    "grid-row-start",
+    "grid-column",
+    "grid-column-end",
+    "grid-column-span",
+    "grid-column-start",
+    "font-weight",
+    "line-clamp",
+    "line-height",
+    "opacity",
+    "order",
+    "orphans",
+    "scale",
+    "tab-size",
+    "widows",
+    "z-index",
+    "zoom",
+    "fill-opacity",
+    "flood-opacity",
+    "stop-opacity",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+];
+
+/// `cssName`.
+fn css_name(key: &str) -> String {
+    if key.starts_with("--") {
+        return key.to_string();
+    }
+    let mut out = String::with_capacity(key.len() + 4);
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+        }
+        out.push(ch.to_ascii_lowercase());
+    }
+    if out.starts_with("ms-") {
+        out.insert(0, '-');
+    }
+    out
+}
+
+/// `krateApplyStyle`: a style object.
+fn style<'g>(c: Core<'g>, id: Node, all: &'g Obj<'g>) -> R<'g, ()> {
+    let cx = c.cx;
+    let mut now = Vec::new();
+    for a in cx.enum_keys(all)? {
+        let v = cx.get_atom(V::Obj(all), a)?;
+        if matches!(v, V::Undef | V::Null | V::Bool(_)) || matches!(v, V::Str(s) if s.is_empty()) {
+            continue;
+        }
+        let name = css_name(&cx.atom_name(a));
+        let bare = ["-webkit-", "-moz-", "-ms-", "-o-"]
+            .iter()
+            .find_map(|p| name.strip_prefix(p))
+            .unwrap_or(&name);
+        let mut text = cx.to_string(v)?;
+        let number = matches!(v, V::Num(n) if n != 0.0);
+        if number && !name.starts_with("--") && !UNITLESS.contains(&bare) {
+            text.push_str("px");
+        }
+        write_style(cx, id, &name, &text);
+        now.push(name);
+    }
+    let V::Obj(Obj {
+        kind: Kind::Weak(kept),
+        ..
+    }) = c.v(Var::AppliedStyles)
+    else {
+        return cx.type_error("the names of a style are in a WeakMap");
+    };
+    let key = HashKey(node(cx, id));
+    let before = kept.borrow().get(&key).copied();
+    if let Some(l) = before.and_then(V::obj).and_then(|o| o.array()) {
+        for name in l.borrow().iter() {
+            let name = cx.to_string(*name)?;
+            if !now.contains(&name) {
+                write_style(cx, id, &name, "");
+            }
+        }
+    }
+    let now = now.iter().map(|n| cx.str(n)).collect();
+    kept.borrow_mut().insert(key, cx.array(now));
+    Ok(())
+}
+
+/// `krateApplyStyle(el, style)`.
+pub fn apply_style<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
+    if let (Some(id), V::Obj(all)) = (node_id(arg(args, 0)), arg(args, 1)) {
+        style(Core::new(cx, m), id, all)?;
+    }
+    Ok(V::Undef)
+}
+
+/// `setAttr` of an element of HTML or SVG.
+pub fn set<'g>(c: Core<'g>, id: Node, key: Atom, v: V<'g>) -> R<'g, ()> {
+    let cx = c.cx;
+    let name = cx.atom_name(key);
+    let is = kind_of(&name);
+    if name.is_ascii() && html_element(cx, id) && write(c, id, &name, is, v)? {
+        return Ok(());
+    }
+    c.call(Fun::SetAttr, &[node(cx, id), cx.atom_value(key), v])
+        .map(drop)
+}
+
 /// `setAttr` for the kinds above that write an attribute.
-fn write<'g>(cx: Cx<'g>, id: Node, key: &str, is: Is, v: V<'g>) -> R<'g, bool> {
+fn write<'g>(c: Core<'g>, id: Node, key: &str, is: Is, v: V<'g>) -> R<'g, bool> {
+    let cx = c.cx;
     let host = host_of(cx);
     match is {
         Is::Nothing => {}
@@ -68,7 +198,11 @@ fn write<'g>(cx: Cx<'g>, id: Node, key: &str, is: Is, v: V<'g>) -> R<'g, bool> {
             write_attribute(cx, id, "class", Some(&s));
         }
         Is::Style => {
-            let V::Str(s) = v else { return Ok(false) };
+            let s = match v {
+                V::Str(s) => s,
+                V::Obj(o) if o.func().is_none() => return style(c, id, o).map(|()| true),
+                _ => return Ok(false),
+            };
             let s = s.utf8();
             if host.attribute(id, "style").as_deref() != Some(&*s) {
                 write_attribute(cx, id, "style", Some(&s));
@@ -102,7 +236,7 @@ fn html_element(cx: Cx<'_>, id: Node) -> bool {
 }
 
 /// `setAttr(el, key, value)`.
-pub fn set_attribute<'g>(cx: Cx<'g>, _: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
+pub fn set_attribute<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
     let id = node_id(arg(args, 0))?;
     let V::Str(key) = arg(args, 1) else {
         return None;
@@ -111,7 +245,7 @@ pub fn set_attribute<'g>(cx: Cx<'g>, _: &'g Module<'g>, args: &[V<'g>]) -> Optio
     if matches!(is, Is::Handler | Is::Other) || !html_element(cx, id) {
         return None;
     }
-    match write(cx, id, key.ascii()?, is, arg(args, 2)) {
+    match write(Core::new(cx, m), id, key.ascii()?, is, arg(args, 2)) {
         Ok(true) => Some(Ok(V::Undef)),
         Ok(false) => None,
         Err(t) => Some(Err(t)),
@@ -143,7 +277,7 @@ pub fn bind<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     };
     let v = super::region::value(c.cx, b.get)?;
     let V::Str(key) = b.key else { return Ok(()) };
-    if !write(c.cx, b.element, &key.utf8(), b.is, v)? {
+    if !write(c, b.element, &key.utf8(), b.is, v)? {
         c.call(Fun::SetAttr, &[node(c.cx, b.element), b.key, v])?;
     }
     Ok(())
@@ -175,7 +309,7 @@ pub fn apply<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
         let function = matches!(v, V::Obj(o) if o.func().is_some());
         let here = match is {
             Is::Other => false,
-            Is::Style => function || is_text(v),
+            Is::Style => function || matches!(v, V::Str(_) | V::Obj(_)),
             _ => true,
         };
         if !here || flags & crate::object::ACC != 0 || flags & crate::object::E == 0 {
@@ -191,7 +325,7 @@ pub fn apply<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
         for (key, is, v) in all {
             let function = matches!(v, V::Obj(o) if o.func().is_some());
             if is == Is::Handler {
-                c.call(Fun::On, &[arg(args, 0), key, v])?;
+                super::events::set_handler(c, arg(args, 0), key, v)?;
             } else if function {
                 let b = Direct::Binding(Binding {
                     element: id,
@@ -203,7 +337,7 @@ pub fn apply<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
                 let e = start_effect(c, Body::Binding(b))?;
                 nodes::tie(c, id, Cleanup::Effect(e));
             } else if let V::Str(k) = key {
-                write(cx, id, &k.utf8(), is, v)?;
+                write(c, id, &k.utf8(), is, v)?;
             }
         }
         Ok(V::Undef)
@@ -280,31 +414,77 @@ pub fn h<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
     element(c, tag.ascii()?, arg(args, 1), args.get(2..).unwrap_or(&[]))
 }
 
+const SVG: &str = "http://www.w3.org/2000/svg";
+
 /// The usual cases of `appendChild`; the others are left to it.
 pub fn append<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
     let to = node_id(arg(args, 0))?;
-    let v = arg(args, 1);
-    let r = match v {
-        V::Str(_) | V::Num(_) => cx.to_js(v).and_then(|s| {
-            let text = host_of(cx).create_text(&s.utf8());
-            put_in(cx, to, text, None)
-        }),
-        V::Undef | V::Null | V::Bool(_) => Ok(()),
-        V::Obj(o) => match node_id(v) {
-            // An element of SVG may have to be made again.
-            Some(_) if host_of(cx).namespace(to) == "http://www.w3.org/2000/svg" => return None,
-            Some(id) => put_in(cx, to, id, None),
-            None => super::region::mount(Core::new(cx, m), super::region::plain(o)?, to),
-        },
-        _ => return None,
+    // What is put into a fragment on its way to another node.
+    let around = match arg(args, 2) {
+        V::Undef => arg(args, 0),
+        v => v,
     };
+    let r = put(Core::new(cx, m), to, arg(args, 1), around)?;
     Some(r.map(|()| V::Undef))
 }
 
-/// `appendChild`.
+fn put<'g>(c: Core<'g>, to: Node, v: V<'g>, around: V<'g>) -> Option<R<'g, ()>> {
+    let cx = c.cx;
+    let o = match v {
+        V::Str(_) | V::Num(_) => {
+            return Some(cx.to_js(v).and_then(|s| {
+                let text = host_of(cx).create_text(&s.utf8());
+                put_in(cx, to, text, None)
+            }));
+        }
+        V::Undef | V::Null | V::Bool(_) => return Some(Ok(())),
+        V::Obj(o) => o,
+        _ => return None,
+    };
+    // An element of SVG may have to be made again.
+    let svg = |v| node_id(v).is_none_or(|id| host_of(cx).namespace(id) == SVG);
+    if let Some(id) = node_id(v) {
+        return (!svg(node(cx, to))).then(|| put_in(cx, to, id, None));
+    }
+    if let Some(a) = o.array() {
+        let mut i = 0;
+        while let Some(x) = super::at(a, i) {
+            if let Err(t) = add_in(c, to, x, around) {
+                return Some(Err(t));
+            }
+            i += 1;
+        }
+        return Some(Ok(()));
+    }
+    if o.func().is_some() || svg(around) {
+        return None;
+    }
+    if !matches!(o.kind, Kind::Direct(_))
+        && let Some(r) = adopt::append_vnode(c, o, to)
+    {
+        return Some(r);
+    }
+    match adopt::renders(c, o) {
+        Ok(true) => Some(adopt::mount(c, o, to, around)),
+        Ok(false) => None,
+        Err(t) => Some(Err(t)),
+    }
+}
+
+/// `appendChild(to, v, around)`.
+pub fn add_in<'g>(c: Core<'g>, to: Node, v: V<'g>, around: V<'g>) -> R<'g, ()> {
+    match put(c, to, v, around) {
+        Some(r) => r,
+        None => c
+            .call(Fun::AppendChild, &[node(c.cx, to), v, around])
+            .map(drop),
+    }
+}
+
+/// `appendChild(to, v)`.
 pub fn add<'g>(c: Core<'g>, to: V<'g>, v: V<'g>) -> R<'g, ()> {
-    match append(c.cx, c.m, &[to, v]) {
-        Some(r) => r.map(drop),
+    match node_id(to) {
+        Some(id) => add_in(c, id, v, to),
         None => c.call(Fun::AppendChild, &[to, v]).map(drop),
     }
 }

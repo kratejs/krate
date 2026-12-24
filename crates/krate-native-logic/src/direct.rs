@@ -43,14 +43,20 @@ impl Names {
 /// The names are kept by hand, the hashes by the test `the_ports_follow_their_sources` of `krate-bundler`.
 pub const SOURCES: &str = include_str!("direct_sources.txt");
 
-/// The parts of the direct code. Each needs the ones before the colon.
+/// The parts of the direct code, each with those it calls. The ones that
+/// render call each other.
 const PARTS: &[(&str, &[&str])] = &[
     ("signals", &[]),
+    ("classes", &[]),
     ("events", &["signals"]),
     ("nodes", &["signals"]),
-    ("region", &["signals", "nodes"]),
-    ("elements", &["signals", "nodes", "region"]),
-    ("list", &["signals", "nodes", "region", "elements"]),
+    ("adopt", &["nodes", "render"]),
+    ("render", &["adopt", "region"]),
+    ("region", &["adopt", "elements"]),
+    ("elements", &["nodes", "adopt", "spread"]),
+    ("spread", &["adopt", "region"]),
+    ("hooks", &["signals", "render"]),
+    ("list", &["elements"]),
 ];
 
 /// Whether a hash is one of a line of `SOURCES`. One after a `-` is of a
@@ -106,7 +112,30 @@ fn stale(
             }
         }
     }
-    for (part, needs) in PARTS {
+    // A compiled function that a part calls and the minifier took away.
+    let all: BTreeSet<&str> = names.is.values().map(String::as_str).collect();
+    let of = |port: &str, part: &str| port.split("::").next() == Some(part);
+    for (what, needs) in FUNS {
+        let (part, optional) = match needs.strip_suffix('?') {
+            Some(n) => (n, true),
+            None => (*needs, false),
+        };
+        let Some(part) = PARTS.iter().map(|p| p.0).find(|p| of(part, p)) else {
+            continue;
+        };
+        // One that is nowhere in the chunk was left out with its feature.
+        let gone = optional && !names.src.contains_key(*what);
+        let used = PORTS
+            .iter()
+            .chain(FIRST)
+            .any(|p| of(p.1, part) && all.contains(p.0));
+        if used && !gone && !all.contains(what) {
+            out.entry(part)
+                .or_insert(format!("{what} is not a function of its own"));
+        }
+    }
+    // As often as there are parts, since they call each other.
+    for (part, needs) in PARTS.iter().flat_map(|_| PARTS) {
         let missing = needs.iter().find_map(|n| out.get(n)).cloned();
         if let Some(why) = missing {
             out.entry(part).or_insert(why);
@@ -158,6 +187,52 @@ const PORTS: &[(&str, &str)] = &[
     ("client#dispatch", "events::handler"),
     ("client#region", "region::region"),
     ("client#dyn", "region::dynamic"),
+    ("client#cond", "region::cond"),
+    ("client#and", "region::and"),
+    ("client#or", "region::or"),
+    ("client#nullish", "region::nullish"),
+    ("client#keyed", "region::keyed"),
+    ("dom#h", "render::h"),
+    ("dom#withVNodes", "render::with_vnodes"),
+    ("dom#withDOM", "render::with_dom"),
+    ("dom#trackOwner", "adopt::own"),
+    ("dom#krateOwn", "adopt::own"),
+    ("dom#adoptValue", "adopt::adopt_value"),
+    ("dom#adoptRange", "adopt::adopt_range"),
+    ("dom#insertAt", "adopt::insert_at"),
+    ("dom#removeRest", "adopt::remove_rest"),
+    ("client#safeInsertAt", "adopt::insert_at"),
+    ("effects#createEffectDeps", "hooks::create"),
+    ("effects#createMemoDeps", "hooks::memo"),
+    ("effects#markDirty", "hooks::mark_dirty"),
+    ("effects#scheduleCommit", "hooks::schedule_commit"),
+    ("effects#runSetup", "hooks::run_setup"),
+    ("effects#runCleanup", "hooks::run_cleanup"),
+    ("effects#takePassiveCleanup", "hooks::take_passive"),
+    ("effects#releaseEpoch", "hooks::release_epoch"),
+    ("effects#schedulePassive", "hooks::schedule_passive"),
+    ("effects#flushPassive", "hooks::flush_passive"),
+    ("effects#orderHooks", "hooks::order"),
+    ("client#el", "render::el"),
+    ("client#once", "render::once"),
+    ("client#capture", "render::capture"),
+    ("client#list", "render::list"),
+    ("client#owned", "render::owned"),
+    ("client#root", "render::root"),
+    ("class-helpers#clsx", "classes::clsx"),
+    ("client#spread", "spread::spread"),
+    ("client#liveProps", "spread::live"),
+    ("client#rest", "spread::rest"),
+    ("client#propsView", "spread::view"),
+    ("client#spreadEl", "spread::spread_el"),
+    ("client#applySpread", "spread::apply_spread"),
+    ("dom#krateSpread", "spread::krate_spread"),
+    ("dom#krateApplyStyle", "elements::apply_style"),
+    ("effects#newOwner", "render::make_owner"),
+    ("effects#krateWithOwner", "render::with_owner"),
+    ("effects#krateLookup", "render::lookup"),
+    ("effects#krateUnmount", "render::unmount"),
+    ("effects#disposeTree", "render::dispose_tree"),
 ];
 
 /// Ports of the usual case, which leave the others to the function.
@@ -167,8 +242,11 @@ const FIRST: &[(&str, &str)] = &[
     ("dom#setAttr", "elements::set_attribute"),
     ("dom#applyProps", "elements::apply"),
     ("dom#buildElement", "elements::build"),
-    ("dom#h", "elements::h"),
+    ("refs#krateRefsBatch", "render::refs_batch"),
+    ("effects#pruneSnapshots", "hooks::prune"),
+    ("class-helpers#twMerge", "classes::merge"),
     ("events#krateSetControl", "events::set_control"),
+    ("events#krateOn", "events::on"),
 ];
 
 /// Functions that make or read signals and effects as objects of their own.
@@ -191,21 +269,31 @@ pub const FUNS: &[(&str, &str)] = &[
     ("signal#krateCommitSnapshot", ""),
     ("events#changePlugin", "events::?"),
     ("events#beforeInputPlugin", "events::?"),
-    ("client#safeInsertAt", "region::"),
-    ("client#inScene", "region::"),
+    ("client#inScene", "render::"),
+    ("client#sceneElement", "render::"),
+    ("client#isSuspend", "render::"),
+    ("client#placeholder", "render::"),
     ("client#mountFields", "region::"),
-    ("client#isSuspend", "region::"),
-    ("dom#adoptValue", "region::"),
-    ("dom#adoptRange", "region::"),
-    ("effects#krateLookup", "region::"),
-    ("refs#krateRefsBatch", ""),
-    ("effects#newOwner", "list::"),
-    ("effects#krateUnmount", "list::"),
-    ("dom#appendChild", "list::"),
+    ("dom#adoptRegion", "adopt::"),
+    ("dom#buildElement", "adopt::"),
+    ("dom#applyProps", "adopt::"),
     ("dom#appendChild", "elements::"),
     ("dom#applyProps", "elements::"),
     ("dom#setAttr", "elements::"),
     ("events#krateOn", "elements::"),
+    ("class-helpers#twMerge", "classes::?"),
+    ("client#bindSpreadAction", "spread::"),
+    ("client#fieldEdit", "spread::"),
+    ("dom#linkHref", "spread::"),
+    ("dom#setLinkHref", "spread::"),
+    ("dom#setAttr", "spread::"),
+    ("effects#reportHookError", "hooks::"),
+    ("list#krateList", "render::?"),
+    ("effects#releaseEpoch", "render::"),
+    ("effects#takePassiveCleanup", "render::"),
+    ("effects#runCleanup", "render::"),
+    ("effects#schedulePassive", "render::"),
+    ("refs#krateRefsBatch", ""),
     ("dom#krateRemoveNode", "list::"),
     ("list#captureFocus", "list::"),
     ("list#adoptRow", "list::"),
@@ -246,8 +334,9 @@ pub fn choose<'t>(
         return out;
     }
     let left = |port: &str| {
-        let part = port.split("::").next().unwrap_or("");
-        stale.contains_key(part)
+        port.split("::")
+            .next()
+            .is_some_and(|p| stale.contains_key(p))
     };
     let whole = |what: &str| PORTS.iter().find(|p| p.0 == what).map(|p| p.1);
     let mut fatal = false;
@@ -271,34 +360,14 @@ pub fn choose<'t>(
     if fatal {
         return out;
     }
-    let missing: Vec<&(&str, &str)> = FUNS
-        .iter()
-        .filter(|f| !f.1.is_empty() && !all.contains(f.0))
-        // One that is nowhere in the chunk was left out with its feature.
-        .filter(|f| !f.1.ends_with('?') || names.src.contains_key(f.0))
-        .collect();
     for (name, what) in &names.is {
         if let Some(port) = whole(what) {
             if left(port) {
                 continue;
             }
-            if let Some(m) = missing
-                .iter()
-                .find(|m| port.starts_with(m.1.trim_end_matches('?')))
-            {
-                out.without.insert(format!("{what} needs {}", m.0));
-                continue;
-            }
             out.ports.insert(name.clone(), Port::Whole(port));
         } else if let Some(p) = FIRST.iter().find(|p| p.0 == what && !left(p.1)) {
             if left_out(names, what) {
-                continue;
-            }
-            if let Some(m) = missing
-                .iter()
-                .find(|m| p.1.starts_with(m.1.trim_end_matches('?')))
-            {
-                out.without.insert(format!("{what} needs {}", m.0));
                 continue;
             }
             let only = p.0 == "signal#createSignal" && text(name).contains(NO_PERSIST);

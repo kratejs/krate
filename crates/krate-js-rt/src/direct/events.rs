@@ -423,3 +423,175 @@ pub fn set_control<'g>(cx: Cx<'g>, _: &'g Module<'g>, args: &[V<'g>]) -> Option<
     let r = set_text_value(cx, field, id, arg(args, 2));
     Some(r.map(|()| V::Undef))
 }
+
+/// What the name of a property says about the handler it has.
+#[derive(Clone, Copy)]
+pub struct Named {
+    /// The name in the table of the element, with a `$` for the capture phase.
+    key: Atom,
+    /// What the root listens to; none leaves it to the compiled function.
+    listens: Option<Atom>,
+    change: bool,
+}
+
+// Events that are listened to on the element.
+const DIRECT: &[&str] = &[
+    "scroll",
+    "scrollend",
+    "load",
+    "error",
+    "abort",
+    "cancel",
+    "close",
+    "invalid",
+    "toggle",
+    "beforetoggle",
+    "mouseenter",
+    "mouseleave",
+    "pointerenter",
+    "pointerleave",
+    "canplay",
+    "canplaythrough",
+    "durationchange",
+    "emptied",
+    "encrypted",
+    "ended",
+    "loadeddata",
+    "loadedmetadata",
+    "loadstart",
+    "pause",
+    "play",
+    "playing",
+    "progress",
+    "ratechange",
+    "resize",
+    "seeked",
+    "seeking",
+    "stalled",
+    "suspend",
+    "timeupdate",
+    "volumechange",
+    "waiting",
+];
+
+/// `krateEventName`, and where the handler belongs.
+fn named(cx: Cx<'_>, prop: &str) -> Option<Named> {
+    let name = prop.get(2..)?;
+    let pointer = matches!(name, "GotPointerCapture" | "LostPointerCapture");
+    let short = name
+        .strip_suffix("Capture")
+        .filter(|s| !s.is_empty() && !pointer);
+    let mut lower = short.unwrap_or(name).to_ascii_lowercase();
+    let listens = match lower.as_str() {
+        "beforeinput" => None,
+        n if DIRECT.contains(&n) || short.is_some() => None,
+        "doubleclick" => Some("dblclick"),
+        "focus" => Some("focusin"),
+        "blur" => Some("focusout"),
+        n => Some(n),
+    };
+    let listens = listens.map(|n| cx.atom(n));
+    let change = lower == "change" && short.is_none();
+    if short.is_some() {
+        lower.push('$');
+    }
+    Some(Named {
+        key: cx.atom(&lower),
+        listens,
+        change,
+    })
+}
+
+/// The root of the page, when all there is listens on it.
+fn only_root<'g>(c: Core<'g>) -> Option<Node> {
+    let (V::Obj(roots), true) = (c.v(Var::Roots), c.has(Var::Roots)) else {
+        return None;
+    };
+    let Kind::Set(roots) = &roots.kind else {
+        return None;
+    };
+    let roots = roots.borrow();
+    if roots.len() != 1 {
+        return None;
+    }
+    let id = node_id(roots.entries().next()?.0)?;
+    let host = host_of(c.cx);
+    match host.element_by_id("root") {
+        Some(now) => now == id,
+        None => host.local_name(id) == "body" && host.is_connected(id),
+    }
+    .then_some(id)
+}
+
+/// `krateOn` of an event the root listens to already.
+pub fn on<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>> {
+    let c = Core::new(cx, m);
+    let (V::Obj(el), V::Str(prop), f) = (arg(args, 0), arg(args, 1), arg(args, 2)) else {
+        return None;
+    };
+    let id = node_id(arg(args, 0))?;
+    if !matches!(f, V::Obj(o) if o.func().is_some()) {
+        return None;
+    }
+    let is = c.handler_name(cx.str_atom(prop), || named(cx, prop.ascii()?))?;
+    let V::Obj(Obj {
+        kind: Kind::Set(all),
+        ..
+    }) = c.v(Var::AllTypes)
+    else {
+        return None;
+    };
+    let known = |a: Atom| all.borrow().has(cx.atom_value(a));
+    is.listens.filter(|a| known(*a))?;
+    if is.change && !(known(cx.atom("input")) && known(cx.atom("click"))) {
+        return None;
+    }
+    only_root(c)?;
+    let host = host_of(cx);
+    if host
+        .attribute(id, &prop.ascii()?.to_ascii_lowercase())
+        .is_some()
+    {
+        return None;
+    }
+    let table = match own(el, c.known().handlers) {
+        Some(V::Obj(t)) => t,
+        Some(_) => return None,
+        None => {
+            let t = cx.object();
+            cx.add(el, c.known().handlers, V::Obj(t), crate::object::DEFAULT);
+            t
+        }
+    };
+    let run = || {
+        cx.set_atom(V::Obj(table), is.key, f)?;
+        if is.change {
+            track(c, el, id)?;
+        }
+        Ok(V::Undef)
+    };
+    Some(run())
+}
+
+/// `track`: what a field has now, to know a change by.
+fn track<'g>(c: Core<'g>, el: &'g Obj<'g>, id: Node) -> R<'g, ()> {
+    let (cx, a) = (c.cx, c.known().value);
+    let field = matches!(host_of(cx).local_name(id).as_str(), "input" | "textarea");
+    if !field || own(el, a).is_some_and(|v| !matches!(v, V::Undef)) {
+        return Ok(());
+    }
+    let kind = cx.get_named(V::Obj(el), "type")?;
+    let check = matches!(kind, V::Str(s) if matches!(&*s.utf8(), "checkbox" | "radio"));
+    let v = cx.get_named(V::Obj(el), if check { "checked" } else { "value" })?;
+    let v = cx.str(&cx.to_string(v)?);
+    cx.set_atom(V::Obj(el), a, v)
+}
+
+/// A handler of an element, which `krateOn` of the runtime sets when it is
+/// not one of the usual.
+pub fn set_handler<'g>(c: Core<'g>, el: V<'g>, key: V<'g>, f: V<'g>) -> R<'g, ()> {
+    match on(c.cx, c.m, &[el, key, f]) {
+        Some(r) => r.map(drop),
+        None => c.call(Fun::On, &[el, key, f]).map(drop),
+    }
+}

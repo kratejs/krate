@@ -4,7 +4,7 @@
 //! the server; what a row remembers as `setItem` is the signal itself.
 
 use super::signals::{Body, Cleanup, getter, new_effect, new_signal, write};
-use super::{Core, Fun, Var, effect_of, elements, nodes, own_slot};
+use super::{Core, Fun, Var, effect_of, elements, nodes, render};
 use crate::dom::direct::{host_of, node_id, put_in, take_out};
 use crate::dom::node;
 use crate::object::{Kind, Obj};
@@ -185,18 +185,7 @@ fn in_root<'g>(
     let r = (|| {
         nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
         // The row is an owner: the components it renders are its children.
-        let parent = match c.v(Var::CurrentOwner) {
-            V::Obj(o) if own_slot(o, c.known().hooks).is_some() => V::Obj(o),
-            _ => c.v(Var::OwnerRoot),
-        };
-        let owner = c.call(Fun::NewOwner, &[V::Null, parent])?;
-        if let V::Obj(Obj {
-            kind: Kind::Array(a),
-            ..
-        }) = cx.get_atom(parent, c.known().children)?
-        {
-            a.borrow_mut().push(owner);
-        }
+        let owner = render::child_owner(c, None);
         let was = c.swap(Var::CurrentOwner, owner);
         let scope = (!l.id.is_empty() && c.fun(Fun::UseId).is_some()).then(|| {
             let key = match row.get(c, KEY) {
