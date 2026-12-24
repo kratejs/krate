@@ -17,6 +17,8 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   a page (a tool that shows several) hears of those of every page.
 - `krate dev` no longer misses a page that is saved while an edit to another file is being built: it went on serving the
   old page, without an error, until the next save.
+- `krate dev` finds files that are added or removed without a restart: a page that imported a file before it was there
+  kept failing once it was, and an import went on resolving to the file it had resolved to first.
 
 ## 0.7.0-alpha.5 (2026-12-23)
 

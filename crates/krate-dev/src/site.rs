@@ -826,6 +826,9 @@ impl Inner {
             }
         }
         self.session.forget(&list);
+        if rescan {
+            self.session.forget_resolution();
+        }
         // Only now: a build that starts before the caches forget the files may
         // still read the old ones, so it has to count as older than the change.
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;

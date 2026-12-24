@@ -82,6 +82,8 @@ pub struct ResolutionContext {
     stat: RwLock<HashMap<String, Stat>>,
     pkg: RwLock<HashMap<String, Arc<PkgJson>>>,
     pub(super) imports: RwLock<HashMap<String, String>>,
+    /// Raised when files change. What was looked up before is not kept after.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl Default for ResolutionContext {
@@ -91,6 +93,7 @@ impl Default for ResolutionContext {
             stat: RwLock::default(),
             pkg: RwLock::default(),
             imports: RwLock::default(),
+            generation: Default::default(),
         }
     }
 }
@@ -514,9 +517,55 @@ impl ResolutionContext {
         if let Some(s) = self.stat.read().unwrap().get(path) {
             return *s;
         }
+        let generation = self.generation();
         let s = stat_now(path);
-        self.stat.write().unwrap().insert(path.to_string(), s);
+        self.keep(&self.stat, generation, path.to_string(), s);
         s
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Keeps what was looked up since `generation`, unless files changed.
+    pub(super) fn keep<V>(
+        &self,
+        map: &RwLock<HashMap<String, V>>,
+        generation: u64,
+        key: String,
+        value: V,
+    ) {
+        let mut map = map.write().unwrap();
+        // With the map locked: a change raises it before it clears the map.
+        if self.generation() == generation {
+            map.insert(key, value);
+        }
+    }
+
+    /// Files changed: what is being looked up now is not kept.
+    pub(super) fn changed(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Looks at every file again.
+    pub(super) fn forget(&self) {
+        self.changed();
+        self.stat.write().unwrap().clear();
+        self.pkg.write().unwrap().clear();
+        self.imports.write().unwrap().clear();
+    }
+
+    /// Whether a lookup found `path`, or for a directory a file in it, in
+    /// another state than `there`.
+    pub(super) fn saw_otherwise(&self, path: &std::path::Path, there: bool) -> bool {
+        let stat = self.stat.read().unwrap();
+        if there {
+            let path = fpath::clean(&path.to_string_lossy());
+            return stat.get(&path).is_some_and(|s| !s.exists);
+        }
+        stat.iter()
+            .any(|(p, s)| s.exists && std::path::Path::new(p).starts_with(path))
     }
 
     /// Whether a file or directory exists at path.
@@ -576,12 +625,13 @@ impl ResolutionContext {
         {
             return c.clone();
         }
+        let generation = self.generation();
         let pkg = Arc::new(match std::fs::read(&p) {
             Ok(data) => PkgJson::parse(&data),
             Err(_) => PkgJson::default(),
         });
         if self.enabled {
-            self.pkg.write().unwrap().insert(p, pkg.clone());
+            self.keep(&self.pkg, generation, p, pkg.clone());
         }
         pkg
     }

@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use krate_frontend::Resolver;
@@ -118,6 +119,9 @@ pub struct TierAnalyzer {
     server_marker: RwLock<FxHashMap<String, bool>>,
     server_only_module: RwLock<FxHashMap<String, bool>>,
     file_cache: RwLock<FxHashMap<String, Arc<String>>>,
+    /// Raised by every invalidation. What was worked out before one is not
+    /// kept after it: a build that runs meanwhile read the old files.
+    generation: AtomicU64,
     /// The exports of project modules, as re-exports are followed.
     exports: RwLock<FxHashMap<String, Arc<crate::islands::ModuleExports>>>,
     /// Modules that are not read as they are (Markdown).
@@ -147,6 +151,7 @@ impl TierAnalyzer {
         TierAnalyzer {
             sources: None,
             generated: None,
+            generation: AtomicU64::new(0),
             actions: None,
             root: None,
             located: None,
@@ -206,9 +211,42 @@ impl TierAnalyzer {
         format!("{}{}", "../".repeat(up), rest.to_string_lossy()).replace('\\', "/")
     }
 
+    /// Keeps a value worked out since `generation`, unless files changed.
+    fn keep<K: std::hash::Hash + Eq, V>(
+        &self,
+        map: &RwLock<FxHashMap<K, V>>,
+        generation: u64,
+        entries: impl IntoIterator<Item = (K, V)>,
+    ) {
+        let mut map = map.write().expect("analysis");
+        // Read with the map locked: an invalidation raises it first and
+        // clears the map after.
+        if self.generation.load(Ordering::SeqCst) == generation {
+            map.extend(entries);
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Files were added or removed: imports may resolve to others.
+    pub fn invalidate_resolution(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        // They hold the targets of their imports.
+        self.modules.write().expect("modules").clear();
+        self.package_reaches
+            .write()
+            .expect("package reaches")
+            .clear();
+        self.exports.write().expect("exports").clear();
+        self.invalidate(&[]);
+    }
+
     /// Evicts cached module imports for `paths` and clears derived tier maps
     /// while keeping parsed `node_modules` package metadata warm across dev builds.
     pub fn invalidate(&self, paths: &[PathBuf]) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let mut mods = self.modules.write().expect("modules");
         let mut files = self.file_cache.write().expect("file_cache");
         let mut exports = self.exports.write().expect("exports");
@@ -267,6 +305,7 @@ impl TierAnalyzer {
 
     /// Clears every cached entry (e.g. after lockfile or action registry changes).
     pub fn invalidate_all(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.packages.write().expect("packages").clear();
         self.modules.write().expect("modules").clear();
         self.tiers.write().expect("tiers").clear();
@@ -292,6 +331,7 @@ impl TierAnalyzer {
         if let Some(&found) = self.server_marker.read().expect("server_marker").get(path) {
             return found;
         }
+        let generation = self.generation();
         let mut seen = BTreeSet::new();
         let mut pending = vec![path.to_owned()];
         let mut found = false;
@@ -309,10 +349,7 @@ impl TierAnalyzer {
             }
             pending.extend(imports.imports.iter().map(|(target, _)| target.clone()));
         }
-        self.server_marker
-            .write()
-            .expect("server_marker")
-            .insert(path.to_owned(), found);
+        self.keep(&self.server_marker, generation, [(path.to_owned(), found)]);
         found
     }
 
@@ -323,6 +360,7 @@ impl TierAnalyzer {
         if let Some(&cached) = self.server_only.read().expect("server_only").get(path) {
             return cached;
         }
+        let generation = self.generation();
         let mut seen = BTreeSet::new();
         let mut pending = vec![path.to_owned()];
         let mut found = false;
@@ -345,10 +383,7 @@ impl TierAnalyzer {
                 }
             }
         }
-        self.server_only
-            .write()
-            .expect("server_only")
-            .insert(path.to_owned(), found);
+        self.keep(&self.server_only, generation, [(path.to_owned(), found)]);
         found
     }
 
@@ -486,11 +521,9 @@ impl TierAnalyzer {
         {
             return cached;
         }
+        let generation = self.generation();
         let v = crate::islands::is_server_only_module(self, path, source);
-        self.server_only_module
-            .write()
-            .expect("server_only_module")
-            .insert(path.to_owned(), v);
+        self.keep(&self.server_only_module, generation, [(path.to_owned(), v)]);
         v
     }
 
@@ -508,15 +541,14 @@ impl TierAnalyzer {
         if let Some(cached) = self.file_cache.read().expect("file_cache").get(path) {
             return Ok((**cached).clone());
         }
+        let generation = self.generation();
         let text = std::fs::read_to_string(path).map_err(|e| {
             vec![krate_diag::Diagnostic::error(format!(
                 "cannot read {path}: {e}"
             ))]
         })?;
-        self.file_cache
-            .write()
-            .expect("file_cache")
-            .insert(path.to_owned(), Arc::new(text.clone()));
+        let kept = (path.to_owned(), Arc::new(text.clone()));
+        self.keep(&self.file_cache, generation, [kept]);
         Ok(text)
     }
 
@@ -557,15 +589,13 @@ impl TierAnalyzer {
         if let Some(e) = self.exports.read().expect("exports").get(path) {
             return e.clone();
         }
+        let generation = self.generation();
         let e = Arc::new(
             self.read_module(path)
                 .map(|source| crate::islands::ModuleExports::parse(path, &source))
                 .unwrap_or_default(),
         );
-        self.exports
-            .write()
-            .expect("exports")
-            .insert(path.to_owned(), e.clone());
+        self.keep(&self.exports, generation, [(path.to_owned(), e.clone())]);
         e
     }
 
@@ -649,11 +679,13 @@ impl TierAnalyzer {
         {
             return cached;
         }
+        let generation = self.generation();
         let reaches = self.scan_package(path, root);
-        self.package_reaches
-            .write()
-            .expect("package reachability")
-            .insert(path.to_owned(), reaches);
+        self.keep(
+            &self.package_reaches,
+            generation,
+            [(path.to_owned(), reaches)],
+        );
         reaches
     }
 
@@ -783,6 +815,7 @@ impl TierAnalyzer {
         if let Some(m) = self.modules.read().expect("modules").get(path) {
             return m.clone();
         }
+        let generation = self.generation();
         let mut out = ModuleImports::default();
         if let Ok(source) = self.read_module(path) {
             krate_frontend::with_allocator(|alloc| {
@@ -863,10 +896,7 @@ impl TierAnalyzer {
             });
         }
         let out = Arc::new(out);
-        self.modules
-            .write()
-            .expect("modules")
-            .insert(path.to_owned(), out.clone());
+        self.keep(&self.modules, generation, [(path.to_owned(), out.clone())]);
         out
     }
 
@@ -874,6 +904,7 @@ impl TierAnalyzer {
     /// what it imports: such a module needs its own copy in each kind of
     /// island, the rest is shared.
     pub fn reaches_react(&self, path: &str) -> bool {
+        let generation = self.generation();
         let mut stack = vec![path.to_owned()];
         let mut seen = std::collections::BTreeSet::new();
         let mut order = Vec::new();
@@ -891,16 +922,17 @@ impl TierAnalyzer {
             }
             let imports = self.imports_of(&p);
             if imports.specifiers.iter().any(|s| is_react_specifier(s)) {
-                self.reaches.write().expect("reaches").insert(p, true);
+                self.keep(&self.reaches, generation, [(p, true)]);
                 return true;
             }
             order.push(p);
             stack.extend(imports.targets.iter().cloned());
         }
-        let mut reaches = self.reaches.write().expect("reaches");
-        for p in order {
-            reaches.insert(p, false);
-        }
+        self.keep(
+            &self.reaches,
+            generation,
+            order.into_iter().map(|p| (p, false)),
+        );
         false
     }
 
@@ -979,6 +1011,7 @@ impl TierAnalyzer {
         if let Some(t) = self.tiers.read().expect("tiers").get(path) {
             return *t;
         }
+        let generation = self.generation();
         let mut graph = DiGraph::new();
         let start = graph.add_node(Tier::Krate);
         let mut clients = FxHashMap::default();
@@ -1041,10 +1074,8 @@ impl TierAnalyzer {
                 }
             }
         }
-        self.tiers
-            .write()
-            .expect("tiers")
-            .extend(ids.into_iter().map(|(p, id)| (p, graph[id])));
+        let found = ids.into_iter().map(|(p, id)| (p, graph[id]));
+        self.keep(&self.tiers, generation, found);
         graph[start]
     }
 }

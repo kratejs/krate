@@ -26,7 +26,7 @@
 //! Concurrency: a session is `Send + Sync`; builds of different pages run
 //! at the same time and share the module and page caches.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -190,6 +190,15 @@ pub struct StaticGet {
     pub body: Vec<u8>,
 }
 
+/// The files a session knows are there.
+#[derive(Default)]
+struct Known {
+    files: HashSet<PathBuf>,
+    /// Raised by every change: a build that started before one may have read
+    /// files that are gone.
+    changes: u64,
+}
+
 /// The project, served page by page.
 pub struct DevSession {
     builder: Builder,
@@ -204,6 +213,9 @@ pub struct DevSession {
     shared: Mutex<Option<Arc<Shared>>>,
     listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
     seq: AtomicU64,
+    /// Files that were there when a build read them or a change of them was
+    /// handled: a change of another one may be a new file.
+    known: Mutex<Known>,
     /// Reused across dev page builds so lazy requests do not spin up a new
     /// Tokio runtime and thread pool per page.
     bundler: krate_bundler::RolldownThreads,
@@ -283,6 +295,7 @@ impl DevSession {
             shared: Mutex::default(),
             listed: Mutex::default(),
             seq: AtomicU64::new(0),
+            known: Mutex::default(),
             bundler,
             manifest,
             bootstrap,
@@ -512,14 +525,61 @@ impl DevSession {
         {
             tw.refresh();
         }
-        if let Some(s) = self.shared.lock().expect("shared").as_ref() {
-            if let Some(t) = s.tiers.lock().expect("tiers").as_ref() {
-                t.invalidate(paths);
-            }
-            if let Some(c) = &s.cache {
-                c.forget(paths);
+        let shared = self.shared.lock().expect("shared");
+        let tiers = shared
+            .as_ref()
+            .and_then(|s| s.tiers.lock().expect("tiers").clone());
+        if self.files_moved(paths) {
+            self.base.resolver.forget();
+            if let Some(t) = &tiers {
+                t.invalidate_resolution();
             }
         }
+        if let Some(t) = &tiers {
+            t.invalidate(paths);
+        }
+        if let Some(c) = shared.as_ref().and_then(|s| s.cache.as_ref()) {
+            c.forget(paths);
+        }
+    }
+
+    /// Any file may have been added or removed (events were lost).
+    pub fn forget_resolution(&self) {
+        self.base.resolver.forget();
+        if let Some(s) = self.shared.lock().expect("shared").as_ref()
+            && let Some(t) = s.tiers.lock().expect("tiers").as_ref()
+        {
+            t.invalidate_resolution();
+        }
+    }
+
+    /// Whether imports may resolve to other files after changes of these: one
+    /// was added or removed, or one says how imports resolve. An edit of a
+    /// file builds read is neither, and what an editor wrote beside it and
+    /// moved into its place is not either.
+    fn files_moved(&self, paths: &[PathBuf]) -> bool {
+        self.base.resolver.files_changed();
+        let mut known = self.known.lock().expect("known files");
+        known.changes += 1;
+        let known = &mut known.files;
+        let mut moved = false;
+        for p in paths {
+            let now = std::fs::metadata(p);
+            // A file that was gone while a page was built is known too.
+            moved |= self.base.resolver.saw_otherwise(p, now.is_ok());
+            match now {
+                Ok(m) => {
+                    let json = p.extension().is_some_and(|e| e == "json");
+                    moved |= m.is_dir() || json || known.insert(p.clone());
+                }
+                Err(_) => {
+                    let before = known.len();
+                    known.retain(|k| !k.starts_with(p));
+                    moved |= known.len() < before;
+                }
+            }
+        }
+        moved
     }
 
     /// Every file changed (a lockfile or the runtime): the build cache reads
@@ -529,6 +589,7 @@ impl DevSession {
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
+        self.base.resolver.forget();
         if let Some(s) = self.shared.lock().expect("shared").as_ref() {
             *s.tiers.lock().expect("tiers") = None;
             if let Some(c) = &s.cache {
@@ -977,6 +1038,7 @@ impl DevSession {
         if !load_errors.is_empty() {
             return fail_all(load_errors);
         }
+        let changes = self.known.lock().expect("known files").changes;
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let staging = if direct {
             self.out.clone()
@@ -1263,6 +1325,14 @@ impl DevSession {
             .collect();
         drop(built);
         drop(output);
+        let mut known = self.known.lock().expect("known files");
+        if known.changes == changes {
+            let read = results.iter().filter_map(|r| r.as_ref().ok());
+            known
+                .files
+                .extend(read.flat_map(|b| b.inputs.iter().cloned()));
+        }
+        drop(known);
         trim_allocator();
         results
     }
