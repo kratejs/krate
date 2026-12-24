@@ -185,7 +185,8 @@ fn check(cli: &Cli) -> ExitCode {
     let warnings = lean::check(&project, &placed);
     let native = app::effective(&loaded.config);
     let engine = if webless::wanted(&native) {
-        webless::check(&project, &native, &placed)
+        let os = app::Target::default().os;
+        webless::check(&project, &native, &placed, &os)
     } else {
         Vec::new()
     };
