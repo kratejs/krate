@@ -23,7 +23,7 @@ export const hash = (lines) => {
 
 async function runNode(code, round) {
   const out = [];
-  const context = vm.createContext({ console: { log: (s) => out.push(String(s)) }, queueMicrotask });
+  const context = vm.createContext({ console: { log: (...s) => out.push(s.map(String).join(' ')) }, queueMicrotask });
   const idle = () => new Promise((ok) => setImmediate(ok));
   const report = (e) => out.push('uncaught ' + (e?.constructor?.name ?? e));
   vm.runInContext(prelude, context);
