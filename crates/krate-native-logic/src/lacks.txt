@@ -56,8 +56,8 @@ compiled Option setAttribute method
 
 # Sheets made by scripts are only on the engine so far.
 lacks CSSStyleSheet *
-lacks class CSSStyleSheet -
-lacks window CSSStyleSheet method
+engine class CSSStyleSheet -
+engine window CSSStyleSheet method
 lacks Document adoptedStyleSheets accessor
 lacks HTMLDocument adoptedStyleSheets accessor
 

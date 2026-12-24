@@ -402,3 +402,20 @@ fn asking_for_the_global_object_or_whether_text_runs_keeps_no_page_on_the_engine
         Runs::Engine(vec!["b.js uses new Function".into()])
     );
 }
+
+#[test]
+fn looking_for_constructed_sheets_keeps_no_page_on_the_engine() {
+    let root = site(
+        "sheets",
+        &[
+            ("index.html", r#"<script src="/a.js"></script>"#),
+            ("a.js", "const s = window.CSSStyleSheet ? 1 : 2;"),
+            ("b.html", r#"<script src="/b.js"></script>"#),
+            ("b.js", "const s = new CSSStyleSheet(); document.adoptedStyleSheets = [s];"),
+        ],
+    );
+    let platform = PLATFORM.iter().copied().collect::<BTreeSet<_>>();
+    let p = plan(&root.join("dist"), &platform).unwrap();
+    assert_eq!(p.pages["index.html"].runs, Runs::Compiled);
+    assert!(matches!(p.pages["b.html"].runs, Runs::Engine(_)));
+}
