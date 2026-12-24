@@ -292,16 +292,19 @@ fn a_number_of_any_size_from_a_page_is_taken() {
 
 #[test]
 fn errors_reach_the_console() {
+    // The event of an error says where it was thrown.
+    let listen = "onerror = (m, file, line) => document.title = file.split('/').pop() + ':' + line;";
     let root = site(
         "errors",
         &[
-            ("index.html", &format!("{DOC}<script src=/bad.js></script><script>Promise.reject(new Error('later'));</script>")),
+            ("index.html", &format!("{DOC}<script src=/bad.js></script><script>Promise.reject(new Error('later'));</script>").replace("<script src=", &format!("<script>{listen}</script><script src="))),
             ("bad.js", "\nfunction f() {\n  missing();\n}\nf();\n"),
         ],
     );
     let mut page = open(&root, "index.html");
     ok(&mut page, "advance 1");
     let console = ok(&mut page, "console");
+    assert_eq!(eval(&mut page, "document.title"), "\"bad.js:3\"");
     assert!(console.contains("Uncaught ReferenceError"), "{console}");
     assert!(
         console.contains("\"file\":\"https://app.localhost/bad.js\",\"line\":3"),

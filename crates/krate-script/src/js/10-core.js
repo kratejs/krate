@@ -486,7 +486,10 @@ function reportError(e) {
   if (reporting || windowTarget === null) return;
   reporting = true;
   try {
-    const ev = new ErrorEvent('error', { cancelable: true, message: `Uncaught ${message}`, error: e });
+    // The top frame of the stack is where it was thrown.
+    const at = /\(?((?:https?:|blob:)[^\s()]+):(\d+):(\d+)\)?/.exec(stack);
+    const where = at === null ? {} : { filename: at[1], lineno: +at[2], colno: +at[3] };
+    const ev = new ErrorEvent('error', { cancelable: true, message: `Uncaught ${message}`, error: e, ...where });
     dispatch(windowTarget, ev, false);
   } finally {
     reporting = false;
