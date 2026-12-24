@@ -220,25 +220,30 @@ static NATIVE: &[FnInfo] = methods! {
         Ok(V::Undef)
     };
     "clipRead" 0 |cx, _, _| Ok(host(cx).clipboard().map_or(V::Undef, |t| cx.str(&t)));
+    // The other formats, as the operations on transfers have them.
     "clipFormats" 0 |cx, _, _| {
-        let formats = host(cx).clipboard().map(|_| "text/plain".to_string());
-        Ok(strings(cx, formats.into_iter().collect()))
+        let answer = host(cx).editing("clipFormats", &[], &krate_logic_abi::pack(&[], &[]));
+        let names = krate_logic_abi::unpack(&answer).1;
+        let names = names.iter().map(|n| String::from_utf8_lossy(n).into_owned());
+        Ok(strings(cx, names.collect()))
     };
     "clipReadFormat" 1 |cx, _, args| {
-        let text = (cx.to_string(arg(args, 0))? == "text/plain")
-            .then(|| host(cx).clipboard())
-            .flatten();
-        Ok(text.map_or(V::Undef, |t| bytes(cx, t.as_bytes())))
+        let name = cx.to_string(arg(args, 0))?;
+        let asked = krate_logic_abi::pack(&[], &[name.as_bytes()]);
+        let answer = host(cx).editing("clipReadFormat", &[], &asked);
+        let found = krate_logic_abi::unpack(&answer).1;
+        Ok(found.first().map_or(V::Undef, |b| bytes(cx, b)))
     };
     "clipWriteFormats" 2 |cx, _, args| {
-        let names = cx.array_like(arg(args, 0))?;
-        let data = cx.array_like(arg(args, 1))?;
-        for (name, data) in names.into_iter().zip(data) {
-            if cx.to_string(name)? == "text/plain" {
-                let text = String::from_utf8_lossy(&bytes_of(cx, data)?).into_owned();
-                host(cx).set_clipboard(&text);
-            }
+        let mut all = Vec::new();
+        for name in cx.array_like(arg(args, 0))? {
+            all.push(cx.to_string(name)?.into_bytes());
         }
+        for data in cx.array_like(arg(args, 1))? {
+            all.push(bytes_of(cx, data)?);
+        }
+        let all: Vec<&[u8]> = all.iter().map(Vec::as_slice).collect();
+        host(cx).editing("clipWriteFormats", &[], &krate_logic_abi::pack(&[], &all));
         Ok(V::Undef)
     };
     "report" 1 |cx, _, args| {

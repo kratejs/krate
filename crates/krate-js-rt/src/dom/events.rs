@@ -513,7 +513,7 @@ impl<'g> Ctx<'g> {
         let button = h.query(form_id, buttons, 1).unwrap_or_default();
         if let Some(button) = button.first().copied() {
             if h.attribute(button, "disabled").is_none()
-                && self.call_named(node(self, button), "click", &[]).is_err()
+                && super::element::click(self, node(self, button), true).is_err()
             {
                 self.report();
             }

@@ -242,6 +242,7 @@ impl Driver<'_> {
                     WindowEvent::KeyUp { key, mods }
                 };
                 self.stage.send(self.window, event);
+                self.stage.turn();
                 Ok(String::new())
             }
             // A frame and the tasks after it.

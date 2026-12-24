@@ -2,7 +2,7 @@ use super::exotic::{declarations, value_of};
 use super::events::{dispatch, make_event};
 use super::*;
 
-pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
+pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>, trusted: bool) -> R<'g> {
     let id = id_of(cx, this)?;
     let off = host(cx).attribute(id, "disabled").is_some();
     let checked = host(cx).checked(id);
@@ -12,8 +12,19 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     if let Some(on) = checked {
         host(cx).set_checked(id, !on);
     }
-    // A click of a script is not trusted.
-    let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, V::Undef)?;
+    // A click of a script is not trusted. That of Enter in a form is, and says
+    // that nothing was clicked.
+    let init = if trusted {
+        let init = cx.object();
+        cx.define(init, cx.atom("detail"), V::Num(0.0), 7);
+        V::Obj(init)
+    } else {
+        V::Undef
+    };
+    let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, init)?;
+    if trusted {
+        super::events::trust(cx, click)?;
+    }
     let go = dispatch(cx, this, click)?;
     if go && checked.is_none() {
         // The dialog of a file input, which pages often hide behind a button.
@@ -154,6 +165,26 @@ pub(super) static ELEMENT_PROPS: Props = props! {
     "dataset" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::Dataset), Kind::Host(HostKind::Dataset(id_of(cx, this)?)))));
     "style" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::Style), Kind::Host(HostKind::Style(id_of(cx, this)?))))),
         set |cx, this, v| set_attr(cx, this, "style", v);
+    "contentEditable" |cx, this| {
+        let id = id_of(cx, this)?;
+        let value = host(cx).attribute(id, "contenteditable").map(|v| v.to_ascii_lowercase());
+        Ok(cx.str(match value.as_deref() {
+            Some("" | "true") => "true",
+            Some("false") => "false",
+            Some("plaintext-only") => "plaintext-only",
+            _ => "inherit",
+        }))
+    }, set |cx, this, v| {
+        let value = cx.to_string(v)?.to_ascii_lowercase();
+        match value.as_str() {
+            "inherit" => {
+                put_attribute(cx, id_of(cx, this)?, "contenteditable", None);
+                Ok(V::Undef)
+            }
+            "true" | "false" | "plaintext-only" => set_attr(cx, this, "contenteditable", cx.str(&value)),
+            _ => error(cx, "SyntaxError", "contentEditable is 'true', 'false', 'plaintext-only' or 'inherit'"),
+        }
+    };
     "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?)))));
     "value" |cx, this| {
         let id = id_of(cx, this)?;
@@ -356,7 +387,7 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
             None => error(cx, "SyntaxError", &format!("'{s}' is not a valid selector")),
         }
     };
-    "click" 0 |cx, this, _| click(cx, this);
+    "click" 0 |cx, this, _| click(cx, this, false);
     "focus" 0 |cx, this, _| focus(cx, this);
     "blur" 0 |cx, this, _| {
         let id = id_of(cx, this)?;

@@ -375,8 +375,9 @@ impl Scripts {
             doc.scroll_viewport_to(x, y);
         }
         state.scrolled_to(doc.viewport_scroll());
-        let listeners = listen(doc, &state, &logic);
-        doc.set_user_hook(Some(told(&state, &logic)));
+        let held = Held::default();
+        let listeners = listen(doc, &state, &logic, &held);
+        doc.set_user_hook(Some(told(&state, &logic, held)));
         self.page = Some(Compiled {
             logic,
             page: page.to_owned(),
@@ -795,6 +796,22 @@ fn control(doc: &BaseDocument, node: NodeId) -> Option<Control> {
     }
 }
 
+/// What the text control with the focus held when it got it: it says `change`
+/// when it loses it, or at Enter, with another value.
+type Held = Rc<RefCell<Option<(NodeId, String)>>>;
+
+/// Whether `node`, which has the focus, has another value than it had: then
+/// `change` is due, once.
+fn changed(held: &Held, doc: &BaseDocument, node: NodeId) -> bool {
+    let mut held = held.borrow_mut();
+    let Some((id, before)) = held.as_mut().filter(|h| h.0 == node) else {
+        return false;
+    };
+    let now = krate_doc::dom::value(doc, *id);
+    let new = now.filter(|now| now != before);
+    new.map(|now| *before = now).is_some()
+}
+
 /// After an engine started on a compiled page: the events of editing stay the
 /// compiled code's, and the listeners of the engine hear them too.
 fn heard_by_both(doc: &mut Doc, compiled: Option<UserHook>) {
@@ -821,22 +838,40 @@ fn heard_by_both(doc: &mut Doc, compiled: Option<UserHook>) {
 
 /// Tells the logic the events of editing, the clipboard, dragging and the
 /// selection, which the document has for scripts alone.
-fn told(state: &Rc<State>, logic: &Rc<RemoteLogic>) -> UserHook {
+fn told(state: &Rc<State>, logic: &Rc<RemoteLogic>, held: Held) -> UserHook {
     let (state, logic) = (state.clone(), logic.clone());
     Rc::new(move |event: &UserEvent<'_>, doc: &mut BaseDocument| {
         let (numbers, strings) = state.scripted().told(event, false);
         let strings: Vec<&[u8]> = strings.iter().map(Vec::as_slice).collect();
         let strings = krate_logic_abi::pack(&[], &strings);
-        state.enter_base(doc, || logic.user_event(event.name, &numbers, &strings))
+        let prevented = state.enter_base(doc, || {
+            logic.user_event(event.name, &numbers, &strings)
+        });
+        // At Enter a field says `change` after `keypress` and `beforeinput`.
+        let enter = matches!(event.kind, UserKind::Input { input_type, .. } if input_type == "insertLineBreak");
+        if enter
+            && event.name == "beforeinput"
+            && krate_doc::dom::tag(doc, event.target) == "input"
+            && changed(&held, doc, event.target)
+        {
+            let target = host::out(event.target);
+            state.enter_base(doc, || logic.event("change", target, false, &[0.0; 8], ""));
+            if logic.fault().is_some() {
+                state.wake_view();
+            }
+        }
+        prevented
     })
 }
 
 /// Registers the logic for the events of a document. Listeners see them all:
 /// those of the user, and those an engine dispatches for a test.
-fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<ListenerId> {
-    // What a text control held when it got the focus: it says `change` when it
-    // loses it, or at Enter, with another value.
-    let held: Rc<RefCell<Option<(NodeId, String)>>> = Rc::default();
+fn listen(
+    doc: &mut Doc,
+    state: &Rc<State>,
+    logic: &Rc<RemoteLogic>,
+    held: &Held,
+) -> Vec<ListenerId> {
     EVENTS
         .iter()
         .map(|name| {
@@ -863,21 +898,14 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                         }
                         outcome
                     };
-                    // The value changed since the focus came: `change` is due.
-                    let changed = |doc: &BaseDocument| {
-                        let mut held = held.borrow_mut();
-                        let (node, before) = held.as_mut().filter(|h| h.0 == target)?;
-                        let now = krate_doc::dom::value(doc, *node)?;
-                        (now != *before).then(|| *before = now)
-                    };
                     let data = data(name, &payload);
-                    if name == "blur" && changed(doc).is_some() {
+                    if name == "blur" && changed(&held, doc, target) {
                         send(doc, "change", false, &data);
                     }
                     // A test that fills a field says `change` itself: not again
                     // when the field is left.
                     if name == "change" {
-                        changed(doc);
+                        changed(&held, doc, target);
                     }
                     // An engine that clicks a box for a test toggles it before, and
                     // says `input` and `change` only to itself.
@@ -886,12 +914,6 @@ fn listen(doc: &mut Doc, state: &Rc<State>, logic: &Rc<RemoteLogic>) -> Vec<List
                         && matches!(control(doc, target), Some(Control::Toggle));
                     if send(doc, name, event.cancelable, &data) & outcome::PREVENTED != 0 {
                         event.prevent_default();
-                    } else if name == "keydown"
-                        && payload.text == "Enter"
-                        && krate_doc::dom::tag(doc, target) == "input"
-                        && changed(doc).is_some()
-                    {
-                        send(doc, "change", false, &data);
                     }
                     if toggled && !event.default_prevented() {
                         send(doc, "input", false, &data);

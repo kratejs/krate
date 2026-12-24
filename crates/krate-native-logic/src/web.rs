@@ -231,6 +231,8 @@ class SubmitEvent extends Event {
   }
 }
 const kState = Symbol('state');
+// Lists of files are the part of transfers, which a script that says `files` has.
+const fileList = (files) => n.fileList(files);
 // The selection is not told to scripts yet.
 const watched = { selection: false };
 const navigateTo = (href) => n.navigate(href);
@@ -386,10 +388,14 @@ const EVENTS_SHIM: &str = r#"
 for (const name of ['dtTypes', 'dtEffects', 'dtItems', 'dtFile']) n[name] = many(name);
 for (const name of ['dtNew', 'dtFree', 'dtGet', 'dtSet', 'dtClear', 'dtSetEffect', 'dtRemove', 'dtAddFile', 'dtImage', 'dtFileKeep']) n[name] = one(name);
 n.inputFiles = many('inputFiles');
+n.fileList = (files) => fileList(files);
 n.dtFileBytes = (handle) => n.editing('dtFileBytes', handle);
 const nodeOf = (id) => n.nodeOf(id);
 const StaticRange = globalThis.StaticRange;
 const isTextControl = (el) => el.localName === 'textarea' || el.localName === 'input';
+Object.defineProperty(InputEvent.prototype, 'getTargetRanges', {
+  value() { return this._ranges === undefined ? [] : this._ranges; }, writable: true, configurable: true,
+});
 // What the engine keeps beside a control is the document's here.
 const stateOf = () => ({});
 class ClipboardEvent extends Event {

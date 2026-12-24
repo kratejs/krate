@@ -1177,11 +1177,15 @@ impl ElementCx<'_, '_> {
                 };
             }
 
-            // Render text
+            // Render text. A control whose value changed since it was laid
+            // out, as a slider that is dragged, has no layout until the next.
+            let Some(layout) = input_data.editor.try_layout() else {
+                return;
+            };
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
