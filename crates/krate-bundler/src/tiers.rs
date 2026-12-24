@@ -494,6 +494,15 @@ impl TierAnalyzer {
         v
     }
 
+    /// The text of a project file the last builds read, while it is kept.
+    pub fn cached_file(&self, path: &str) -> Option<Arc<String>> {
+        self.file_cache
+            .read()
+            .expect("file_cache")
+            .get(path)
+            .cloned()
+    }
+
     /// Reads a file from disk with per-build in-memory caching (bypasses action proxies).
     pub(crate) fn read_raw_file(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
         if let Some(cached) = self.file_cache.read().expect("file_cache").get(path) {
