@@ -117,6 +117,72 @@ opt-level = 3
 [profile.shell.package.krate-native-shell]
 opt-level = 3
 
+# What only starts things, waits or talks to other programs: as small as can be.
+[profile.shell.package.accesskit]
+opt-level = "z"
+[profile.shell.package.accesskit_atspi_common]
+opt-level = "z"
+[profile.shell.package.accesskit_consumer]
+opt-level = "z"
+[profile.shell.package.accesskit_unix]
+opt-level = "z"
+[profile.shell.package.atspi-common]
+opt-level = "z"
+[profile.shell.package.fontconfig-parser]
+opt-level = "z"
+[profile.shell.package.fontique]
+opt-level = "z"
+[profile.shell.package.http]
+opt-level = "z"
+[profile.shell.package.hyper]
+opt-level = "z"
+[profile.shell.package.image]
+opt-level = "z"
+[profile.shell.package.krate-native-platform]
+opt-level = "z"
+[profile.shell.package.krate-native-proto]
+opt-level = "z"
+[profile.shell.package.krate-native-update]
+opt-level = "z"
+[profile.shell.package.krate-shell]
+opt-level = "z"
+[profile.shell.package.png]
+opt-level = "z"
+[profile.shell.package.roxmltree]
+opt-level = "z"
+[profile.shell.package.rustls]
+opt-level = "z"
+[profile.shell.package.rustls-webpki]
+opt-level = "z"
+[profile.shell.package.serde_json]
+opt-level = "z"
+[profile.shell.package.simplecss]
+opt-level = "z"
+[profile.shell.package.svgtypes]
+opt-level = "z"
+[profile.shell.package.ureq]
+opt-level = "z"
+[profile.shell.package.ureq-proto]
+opt-level = "z"
+[profile.shell.package.usvg]
+opt-level = "z"
+[profile.shell.package.winit]
+opt-level = "z"
+[profile.shell.package.x11rb]
+opt-level = "z"
+[profile.shell.package.x11rb-protocol]
+opt-level = "z"
+[profile.shell.package.xml5ever]
+opt-level = "z"
+[profile.shell.package.zbus]
+opt-level = "z"
+[profile.shell.package.zbus_names]
+opt-level = "z"
+[profile.shell.package.zip]
+opt-level = "z"
+[profile.shell.package.zvariant]
+opt-level = "z"
+
 # Drawing on the CPU: every pixel of a frame goes through these.
 [profile.shell.package.krate-doc]
 opt-level = 3
