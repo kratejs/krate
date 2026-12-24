@@ -24,7 +24,7 @@ fn a_document_waits_only_for_itself() {
         return;
     }
     let page = |n: usize| {
-        let items: String = (0..n).map(|i| format!("<p>text {i}</p>")).collect();
+        let items: String = (0..n).map(|i| format!("<p>some more text {i}</p>")).collect();
         let style = ".on p { color: red } .on.wide p { letter-spacing: 1px }";
         load(&format!(
             "<!doctype html><style>{style}</style><main>{items}</main>"
@@ -33,7 +33,9 @@ fn a_document_waits_only_for_itself() {
     let (start, done) = (Barrier::new(2), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            let mut doc = page(200);
+            // Enough texts for the pool, and too few elements for it: this one never
+            // waits for its turn to style.
+            let mut doc = page(40);
             let main = doc.select("main").unwrap();
             start.wait();
             // Told to stop also when this one panics.
@@ -44,7 +46,7 @@ fn a_document_waits_only_for_itself() {
                 }
             }
             let _stop = Stop(&done);
-            for i in 0..40 {
+            for i in 0..400 {
                 let class = ["on wide", "on"][i % 2];
                 doc.set_attribute(main, "class", class);
                 doc.resolve();
