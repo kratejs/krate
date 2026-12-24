@@ -827,10 +827,17 @@ impl ElementData {
             return false;
         };
 
-        self.mutable_style_attribute(guard)
-            .write_with(&mut guard.write())
-            .extend(source_property_declaration.drain(), Importance::Normal);
-
+        // Krate patch: what is set again keeps its place, as with `setProperty`
+        // of CSSOM; `extend` moves it to the end.
+        let block = self.mutable_style_attribute(guard);
+        let mut lock = guard.write();
+        let block = block.write_with(&mut lock);
+        let mut updates = Default::default();
+        let source = &mut source_property_declaration;
+        if !block.prepare_for_update(source, Importance::Normal, &mut updates) {
+            return false;
+        }
+        block.update(source.drain(), Importance::Normal, &mut updates);
         true
     }
 

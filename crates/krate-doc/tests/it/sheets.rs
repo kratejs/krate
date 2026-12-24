@@ -79,3 +79,15 @@ fn removing_a_cloned_style_element_leaves_the_sheet_of_its_original() {
     doc.inner_mut().mutate().remove_node(style);
     assert_ne!(width(&mut doc), 33.0);
 }
+
+#[test]
+fn a_style_property_set_again_keeps_its_place() {
+    let html = "<div style='color: red; width: 1px'>x</div>";
+    let mut doc = Doc::load(html, &Options::new("", "index.html"));
+    let div = doc.select("div").expect("an element");
+    for (name, value) in [("color", "blue"), ("height", "2px")] {
+        krate_doc::dom::set_style(doc.inner_mut(), div, name, value);
+    }
+    let style = doc.attribute(div, "style");
+    assert_eq!(style.as_deref(), Some("color: blue; width: 1px; height: 2px;"));
+}

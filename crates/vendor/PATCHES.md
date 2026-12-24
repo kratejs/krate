@@ -1154,6 +1154,13 @@ its examples and tests. Used by `../krate-soft`.
 - Checked with fcitx5 and its Hangul engine.
 - Upstreamable: yes.
 
+### Style properties keep their place
+
+- What: `blitz-dom` `node/element.rs` (`set_style_property`): `prepare_for_update` and
+  `update` of the declaration block instead of `extend`.
+- A property that was set again moved to the end of the `style` attribute, unlike in browsers.
+- Upstreamable: as it is.
+
 ## accesskit_atspi_common
 
 `accesskit_atspi_common` 0.21.2, MIT OR Apache-2.0, without its lock file and
