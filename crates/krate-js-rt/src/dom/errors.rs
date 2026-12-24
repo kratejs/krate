@@ -41,7 +41,11 @@ fn with_fields<'g>(
 /// The event of the class the parts have under `name`, when they are there:
 /// its members are on the prototype.
 fn of_part<'g>(cx: Cx<'g>, name: &str, kind: Atom, init: V<'g>) -> Option<R<'g>> {
-    let class = dom(cx).hooks.fields.get().then(|| class_proto(cx, name))??;
+    // Asking for the class runs a part that waits, which sets the flag.
+    let class = class_proto(cx, name)?;
+    if !dom(cx).hooks.fields.get() {
+        return None;
+    }
     Some(super::events::construct(cx, class, kind, init))
 }
 

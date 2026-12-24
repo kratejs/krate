@@ -101,7 +101,7 @@ macro_rules! reflect {
 }
 pub(super) static REFLECTED: Props = reflect! {
     "id" = "id" "className" = "class" "title" = "title" "name" = "name" "type" = "type"
-    "rel" = "rel" "lang" = "lang" "defaultValue" = "value" "htmlFor" = "for" "placeholder" = "placeholder";
+    "rel" = "rel" "lang" = "lang" "defaultValue" = "value" "htmlFor" = "for" "download" = "download" "placeholder" = "placeholder";
     "disabled" = "disabled" "hidden" = "hidden" "multiple" = "multiple" "open" = "open" "defaultChecked" = "checked"
     "defaultSelected" = "selected" "required" = "required" "readOnly" = "readonly"
 };

@@ -429,6 +429,13 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         cx.to_key(arg(a, 0))?,
         arg(a, 1)
     ));
+    for (at, name) in ["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"].iter().enumerate() {
+        let (a, v) = (cx.atom(name), V::Num(at as f64));
+        cx.define(p(H::Event), a, v, E);
+        if let Ok(V::Obj(class)) = cx.get_named(V::Obj(p(H::Event)), "constructor") {
+            cx.define(class, a, v, E);
+        }
+    }
     let node_constants = [
         "ELEMENT_NODE=1",
         "ATTRIBUTE_NODE=2",

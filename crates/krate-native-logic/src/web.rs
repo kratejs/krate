@@ -149,19 +149,12 @@ fn events() -> String {
         "n.eventFields();
 {classes}
 // Over what the runtime keeps of an event.
-const stopped = Object.getOwnPropertyDescriptor(Event.prototype, 'cancelBubble').get;
 Object.defineProperties(Event.prototype, Object.getOwnPropertyDescriptors({{
   get composed() {{ return !!(this._i && this._i.composed); }},
   get returnValue() {{ return !this.defaultPrevented; }},
   set returnValue(v) {{ if (!v) this.preventDefault(); }},
-  get cancelBubble() {{ return stopped.call(this); }},
-  set cancelBubble(v) {{ if (v) this.stopPropagation(); }},
   initEvent(type, bubbles, cancelable) {{ n.initEvent(this, String(type), !!bubbles, !!cancelable); }},
 }}));
-for (const [k, v] of [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]]) {{
-  Object.defineProperty(Event, k, {{ value: v, enumerable: true }});
-  Object.defineProperty(Event.prototype, k, {{ value: v, enumerable: true }});
-}}
 expose({{
   CustomEvent, UIEvent, MouseEvent, PointerEvent, WheelEvent, DragEvent, KeyboardEvent, InputEvent,
   CompositionEvent, FocusEvent, SubmitEvent, ErrorEvent, PromiseRejectionEvent, PopStateEvent,
@@ -239,6 +232,18 @@ expose({{ Attr, NamedNodeMap, DOMImplementation, HTMLDocument: Document }});
     )
 }
 
+/// `crypto`, a part of its own: many scripts only want an id of it.
+fn crypto() -> String {
+    let crypto = passage(WINDOW, "const crypto = {", "const refused = ");
+    format!(
+        "{crypto}
+class Crypto {{}}
+Object.setPrototypeOf(crypto, Crypto.prototype);
+expose({{ Crypto, crypto }});
+"
+    )
+}
+
 /// The window's classes and what it has besides timers and frames.
 fn window() -> String {
     let own = members(
@@ -254,7 +259,6 @@ fn window() -> String {
         "outerWidth outerHeight pageXOffset pageYOffset devicePixelRatio screenX screenY screenLeft \
          screenTop origin innerWidth innerHeight scrollX scrollY",
     );
-    let crypto = passage(WINDOW, "const crypto = {", "const refused = ");
     let screen = passage(WINDOW, "const screen = {", "");
     let navigator = members(
         WINDOW,
@@ -281,17 +285,14 @@ const getters = {getters};
 for (const k of Object.keys(getters)) {{
   Object.defineProperty(globalThis, k, {{ get: getters[k], set() {{}}, configurable: true, enumerable: true }});
 }}
-{crypto}
 {screen}
 globalThis.screen = screen;
-globalThis.crypto = crypto;
 add(navigator, {navigator});
 {navigation}
 add(performance, {performance});
 class Window extends EventTarget {{}}
 class History {{}}
 class Location {{}}
-class Crypto {{}}
 class Navigator {{}}
 class Performance extends EventTarget {{}}
 class Screen {{}}
@@ -304,12 +305,11 @@ for (const name of Object.getOwnPropertyNames(globalThis)) {{
 }}
 Object.setPrototypeOf(history, History.prototype);
 Object.setPrototypeOf(location, Location.prototype);
-Object.setPrototypeOf(crypto, Crypto.prototype);
 Object.setPrototypeOf(navigator, Navigator.prototype);
 Object.setPrototypeOf(performance, Performance.prototype);
 Object.setPrototypeOf(screen, Screen.prototype);
 Object.setPrototypeOf(globalThis, Window.prototype);
-expose({{ Window, History, Location, Crypto, Navigator, Performance, Screen }});
+expose({{ Window, History, Location, Navigator, Performance, Screen }});
 "
     )
 }
@@ -428,7 +428,7 @@ move(Element.prototype, 'files', [HTMLInputElement]);
 move(Element.prototype, 'select selectionStart selectionEnd selectionDirection setSelectionRange setRangeText', [HTMLInputElement, HTMLTextAreaElement]);
 move(Element.prototype, 'elements', [HTMLFormElement, HTMLFieldSetElement]);
 move(Element.prototype, 'form', [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement, HTMLOptionElement, HTMLLabelElement, HTMLFieldSetElement]);
-for (const name of 'checked defaultChecked defaultSelected defaultValue disabled hash host hostname href htmlFor multiple name open origin pathname placeholder port protocol readOnly rel required search selected src type value'.split(' ')) {{
+for (const name of 'checked defaultChecked defaultSelected defaultValue disabled hash host hostname href htmlFor multiple name open origin pathname placeholder port protocol readOnly rel required search selected src type value download'.split(' ')) {{
   delete Element.prototype[name];
 }}
 expose({{ HTMLUnknownElement, HTMLAnchorElement, HTMLAreaElement, HTMLLinkElement, HTMLTemplateElement, HTMLScriptElement, HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, HTMLDetailsElement, HTMLDialogElement, SVGGraphicsElement, SVGSVGElement, SVGPathElement, MathMLElement }});
@@ -849,7 +849,35 @@ pub static PARTS: &[Part] = &[
             "AT_TARGET", "BUBBLING_PHASE", "CAPTURING_PHASE",
         ],
         needs: &[],
-        late: &[],
+        late: &[
+            "CustomEvent",
+            "UIEvent",
+            "MouseEvent",
+            "PointerEvent",
+            "WheelEvent",
+            "DragEvent",
+            "KeyboardEvent",
+            "InputEvent",
+            "CompositionEvent",
+            "FocusEvent",
+            "SubmitEvent",
+            "ErrorEvent",
+            "PromiseRejectionEvent",
+            "PopStateEvent",
+            "HashChangeEvent",
+            "StorageEvent",
+            "MediaQueryListEvent",
+            "PageTransitionEvent",
+            "ToggleEvent",
+            "AnimationEvent",
+            "TransitionEvent",
+            "ClipboardEvent",
+            "ProgressEvent",
+            "MessageEvent",
+            "Event.composed",
+            "Event.returnValue",
+            "Event.initEvent",
+        ],
         body: events,
     },
     Part {
@@ -1116,14 +1144,14 @@ pub static PARTS: &[Part] = &[
     Part {
         name: "web_dom",
         triggers: &[
-            "attributes", "NamedNodeMap", "Attr", "createAttribute", "getAttributeNode",
-            "setAttributeNode", "getAttributeNS", "hasAttributeNS", "removeAttributeNS", "role",
-            "slot", "prefix", "shadowRoot", "webkitMatchesSelector", "moveBefore",
+            "NamedNodeMap", "Attr", "createAttribute", "getAttributeNode",
+            "setAttributeNode", "getAttributeNS", "hasAttributeNS", "removeAttributeNS", 
+            "shadowRoot", "webkitMatchesSelector", "moveBefore",
             "implementation", "DOMImplementation", "createEvent", "compatMode", "cookie",
             "referrer", "characterSet", "charset", "contentType", "documentURI", "doctype",
             "designMode", "styleSheets", "scrollingElement", "hasFocus", "images", "scripts",
-            "links", "adoptNode", "getElementsByName", "elementFromPoint", "elementsFromPoint",
-            "getAnimations", "write", "HTMLDocument", "getElementById", "lookupNamespaceURI",
+            "links", "adoptNode", "elementFromPoint", "elementsFromPoint",
+            "getAnimations", "HTMLDocument", "lookupNamespaceURI",
             "isDefaultNamespace", "wholeText", "fonts", "currentScript", "ariaLabel", "ariaHidden", "ariaExpanded",
             "ariaSelected", "ariaChecked", "ariaDisabled", "ariaPressed", "ariaCurrent",
             "ariaControls", "ariaDescribedBy", "ariaLabelledBy", "ariaLive", "ariaModal",
@@ -1135,20 +1163,29 @@ pub static PARTS: &[Part] = &[
         body: dom,
     },
     Part {
+        name: "web_crypto",
+        triggers: &["crypto", "Crypto"],
+        needs: &["web_exception"],
+        late: &["Crypto", "crypto"],
+        body: crypto,
+    },
+    Part {
         name: "web_window",
         triggers: &[
+            "screen.width",
+            "screen.height",
+            "window.screen",
+            "window.frames",
             "Window",
             "History",
             "Location",
             "Navigator",
             "Screen",
             "Performance",
-            "Crypto",
             "alert",
             "confirm",
             "prompt",
             "opener",
-            "frames",
             "frameElement",
             "isSecureContext",
             "crossOriginIsolated",
@@ -1163,8 +1200,6 @@ pub static PARTS: &[Part] = &[
             "screenY",
             "screenLeft",
             "screenTop",
-            "screen",
-            "crypto",
             "sendBeacon",
             "appVersion",
             "languages",
@@ -1243,16 +1278,9 @@ pub static PARTS: &[Part] = &[
             "ownerSVGElement",
             "viewportElement",
             "getBBox",
-            "paused",
             "currentTime",
-            "duration",
-            "readyState",
-            "play",
-            "pause",
             "canPlayType",
-            "download",
             "hreflang",
-            "relList",
             "referrerPolicy",
             "fetchPriority",
             "crossOrigin",
@@ -1264,12 +1292,10 @@ pub static PARTS: &[Part] = &[
             "dateTime",
             "srclang",
             "username",
-            "password",
             "poster",
             "playsInline",
             "autoplay",
             "muted",
-            "preload",
             ".dir",
             "document.dir",
         ],

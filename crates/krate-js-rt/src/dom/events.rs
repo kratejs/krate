@@ -611,7 +611,11 @@ pub(super) static EVENT_PROPS: Props = props! {
     "cancelable" |cx, this| Ok(V::Bool(event_of(cx, this)?.cancelable.get()));
     "defaultPrevented" |cx, this| Ok(V::Bool(event_of(cx, this)?.prevented.get()));
     "timeStamp" |cx, this| Ok(V::Num(event_of(cx, this)?.time));
-    "cancelBubble" |cx, this| Ok(V::Bool(event_of(cx, this)?.stop.get() > 0));
+    "cancelBubble" |cx, this| Ok(V::Bool(event_of(cx, this)?.stop.get() > 0)), set |cx, this, v| {
+        let e = event_of(cx, this)?;
+        if v.truthy() { e.stop.set(e.stop.get().max(1)); }
+        Ok(V::Undef)
+    };
 };
 pub(super) static EVENT: &[FnInfo] = methods! {
     "preventDefault" 0 |cx, this, _| {

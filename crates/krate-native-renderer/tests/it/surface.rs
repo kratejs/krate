@@ -140,7 +140,8 @@ fn what_a_part_adds_brings_the_part() {
             n.len() >= 6 && n.bytes().skip(1).any(|b| b.is_ascii_uppercase())
         };
         let new: Vec<&str> = now.difference(&have).filter(distinct).map(String::as_str).collect();
-        if !new.is_empty() {
+        // Members of storage are only reached through `localStorage`.
+        if !new.is_empty() && *part != "web_storage" {
             list.push_str(&format!("{part} {}\n", new.join(" ")));
         }
         have.extend(now);
