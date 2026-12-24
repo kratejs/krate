@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::path::Path;
 
-use krate_logic_abi::{ENTRY, Entry};
+use krate_logic_abi::{AHEAD, Ahead, ENTRY, Entry, VERSION};
 use krate_native_embed::sha256;
 
 /// The tables at the start of a library are within this.
@@ -16,7 +16,7 @@ const HEADERS: u64 = 64 * 1024;
 ///
 /// A library that was cut off is not for the loader of the system: it maps what
 /// the headers name and ends the program when that is not there.
-pub fn load(path: &Path, hash: Option<&str>) -> Result<Entry, String> {
+pub fn load(path: &Path, hash: Option<&str>) -> Result<Library, String> {
     // The headers say how long the file has to be; only a hash needs the rest.
     let failed = |e: std::io::Error| e.to_string();
     let mut file = std::fs::File::open(path).map_err(failed)?;
@@ -41,9 +41,36 @@ pub fn load(path: &Path, hash: Option<&str>) -> Result<Entry, String> {
     let library = unsafe { libloading::Library::new(path) }.map_err(|e| e.to_string())?;
     // SAFETY: the name is that of a function of this type.
     let entry = *unsafe { library.get::<Entry>(ENTRY.as_bytes()) }.map_err(|e| e.to_string())?;
+    // SAFETY: as above. Older libraries have none.
+    let ahead = unsafe { library.get::<Ahead>(AHEAD.as_bytes()) };
+    let ahead = ahead.ok().map(|f| *f);
     // Its code and its values live as long as the program.
     std::mem::forget(library);
-    Ok(entry)
+    Ok(Library { entry, ahead })
+}
+
+/// What a library exports.
+#[derive(Clone, Copy, Debug)]
+pub struct Library {
+    pub entry: Entry,
+    ahead: Option<Ahead>,
+}
+
+impl Library {
+    /// Of a program that has the logic in it.
+    pub fn linked(entry: Entry) -> Self {
+        Library { entry, ahead: None }
+    }
+
+    /// Makes what the next document needs that does not depend on it, on the
+    /// calling thread, which need not be that of the documents.
+    pub fn prepare(&self) {
+        if let Some(ahead) = self.ahead {
+            // SAFETY: a function of a library that stays loaded; it takes no
+            // arguments and may run on any thread.
+            unsafe { ahead(VERSION) };
+        }
+    }
 }
 
 /// The bytes at `at` as a number.

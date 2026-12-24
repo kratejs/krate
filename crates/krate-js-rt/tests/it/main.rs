@@ -609,3 +609,26 @@ fn a_page_at_rest_keeps_no_empty_chunks() {
     assert!(vm.enter(|cx| cx.pools.objs.capacity()) <= before + 256);
     work(&mut vm);
 }
+
+#[test]
+fn a_realm_moves_to_the_thread_of_its_document() {
+    let made = std::thread::spawn(|| {
+        let mut vm = Vm::new();
+        vm.enter(|cx| cx.set_global("made", V::Obj(cx.object())));
+        krate_js_rt::heap::Unopened::new(vm)
+    });
+    let mut vm = made.join().expect("a realm").take();
+    vm.collect();
+    vm.enter(|cx| {
+        let made = cx.get_named(V::Obj(cx.global()), "made").ok().unwrap();
+        cx.set_named(made, "x", cx.str("y")).ok().unwrap();
+        // The limit of the stack is the one of this thread.
+        assert!(cx.check_stack().is_ok());
+    });
+    vm.collect();
+    vm.enter(|cx| {
+        let made = cx.get_named(V::Obj(cx.global()), "made").ok().unwrap();
+        let x = cx.get_named(made, "x").ok().unwrap();
+        assert_eq!(cx.show(x), "y");
+    });
+}

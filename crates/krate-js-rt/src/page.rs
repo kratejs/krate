@@ -1,10 +1,11 @@
 //! A page on compiled scripts, as the renderer drives it: `Logic` over a `Vm`.
 
 use crate::dom::Late;
-use crate::heap::{Running, Vm};
+use crate::heap::{Running, Unopened, Vm};
 use crate::rt::ModInfo;
 use krate_logic_abi::{Host, Logic, Node};
 use std::cell::RefCell;
+use std::sync::{Mutex, PoisonError};
 
 /// What the build writes about an app: all modules, and the scripts of each
 /// page in the order they run.
@@ -34,11 +35,48 @@ pub struct Page {
     running: Running,
 }
 
+/// The realm of the first document, made while there is none.
+enum Ahead {
+    Nothing,
+    Ready(Unopened),
+    /// A document was opened: none is made ahead any more.
+    Over,
+}
+static AHEAD: Mutex<Ahead> = Mutex::new(Ahead::Nothing);
+
 impl Page {
+    /// Makes the realm the first document gets. A document that is opened
+    /// meanwhile waits for it: it would do the same work.
+    pub fn ahead(site: &'static Site) {
+        let mut ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ahead::Nothing = *ahead {
+            let mut vm = Vm::new();
+            // Those that at least half of the pages have.
+            let of = |p: &'static Scripts| p.parts.iter().chain(p.scripts).copied();
+            let mut scripts: Vec<&'static ModInfo> = site.pages.iter().flat_map(of).collect();
+            scripts.sort_by_key(|m| std::ptr::from_ref(*m));
+            let shared = scripts.chunk_by(|a, b| std::ptr::eq(*a, *b));
+            let shared = shared.filter(|uses| uses.len() * 2 >= site.pages.len());
+            let scripts: Vec<_> = shared.map(|uses| uses[0]).collect();
+            vm.enter(|cx| cx.prepare(&scripts, site.late));
+            *ahead = Ahead::Ready(Unopened::new(vm));
+        }
+    }
+
     pub fn new(host: Box<dyn Host>, site: &'static Site) -> Self {
-        let mut vm = Vm::new();
+        let ahead = {
+            let mut ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut *ahead, Ahead::Over)
+        };
+        let mut vm = match ahead {
+            Ahead::Ready(realm) => realm.take(),
+            _ => {
+                let mut vm = Vm::new();
+                vm.enter(|cx| cx.prepare(&[], site.late));
+                vm
+            }
+        };
         vm.enter(|cx| {
-            cx.prepare(&[], site.late);
             cx.open_prepared(host, site.modules, site.late);
             cx.know(site);
         });
@@ -223,6 +261,14 @@ macro_rules! logic_library {
             page.map_or(std::ptr::null(), |page| {
                 $crate::abi::serve_logic(Box::new(page))
             })
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn krate_logic_ahead(version: u32) {
+            if version == $crate::abi::VERSION {
+                // Without it the document makes its own.
+                let _ = std::panic::catch_unwind(|| $crate::page::Page::ahead(&$site));
+            }
         }
     };
 }

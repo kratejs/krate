@@ -125,7 +125,16 @@ impl Backend for Renderer {
             return Err(Error::Unsupported("the compiled logic of pages".into()));
         }
         // The first document needs them after the window is open.
-        options.runtime.spawn_blocking(krate_doc::prepare);
+        let library = logic.as_ref().and_then(|logic| logic.prepare());
+        // One thread for both: each has a stack and a heap of its own.
+        options.runtime.spawn_blocking(move || {
+            if let Some(library) = library {
+                library();
+                mark("logic ready");
+            }
+            krate_doc::prepare();
+            mark("fonts ready");
+        });
         let ends = system.start(&options)?;
         mark("window system");
         let storage = storage::of_app(&options.app_id);

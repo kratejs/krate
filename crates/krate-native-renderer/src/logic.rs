@@ -5,13 +5,14 @@
 mod host;
 mod library;
 
+use library::Library;
 pub use library::load;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use krate_doc::profile::mark;
@@ -90,17 +91,22 @@ pub enum Runs {
     Engine,
 }
 
-/// The compiled code of an app. One for all views.
-pub struct App {
-    library: PathBuf,
+/// The library of an app, loaded once by whichever thread is first.
+struct Shared {
+    path: PathBuf,
     /// Of the file, for a library that was unpacked from the program.
     hash: Option<String>,
+    /// `None` when it cannot be loaded.
+    loaded: OnceLock<Option<Library>>,
+}
+
+/// The compiled code of an app. One for all views.
+pub struct App {
+    library: Arc<Shared>,
     pages: HashMap<String, Runs>,
     fallbacks: RouteMatcher,
     /// Pages whose compiled code failed: they run on the engine from then on.
     faulted: RefCell<HashSet<String>>,
-    /// Loaded at the first compiled page; `None` when it cannot be.
-    entry: OnceCell<Option<Entry>>,
 }
 
 /// The file name of a path of a URL.
@@ -150,15 +156,17 @@ impl App {
         });
         let fallbacks = app.fallbacks.iter().map(|f| (f.0.as_str(), f.1.as_str()));
         Some(Rc::new(Self {
-            library: app
-                .library
-                .clone()
-                .unwrap_or_else(|| app.app_dir.join("logic").join(name)),
-            hash: app.library_sha256.clone(),
+            library: Arc::new(Shared {
+                path: app
+                    .library
+                    .clone()
+                    .unwrap_or_else(|| app.app_dir.join("logic").join(name)),
+                hash: app.library_sha256.clone(),
+                loaded: OnceLock::new(),
+            }),
             pages: pages.collect(),
             fallbacks: RouteMatcher::new(fallbacks).unwrap_or_default(),
             faulted: RefCell::default(),
-            entry: OnceCell::new(),
         }))
     }
 
@@ -190,19 +198,36 @@ impl App {
             })
     }
 
-    /// The function of the library that makes the logic of a document.
-    fn entry(&self) -> Option<Entry> {
-        *self.entry.get_or_init(|| {
-            let linked = LINKED.lock().unwrap_or_else(|e| e.into_inner());
-            let name = self.library.file_name();
-            if let Some((_, entry)) = linked.iter().find(|l| name == Some(l.0.as_ref())) {
-                return Some(*entry);
+    /// What loads the library and makes what the first document needs, for
+    /// another thread while the window opens and the document is parsed. An app
+    /// without a compiled page has none.
+    pub fn prepare(&self) -> Option<impl FnOnce() + Send + use<>> {
+        if self.pages.values().all(|runs| *runs == Runs::Engine) {
+            return None;
+        }
+        let library = self.library.clone();
+        Some(move || {
+            if let Some(library) = library.get() {
+                library.prepare();
             }
-            library::load(&self.library, self.hash.as_deref())
+        })
+    }
+}
+
+impl Shared {
+    fn get(&self) -> Option<Library> {
+        *self.loaded.get_or_init(|| {
+            let linked = LINKED.lock().unwrap_or_else(|e| e.into_inner());
+            let name = self.path.file_name();
+            if let Some((_, entry)) = linked.iter().find(|l| name == Some(l.0.as_ref())) {
+                return Some(Library::linked(*entry));
+            }
+            drop(linked);
+            library::load(&self.path, self.hash.as_deref())
                 .map_err(|e| {
                     eprintln!(
                         "krate: the compiled pages of {}: {e}; they run on the engine",
-                        self.library.display()
+                        self.path.display()
                     );
                 })
                 .ok()
@@ -335,7 +360,7 @@ impl Scripts {
         let Some(app) = self.app.clone() else {
             return false;
         };
-        let Some(entry) = app.entry() else {
+        let Some(Library { entry, .. }) = app.library.get() else {
             return false;
         };
         mark("library here");

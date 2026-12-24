@@ -527,6 +527,29 @@ impl Vm {
     }
 }
 
+/// A realm no document has opened yet, on its way to another thread.
+pub struct Unopened(Vm);
+
+// SAFETY: a realm owns all that it refers to, and what it counts references to
+// (`Rc`) is only held by its own values. It is tied to no thread: the limit of
+// the stack is taken anew by each `enter`, and `new` takes the realm whole, so
+// nothing of it is in use on the thread that made it. The renderer's side,
+// which is tied to one, comes with the document.
+unsafe impl Send for Unopened {}
+
+impl Unopened {
+    pub fn new(vm: Vm) -> Self {
+        #[cfg(feature = "dom")]
+        // SAFETY: as in `enter`.
+        assert!(unsafe { vm.ctx.as_ref() }.dom.get().is_none());
+        Unopened(vm)
+    }
+
+    pub fn take(self) -> Vm {
+        self.0
+    }
+}
+
 impl Default for Vm {
     fn default() -> Self {
         Self::new()

@@ -379,7 +379,8 @@ fn only_the_blocking_scripts_run_before_the_first_picture() {
     });
 }
 
-/// A library that says in a file that it was entered, and takes no version.
+/// A library that says in a file that it was entered, and on which thread, and
+/// takes no version.
 fn marking_library(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     let (source, library, mark) = (
         dir.join("lib.rs"),
@@ -387,9 +388,12 @@ fn marking_library(dir: &std::path::Path) -> (PathBuf, PathBuf) {
         dir.join("entered"),
     );
     let code = format!(
-        "#[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_entry(_: u32, _: *const u8) -> *const u8 {{\n\
-         let _ = std::fs::write({:?}, \"1\");\nstd::ptr::null()\n}}\n",
-        mark
+        "fn mark(what: &str) {{\nuse std::io::Write;\n\
+         let file = std::fs::OpenOptions::new().append(true).create(true).open({mark:?});\n\
+         let _ = writeln!(file.unwrap(), \"{{what}} {{:?}}\", std::thread::current().id());\n}}\n\
+         #[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_ahead(_: u32) {{ mark(\"ahead\") }}\n\
+         #[unsafe(no_mangle)]\npub extern \"C\" fn krate_logic_entry(_: u32, _: *const u8) -> *const u8 {{\n\
+         mark(\"entry\");\nstd::ptr::null()\n}}\n"
     );
     std::fs::write(&source, code).expect("written");
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
@@ -436,6 +440,28 @@ fn a_cut_off_library_is_not_loaded() {
         text(s, v, "out", "engine");
     });
     assert!(!mark.exists());
+}
+
+#[test]
+fn a_library_prepares_while_the_window_opens() {
+    let work = app("ahead", None);
+    let (library, mark) = marking_library(&work);
+    std::fs::create_dir_all(work.join("logic")).expect("a directory");
+    std::fs::copy(&library, work.join("logic").join("libahead.so")).expect("copied");
+    play_in(work, false, &[("/", PAGE)], move |s| {
+        let (_, v) = s.open("/");
+        // It has no logic for this version.
+        text(s, v, "out", "engine");
+        let said = || std::fs::read_to_string(&mark).unwrap_or_default();
+        s.until("the library prepared", || said().contains("ahead"));
+        let said = said();
+        let of = |what: &str| -> Vec<&str> {
+            said.lines().filter_map(|l| l.strip_prefix(what)).collect()
+        };
+        let (ahead, entry) = (of("ahead "), of("entry "));
+        assert_eq!((ahead.len(), entry.len()), (1, 1), "{said}");
+        assert_ne!(ahead, entry, "not on the thread of the window");
+    });
 }
 
 #[test]

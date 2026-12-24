@@ -39,6 +39,12 @@ pub const VERSION: u32 = 4;
 
 /// The function a library of page logic exports, by this name.
 pub const ENTRY: &str = "krate_logic_entry";
+/// The function a library may export so that the next call of [`ENTRY`] finds
+/// the part of its work done that no document is needed for.
+pub const AHEAD: &str = "krate_logic_ahead";
+/// Does that work. Any thread may call it, also while a document runs; for
+/// another version it does nothing.
+pub type Ahead = unsafe extern "C" fn(version: u32);
 /// Takes the renderer's `Host` and gives a `Logic`, or null when the versions
 /// differ.
 pub type Entry = unsafe extern "C" fn(version: u32, host: *const Table) -> *const Table;
