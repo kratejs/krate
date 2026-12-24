@@ -1398,8 +1398,9 @@ static OBJECT: List = methods! {
 fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
     let o = match v {
         V::Obj(o) => o,
-        V::Str(_) => {
-            let list = cx.list(v)?;
+        // A string has a key for each half of a pair, unlike its iterator.
+        V::Str(s) => {
+            let list = (0..s.len()).map(|i| s.unit(i).map_or(V::Undef, |u| cx.unit_str(u))).collect();
             match cx.array(list) {
                 V::Obj(o) => o,
                 _ => return Ok(V::Undef),

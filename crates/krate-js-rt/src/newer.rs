@@ -339,7 +339,7 @@ static NUMBER: &[FnInfo] = methods! {
         };
         let n = n + 0.0;
         let s = match digits {
-            Some(d) => format!("{n:.d$e}"),
+            Some(d) => format!("{:.d$e}", tie_up(n, d + 1)),
             None => format!("{n:e}"),
         };
         Ok(cx.str(&exponential(&s)))
@@ -357,6 +357,7 @@ static NUMBER: &[FnInfo] = methods! {
             return cx.range_error("toPrecision() argument must be between 1 and 100");
         }
         let (p, n) = (p as usize, n + 0.0);
+        let n = tie_up(n, p);
         let s = format!("{n:.*e}", p - 1);
         let e: i32 = s.split_once('e').and_then(|s| s.1.parse().ok()).unwrap_or(0);
         Ok(cx.str(&if e < -6 || e >= p as i32 {
@@ -518,5 +519,19 @@ impl<'g> Ctx<'g> {
         self.define(proto, self.names.name, self.str("AggregateError"), HIDDEN);
         self.define(proto, self.names.message, self.str(""), HIDDEN);
         self.add_class(&AGGREGATE, P::AggregateError, &[]);
+    }
+}
+
+/// A number that is exactly between two texts of `digits` digits goes away from
+/// zero, where Rust would pick the even one: one step further out does that.
+fn tie_up(n: f64, digits: usize) -> f64 {
+    // No double has more digits than this.
+    let all = format!("{:.800e}", n.abs());
+    let all: String = all.split('e').next().unwrap_or("").replace('.', "");
+    let rest = all.get(digits..).unwrap_or("");
+    if rest.starts_with('5') && rest[1..].bytes().all(|b| b == b'0') {
+        if n < 0.0 { n.next_down() } else { n.next_up() }
+    } else {
+        n
     }
 }

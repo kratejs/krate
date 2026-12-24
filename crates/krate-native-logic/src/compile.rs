@@ -2520,6 +2520,11 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     Ty::Val,
                 )
             }
+            e @ Expression::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) && !self.class.is_empty() => {
+                let f = self.super_index(e).unwrap_or_default();
+                let this = self.this();
+                self.call_value(&f, &this, &c.arguments, c.optional, paused)
+            }
             Expression::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
                 let f = self.super_get(m.property.name.as_str());
                 let this = self.this();
@@ -2665,6 +2670,18 @@ impl<'c, 'a> Compiler<'c, 'a> {
         Some((pre, get, set))
     }
 
+    /// `super[key]` in a method of a class.
+    fn super_index(&mut self, e: &Expression<'a>) -> Option<String> {
+        let Expression::ComputedMemberExpression(m) = e else { return None };
+        if !matches!(m.object, Expression::Super(_)) || self.class.is_empty() {
+            return None;
+        }
+        let k = self.expr(&m.expression).v();
+        let k = self.q(&format!("cx.to_key({k})"));
+        let (home, this) = self.super_home();
+        Some(self.q(&format!("cx.super_get({home}, {k}, {this})")))
+    }
+
     fn super_get(&mut self, name: &str) -> String {
         if self.class.is_empty() {
             return self.todo("super in an object literal", Span::default()).s;
@@ -2682,6 +2699,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn member(&mut self, e: &Expression<'a>) -> Ex {
+        if let Some(v) = self.super_index(e) {
+            return ex(v, Ty::Val);
+        }
         match e {
             Expression::StaticMemberExpression(m) => {
                 let name = m.property.name.as_str();

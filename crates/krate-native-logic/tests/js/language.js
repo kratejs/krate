@@ -584,3 +584,11 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   out('parse int', parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
 }
 out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)].map((n) => 1 / n), Math.hypot(Infinity, NaN), Math.hypot(3, 4), Math.hypot(1e300, 0));
+{
+  class B { hi(x) { return 'B hi ' + x; } }
+  B.prototype.k = 'kv';
+  class C extends B { run(n) { return [super['hi'](n), super[n === 1 ? 'k' : 'hi'], super['no']?.(), super['hi']?.(2)]; } }
+  out('computed super', new C().run(1));
+  out('string keys', Object.keys('a\ud83d\ude00'), Object.entries('é\ud83d\ude00').length);
+  out('ties', (2.5).toExponential(0), (-2.5).toExponential(0), (2.5).toPrecision(1), (1.25).toPrecision(2), (125).toPrecision(2), (0.000125).toExponential(1));
+}
