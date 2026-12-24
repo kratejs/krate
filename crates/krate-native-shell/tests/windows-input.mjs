@@ -1,0 +1,410 @@
+#!/usr/bin/env node
+// Real input on real windows, for a Windows machine with a desktop: keys and
+// pointer through SendInput, the clipboard, tooltips, menus, cursors, resizing.
+//
+//   node windows-input.mjs <path of krate-shell-native.exe> [report.txt]
+//
+// It takes the keyboard and the pointer for about a minute. Input is only sent
+// while a window of the shell it started is in front, and only windows of that
+// process are looked at or changed. The text of the clipboard is put back.
+import { spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const [program, report = 'windows-input-report.txt'] = process.argv.slice(2);
+if (process.platform !== 'win32') throw new Error('this test drives Windows');
+if (!program) throw new Error('usage: node windows-input.mjs <krate-shell-native.exe> [report]');
+const rest = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// --- what runs in PowerShell: one command per line, one line of JSON back ----
+
+const HELPER = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class K {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSE { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEY { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] public struct U { [FieldOffset(0)] public MOUSE mouse; [FieldOffset(0)] public KEY key; }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public U u; }
+  [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int size, flags; public IntPtr cursor; public POINT at; }
+  [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public RECT rc; }
+  public delegate bool Each(IntPtr w, IntPtr l);
+  [DllImport("user32")] public static extern bool EnumWindows(Each e, IntPtr l);
+  [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32")] public static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+  [DllImport("user32")] public static extern bool GetClientRect(IntPtr w, out RECT r);
+  [DllImport("user32")] public static extern bool ClientToScreen(IntPtr w, ref POINT p);
+  [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr w);
+  [DllImport("user32")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
+  [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32")] public static extern uint SendInput(uint n, INPUT[] i, int size);
+  [DllImport("user32")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("user32")] public static extern bool ShowWindow(IntPtr w, int how);
+  [DllImport("user32")] public static extern bool GetCursorInfo(ref CURSORINFO i);
+  [DllImport("user32")] public static extern IntPtr LoadCursor(IntPtr h, int id);
+  [DllImport("user32")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
+  [DllImport("user32")] public static extern bool SystemParametersInfo(uint what, uint n, ref int v, uint how);
+  public static List<IntPtr> Windows(uint pid) {
+    var all = new List<IntPtr>();
+    EnumWindows((w, l) => { uint p; GetWindowThreadProcessId(w, out p); if (p == pid && IsWindowVisible(w)) all.Add(w); return true; }, IntPtr.Zero);
+    return all;
+  }
+  public static bool Ours(uint pid) { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p == pid; }
+  public static void Mouse(uint flags, int data) {
+    var i = new INPUT[1]; i[0].type = 0; i[0].u.mouse.flags = flags; i[0].u.mouse.data = unchecked((uint)data);
+    SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+  }
+  public static void Key(ushort vk, ushort scan, uint flags) {
+    var i = new INPUT[1]; i[0].type = 1; i[0].u.key.vk = vk; i[0].u.key.scan = scan; i[0].u.key.flags = flags;
+    SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+  }
+}
+'@
+[void][K]::SetProcessDpiAwarenessContext([IntPtr](-4))
+function Ours { if (-not [K]::Ours($script:app)) { throw 'another window is in front; nothing was sent' } }
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try {
+    $c = $line | ConvertFrom-Json
+    $out = $true
+    switch ($c.do) {
+      'app' { $script:app = [uint32]$c.pid }
+      'windows' {
+        $out = @(foreach ($w in [K]::Windows($script:app)) {
+          $r = New-Object K+RECT; [void][K]::GetClientRect($w, [ref]$r)
+          $p = New-Object K+POINT; [void][K]::ClientToScreen($w, [ref]$p)
+          @{ id = $w.ToInt64(); x = $p.X; y = $p.Y; width = $r.R; height = $r.B; dpi = [K]::GetDpiForWindow($w) }
+        })
+      }
+      'front' { [void][K]::SetForegroundWindow([IntPtr]$c.id); Start-Sleep -Milliseconds 300; $out = [K]::Ours($script:app) }
+      'move' { Ours; [void][K]::SetCursorPos($c.x, $c.y); [K]::Mouse(1, 0) }
+      'button' { Ours; [K]::Mouse([uint32]$c.flags, 0) }
+      'wheel' { Ours; [K]::Mouse(0x800, $c.by) }
+      'key' { Ours; [K]::Key([uint16]$c.vk, 0, [uint32]$c.flags) }
+      'char' { Ours; [K]::Key(0, [uint16]$c.unit, 4); [K]::Key(0, [uint16]$c.unit, 6) }
+      'size' { [void][K]::SetWindowPos([IntPtr]$c.id, [IntPtr]::Zero, 0, 0, $c.width, $c.height, 0x16) }
+      'show' { [void][K]::ShowWindow([IntPtr]$c.id, $c.how) }
+      'cursor' {
+        $i = New-Object K+CURSORINFO; $i.size = [Runtime.InteropServices.Marshal]::SizeOf($i); [void][K]::GetCursorInfo([ref]$i)
+        $out = 'other'
+        foreach ($n in @(@('arrow', 32512), @('ibeam', 32513), @('hand', 32649), @('ew', 32644), @('no', 32648), @('wait', 32514))) {
+          if ([K]::LoadCursor([IntPtr]::Zero, $n[1]) -eq $i.cursor) { $out = $n[0] }
+        }
+      }
+      'caret' {
+        $p = [uint32]0; $t = [K]::GetWindowThreadProcessId([IntPtr]$c.id, [ref]$p)
+        $i = New-Object K+GUITHREADINFO; $i.size = [Runtime.InteropServices.Marshal]::SizeOf($i); [void][K]::GetGUIThreadInfo($t, [ref]$i)
+        $out = @{ has = ($i.caret -ne [IntPtr]::Zero); x = $i.rc.L; y = $i.rc.T }
+      }
+      'animations' { $v = 1; [void][K]::SystemParametersInfo(0x1042, 0, [ref]$v, 0); $out = ($v -ne 0) }
+      'getclip' { $out = [string](Get-Clipboard -Raw) }
+      'setclip' { Set-Clipboard -Value $c.text }
+    }
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ ok = $out } -Compress -Depth 4))
+  } catch {
+    [Console]::Out.WriteLine((ConvertTo-Json -InputObject @{ error = "$_" } -Compress))
+  }
+  [Console]::Out.Flush()
+}
+`;
+
+// --- the page ----------------------------------------------------------------
+
+const PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>input test</title><style>
+body { margin: 0; font: 14px/20px system-ui; height: 1400px }
+.at { position: absolute; left: 20px; width: 240px; height: 30px; box-sizing: border-box; margin: 0 }
+#spin { position: absolute; left: 300px; top: 20px; width: 40px; height: 40px; background: teal; animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+</style></head><body>
+<input class="at" id="field" style="top:20px">
+<input class="at" id="other" style="top:60px">
+<button class="at" id="titled" style="top:100px;cursor:pointer" title="A tooltip">titled</button>
+<div class="at" id="resize" style="top:140px;cursor:ew-resize;background:#ddd">resize</div>
+<div class="at" id="drag" draggable="true" style="top:180px;background:#fc6">drag me</div>
+<div class="at" id="drop" style="top:220px;background:#6cf">drop here</div>
+<input class="at" id="secret" type="password" style="top:260px">
+<div id="spin"></div>
+<script>
+const log = window.log = [];
+const say = (e) => log.push(e);
+for (const type of ['keydown', 'keyup']) addEventListener(type, (e) => say(type + ' ' + e.key + ' ' + e.code));
+for (const type of ['click', 'dblclick', 'contextmenu']) addEventListener(type, (e) => say(type + ' ' + e.target.id));
+addEventListener('pointerdown', (e) => say('pointer ' + e.pointerType + ' ' + e.button));
+addEventListener('focus', () => say('focus'));
+addEventListener('blur', () => say('blur'));
+document.addEventListener('visibilitychange', () => say('visibility ' + document.visibilityState));
+const drop = document.getElementById('drop');
+document.getElementById('drag').addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', 'carried'); say('dragstart'); });
+drop.addEventListener('dragover', (e) => e.preventDefault());
+drop.addEventListener('drop', (e) => { e.preventDefault(); say('drop ' + e.dataTransfer.getData('text/plain')); });
+window.frames_seen = 0;
+(function tick() { window.frames_seen++; requestAnimationFrame(tick); })();
+</script></body></html>`;
+
+// --- running -------------------------------------------------------------------
+
+const dir = mkdtempSync(join(tmpdir(), 'krate-input-'));
+mkdirSync(join(dir, 'dist'));
+writeFileSync(join(dir, 'dist', 'index.html'), PAGE);
+writeFileSync(join(dir, 'app.json'), JSON.stringify({
+  appId: 'dev.krate.inputtest', renderer: 'native', window: { title: 'Krate input test', width: 640, height: 480 },
+}));
+writeFileSync(join(dir, 'helper.ps1'), HELPER);
+
+const lines = (child) => {
+  const it = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return async () => {
+    let timer;
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('no answer in 30 s')), 30000); });
+    const { value, done } = await Promise.race([it.next(), late]).finally(() => clearTimeout(timer));
+    if (done) throw new Error('a child process ended');
+    return value.trim();
+  };
+};
+const helper = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(dir, 'helper.ps1')], { stdio: ['pipe', 'pipe', 'inherit'] });
+const helperLine = lines(helper);
+const ps = async (what) => {
+  helper.stdin.write(`${JSON.stringify(what)}\n`);
+  const answer = JSON.parse(await helperLine());
+  if (answer.error) throw new Error(answer.error);
+  return answer.ok;
+};
+const shell = spawn(resolve(program), ['--dev', dir], { stdio: ['pipe', 'pipe', 'inherit'] });
+const shellLine = lines(shell);
+const query = async (js) => {
+  shell.stdin.write(`query @json ${JSON.stringify(js)}\n`);
+  const answer = await shellLine();
+  if (!answer.startsWith('ok')) throw new Error(answer.slice(0, 300));
+  return JSON.parse(answer.slice(3) || 'null');
+};
+
+const results = [];
+const check = async (name, run) => {
+  try {
+    const note = await run();
+    results.push(`ok    ${name}${note ? ` (${note})` : ''}`);
+  } catch (e) {
+    results.push(`FAIL  ${name}: ${e.message}`);
+  }
+  console.log(results.at(-1));
+};
+const expect = (ok, what) => { if (!ok) throw new Error(what); };
+const eventually = async (what, ask) => {
+  let last;
+  for (let i = 0; i < 30; i++) {
+    last = await ask();
+    if (last === true) return;
+    await rest(100);
+  }
+  throw new Error(`${what}; last: ${JSON.stringify(last)}`);
+};
+
+const VK = { Back: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Escape: 27, Delete: 46 };
+const vk = (key) => VK[key] ?? key.toUpperCase().charCodeAt(0);
+const press = async (key, ...held) => {
+  for (const h of held) await ps({ do: 'key', vk: vk(h), flags: 0 });
+  await ps({ do: 'key', vk: vk(key), flags: 0 });
+  await ps({ do: 'key', vk: vk(key), flags: 2 });
+  for (const h of held.reverse()) await ps({ do: 'key', vk: vk(h), flags: 2 });
+  await rest(60);
+};
+const type = async (text) => {
+  for (let i = 0; i < text.length; i++) await ps({ do: 'char', unit: text.charCodeAt(i) });
+  await rest(100);
+};
+
+let win;
+const scale = () => win.dpi / 96;
+const refresh = async () => { [win] = (await ps({ do: 'windows' })).filter((w) => w.id === win.id); };
+// A place of the page, in its pixels, on the screen.
+const move = async (x, y) => ps({ do: 'move', x: Math.round(win.x + x * scale()), y: Math.round(win.y + y * scale()) });
+const button = async (flags) => { await ps({ do: 'button', flags }); await rest(60); };
+const click = async (x, y, right) => {
+  await move(x, y);
+  await button(right ? 8 : 2);
+  await button(right ? 16 : 4);
+};
+const value = (id) => query(`document.getElementById('${id}').value`);
+const logged = (entry) => query(`log.includes(${JSON.stringify(entry)})`);
+const forget = () => query('log.length = 0');
+const count = async () => (await ps({ do: 'windows' })).length;
+
+let clipboard;
+try {
+  console.log('This test takes the keyboard and the pointer for about a minute.');
+  console.log('Do not touch them. Starting in 5 seconds; Ctrl+C here stops it.');
+  await rest(5000);
+  while (await shellLine() !== 'ready') { /* what it says before */ }
+  await ps({ do: 'app', pid: shell.pid });
+  await eventually('a window', async () => (await ps({ do: 'windows' })).length > 0);
+  [win] = await ps({ do: 'windows' });
+  await rest(1000);
+  expect(await ps({ do: 'front', id: win.id }), 'the window did not come to the front; click on it and run again');
+  await refresh();
+  clipboard = await ps({ do: 'getclip' });
+
+  await check('size and scale', async () => {
+    const [w, h, r] = await query('[innerWidth, innerHeight, devicePixelRatio]');
+    expect(Math.abs(r - scale()) < 0.01, `devicePixelRatio ${r}, the window has ${scale()}`);
+    expect(Math.abs(w - 640) <= 1 && Math.abs(h - 480) <= 1, `${w} by ${h}, asked for 640 by 480`);
+    expect(Math.abs(win.width - w * r) <= 2, `client ${win.width} px for ${w} at ${r}`);
+    return `scale ${r}`;
+  });
+  await check('a click focuses a field and the pointer is a mouse', async () => {
+    await forget();
+    await click(60, 35);
+    await eventually('focus', () => query('document.activeElement.id === "field"'));
+    expect(await logged('pointer mouse 0'), 'no pointerdown of a mouse');
+    expect(await logged('click field'), 'no click');
+  });
+  await check('characters of any script', async () => {
+    const text = 'aZ 09 \u00e9\u00fc \u65e5\u672c \u{1f600}';
+    await type(text);
+    await eventually('the text', async () => (await value('field')) === text || value('field'));
+  });
+  await check('keys, their names and codes', async () => {
+    await press('a', 'Control');
+    await press('Delete');
+    await forget();
+    await press('q');
+    await press('w', 'Shift');
+    await press('Back');
+    expect(await logged('keydown q KeyQ'), 'keydown of q');
+    expect(await logged('keydown W KeyW'), 'keydown of shift w');
+    expect(await logged('keyup Shift ShiftLeft'), 'keyup of shift');
+    await eventually('the text', async () => (await value('field')) === 'q' || value('field'));
+  });
+  await check('undo and redo', async () => {
+    await press('z', 'Control');
+    const undone = await value('field');
+    await press('y', 'Control');
+    expect(undone !== 'q' && (await value('field')) === 'q', `after undo "${undone}"`);
+  });
+  await check('copy to the clipboard of Windows and paste from it', async () => {
+    await press('a', 'Control');
+    await press('c', 'Control');
+    await eventually('the clipboard', async () => (await ps({ do: 'getclip' })) === 'q');
+    await ps({ do: 'setclip', text: 'from outside \u00e9' });
+    await press('a', 'Control');
+    await press('v', 'Control');
+    await eventually('the paste', async () => (await value('field')) === 'from outside \u00e9' || value('field'));
+  });
+  await check('Tab moves the focus', async () => {
+    await press('Tab');
+    await eventually('the next field', () => query('document.activeElement.id === "other"'));
+  });
+  await check('the caret of the system follows the text field', async () => {
+    const caret = await ps({ do: 'caret', id: win.id });
+    expect(caret.has, 'no caret');
+    expect(Math.abs(caret.y - 60 * scale()) < 40 * scale(), `at ${caret.x},${caret.y}`);
+  });
+  await check('a password field takes keys', async () => {
+    await click(60, 275);
+    await type('s3cret');
+    await eventually('the text', async () => (await value('secret')) === 's3cret');
+  });
+  await check('cursor kinds', async () => {
+    const seen = [];
+    for (const [y, want] of [[35, 'ibeam'], [115, 'hand'], [155, 'ew'], [330, 'arrow']]) {
+      await move(100, y);
+      await rest(150);
+      const got = await ps({ do: 'cursor' });
+      if (got !== want) seen.push(`${got} for ${want}`);
+    }
+    expect(seen.length === 0, seen.join(', '));
+  });
+  await check('a tooltip shows after a moment and goes', async () => {
+    await move(400, 330);
+    await rest(300);
+    const before = await count();
+    await move(100, 115);
+    await eventually('a second window', async () => (await count()) === before + 1);
+    await move(400, 330);
+    await eventually('it gone', async () => (await count()) === before);
+  });
+  await check('a context menu opens and Escape closes it', async () => {
+    const before = await count();
+    await forget();
+    await click(400, 330, true);
+    await eventually('the menu', async () => (await count()) > before);
+    await press('Escape');
+    await eventually('it gone', async () => (await count()) === before);
+    expect(await logged('contextmenu '), 'no contextmenu event');
+  });
+  await check('double click', async () => {
+    await rest(700);
+    await forget();
+    await click(400, 330);
+    await click(400, 330);
+    await eventually('dblclick', () => logged('dblclick '));
+  });
+  await check('the wheel scrolls', async () => {
+    await move(400, 330);
+    await ps({ do: 'wheel', by: -360 });
+    await eventually('a scroll', () => query('scrollY > 50'));
+    await ps({ do: 'wheel', by: 3600 });
+    await eventually('back at the top', () => query('scrollY === 0'));
+  });
+  await check('drag and drop in the page', async () => {
+    await forget();
+    await move(60, 195);
+    await button(2);
+    for (const y of [200, 210, 220, 228, 235]) {
+      await move(80, y);
+      await rest(80);
+    }
+    await button(4);
+    await eventually('the drop', () => logged('drop carried'));
+  });
+  await check('resizing while the page animates', async () => {
+    await refresh();
+    const before = await query('window.frames_seen');
+    for (let i = 0; i < 20; i++) await ps({ do: 'size', id: win.id, width: Math.round((500 + i * 20) * scale()), height: Math.round((420 + i * 8) * scale()) });
+    await rest(500);
+    await refresh();
+    const [w, after] = await query('[innerWidth, window.frames_seen]');
+    expect(Math.abs(w * scale() - win.width) <= 2, `innerWidth ${w} for ${win.width} px`);
+    expect(after > before + 5, `${after - before} frames`);
+    return `${after - before} frames meanwhile`;
+  });
+  await check('minimize and restore', async () => {
+    await forget();
+    await ps({ do: 'show', id: win.id, how: 6 });
+    await eventually('hidden', () => logged('visibility hidden'));
+    await ps({ do: 'show', id: win.id, how: 9 });
+    await eventually('visible', () => logged('visibility visible'));
+  });
+  await check('less motion follows the animations of Windows', async () => {
+    const on = await ps({ do: 'animations' });
+    const reduce = await query('matchMedia("(prefers-reduced-motion: reduce)").matches');
+    expect(reduce === !on, `animations ${on ? 'on' : 'off'}, the page says reduce=${reduce}`);
+    return `animations ${on ? 'on' : 'off'}`;
+  });
+} catch (e) {
+  results.push(`FAIL  the test itself: ${e.message}`);
+  console.log(results.at(-1));
+} finally {
+  if (clipboard) await ps({ do: 'setclip', text: clipboard }).catch(() => {});
+  const failed = results.filter((r) => r.startsWith('FAIL')).length;
+  const summary = `${results.length - failed} ok, ${failed} failed`;
+  writeFileSync(report, `${results.join('\n')}\n${summary}\n`);
+  console.log(`${summary}. Report: ${resolve(report)}`);
+  shell.stdin.end();
+  helper.stdin.end();
+  await rest(2000);
+  shell.kill();
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // Windows may still hold a file of the shell.
+  }
+  process.exit(failed ? 1 : 0);
+}
