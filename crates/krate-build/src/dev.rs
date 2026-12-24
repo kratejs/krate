@@ -26,7 +26,7 @@
 //! Concurrency: a session is `Send + Sync`; builds of different pages run
 //! at the same time and share the module and page caches.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -190,6 +190,15 @@ pub struct StaticGet {
     pub body: Vec<u8>,
 }
 
+/// The files a session knows are there.
+#[derive(Default)]
+struct Known {
+    files: HashSet<PathBuf>,
+    /// Raised by every change: a build that started before one may have read
+    /// files that are gone.
+    changes: u64,
+}
+
 /// The project, served page by page.
 pub struct DevSession {
     builder: Builder,
@@ -204,6 +213,11 @@ pub struct DevSession {
     shared: Mutex<Option<Arc<Shared>>>,
     listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
     seq: AtomicU64,
+    /// The modules, bundles and rendered islands builds share.
+    memo: Arc<krate_bundler::session::Session>,
+    /// Files that were there when a build read them or a change of them was
+    /// handled: a change of another one may be a new file.
+    known: Mutex<Known>,
     /// Reused across dev page builds so lazy requests do not spin up a new
     /// Tokio runtime and thread pool per page.
     bundler: krate_bundler::RolldownThreads,
@@ -283,6 +297,8 @@ impl DevSession {
             shared: Mutex::default(),
             listed: Mutex::default(),
             seq: AtomicU64::new(0),
+            memo: Arc::default(),
+            known: Mutex::default(),
             bundler,
             manifest,
             bootstrap,
@@ -512,14 +528,64 @@ impl DevSession {
         {
             tw.refresh();
         }
-        if let Some(s) = self.shared.lock().expect("shared").as_ref() {
-            if let Some(t) = s.tiers.lock().expect("tiers").as_ref() {
-                t.invalidate(paths);
-            }
-            if let Some(c) = &s.cache {
-                c.forget(paths);
+        self.memo.forget_files(paths);
+        let shared = self.shared.lock().expect("shared");
+        let tiers = shared
+            .as_ref()
+            .and_then(|s| s.tiers.lock().expect("tiers").clone());
+        if self.files_moved(paths) {
+            self.memo.forget_bundles();
+            self.base.resolver.forget();
+            if let Some(t) = &tiers {
+                t.invalidate_resolution();
             }
         }
+        if let Some(t) = &tiers {
+            t.invalidate(paths);
+        }
+        if let Some(c) = shared.as_ref().and_then(|s| s.cache.as_ref()) {
+            c.forget(paths);
+        }
+    }
+
+    /// Any file may have been added or removed (events were lost).
+    pub fn forget_resolution(&self) {
+        self.memo.forget_bundles();
+        self.base.resolver.forget();
+        if let Some(s) = self.shared.lock().expect("shared").as_ref()
+            && let Some(t) = s.tiers.lock().expect("tiers").as_ref()
+        {
+            t.invalidate_resolution();
+        }
+    }
+
+    /// Whether imports may resolve to other files after changes of these: one
+    /// was added or removed, or one says how imports resolve. An edit of a
+    /// file builds read is neither, and what an editor wrote beside it and
+    /// moved into its place is not either.
+    fn files_moved(&self, paths: &[PathBuf]) -> bool {
+        self.base.resolver.files_changed();
+        let mut known = self.known.lock().expect("known files");
+        known.changes += 1;
+        let known = &mut known.files;
+        let mut moved = false;
+        for p in paths {
+            let now = std::fs::metadata(p);
+            // A file that was gone while a page was built is known too.
+            moved |= self.base.resolver.saw_otherwise(p, now.is_ok());
+            match now {
+                Ok(m) => {
+                    let json = p.extension().is_some_and(|e| e == "json");
+                    moved |= m.is_dir() || json || known.insert(p.clone());
+                }
+                Err(_) => {
+                    let before = known.len();
+                    known.retain(|k| !k.starts_with(p));
+                    moved |= known.len() < before;
+                }
+            }
+        }
+        moved
     }
 
     /// Every file changed (a lockfile or the runtime): the build cache reads
@@ -529,12 +595,19 @@ impl DevSession {
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
+        self.memo.forget_bundles();
+        self.base.resolver.forget();
         if let Some(s) = self.shared.lock().expect("shared").as_ref() {
             *s.tiers.lock().expect("tiers") = None;
             if let Some(c) = &s.cache {
                 c.forget_all();
             }
         }
+    }
+
+    /// How often builds reused a bundle or a render of islands.
+    pub fn reuse(&self) -> krate_bundler::session::SessionStats {
+        self.memo.stats()
     }
 
     /// Drops the cached compile of a page (a file it read changed while
@@ -977,6 +1050,7 @@ impl DevSession {
         if !load_errors.is_empty() {
             return fail_all(load_errors);
         }
+        let changes = self.known.lock().expect("known files").changes;
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let staging = if direct {
             self.out.clone()
@@ -1030,6 +1104,9 @@ impl DevSession {
             .code_highlight
             .then(|| shared.md_env.theme_css());
         app.manifest = self.manifest.clone();
+        app.session = Some(self.memo.clone());
+        // Plugins look at the files of a build in its directory.
+        app.published = (!direct && shared.plugins.is_none()).then(|| self.out.clone());
         let tiers = {
             // Keep the registry and its cached proxies together across refresh_actions.
             let actions = self.actions.read().expect("actions");
@@ -1263,7 +1340,15 @@ impl DevSession {
             .collect();
         drop(built);
         drop(output);
-        trim_allocator();
+        let mut known = self.known.lock().expect("known files");
+        if known.changes == changes {
+            let read = results.iter().filter_map(|r| r.as_ref().ok());
+            known
+                .files
+                .extend(read.flat_map(|b| b.inputs.iter().cloned()));
+        }
+        drop(known);
+        trim_when_idle();
         results
     }
 
@@ -1615,8 +1700,7 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
     }
     let mut files = Vec::new();
     walk(from, &mut files)?;
-    use rayon::prelude::*;
-    files.par_iter().try_for_each(|f| -> std::io::Result<()> {
+    let move_file = |f: &PathBuf| -> std::io::Result<()> {
         let rel = f.strip_prefix(from).expect("staged file");
         let rel_s = rel.to_string_lossy().replace('\\', "/");
         let dest = to.join(rel);
@@ -1632,7 +1716,13 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
             std::fs::write(f, html)?;
         }
         rename_retrying(f, &dest)
-    })
+    };
+    // The few files of one page take less time than waking the pool.
+    if files.len() <= 8 {
+        return files.iter().try_for_each(move_file);
+    }
+    use rayon::prelude::*;
+    files.par_iter().try_for_each(move_file)
 }
 
 /// Removes the `index.md` files below `rel` that are not in `keep`.
@@ -1818,8 +1908,38 @@ impl BuildCache for Recorder {
     }
 }
 
-/// Returns freed glibc heap pages across thread arenas back to the OS after
-/// each dev build so long-running lazy dev sessions do not grow monotonically.
+/// Has the allocator give freed memory back once no page was built for a
+/// moment. It takes tens of milliseconds, which an edit should not wait for.
+fn trim_when_idle() {
+    const IDLE: Duration = Duration::from_secs(2);
+    /// Pages built one after another are not idle, and keep no more than
+    /// this long of memory.
+    const LATEST: Duration = Duration::from_secs(30);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if LAST.lock().expect("trim").replace(Instant::now()).is_some() {
+        // A thread waits already.
+        return;
+    }
+    let wait = || {
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(IDLE);
+            let mut last = LAST.lock().expect("trim");
+            if last.is_none_or(|t| t.elapsed() >= IDLE) || start.elapsed() >= LATEST {
+                *last = None;
+                break;
+            }
+        }
+        trim_allocator();
+    };
+    let thread = std::thread::Builder::new().name("krate-dev-trim".into());
+    if thread.spawn(wait).is_err() {
+        *LAST.lock().expect("trim") = None;
+    }
+}
+
+/// Returns freed glibc heap pages across thread arenas back to the OS, so
+/// long-running lazy dev sessions do not grow monotonically.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[allow(unsafe_code)]
 fn trim_allocator() {

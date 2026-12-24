@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use krate_diag::Diagnostic;
 use rustc_hash::FxHashMap;
 
-use crate::app::{AppConfig, CompiledPage, content_hash, full_hash, prefix_css_urls, write_file};
+use crate::app::{AppConfig, CompiledPage, content_hash, full_hash, prefix_css_urls, write_output};
 use crate::bundler::BundleOutput;
 use crate::client::ClientCompiler;
 use crate::scope_names::ScopeNames;
@@ -343,7 +343,7 @@ pub(crate) fn plan_and_write_all(
             return Ok(Some(name.clone()));
         }
         let name = format!("assets/styles-{}.css", &h[..16]);
-        write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
+        write_output(cfg, &name, css.as_bytes())?;
         written_files.insert(h, name.clone());
         Ok(Some(name))
     };

@@ -308,7 +308,8 @@ fn run(
     }];
     req.entry_names = "[name].mjs".into();
     req.chunk_names = "[name]-[hash].mjs".into();
-    let bundle = bundler.bundle(&req).map_err(|e| {
+    let bundle = crate::app::bundle_in_session(cfg, "react-island-ssr", &req, bundler);
+    let bundle = bundle.map_err(|e| {
         (
             "their server bundle failed".to_owned(),
             e.into_iter()
@@ -316,6 +317,18 @@ fn run(
                 .collect(),
         )
     })?;
+    let run = || run_islands(cfg, &bundle);
+    match &cfg.session {
+        Some(session) => session.render(&bundle, run),
+        None => run(),
+    }
+}
+
+/// Runs the script of `bundle` in Node; its results by placeholder key.
+fn run_islands(
+    cfg: &AppConfig,
+    bundle: &crate::bundler::BundleOutput,
+) -> Result<BTreeMap<String, IslandResult>, (String, Vec<Diagnostic>)> {
     let dir_guard = work_dir(&cfg.root).map_err(|e| (e.to_string(), Vec::new()))?;
     let dir = dir_guard.path().to_path_buf();
     let mut entry = None;

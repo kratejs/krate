@@ -60,6 +60,7 @@ mod scope_parts;
 pub mod server;
 mod server_icons;
 pub mod server_islands;
+pub mod session;
 mod show_if;
 mod signals;
 pub mod slice;

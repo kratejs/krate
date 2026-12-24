@@ -116,11 +116,20 @@ fn digest_str(s: &str) -> String {
 impl DiskCache {
     /// Forgets the file digests read so far, so the next lookup reads the
     /// files again (a dev session calls it when files change).
+    ///
+    /// Records this cache stored that read one of them go too. Digests are
+    /// taken when a record is stored, so a file written after the build read
+    /// it has the new digest there, for output made from the old contents.
     pub fn forget(&self, paths: &[PathBuf]) {
         let mut d = self.digests.lock().expect("digests");
         for p in paths {
             d.remove(p);
         }
+        drop(d);
+        let changed = |(input, _): &(String, String)| paths.iter().any(|p| p == Path::new(input));
+        let mut current = self.current.lock().expect("index");
+        current.pages.retain(|_, r| !r.inputs.iter().any(changed));
+        current.bundles.retain(|_, r| !r.inputs.iter().any(changed));
     }
 
     /// Drops the record this cache stored for a page: a file it read
@@ -577,6 +586,50 @@ mod tests {
         assert!(stale(t.path()).unwrap().contains("cannot be read"));
         std::fs::write(dir.join("stamp.json"), r#"{"krate":"0.5.0","schema":"9"}"#).unwrap();
         assert!(stale(t.path()).unwrap().contains("v0.5.0"));
+    }
+
+    /// A page's file is written after the page was compiled and before its
+    /// record is stored: the record names the new file for the old page.
+    #[test]
+    fn a_record_of_a_file_that_changed_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cfg = krate_config::Config::default_for(root);
+        let images = Arc::new(Images::new(root, &root.join("public"), &cfg));
+        let registry = Arc::new(krate_highlight::Registry::new());
+        let markdown = Arc::new(MarkdownEnv::new(&cfg, root, registry, None));
+        let cache = DiskCache::open(root, "one".into(), None, images, markdown, None);
+        let source = root.join("index.tsx");
+        std::fs::write(&source, "new").unwrap();
+        let page = Page {
+            route: "/".into(),
+            slug: "index".into(),
+            source: source.clone(),
+            layouts: Vec::new(),
+            errors: Vec::new(),
+            html_file: "index.html".into(),
+            props: None,
+            pattern: None,
+        };
+        let key = cache.page_key(&page);
+        let record = PageRecord {
+            inputs: cache
+                .page_inputs(&page, &[source.to_string_lossy().into_owned()].into())
+                .0,
+            ..Default::default()
+        };
+        assert!(cache.inputs_valid(&record.inputs));
+        let stored = || cache.current.lock().unwrap().pages.contains_key(&key);
+        cache
+            .current
+            .lock()
+            .unwrap()
+            .pages
+            .insert(key.clone(), record);
+        cache.forget(&[root.join("other.tsx")]);
+        assert!(stored());
+        cache.forget(&[source]);
+        assert!(!stored());
     }
 
     #[test]

@@ -498,6 +498,8 @@ pub struct ClientCompiler {
     base_path: String,
     /// Modules compiled by earlier builds.
     cache: Option<Arc<dyn crate::cache::BuildCache>>,
+    /// Modules compiled by earlier builds of a dev session.
+    session: Option<Arc<crate::session::Session>>,
     /// Names modules may use without importing them: (name, specifier).
     host_globals: Vec<(&'static str, &'static str)>,
     /// Environment defines replaced in every project module, and their
@@ -522,6 +524,9 @@ pub struct ClientCompiler {
     /// exports, by path, and whether its imports can lead to one.
     live_exports: Mutex<BTreeMap<String, Arc<BTreeMap<String, client::Live>>>>,
     leads_to_live: Mutex<BTreeMap<String, bool>>,
+    /// What [`Self::compiles`] says of a path: every import of a module asks,
+    /// and the answer takes the package.json files above it.
+    compiles: std::sync::RwLock<rustc_hash::FxHashMap<String, bool>>,
     /// The exports that are shown not to change (see `crate::inert`).
     pub(crate) inert: crate::inert::Found,
     /// The custom hooks each module compiled here exports, by path.
@@ -594,6 +599,7 @@ impl ClientCompiler {
             asset_errors: Mutex::default(),
             base_path: String::new(),
             cache: None,
+            session: None,
             host_globals: Vec::new(),
             defines: Default::default(),
             defines_key: String::new(),
@@ -604,6 +610,7 @@ impl ClientCompiler {
             reactive_exports: Default::default(),
             live_exports: Default::default(),
             leads_to_live: Default::default(),
+            compiles: Default::default(),
             inert: Default::default(),
             hook_exports: Default::default(),
             renderer_exports: Default::default(),
@@ -766,6 +773,13 @@ impl ClientCompiler {
     /// facade is sealed: their code does not depend on it then).
     pub fn with_cache(mut self, cache: Option<Arc<dyn crate::cache::BuildCache>>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    /// Reuses modules the builds of a dev session compiled, and keeps new
+    /// ones there instead of in the cache.
+    pub fn with_session(mut self, session: Option<Arc<crate::session::Session>>) -> Self {
+        self.session = session;
         self
     }
 
@@ -1043,6 +1057,16 @@ impl ClientCompiler {
     /// alias (`@/cart`, `#cart`, `lib/cart`) can name a project file, and a
     /// package name can be a link to a workspace package.
     pub(crate) fn compiles(&self, path: &str) -> bool {
+        if let Some(known) = self.compiles.read().expect("compiles").get(path) {
+            return *known;
+        }
+        let compiles = self.is_compiled(path);
+        let mut all = self.compiles.write().expect("compiles");
+        all.insert(path.to_owned(), compiles);
+        compiles
+    }
+
+    fn is_compiled(&self, path: &str) -> bool {
         let linked = in_node_modules(path)
             .then(|| krate_diag::paths::canonicalize(path).ok())
             .flatten();
@@ -1589,10 +1613,18 @@ impl ClientCompiler {
             }
             key
         };
-        if cacheable
-            && let Some(cache) = &self.cache
-            && let Some(cached) = cache.module(path, &cache_key())
-        {
+        let kept = || -> Option<crate::session::KeptModule> {
+            if let Some(session) = &self.session {
+                return session.module(path, &cache_key());
+            }
+            let cached = self.cache.as_ref()?.module(path, &cache_key())?;
+            Some(crate::session::KeptModule {
+                module: Arc::new(cached.module),
+                signal_css: cached.signal_css,
+                signal_nojs: cached.signal_nojs,
+            })
+        };
+        if cacheable && let Some(cached) = kept() {
             if let Some(css) = cached.signal_css {
                 self.signal_css
                     .lock()
@@ -1610,7 +1642,7 @@ impl ClientCompiler {
                 .lock()
                 .expect("modules")
                 .entry(path.to_owned())
-                .or_insert(Arc::new(cached.module))
+                .or_insert(cached.module)
                 .clone();
         }
         // Inline server actions are the runtime's proxies in the browser.
@@ -1688,29 +1720,36 @@ impl ClientCompiler {
             diagnostics,
         });
         if cacheable
-            && let Some(cache) = &self.cache
+            && (self.session.is_some() || self.cache.is_some())
             && !m.diagnostics.iter().any(|d| !d.is_warning())
         {
-            let signal_css = self
-                .signal_css
-                .lock()
-                .expect("signal styles")
-                .get(path)
-                .cloned();
-            cache.store_module(
-                path,
-                &cache_key(),
-                &crate::cache::CachedModule {
-                    module: (*m).clone(),
-                    signal_css,
-                    signal_nojs: self
-                        .signal_nojs
-                        .lock()
-                        .expect("signal styles")
-                        .get(path)
-                        .cloned(),
-                },
-            );
+            let of = |styles: &Mutex<BTreeMap<String, String>>| {
+                styles.lock().expect("signal styles").get(path).cloned()
+            };
+            let signal_css = of(&self.signal_css);
+            let signal_nojs = of(&self.signal_nojs);
+            if let Some(session) = &self.session {
+                let module = m.clone();
+                session.store_module(
+                    path,
+                    &cache_key(),
+                    crate::session::KeptModule {
+                        module,
+                        signal_css,
+                        signal_nojs,
+                    },
+                );
+            } else if let Some(cache) = &self.cache {
+                cache.store_module(
+                    path,
+                    &cache_key(),
+                    &crate::cache::CachedModule {
+                        module: (*m).clone(),
+                        signal_css,
+                        signal_nojs,
+                    },
+                );
+            }
         }
         self.modules
             .lock()
@@ -1833,7 +1872,13 @@ impl ClientCompiler {
                     allow_roots: self.css_import_roots.clone(),
                     package_roots: self
                         .package_roots
-                        .get_or_init(|| linked_package_roots(&self.root))
+                        .get_or_init(|| {
+                            let find = || linked_package_roots(&self.root);
+                            match &self.session {
+                                Some(session) => session.package_roots(find),
+                                None => find(),
+                            }
+                        })
                         .clone(),
                     resolve: Some(Box::new(move |spec: &str, from: &str| {
                         resolve_css_specifier(&tiers, spec, from)
