@@ -232,7 +232,10 @@ impl BaseDocument {
     }
 
     pub(crate) fn reset_node_scroll_state(&mut self, node_id: NodeId) {
-        self.nodes.hidden_scrolls.remove(&node_id);
+        // Krate patch: as a rule there are none, and this is asked for each node.
+        if !self.nodes.hidden_scrolls.is_empty() {
+            self.nodes.hidden_scrolls.remove(&node_id);
+        }
         if let Some(layout) = self.nodes[node_id].try_layout_data_mut()
             && layout.scroll_offset != Point::ZERO
         {

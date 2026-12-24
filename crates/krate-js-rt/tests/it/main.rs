@@ -873,10 +873,14 @@ fn a_write_that_is_not_noted_is_found() {
 #[test]
 fn a_moment_of_rest_is_used_for_less() {
     let mut vm = Vm::new();
-    vm.collect();
     let count = |vm: &mut Vm| vm.enter(|cx| cx.pools.objs.len());
-    let before = count(&mut vm);
     let make = |vm: &mut Vm, n: usize| vm.enter(|cx| (0..n).for_each(|_| _ = cx.object()));
+    let start = count(&mut vm);
+    make(&mut vm, 50_000);
+    vm.still();
+    assert_eq!(count(&mut vm), start + 50_000, "the page just came");
+    vm.collect();
+    let before = count(&mut vm);
     make(&mut vm, 100);
     vm.still();
     assert_eq!(count(&mut vm), before + 100, "not worth it");

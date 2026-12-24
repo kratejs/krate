@@ -1342,7 +1342,10 @@ impl BaseDocument {
         if drag_references_node {
             self.drag_mode = DragMode::None;
         }
-        self.scrollbar_activity.remove(&node_id);
+        // Krate patch: as a rule there is none, and this is asked for each node.
+        if !self.scrollbar_activity.is_empty() {
+            self.scrollbar_activity.remove(&node_id);
+        }
     }
 
     pub(crate) fn drop_node_ignoring_parent(&mut self, node_id: NodeId) -> Option<Node> {

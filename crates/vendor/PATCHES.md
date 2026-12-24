@@ -1300,3 +1300,12 @@ memory of text layouts: a page keeps one for each of its paragraphs.
   forgets what is known.
 - Test: `a_font_that_comes_later_is_used` in `fonts.rs` of `../krate-doc/tests/it`.
 - Upstreamable: yes.
+
+### P7. A dropped node asks no empty tables
+
+- What: `blitz-dom` `document.rs` (`clear_interaction_state_for_removed_node`) and
+  `scrolling.rs` (`reset_node_scroll_state`) ask `scrollbar_activity` and
+  `hidden_scrolls` only when something is in them.
+- Each question hashes the id, also of an empty table: three times for a node, a
+  fifth of what clearing up after a list that a filter changed cost.
+- Upstreamable: yes.

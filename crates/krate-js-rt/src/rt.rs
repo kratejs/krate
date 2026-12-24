@@ -746,6 +746,10 @@ impl<'g> Ctx<'g> {
     /// interaction collect in its middle. Less than that is not worth the time
     /// it takes to look through what lives.
     pub fn due_when_still(&self) -> Due {
+        // Everything is collected a while after a page came: not twice.
+        if self.live.get() == 0 {
+            return Due::Nothing;
+        }
         self.due_beyond(self.live.get() / 2 * 3 + (1 << 20), 1 << 20)
     }
 
