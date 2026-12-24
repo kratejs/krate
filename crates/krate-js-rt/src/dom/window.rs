@@ -331,23 +331,34 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             cx.define(class, a, v, E);
         }
     }
-    for name in [
-        "UIEvent",
-        "MouseEvent",
-        "PointerEvent",
-        "KeyboardEvent",
-        "InputEvent",
-        "FocusEvent",
+    // Each has its own prototype, so that `instanceof` tells them apart.
+    for (name, parent) in [
+        ("UIEvent", ""),
+        ("MouseEvent", "UIEvent"),
+        ("PointerEvent", "MouseEvent"),
+        ("KeyboardEvent", "UIEvent"),
+        ("InputEvent", "UIEvent"),
+        ("FocusEvent", "UIEvent"),
     ] {
         static F: FnInfo = FnInfo::new(
             "UIEvent",
-            |cx, _, _, a| new_event(cx, H::UiEvent, cx.to_key(arg(a, 0))?, arg(a, 1)),
+            |cx, env, _, a| match env[0] {
+                V::Obj(class) => {
+                    super::events::construct(cx, class, cx.to_key(arg(a, 0))?, arg(a, 1))
+                }
+                _ => no(cx),
+            },
             1,
             FnKind::Ctor,
         );
-        let f = cx.func(&F, &[]);
+        let proto = match super::events::class_proto(cx, parent) {
+            Some(up) => cx.alloc_with(up, Kind::Plain),
+            None => p(H::UiEvent),
+        };
+        let f = cx.func(&F, &[V::Obj(proto)]);
         if let V::Obj(o) = f {
-            cx.add(o, cx.names.prototype, V::Obj(p(H::UiEvent)), 0);
+            cx.add(o, cx.names.prototype, V::Obj(proto), 0);
+            cx.define(proto, cx.names.constructor, f, crate::object::W | C);
         }
         cx.set_global(name, f);
     }

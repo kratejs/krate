@@ -95,6 +95,33 @@ pub fn new_event<'g>(cx: Cx<'g>, h: H, kind: Atom, init: V<'g>) -> R<'g> {
     make_event(cx, h, kind, flag("bubbles")?, flag("cancelable")?, init)
 }
 
+/// The prototype of an event class of the window, if `name` is one.
+pub(super) fn class_proto<'g>(cx: Cx<'g>, name: &str) -> Option<&'g Obj<'g>> {
+    if name.is_empty() {
+        return None;
+    }
+    let class = cx.get_named(V::Obj(cx.global()), name).ok()?;
+    match cx.get_named(class, "prototype").ok()? {
+        V::Obj(o) => Some(o),
+        _ => None,
+    }
+}
+
+/// The class of an event the runtime raises, by its name.
+fn class_of(name: &str, edit: bool) -> &'static str {
+    match name {
+        "click" | "auxclick" | "contextmenu" => "PointerEvent",
+        "dblclick" => "MouseEvent",
+        "focus" | "blur" | "focusin" | "focusout" => "FocusEvent",
+        "input" | "beforeinput" if edit => "InputEvent",
+        _ if name.starts_with("pointer") => "PointerEvent",
+        _ if name.starts_with("mouse") => "MouseEvent",
+        _ if name.starts_with("key") => "KeyboardEvent",
+        _ => "",
+    }
+}
+
+/// An event the runtime raises: of the class its name says.
 pub(super) fn make_event<'g>(
     cx: Cx<'g>,
     h: H,
@@ -102,6 +129,35 @@ pub(super) fn make_event<'g>(
     bubbles: bool,
     cancelable: bool,
     init: V<'g>,
+) -> R<'g> {
+    let class = (h == H::UiEvent).then(|| {
+        let edit = matches!(init, V::Obj(o) if o.shape.get().find(cx.atom("inputType")).is_some());
+        class_proto(cx, class_of(&cx.atom_name(kind), edit))
+    });
+    event_object(cx, h, kind, bubbles, cancelable, init, class.flatten())
+}
+
+/// What `new` of an event class with the prototype `class` makes, or of a
+/// class that extends it.
+pub(super) fn construct<'g>(cx: Cx<'g>, class: &'g Obj<'g>, kind: Atom, init: V<'g>) -> R<'g> {
+    let flag = |name: &str| match init {
+        V::Obj(_) => cx.get_named(init, name).map(|v| v.truthy()),
+        _ => Ok(false),
+    };
+    let (bubbles, cancelable) = (flag("bubbles")?, flag("cancelable")?);
+    // An object is the class of a `super` call.
+    let own = (!matches!(cx.new_target.get(), V::Obj(_))).then_some(class);
+    event_object(cx, H::UiEvent, kind, bubbles, cancelable, init, own)
+}
+
+fn event_object<'g>(
+    cx: Cx<'g>,
+    h: H,
+    kind: Atom,
+    bubbles: bool,
+    cancelable: bool,
+    init: V<'g>,
+    class: Option<&'g Obj<'g>>,
 ) -> R<'g> {
     let e = EventData {
         kind: Cell::new(kind),
@@ -116,7 +172,11 @@ pub(super) fn make_event<'g>(
         current: Cell::new(V::Null),
         time: dom(cx).time(),
     };
-    let o = cx.alloc_new(P::Host(h), Kind::Host(HostKind::Event(Box::new(e))))?;
+    let kind = Kind::Host(HostKind::Event(Box::new(e)));
+    let o = match class {
+        Some(proto) => cx.alloc_with(proto, kind),
+        None => cx.alloc_new(P::Host(h), kind)?,
+    };
     // What the constructor was given and `Event` does not have, as members
     // of the object: `detail`, `key`, `inputType`.
     if let V::Obj(init) = init {
