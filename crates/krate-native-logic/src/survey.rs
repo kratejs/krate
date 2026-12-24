@@ -25,11 +25,33 @@ struct Survey<'s, 'a> {
     uses: Uses,
     semantic: &'s Semantic<'a>,
     source: &'a str,
+    /// Inside the block of this many `try` statements that catch.
+    caught: u32,
 }
 
 impl Survey<'_, '_> {
     fn add(&mut self, name: &str) {
         *self.uses.features.entry(name.to_string()).or_default() += 1;
+    }
+
+    /// Uses of `Function` that do the same where it only makes the function
+    /// that returns the global object: that one, and the probe for whether
+    /// text can be made into code, where a `catch` takes the answer.
+    fn harmless(&self, arguments: &[Argument<'_>]) -> bool {
+        let text = |a: &Argument<'_>| match a {
+            Argument::StringLiteral(s) => s.value.as_str().map(str::to_string),
+            Argument::TemplateLiteral(t) if t.expressions.is_empty() => {
+                t.quasis.first().map(|q| q.value.raw.to_string())
+            }
+            _ => None,
+        };
+        match arguments {
+            [] => self.caught > 0,
+            [a] => text(a).is_some_and(|t| {
+                t.trim().trim_end_matches(';') == "return this" || (t.is_empty() && self.caught > 0)
+            }),
+            _ => false,
+        }
     }
 
     fn regex(&mut self, pattern: &str, flags: &str) {
@@ -190,7 +212,15 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
         } else {
             "try catch"
         });
-        walk::walk_try_statement(self, s);
+        self.caught += u32::from(s.handler.is_some());
+        self.visit_block_statement(&s.block);
+        self.caught -= u32::from(s.handler.is_some());
+        if let Some(handler) = &s.handler {
+            self.visit_catch_clause(handler);
+        }
+        if let Some(finalizer) = &s.finalizer {
+            self.visit_block_statement(finalizer);
+        }
     }
 
     fn visit_unary_expression(&mut self, e: &UnaryExpression<'a>) {
@@ -284,7 +314,8 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
             && matches!(
                 id.name.as_str(),
                 "Function" | "RegExp" | "Proxy" | "WeakRef"
-            ) {
+            )
+            && !(id.name == "Function" && self.harmless(&e.arguments)) {
                 self.add(&format!("new {}", id.name));
             }
         walk::walk_new_expression(self, e);
@@ -302,7 +333,7 @@ impl<'a> Visit<'a> for Survey<'_, 'a> {
                     .get_reference(id.reference_id())
                     .symbol_id()
                     .is_none();
-                if free {
+                if free && !(id.name == "Function" && self.harmless(&e.arguments)) {
                     self.add(&format!("{}()", id.name));
                 }
             }
@@ -352,6 +383,7 @@ pub fn survey(source: &str, module: bool) -> Uses {
         },
         semantic: &semantic,
         source,
+        caught: 0,
     };
     s.visit_program(&parsed.program);
     s.uses

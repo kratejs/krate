@@ -334,3 +334,28 @@ fn shadow_roots_and_custom_elements_stay_on_the_engine() {
     assert!(why("c.html").contains("declares a shadow root"), "{}", why("c.html"));
     assert!(p.warnings.iter().all(|w| !w.contains("`get`") && !w.contains("`host`")), "{:?}", p.warnings);
 }
+
+#[test]
+fn asking_for_the_global_object_or_whether_text_runs_keeps_no_page_on_the_engine() {
+    let page = r#"<script src="/a.js"></script>"#;
+    let other = r#"<script src="/b.js"></script>"#;
+    let root = site(
+        "probe",
+        &[
+            ("index.html", page),
+            ("other.html", other),
+            (
+                "a.js",
+                "var g = self || Function(`return this`)(); try { new Function(''); g.fast = 1 } catch {}",
+            ),
+            ("b.js", "try { new Function('return 1')() } catch {}"),
+        ],
+    );
+    let platform: BTreeSet<_> = ["self"].into_iter().collect();
+    let p = plan(&root.join("dist"), &platform).unwrap();
+    assert_eq!(p.pages["index.html"].runs, Runs::Compiled);
+    assert_eq!(
+        p.pages["other.html"].runs,
+        Runs::Engine(vec!["b.js uses new Function".into()])
+    );
+}
