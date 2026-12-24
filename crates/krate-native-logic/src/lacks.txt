@@ -52,3 +52,17 @@ compiled HTMLOptionElement setAttribute method
 compiled Image setAttribute method
 compiled Option removeAttribute method
 compiled Option setAttribute method
+
+# Shadow trees and custom elements. The build keeps what uses them on the engine.
+lacks Element attachShadow method
+lacks Element assignedSlot readonly
+lacks Text assignedSlot readonly
+lacks HTMLSlotElement assignedElements method
+lacks HTMLSlotElement assignedNodes method
+lacks ShadowRoot *
+lacks CustomElementRegistry *
+lacks class CustomElementRegistry -
+lacks class ShadowRoot DocumentFragment
+lacks window CustomElementRegistry method
+lacks window ShadowRoot method
+lacks window customElements data

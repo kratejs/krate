@@ -17,6 +17,8 @@ pub struct PageScripts {
     pub remote: BTreeSet<String>,
     /// The markup has popovers, which work without a script naming them.
     pub popovers: bool,
+    /// The markup declares shadow roots, which compiled pages do not have.
+    pub shadow: bool,
 }
 
 #[derive(Debug)]
@@ -173,6 +175,7 @@ pub fn load(root: &Path) -> std::io::Result<Site> {
         }
         now.append(&mut later);
         page.order = now;
+        page.shadow = html.contains("shadowrootmode=");
         page.popovers = html.contains("popovertarget") || html.contains(" popover");
         site.pages.insert(name, page);
     }

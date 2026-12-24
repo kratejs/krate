@@ -225,3 +225,29 @@ fn a_page_that_reads_what_compiled_pages_lack_is_not_compiled() {
     };
     assert!(why[0].starts_with("a.js:1:35 reads `webkitThing`"), "{why:?}");
 }
+
+#[test]
+fn shadow_roots_and_custom_elements_stay_on_the_engine() {
+    let root = site(
+        "shadow",
+        &[
+            ("index.html", r#"<script src="/a.js"></script>"#),
+            ("a.js", "\ncustomElements.define('a-b', class extends HTMLElement {});"),
+            ("b.html", r#"<script src="/b.js"></script>"#),
+            ("b.js", "const m = new Map(); m.get(1); location.host;\ndocument.body.attachShadow({ mode: 'open' });"),
+            ("c.html", r#"<div><template shadowrootmode="open"></template></div><script src="/c.js"></script>"#),
+            ("c.js", "console.log(1);"),
+        ],
+    );
+    let platform = PLATFORM.iter().copied().collect::<BTreeSet<_>>();
+    let p = plan(&root.join("dist"), &platform).unwrap();
+    let why = |page: &str| match &p.pages[page].runs {
+        Runs::Engine(why) => why.join("; "),
+        runs => panic!("{page}: {runs:?}"),
+    };
+    assert!(why("index.html").contains("a.js:2:1 reads `customElements`"), "{}", why("index.html"));
+    assert!(why("b.html").contains("b.js:2:"), "{}", why("b.html"));
+    assert!(why("b.html").contains("`attachShadow`"), "{}", why("b.html"));
+    assert!(why("c.html").contains("declares a shadow root"), "{}", why("c.html"));
+    assert!(p.warnings.iter().all(|w| !w.contains("`get`") && !w.contains("`host`")), "{:?}", p.warnings);
+}

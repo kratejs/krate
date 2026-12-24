@@ -64,9 +64,6 @@ const NEEDS_ENGINE: &[&str] = &[
     "BigInt literal",
 ];
 
-/// Shadow trees and custom elements: the compiled DOM has neither yet.
-const NEEDS_ENGINE_NAMES: &[&str] = &["attachShadow", "customElements"];
-
 /// Names a page finds on `globalThis` without any script.
 pub fn platform() -> BTreeSet<&'static str> {
     include_str!("platform.txt").split_whitespace().collect()
@@ -136,12 +133,6 @@ pub fn plan_lacking(
             for n in NEEDS_ENGINE.iter().filter(|n| u.features.contains_key(**n)) {
                 why.insert(format!("{k} uses {n}"));
             }
-            for n in NEEDS_ENGINE_NAMES
-                .iter()
-                .filter(|n| u.members.contains_key(**n) || u.globals.contains_key(**n))
-            {
-                why.insert(format!("{k} uses {n}"));
-            }
             // Without a script of another origin a missing global is the
             // page's own mistake, in every engine.
             if !p.remote.is_empty() {
@@ -167,6 +158,9 @@ pub fn plan_lacking(
             .collect();
         let found = lacks::check(&scripts, lacking);
         why.extend(found.stays);
+        if p.shadow && !p.scripts.is_empty() {
+            why.insert(format!("{page} declares a shadow root"));
+        }
         out.warnings.extend(found.may);
         let runs = if !why.is_empty() {
             Runs::Engine(why.into_iter().collect())
