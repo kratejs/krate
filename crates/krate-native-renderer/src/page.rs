@@ -51,6 +51,8 @@ pub enum Ask {
     Recompose,
     /// The list of a select.
     Select(NodeId),
+    /// The dialog of a file input, and whether it takes several.
+    Files(NodeId, bool),
     /// A context menu for an element, at a place in the view.
     Context(NodeId, f32, f32),
     /// The page has begun to drag something that other programs can take.
@@ -590,6 +592,10 @@ impl Page {
                 hot: (hot(out.hot.0), hot(out.hot.1)),
             })));
         }
+        if let Some(input) = effects.pick_files {
+            let multiple = krate_doc::dom::attribute(doc.inner(), input, "multiple").is_some();
+            self.asks.push(Ask::Files(input, multiple));
+        }
         if effects.redraw {
             self.redraw();
         }
@@ -882,6 +888,15 @@ impl Page {
             }
         }
         self.redraw();
+    }
+
+    /// What the dialog of a file input answered.
+    pub fn choose_files(&mut self, input: NodeId, paths: Vec<std::path::PathBuf>) {
+        let Some(doc) = &mut self.doc else { return };
+        if doc.contains(input) {
+            doc.choose_files(input, paths);
+        }
+        self.after_input();
     }
 
     pub fn choose_option(&mut self, select: NodeId, index: usize) {

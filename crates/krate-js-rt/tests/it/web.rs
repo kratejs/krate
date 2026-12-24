@@ -8,10 +8,7 @@ use krate_js_rt::{Cx, V, Vm};
 use std::path::Path;
 use std::rc::Rc;
 
-mod built {
-    use krate_js_rt::rt::ModInfo;
-    include!(concat!(env!("OUT_DIR"), "/fixtures.rs"));
-}
+use krate_js_rt::fixtures as built;
 
 fn run(name: &str) -> Vec<String> {
     run_collecting(name, false)
@@ -236,7 +233,10 @@ static HEARD: FnInfo = FnInfo::new(
 fn what_the_parts_keep_survives_a_collection_after_each_task() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
     for (name, ..) in built::FIXTURES {
-        let want = std::fs::read_to_string(dir.join(format!("{name}.out"))).expect("the output");
+        // The renderer's tests drive those without output.
+        let Ok(want) = std::fs::read_to_string(dir.join(format!("{name}.out"))) else {
+            continue;
+        };
         assert_eq!(
             run_collecting(name, true).join("\n"),
             want.trim_end(),

@@ -427,6 +427,12 @@ impl Doc {
         }
     }
 
+    /// The answer of the dialog that `Effects::pick_files` asked for.
+    pub fn choose_files(&mut self, input: NodeId, paths: Vec<std::path::PathBuf>) {
+        editing::files::give_paths(&mut self.doc, input, paths);
+        self.request_redraw();
+    }
+
     /// Asks for the list of a closed select that can be used.
     pub fn open_select(&mut self, select: NodeId) -> bool {
         let usable = crate::select::model(&self.doc, select)
@@ -1073,7 +1079,7 @@ impl Doc {
         let toggles = *tag == local_name!("input") && matches!(kind, "checkbox" | "radio");
         let button = *tag == local_name!("button")
             || *tag == local_name!("summary")
-            || (*tag == local_name!("input") && matches!(kind, "button" | "submit" | "reset"));
+            || (*tag == local_name!("input") && matches!(kind, "button" | "submit" | "reset" | "file"));
         let link = *tag == local_name!("a") && el.attr(local_name!("href")).is_some();
         let role_button = el.attr(local_name!("role")) == Some("button");
         let activates = if space {
@@ -1113,6 +1119,10 @@ impl Doc {
             effects.clipboard_write = Some(text.map(Format::text).unwrap_or_default());
             effects.clipboard_formats = Some(formats);
         }
+        effects.pick_files = editing::files::take_asked(&mut self.doc);
+        effects
+            .select_changed
+            .extend(editing::files::take_given(&mut self.doc));
         if let Some(plain) = editing::take_paste_asked(&mut self.doc) {
             effects.clipboard_read = true;
             effects.clipboard_plain = plain;

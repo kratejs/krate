@@ -16,6 +16,8 @@ pub(super) fn click<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
     let click = make_event(cx, H::UiEvent, cx.atom("click"), true, true, V::Undef)?;
     let go = dispatch(cx, this, click)?;
     if go && checked.is_none() {
+        // The dialog of a file input, which pages often hide behind a button.
+        host(cx).editing("pickFiles", &[id.0 as f64], &[]);
         cx.activate(id);
     }
     if let Some(on) = checked {

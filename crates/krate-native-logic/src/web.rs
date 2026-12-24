@@ -385,6 +385,7 @@ fn editing() -> String {
 const EVENTS_SHIM: &str = r#"
 for (const name of ['dtTypes', 'dtEffects', 'dtItems', 'dtFile']) n[name] = many(name);
 for (const name of ['dtNew', 'dtFree', 'dtGet', 'dtSet', 'dtClear', 'dtSetEffect', 'dtRemove', 'dtAddFile', 'dtImage', 'dtFileKeep']) n[name] = one(name);
+n.inputFiles = many('inputFiles');
 n.dtFileBytes = (handle) => n.editing('dtFileBytes', handle);
 const nodeOf = (id) => n.nodeOf(id);
 const StaticRange = globalThis.StaticRange;
@@ -421,6 +422,17 @@ n.fieldSel = many('fieldSel');
 n.setSel = one('setSel');
 const putValue = (el, value) => { el.value = value; };
 mixin(Element.prototype, TextControl);
+// Without the forms, which have their own `files`.
+const kFiles = Symbol('files');
+Object.defineProperty(Element.prototype, 'files', {
+  get() {
+    if (this.localName !== 'input' || (this.getAttribute('type') || '').toLowerCase() !== 'file') return null;
+    const s = this[kFiles] || (this[kFiles] = {});
+    n.givenFiles(this, s);
+    return s.files || fileList([]);
+  },
+  configurable: true,
+});
 expose({ DataTransfer, DataTransferItem, DataTransferItemList, FileList, ClipboardEvent, DragEvent, StaticRange });
 "#;
 
@@ -621,6 +633,7 @@ pub static PARTS: &[Part] = &[
     Part {
         name: "web_editing",
         triggers: &[
+            "files",
             "setSelectionRange",
             "setRangeText",
             "selectionDirection",

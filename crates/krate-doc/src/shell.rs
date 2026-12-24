@@ -22,6 +22,8 @@ pub struct Effects {
     /// The focused field wants the clipboard text (paste); answer with
     /// `Doc::paste`, or with every format by `Doc::paste_formats`.
     pub clipboard_read: bool,
+    /// A file input was clicked: a dialog, answered with `Doc::choose_files`.
+    pub pick_files: Option<blitz_dom::NodeId>,
     /// Only its text is wanted.
     pub clipboard_plain: bool,
     /// A drag has started that other programs can take.

@@ -15,8 +15,6 @@ default = ["script"]
 # QuickJS and its DOM, which run the scripts of the pages. An app whose pages
 # are all compiled does without.
 script = ["dep:krate-script"]
-# The runner of the editing comparison on compiled pages.
-editing-harness = ["dep:krate-js-rt"]
 
 [dependencies]
 # The accessibility tree as data. The adapters to a system are with its windows.
@@ -25,7 +23,6 @@ bytes = "1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 http = "1"
 krate-doc.workspace = true
-krate-js-rt = { path = "../krate-js-rt", features = ["dom", "web-parts"], optional = true }
 krate-logic-abi.workspace = true
 krate-native-embed.workspace = true
 krate-native-platform.workspace = true
@@ -40,8 +37,6 @@ url = "2"
 
 [dev-dependencies]
 accesskit_consumer = "0.39"
+# Compiled scripts, for tests and the runner of the editing comparison.
+krate-js-rt = { path = "../krate-js-rt", features = ["dom", "web-parts"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
-
-[[example]]
-name = "editing"
-required-features = ["editing-harness"]

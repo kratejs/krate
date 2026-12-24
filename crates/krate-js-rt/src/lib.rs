@@ -38,6 +38,13 @@ pub mod value;
 pub mod weak;
 #[cfg(feature = "web-parts")]
 pub mod web_parts;
+/// The scripts of `tests/pages`, for tests here and of the renderer.
+#[cfg(feature = "web-parts")]
+pub mod fixtures {
+    use crate::rt::ModInfo;
+    include!(concat!(env!("OUT_DIR"), "/fixtures.rs"));
+}
+
 /// For the harness of the editing comparison.
 #[cfg(feature = "web-parts")]
 pub mod editing_scripts {

@@ -1,7 +1,9 @@
 //! The runner of the editing comparison for compiled pages (see
 //! `krate-script/tools/scriptdiff/editing/run.mjs`): one page in the renderer
 //! with its compiled scripts, on a window system on paper, driven by the
-//! lines `krate-headless` reads.
+//! lines `krate-headless` reads. With `--app <dir>` the logic is what `dir` has
+//! (`logic.json` and the library of a build), and `query JS` and `click SEL`
+//! work too.
 
 // A library of logic is entered through C functions.
 #![allow(unsafe_code)]
@@ -17,18 +19,14 @@ use std::time::{Duration, Instant};
 use krate_doc::Button;
 use krate_doc::control::parse_key;
 use krate_js_rt::V;
-use krate_js_rt::editing_scripts::SCRIPTS;
+use krate_js_rt::editing_scripts::{RECORDER, SCRIPTS};
 use krate_js_rt::page::{Page, Site};
 use krate_js_rt::rt::ModInfo;
 use krate_js_rt::web_parts;
 use krate_logic_abi::{Host, Logic, Node, RemoteHost, Table, VERSION, outcome, serve_logic};
-use krate_native_platform::{Desktop, WindowOptions, WindowRef};
+use krate_native_platform::{Desktop, ViewRef, WindowOptions, WindowRef};
 use krate_native_renderer::provide_logic;
 use krate_native_renderer::window::WindowEvent;
-
-mod recorder {
-    pub use krate_js_rt::editing_scripts::recorder::MOD;
-}
 
 /// A key that no keyboard has: it carries the number of a text to evaluate.
 const ASK: &str = "KrateText:";
@@ -143,7 +141,7 @@ fn site() -> Option<&'static Site> {
         .iter()
         .filter_map(|p| web_parts::ALL.iter().find(|a| a.0 == *p).map(|a| a.1))
         .collect();
-    modules.push(&recorder::MOD);
+    modules.push(RECORDER?);
     modules.push(*script);
     let modules: &'static [&'static ModInfo] = Box::leak(modules.into_boxed_slice());
     let page: &'static str = Box::leak(format!("{name}.html").into_boxed_str());
@@ -178,6 +176,7 @@ fn turns(stage: &paper::Stage, time: Duration) {
 struct Driver<'s> {
     stage: &'s paper::Stage,
     window: WindowRef,
+    view: ViewRef,
     at: Cell<(f64, f64)>,
 }
 
@@ -250,7 +249,35 @@ impl Driver<'_> {
                 turns(self.stage, Duration::from_millis(40));
                 Ok(String::new())
             }
+            "query" => self.stage.query(self.view, rest),
+            "click" => {
+                let at = self.stage.middle(self.view, rest);
+                self.stage.click(self.window, at, Button::Main);
+                turns(self.stage, Duration::from_millis(150));
+                Ok(String::new())
+            }
+            "key" => {
+                let (mods, key) = parse_key(rest);
+                self.stage.key(self.window, &key, mods);
+                turns(self.stage, Duration::from_millis(150));
+                Ok(String::new())
+            }
             _ => Err("unknown command".into()),
+        }
+    }
+}
+
+/// The text files under `dir`, by their paths in the site.
+fn collect(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(&'static str, String)>) {
+    for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "js" || e == "css")
+            && let (Ok(text), Ok(name)) = (std::fs::read_to_string(&path), path.strip_prefix(root))
+        {
+            let name = format!("/{}", name.display());
+            out.push((Box::leak(name.into_boxed_str()), text));
         }
     }
 }
@@ -274,16 +301,27 @@ fn main() {
     let name = file.trim_end_matches(".html").to_owned();
     let root = std::path::PathBuf::from(root);
     let html = std::fs::read_to_string(root.join(&file)).expect("the page");
-    let app = root.join(format!("{name}.app"));
-    std::fs::create_dir_all(&app).expect("a directory");
-    let manifest =
-        format!(r#"{{"version":1,"library":"editing","pages":{{"{file}":"compiled"}}}}"#);
-    std::fs::write(app.join("logic.json"), manifest).expect("written");
-    SCENARIO.with(|s| *s.borrow_mut() = name);
-    provide_logic("editing", entry);
+    let app = if let Some(app) = value("--app") {
+        std::path::PathBuf::from(app)
+    } else {
+        let app = root.join(format!("{name}.app"));
+        std::fs::create_dir_all(&app).expect("a directory");
+        let manifest =
+            format!(r#"{{"version":1,"library":"editing","pages":{{"{file}":"compiled"}}}}"#);
+        std::fs::write(app.join("logic.json"), manifest).expect("written");
+        SCENARIO.with(|s| *s.borrow_mut() = name);
+        provide_logic("editing", entry);
+        app
+    };
 
     let path: &'static str = Box::leak(format!("/{file}").into_boxed_str());
-    let pages = [(path, &*html)];
+    // The files a built page asks for, by their paths in the site.
+    let mut others = Vec::new();
+    if value("--app").is_some() {
+        collect(&root, &root, &mut others);
+    }
+    let mut pages = vec![(path, &*html)];
+    pages.extend(others.iter().map(|(p, t): &(&'static str, String)| (*p, &**t)));
     paper::play_under("", app, false, &pages, move |stage| {
         let options = WindowOptions {
             width: size.0,
@@ -301,6 +339,7 @@ fn main() {
         let driver = Driver {
             stage,
             window,
+            view,
             at: Cell::new((-1.0, -1.0)),
         };
         let mut out = std::io::stdout().lock();

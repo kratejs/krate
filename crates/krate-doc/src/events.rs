@@ -707,6 +707,14 @@ impl EventHandler for Handler {
         {
             self.outcome.press_prevented.set(true);
         }
+        if let DomEventData::Click(_) = &event.data
+            && !prevented
+            && !handled
+        {
+            let mut guard = doc.inner_mut();
+            let inner: &mut BaseDocument = &mut guard;
+            crate::editing::files::ask(inner, event.target);
+        }
         if let DomEventData::ContextMenu(e) = &event.data {
             if !prevented {
                 self.outcome.context_menu.set(Some((

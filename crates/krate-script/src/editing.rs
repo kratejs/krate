@@ -381,6 +381,14 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>, o: &Object<'js>) -> 
             f64::from(u8::from(found.anchor > found.focus)),
         ]
     });
+    // A handle to what the user gave a file input, and how often that changed.
+    def!("inputFiles", |s, id: f64| -> Vec<f64> {
+        let found = krate_doc::editing::files::of(s.doc(), nid(id));
+        found.map_or_else(Vec::new, |(files, times)| {
+            vec![f64::from(s.transfers.add(&files)), f64::from(times)]
+        })
+    });
+    def!("pickFiles", |s, id: f64| { krate_doc::editing::files::ask(s.doc(), nid(id)) });
     def!("setSel", |s, id: f64, start: f64, end: f64, back: i32| -> bool {
         let id = nid(id);
         if field::selection(s.doc(), id).is_none() {

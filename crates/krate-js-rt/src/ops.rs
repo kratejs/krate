@@ -570,7 +570,15 @@ impl<'g> Ctx<'g> {
                     Kind::Typed(v) => v.get(self, *i),
                     #[cfg(feature = "dom")]
                     Kind::Host(h) => self.host_index(h, *i as f64),
-                    _ => None,
+                    // Anything else with a length, as a `FileList` of a script.
+                    _ => {
+                        let length = self.get_named(V::Obj(o), "length")?;
+                        if (*i as f64) < self.to_num(length)? {
+                            Some(self.get_named(V::Obj(o), &i.to_string())?)
+                        } else {
+                            None
+                        }
+                    }
                 };
                 *i += 1;
                 x.map(|x| pick(V::Num(*i as f64 - 1.0), x.solid(), *what))

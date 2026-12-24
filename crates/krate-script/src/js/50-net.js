@@ -274,6 +274,14 @@ function transferOf(handle) {
   return d;
 }
 
+// The files the user chose for an input, or dropped on it, into its state.
+n.givenFiles = (id, state) => {
+  const given = n.inputFiles(id);
+  if (given.length === 0 || given[1] === state.filesTimes) return;
+  state.filesTimes = given[1];
+  state.files = transferOf(given[0]).files;
+};
+
 class DataTransferItem {
   constructor(transfer, kind, type, at) {
     this._t = transfer;

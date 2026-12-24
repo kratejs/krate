@@ -1,6 +1,7 @@
 //! Dragging, inside a page and across its edges: the events in their order, what may be
 //! dropped where, and what a drop does to text.
 
+use super::files;
 use super::field;
 use super::flow::{self};
 use super::pointer::{ancestor, draggable, in_field, position_at, Held};
@@ -305,9 +306,12 @@ impl Editor<'_> {
             (data.allowed, data.drop_effect)
         };
         let (text, mods) = (drag.text, drag.mods);
+        let has_files = !files_of(&drag.shown).is_empty();
         let has_text = drag.shown.types().iter().any(|t| t == TEXT || t == HTML || t == URIS);
         let effect = if took {
             if allowed.has(chosen) { chosen } else { Effect::None }
+        } else if has_files && files::takes_files(self.doc, target) {
+            default_effect(allowed, mods)
         } else if has_text && takes_text(self.doc, target) {
             let moves = text.is_some_and(|t| moves_from(self.doc, t)) && mods & MOD_CTRL == 0;
             if moves && allowed.moves { Effect::Move } else { default_effect(allowed, mods) }
@@ -360,7 +364,9 @@ impl Editor<'_> {
         shown.set_mode(Mode::ReadOnly);
         drag_effect(self, false, effect);
         let went = self.drag_event("drop", target, None, false);
-        if went && self.doc.get_node(target).is_some() && takes_text(self.doc, target) {
+        if went && files::takes_files(self.doc, target) {
+            files::give(self.doc, target, files_of(&shown));
+        } else if went && self.doc.get_node(target).is_some() && takes_text(self.doc, target) {
             self.drop_text(target, x, y, &shown, if own { text } else { None }, effect);
         }
         shown.set_mode(Mode::Gone);
@@ -532,6 +538,15 @@ fn takes_text(doc: &BaseDocument, target: NodeId) -> bool {
         Some(f) => field::writable(doc, f),
         None => is_editable(doc, target),
     }
+}
+
+fn files_of(transfer: &Transfer) -> Vec<FileItem> {
+    let data = transfer.get();
+    let files = data.items.iter().filter_map(|i| match i {
+        Item::File(f) if f.token != PICTURE => Some(f.clone()),
+        _ => None,
+    });
+    files.collect()
 }
 
 /// Whether text can be taken from where it is dragged from.

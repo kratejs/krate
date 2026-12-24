@@ -11,3 +11,4 @@ mod pages;
 mod paper;
 mod system;
 mod taskbar;
+mod web;

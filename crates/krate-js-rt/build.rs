@@ -102,5 +102,12 @@ fn editing(out: &str) {
         let _ = writeln!(list, "    ({name:?}, &{parts:?}, &{name}::MOD),");
     }
     list.push_str("];\n");
+    let recorder = match &dir {
+        Some(dir) if dir.join("recorder.js").exists() => {
+            "Some(&recorder::MOD)".to_string()
+        }
+        _ => "None".to_string(),
+    };
+    let _ = writeln!(list, "pub const RECORDER: Option<&ModInfo> = {recorder};");
     std::fs::write(format!("{out}/editing.rs"), all + &list).expect("writing the list");
 }

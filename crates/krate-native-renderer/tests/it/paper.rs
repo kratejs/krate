@@ -259,6 +259,8 @@ pub struct Kit {
     pub picked: RefCell<Option<Picked>>,
     /// What the user answers to a message.
     pub presses: RefCell<VecDeque<(Pressed, String)>>,
+    /// What the user chooses in the next file dialog.
+    pub chosen: RefCell<Vec<std::path::PathBuf>>,
     ended: Cell<bool>,
 }
 
@@ -339,7 +341,12 @@ impl Toolkit for Kit {
         Ok(())
     }
     fn choose_files(&self, _: Option<&dyn OsWindow>, d: &FileDialog, answer: Answer<Chosen>) {
-        answer(vec![d.dir.clone().into()]);
+        let chosen = std::mem::take(&mut *self.chosen.borrow_mut());
+        if chosen.is_empty() {
+            answer(vec![d.dir.clone().into()]);
+        } else {
+            answer(chosen);
+        }
     }
     fn menus(&self) -> Option<&dyn SystemMenus> {
         self.system.get().then_some(self as _)
@@ -583,6 +590,34 @@ impl Stage {
         );
         let found = self.query(view, &js).expect("an element");
         serde_json::from_str(&found).expect("a place")
+    }
+
+    /// Another program drops these files at a place in the window.
+    pub fn drop_files(&self, window: WindowRef, (x, y): (f64, f64), uris: &str) {
+        let mods = 0;
+        let kind = "text/uri-list";
+        self.send(
+            window,
+            WindowEvent::DragOver {
+                x,
+                y,
+                mods,
+                types: vec![kind.to_owned()],
+                allowed: Default::default(),
+            },
+        );
+        self.send(
+            window,
+            WindowEvent::DragDrop {
+                x,
+                y,
+                mods,
+                data: vec![Entry {
+                    format: kind.to_owned(),
+                    data: Bytes::from(uris.to_owned()),
+                }],
+            },
+        );
     }
 
     pub fn send(&self, window: WindowRef, event: WindowEvent) {

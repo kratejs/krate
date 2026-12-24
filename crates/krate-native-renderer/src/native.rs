@@ -336,7 +336,7 @@ fn png_of(image: &krate_doc::Image) -> Result<Bytes> {
 }
 
 impl Renderer {
-    fn view(&self, id: ViewRef) -> Option<Rc<View>> {
+    pub(crate) fn view(&self, id: ViewRef) -> Option<Rc<View>> {
         self.views.borrow().get(&id).cloned()
     }
 

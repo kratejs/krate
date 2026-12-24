@@ -1306,6 +1306,7 @@ class HTMLInputElement extends HTMLElement {
   get files() {
     if (this.type !== 'file') return null;
     const s = stateOf(this);
+    if (n.givenFiles !== undefined) n.givenFiles(this[kId], s);
     if (s.files === undefined) s.files = fileList([]);
     return s.files;
   }
@@ -1809,6 +1810,8 @@ function fireClick(target, ev, checkpoint) {
           change._trusted = ev._trusted;
           dispatch(act, change, checkpoint);
         }
+      } else if (t === 'file') {
+        n.pickFiles(act[kId]);
       } else if (t === 'submit' || t === 'image') {
         const form = formOwner(act);
         if (form !== null) requestSubmit(form, act);

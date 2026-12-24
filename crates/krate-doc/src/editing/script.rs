@@ -322,6 +322,15 @@ impl Scripted {
                         .collect(),
                 )
             }
+            // A handle to the files and how often they changed.
+            "inputFiles" => match super::files::of(doc, nid(n(0))) {
+                Some((files, times)) => numbers(vec![f64::from(self.add(&files)), f64::from(times)]),
+                None => Answer::default(),
+            },
+            "pickFiles" => {
+                super::files::ask(doc, nid(n(0)));
+                Answer::default()
+            }
             "popInvoked" => toplayer::invoked(doc, nid(n(0)))
                 .map_or_else(Answer::default, |(target, action)| {
                     texts([num(target).to_string(), action])

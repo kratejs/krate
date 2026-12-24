@@ -11,6 +11,7 @@ pub mod compose;
 pub mod dates;
 pub mod drag;
 pub mod field;
+pub mod files;
 pub mod flow;
 pub mod html;
 pub mod list;
@@ -41,6 +42,11 @@ pub struct State {
     /// Styles for what is typed next, on or off, by the name of their command.
     pub(crate) style: Vec<(&'static str, bool)>,
     pub(crate) composing: Option<compose::Composing>,
+    /// What the user gave the file inputs, those that have new ones, and the
+    /// one that wants a dialog.
+    pub(crate) files: Vec<files::Given>,
+    pub(crate) given: Vec<NodeId>,
+    pub(crate) pick: Option<NodeId>,
     /// What the clipboard of the system gets.
     pub(crate) outbox: Option<Vec<transfer::Format>>,
     /// Somebody wants what is on it; `true` for its text alone.

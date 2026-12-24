@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use krate_doc::ax::Action as Asked;
 use krate_doc::tiles::Frame;
 use krate_doc::{Doc, MOD_ALT, MOD_CTRL, MOD_META, NodeId, Scheme, SelectModel};
+use krate_native_platform::dialog::FileDialog;
 use krate_native_platform::layout::Rect;
 use krate_native_platform::menu::{
     ContextClick, ContextMode, ItemKind, ListEntry, PageCommand,
@@ -1393,6 +1394,28 @@ pub fn open_select(view: &Rc<View>, select: NodeId) {
             with_state(|state| start(state, owner, &window, scale, level));
         }
     });
+}
+
+/// The dialog of a file input.
+pub fn open_files(view: &Rc<View>, input: NodeId, multiple: bool) {
+    let Some(core) = core() else { return };
+    let id = view.id;
+    let window = core.native.window(view.window);
+    let dialog = FileDialog {
+        multiple,
+        ..FileDialog::default()
+    };
+    let handle = core.handle.clone();
+    // It comes from whatever thread the dialog has.
+    let answer = Box::new(move |chosen| {
+        handle.post(move |_| {
+            if let Some(view) = self::core().and_then(|c| c.native.view(id)) {
+                view.with(move |page| page.choose_files(input, chosen));
+            }
+        });
+    });
+    let parent = window.as_ref().map(|w| &*w.os);
+    core.native.toolkit.choose_files(parent, &dialog, answer);
 }
 
 /// The lines of the list of a select, and the option each one is.

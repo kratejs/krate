@@ -7,8 +7,7 @@
 //       and later runs compare with that unless --live is given)
 //
 // Compiled pages: `--emit <dir>` writes their scripts down. Build the runner with them,
-//   KRATE_EDITING_SCRIPTS=<dir> cargo build -p krate-native-renderer --example editing \
-//       --features editing-harness
+//   KRATE_EDITING_SCRIPTS=<dir> cargo build -p krate-native-renderer --example editing
 // and run it with `--compiled --bin <target>/debug/examples/editing`.
 import fs from 'node:fs';
 import os from 'node:os';
