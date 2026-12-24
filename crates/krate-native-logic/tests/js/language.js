@@ -597,3 +597,16 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   const flag = '\ud83c\udde9';
   out('pairs', [/\ud83c\udde9/, /\ud83c[\udde6-\uddff]/, /^(?:\ud83c[\udde6-\uddff]){1}$/, /^..$/, /[\ud83c\udde9]{2}/, /🇩/, /\\ud83c/].map((re) => re.test(flag)), flag.replace(/\ud83c\udde9/g, 'F'), flag.match(/[\ud800-\udfff]/g).length, /^.$/u.test(flag), /\ud83c\udde9/.test('a\ud83c\udde9'), /\ud83c\udde9/.test('ab'));
 }
+{
+  // A value that is no object takes no property.
+  const say = (f) => { try { return f(); } catch (e) { return `${e.constructor.name}: ${e.message}`; } };
+  Object.defineProperty(Number.prototype, 'told', { configurable: true, set(x) { out('told', typeof this, x); } });
+  for (const v of [5, 'abc', true, 7n]) out('on a value', say(() => (v.x = 1)), say(() => (v['y'] = 2)), say(() => (v.told = v)), say(() => v.x++));
+  out('on a text', say(() => { 'abc'.length = 1; }), say(() => { 'abc'[1] = 'x'; }), say(() => { 'abc'[3] = 'x'; }), say(() => { (5).toFixed = 1; }));
+  let ran = 0; out('after its value', say(() => { (5).x = ran++; }), ran);
+  delete Number.prototype.told;
+}
+{
+  // Callbacks of typed arrays get the typed array, and its elements as they are then.
+  const t = new Int16Array([5, 6, 7]), at = []; out('typed callbacks', t.every((x, i, l) => { l[i] = x + 1; return l === t; }), t, t.map((x, i, l) => (l[2] = 1, x + i)), t.reduce((s, x, i, l) => s + x * i + l.length, 0), t.reduceRight((s, x) => s + '-' + x), t.find((x, i, l) => l === t && i === 1), t.filter((x) => x > 1), t.forEach(function (x, i, l) { at.push(this.k, l === t); }, { k: 'own' }), at, t.findLastIndex((x) => x === 6));
+}

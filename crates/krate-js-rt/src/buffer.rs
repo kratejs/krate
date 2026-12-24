@@ -304,12 +304,40 @@ impl<'g> Ctx<'g> {
     }
 }
 
-/// The array method on the elements, which the callback sees as an array.
+/// The array method on the elements. A callback sees the typed array itself,
+/// and its elements as they are when it is called.
 fn as_array<'g>(cx: Cx<'g>, this: V<'g>, name: &str, args: &[V<'g>]) -> R<'g> {
     let values = view(cx, this)?.values(cx);
     let list = cx.array(values);
-    cx.call_named(list, name, args)
+    let f = arg(args, 0);
+    let calls = matches!(
+        name,
+        "every" | "some" | "find" | "findIndex" | "findLast" | "findLastIndex" | "forEach" | "map" | "filter"
+            | "reduce" | "reduceRight"
+    );
+    if !calls || cx.type_of(f) != "function" {
+        return cx.call_named(list, name, args);
+    }
+    let mut args = args.to_vec();
+    args[0] = cx.func(&OVER, &[f, this]);
+    cx.call_named(list, name, &args)
 }
+
+/// Calls `env[0]` for the typed array `env[1]`. The last three arguments are
+/// the element, its place and the array.
+static OVER: FnInfo = FnInfo::new(
+    "",
+    |cx, env, this, args| {
+        let mut args = args.to_vec();
+        if let [.., x, V::Num(i), list] = &mut args[..] {
+            *x = view(cx, env[1])?.get(cx, *i as usize).unwrap_or_default();
+            *list = env[1];
+        }
+        cx.call(env[0], this, &args)
+    },
+    0,
+    FnKind::Arrow,
+);
 
 /// Writes `values` back, for the methods that change the array in place.
 fn write_back<'g>(cx: Cx<'g>, v: View<'g>, values: V<'g>) -> R<'g, ()> {

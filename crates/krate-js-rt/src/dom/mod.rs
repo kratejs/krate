@@ -235,6 +235,8 @@ pub struct Dom<'g> {
     /// Roots of trees outside the document.
     detached: RefCell<Nodes>,
     seen: RefCell<Nodes>,
+    /// A script has been given what a template holds.
+    templates: Cell<bool>,
     timers: RefCell<Vec<Timer<'g>>>,
     frames: RefCell<Vec<(u32, V<'g>)>>,
     /// Tasks that are ready, in order.
@@ -320,12 +322,12 @@ impl<'g> Dom<'g> {
             }
         }
         for (who, list) in self.listeners.borrow().iter() {
-            if matches!(who, Who::Node(id) if self.host.is_connected(*id)) {
+            if matches!(who, Who::Node(id) if self.stays(*id)) {
                 list.iter().for_each(|l| t.value(l.f));
             }
         }
         for (id, list) in self.ties.borrow().iter() {
-            if self.host.is_connected(*id) {
+            if self.stays(*id) {
                 list.iter().for_each(|c| c.trace(t));
             }
         }
@@ -342,6 +344,15 @@ impl<'g> Dom<'g> {
         self.hooks.trace(t);
         t.value(self.event.get());
         t.value(self.state.get());
+    }
+
+    /// Whether a node is there without an object of it: in the document, or in
+    /// what a template holds, which is a tree of its own that nobody took out.
+    fn stays(&self, id: NodeId) -> bool {
+        self.host.is_connected(id) || self.templates.get() && {
+            let root = self.host.ancestors(id).last().copied().unwrap_or(id);
+            self.host.node_type(root) == 11 && !self.detached.borrow().contains(&root)
+        }
     }
 
     /// Marks what a reachable object of a detached tree or a listening

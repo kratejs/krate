@@ -41,6 +41,7 @@ impl<'g> Ctx<'g> {
             targets: RefCell::default(),
             detached: RefCell::default(),
             seen: RefCell::default(),
+            templates: Cell::default(),
             timers: RefCell::default(),
             frames: RefCell::default(),
             tasks: RefCell::default(),

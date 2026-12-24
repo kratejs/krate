@@ -230,6 +230,7 @@ pub(super) static ELEMENT_PROPS: Props = props! {
     "content" |cx, this| {
         let id = id_of(cx, this)?;
         if let Some(c) = host(cx).template_contents(id) {
+            dom(cx).templates.set(true);
             return Ok(node(cx, c));
         }
         attr(cx, this, "content")

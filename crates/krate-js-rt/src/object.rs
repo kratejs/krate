@@ -946,6 +946,47 @@ impl<'g> crate::rt::Ctx<'g> {
                 return self.type_error(&format!(
                     "Cannot set properties of {} (setting '{}')",
                     if matches!(v, V::Null) {
+    /// `v.name = x` for a number, a text and their like: a setter or a proxy
+    /// among their prototypes takes it, and nothing else can.
+    #[cold]
+    fn set_on_value(&'g self, v: V<'g>, a: Atom, x: V<'g>) -> R<'g, ()> {
+        let mut at = Some(self.base(v, || self.atom_name(a).to_string())?);
+        let own = match v {
+            V::Str(s) => a == self.names.length || self.place(a).is_some_and(|i| i < s.len()),
+            _ => false,
+        };
+        while let Some(o) = at.filter(|_| !own) {
+            if let Some((target, handler)) = o.proxied() {
+                let trap = self.get_named(V::Obj(handler), "set")?;
+                if !trap.nullish() {
+                    let args = [V::Obj(target), self.atom_value(a), x, v];
+                    if self.call(trap, V::Obj(handler), &args)?.truthy() {
+                        return Ok(());
+                    }
+                    return self.type_error("'set' on proxy: trap returned falsish");
+                }
+                at = Some(target);
+                continue;
+            }
+            if let Some((slot, flags)) = o.shape.get().find(a) {
+                if flags & ACC != 0 {
+                    return self.call_setter(o.slot(slot), v, x, a);
+                }
+                break;
+            }
+            at = o.proto();
+        }
+        let name = self.atom_name(a);
+        let shown = match v {
+            V::Sym(_) => "a symbol".into(),
+            v => format!("{} '{}'", self.type_of(v), self.show(v)),
+        };
+        self.type_error(&match own {
+            true => format!("Cannot assign to read only property '{name}' of {shown}"),
+            false => format!("Cannot create property '{name}' on {shown}"),
+        })
+    }
+
                         "null"
                     } else {
                         "undefined"
@@ -962,7 +1003,7 @@ impl<'g> crate::rt::Ctx<'g> {
         if known == (id, a.0, ABSENT, self.epoch.get()) && !o.fixed() {
             self.may_answer(o, a);
             self.grow(o, a, x);
-            return Ok(());
+            return self.set_on_value(v, a, x);
         }
         let mut at = o;
         let mut depth = 0;

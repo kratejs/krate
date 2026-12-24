@@ -323,6 +323,86 @@ mod page {
         assert_eq!(vm.enter(|cx| cx.node_count().1), 0);
     }
 
+    /// What listens to nodes in the document, in a template, in a tree that a
+    /// script holds, and in one that nobody does.
+    #[test]
+    fn a_collection_of_what_is_new_drops_the_trees_that_nothing_uses() {
+        static HEARD: FnInfo = FnInfo::new(
+            "heard",
+            |cx, env, _, _| {
+                cx.log(cx.show(env[0]));
+                Ok(V::Undef)
+            },
+            1,
+            FnKind::Arrow,
+        );
+        fn listen<'g>(cx: Cx<'g>, to: V<'g>, says: &str) {
+            let f = cx.func(&HEARD, &[cx.str(says)]);
+            cx.call_named(to, "addEventListener", &[cx.str("click"), f]).ok().unwrap();
+        }
+        fn click<'g>(cx: Cx<'g>, on: V<'g>) {
+            cx.call_named(on, "click", &[]).ok().unwrap();
+        }
+        fn global<'g>(cx: Cx<'g>, name: &str) -> V<'g> {
+            cx.get_named(V::Obj(cx.global()), name).ok().unwrap()
+        }
+        fn child<'g>(cx: Cx<'g>, of: V<'g>) -> V<'g> {
+            cx.get_named(of, "firstChild").ok().unwrap()
+        }
+        let mut vm = page(
+            "<main id=m><p id=a>a</p><p id=b>b</p><p id=c>c</p><template id=t><i>t</i></template></main>",
+            |cx, document| {
+                cx.set_global("document", document);
+                cx.set_global("held", by_id(cx, document, "a"));
+            },
+        );
+        vm.collect();
+        for round in 0..4 {
+            vm.enter(|cx| {
+                let document = global(cx, "document");
+                // Listens in the document, and no script holds it.
+                listen(cx, by_id(cx, document, "m"), "main hears");
+                // Goes into the old tree that a script holds, and one more.
+                let html = cx.str(&format!("<b>new {round}</b>"));
+                let a = global(cx, "held");
+                cx.set_named(a, "innerHTML", html).ok().unwrap();
+                listen(cx, child(cx, a), &format!("b hears {round}"));
+                if round == 1 {
+                    cx.call_named(a, "remove", &[]).ok().unwrap();
+                    cx.call_named(by_id(cx, document, "b"), "remove", &[]).ok().unwrap();
+                }
+                // Nobody holds these.
+                let made = cx.call_named(document, "createElement", &[cx.str("div")]).ok().unwrap();
+                listen(cx, made, "never");
+                cx.set_named(made, "innerHTML", cx.str("<u>u</u>")).ok().unwrap();
+                listen(cx, child(cx, made), "never");
+                // What a template holds is outside, and stays.
+                let content = cx.get_named(by_id(cx, document, "t"), "content").ok().unwrap();
+                listen(cx, child(cx, content), "in a template");
+            });
+            vm.collect_new_checked();
+            vm.enter(|cx| {
+                (0..2000).for_each(|i| _ = cx.array(vec![cx.str(&format!("other text {i}")); 3]));
+                // The one held, and what was in it, which was old already.
+                assert_eq!(cx.node_count().1, if round == 0 { 0 } else { round + 1 }, "round {round}");
+                cx.console.take();
+                let document = global(cx, "document");
+                click(cx, child(cx, global(cx, "held")));
+                click(cx, by_id(cx, document, "m"));
+                let content = cx.get_named(by_id(cx, document, "t"), "content").ok().unwrap();
+                click(cx, child(cx, content));
+                let said = cx.console.take().join(",");
+                assert!(said.contains(&format!("b hears {round}")), "{said}");
+                assert_eq!(said.matches("main hears").count(), if round == 0 { 2 } else { round + 1 }, "{said}");
+                assert_eq!(said.matches("in a template").count(), round + 1, "{said}");
+                assert!(!said.contains("never"));
+            });
+        }
+        vm.enter(|cx| cx.set_global("held", V::Undef));
+        vm.collect();
+        assert_eq!(vm.enter(|cx| cx.node_count().1), 0);
+    }
+
     #[test]
     fn the_renderer_tells_a_script_without_making_code() {
         static GOT: FnInfo = FnInfo::new(
