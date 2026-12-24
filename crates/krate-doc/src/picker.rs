@@ -33,6 +33,20 @@ pub enum Picked {
     Close,
 }
 
+/// What the date picker of a system is asked for, all of it in seconds since
+/// 1970 of a clock without zones.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SystemDate {
+    pub seconds: f64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub day: bool,
+    pub time: bool,
+    pub with_seconds: bool,
+    /// The day a week starts with, Sunday being 0.
+    pub first_day: u8,
+}
+
 pub struct Picker {
     info: DatePicker,
     /// The day the grid's cursor is on, in days since 1970; for a month field
@@ -100,6 +114,55 @@ impl Picker {
             }
         }
         picker
+    }
+
+    /// The field as the picker of a system shows it.
+    pub fn system(&self) -> SystemDate {
+        let kind = self.info.kind.as_str();
+        let seconds = |number: i64| match kind {
+            "month" => (first_of(number) * DAY / 1000) as f64,
+            _ => number as f64 / 1000.0,
+        };
+        let now = match kind {
+            "month" => self.cursor,
+            "time" => self.time_of(),
+            _ => self.number(self.cursor),
+        };
+        SystemDate {
+            seconds: seconds(now),
+            min: self.limit(&self.info.min).map(seconds),
+            max: self.limit(&self.info.max).map(seconds),
+            day: kind != "time",
+            time: matches!(kind, "time" | "datetime-local"),
+            with_seconds: self.info.seconds,
+            first_day: if kind == "week" { 1 } else { self.info.first_day },
+        }
+    }
+
+    /// The value of the field for what the picker of a system says, unless the
+    /// field does not allow it.
+    pub fn system_value(&self, seconds: f64) -> Option<String> {
+        let unit = if self.info.seconds { 1 } else { 60 };
+        let whole = (seconds.floor() as i64).div_euclid(unit) * unit * 1000;
+        let day = whole.div_euclid(DAY);
+        let number = match self.info.kind.as_str() {
+            "month" => month_of(day),
+            "time" => whole.rem_euclid(DAY),
+            "datetime-local" => whole,
+            _ => self.number(day),
+        };
+        if !self.allowed(number) {
+            return None;
+        }
+        Some(dates::text(&self.info.kind, number as f64))
+    }
+
+    /// The first day the field allows from `at` on, going by `step`.
+    fn next_open(&self, at: i64, step: i64) -> Option<i64> {
+        (0..400)
+            .map(|n| at + n * step)
+            .take_while(|at| self.within(*at) == *at)
+            .find(|at| self.open(*at))
     }
 
     fn limit(&self, text: &str) -> Option<i64> {
@@ -267,27 +330,47 @@ impl Picker {
             return Picked::Changed;
         }
         let month = self.info.kind == "month";
+        let week = self.info.kind == "week";
         let row = if month { 3 } else { 7 };
-        let start = (weekday(self.cursor) - i64::from(self.info.first_day)).rem_euclid(7);
-        let to = match key {
-            "ArrowLeft" => self.cursor - 1,
-            "ArrowRight" => self.cursor + 1,
-            "ArrowUp" => self.cursor - row,
-            "ArrowDown" => self.cursor + row,
-            "PageUp" | "PageDown" => {
-                let by = if key == "PageUp" { -1 } else { 1 };
-                if month {
-                    self.cursor + 12 * by
-                } else {
-                    shift_months(self.cursor, if shift { 12 * by } else { by })
-                }
-            }
-            "Home" if !month => self.cursor - start,
-            "End" if !month => self.cursor + 6 - start,
-            _ => return Picked::Nothing,
+        // A week is chosen as a whole, so every arrow goes to another one.
+        let across = if week { 7 } else { 1 };
+        let start = (weekday(self.cursor) - i64::from(self.first_day())).rem_euclid(7);
+        let by_arrow = match key {
+            "ArrowLeft" => Some(-across),
+            "ArrowRight" => Some(across),
+            "ArrowUp" => Some(-row),
+            "ArrowDown" => Some(row),
+            _ => None,
         };
-        self.cursor = self.within(to);
+        let to = if let Some(step) = by_arrow {
+            self.next_open(self.cursor + step, step)
+        } else {
+            let to = match key {
+                "PageUp" | "PageDown" => {
+                    let by = if key == "PageUp" { -1 } else { 1 };
+                    if month {
+                        self.cursor + 12 * by
+                    } else {
+                        shift_months(self.cursor, if shift { 12 * by } else { by })
+                    }
+                }
+                "Home" if !month => self.cursor - start,
+                "End" if !month => self.cursor + 6 - start,
+                _ => return Picked::Nothing,
+            };
+            let to = self.within(to);
+            // The nearest that is allowed, on the side of where it was first.
+            let back = if to < self.cursor { 1 } else { -1 };
+            self.next_open(to, back)
+                .or_else(|| self.next_open(to, -back))
+        };
+        let Some(to) = to else { return Picked::Nothing };
+        self.cursor = to;
         Picked::Changed
+    }
+
+    fn first_day(&self) -> u8 {
+        if self.info.kind == "week" { 1 } else { self.info.first_day }
     }
 
     /// The wheel over the element `i<index>` turns its column or the months.
@@ -363,8 +446,13 @@ impl Picker {
             out.push_str("</div>");
             return;
         }
-        let first_day = i64::from(self.info.first_day);
-        out.push_str("<div class=\"grid days\" role=\"grid\">");
+        let first_day = i64::from(self.first_day());
+        let numbered = self.info.kind == "week";
+        let shape = if numbered { "grid days numbered" } else { "grid days" };
+        let _ = write!(out, "<div class=\"{shape}\" role=\"grid\">");
+        if numbered {
+            out.push_str("<div class=\"week\"></div>");
+        }
         for i in 0..7 {
             let name = self.info.weekdays[((first_day + i) % 7) as usize];
             let _ = write!(out, "<div class=\"week\">{name}</div>");
@@ -372,6 +460,13 @@ impl Picker {
         let start = first_of(month) - (weekday(first_of(month)) - first_day).rem_euclid(7);
         let week = |day: i64| day - (weekday(day) + 6) % 7;
         for day in start..start + 42 {
+            if numbered && (day - start) % 7 == 0 {
+                // The year of a week is that of its Thursday.
+                let thursday = day + 3;
+                let january = dates::days(dates::date(thursday).0, 1, 1);
+                let number = (thursday - january) / 7 + 1;
+                let _ = write!(out, "<div class=\"week number\">{number}</div>");
+            }
             let (y, m, d) = dates::date(day);
             let cursor = if self.info.kind == "week" { week(day) == week(self.cursor) } else { day == self.cursor };
             let mut class = String::from("cell");
@@ -430,6 +525,7 @@ impl Picker {
              .body{{display:flex;gap:8px}}.head{{display:flex;align-items:center;margin-bottom:4px}}\
              .title{{flex:1;text-align:center;font-weight:bold}}.nav{{width:22px;text-align:center}}\
              .grid{{display:grid;text-align:center}}.days{{grid-template-columns:repeat(7,28px)}}\
+             .days.numbered{{grid-template-columns:repeat(8,28px)}}.number{{padding:3px 0}}\
              .months{{grid-template-columns:repeat(3,60px)}}.months .cell{{padding:6px 0}}\
              .week{{color:{dim};font-size:11px}}.cell{{padding:2px 0;border:1px solid transparent}}\
              .now{{border-color:{border}}}.out,.off{{color:{dim}}}.off{{opacity:.45}}.cur{{background:{hover}}}\
@@ -449,6 +545,7 @@ impl Picker {
         }
         out.push_str("</div><div class=\"foot\">");
         let [today, clear] = self.info.words;
+        let today = if self.info.kind == "week" { self.info.this_week } else { today };
         self.button(&mut out, Act::Clear, "nav2", "button", clear, clear);
         if self.info.kind != "time" {
             let class = if self.open(self.today_cursor()) { "nav2" } else { "nav2 off" };

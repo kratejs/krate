@@ -29,6 +29,8 @@ pub(crate) struct Locale {
     pub(super) weekdays: [&'static str; 7],
     pub(super) first_day: u8,
     pub(super) words: [&'static str; 2],
+    /// What the button of a week field says in place of the first.
+    pub(super) this_week: &'static str,
 }
 
 const US: Locale = Locale {
@@ -50,6 +52,7 @@ const US: Locale = Locale {
     weekdays: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
     first_day: 0,
     words: ["Today", "Clear"],
+    this_week: "This week",
 };
 
 /// English elsewhere.
@@ -73,6 +76,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week: ["", ". týden, ", ""],
         weekdays: ["ne", "po", "út", "st", "čt", "pá", "so"],
         words: ["Dnes", "Vymazat"],
+        this_week: "Tento týden",
         ..EUROPE
     }),
     ("da", Locale {
@@ -82,6 +86,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week: ["Uge ", ", ", ""],
         weekdays: ["sø", "ma", "ti", "on", "to", "fr", "lø"],
         words: ["I dag", "Ryd"],
+        this_week: "Denne uge",
         ..EUROPE
     }),
     ("de", Locale {
@@ -94,6 +99,7 @@ static LOCALES: &[(&str, Locale)] = &[
         ]),
         weekdays: ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"],
         words: ["Heute", "Löschen"],
+        this_week: "Diese Woche",
         ..EUROPE
     }),
     ("en", GB),
@@ -107,6 +113,7 @@ static LOCALES: &[(&str, Locale)] = &[
         ]),
         weekdays: ["do", "lu", "ma", "mi", "ju", "vi", "sá"],
         words: ["Hoy", "Borrar"],
+        this_week: "Esta semana",
         ..EUROPE
     }),
     ("fi", Locale {
@@ -117,6 +124,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week: ["Viikko ", ", ", ""],
         weekdays: ["su", "ma", "ti", "ke", "to", "pe", "la"],
         words: ["Tänään", "Tyhjennä"],
+        this_week: "Tämä viikko",
         ..EUROPE
     }),
     ("fr", Locale {
@@ -129,6 +137,7 @@ static LOCALES: &[(&str, Locale)] = &[
         ]),
         weekdays: ["di", "lu", "ma", "me", "je", "ve", "sa"],
         words: ["Aujourd’hui", "Effacer"],
+        this_week: "Cette semaine",
         ..EUROPE
     }),
     ("hu", Locale {
@@ -139,6 +148,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week_year_first: false,
         weekdays: ["V", "H", "K", "Sze", "Cs", "P", "Szo"],
         words: ["Ma", "Törlés"],
+        this_week: "Ez a hét",
         ..YMD
     }),
     ("it", Locale {
@@ -150,6 +160,7 @@ static LOCALES: &[(&str, Locale)] = &[
         ]),
         weekdays: ["do", "lu", "ma", "me", "gi", "ve", "sa"],
         words: ["Oggi", "Cancella"],
+        this_week: "Questa settimana",
         ..EUROPE
     }),
     ("ja", Locale {
@@ -159,6 +170,7 @@ static LOCALES: &[(&str, Locale)] = &[
         weekdays: ["日", "月", "火", "水", "木", "金", "土"],
         first_day: 0,
         words: ["今日", "削除"],
+        this_week: "今週",
         ..YMD
     }),
     ("ko", Locale {
@@ -172,9 +184,11 @@ static LOCALES: &[(&str, Locale)] = &[
         weekdays: ["일", "월", "화", "수", "목", "금", "토"],
         first_day: 0,
         words: ["오늘", "삭제"],
+        this_week: "이번 주",
         ..YMD
     }),
     ("lt", Locale {
+        this_week: "Šią savaitę",
         separator: "-",
         placeholders: ["dd", "mm", "mmmm"],
         week: ["", " m. ", " sav."],
@@ -189,6 +203,7 @@ static LOCALES: &[(&str, Locale)] = &[
         ]),
         weekdays: ["zo", "ma", "di", "wo", "do", "vr", "za"],
         words: ["Vandaag", "Wissen"],
+        this_week: "Deze week",
         ..EUROPE
     }),
     ("pl", Locale {
@@ -197,6 +212,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week: ["Tydzień ", ", ", ""],
         weekdays: ["nd", "pn", "wt", "śr", "cz", "pt", "so"],
         words: ["Dzisiaj", "Wyczyść"],
+        this_week: "W tym tygodniu",
         ..EUROPE
     }),
     ("pt", Locale {
@@ -210,6 +226,7 @@ static LOCALES: &[(&str, Locale)] = &[
         weekdays: ["do", "2ª", "3ª", "4ª", "5ª", "6ª", "sá"],
         first_day: 0,
         words: ["Hoje", "Limpar"],
+        this_week: "Esta semana",
         ..EUROPE
     }),
     ("ru", Locale {
@@ -219,6 +236,7 @@ static LOCALES: &[(&str, Locale)] = &[
         month: ["", " ", " г."],
         weekdays: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
         words: ["Сегодня", "Удалить"],
+        this_week: "Эта неделя",
         ..EUROPE
     }),
     ("sv", Locale {
@@ -228,6 +246,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week_year_first: false,
         weekdays: ["sö", "må", "ti", "on", "to", "fr", "lö"],
         words: ["Idag", "Rensa"],
+        this_week: "Den här veckan",
         ..YMD
     }),
     ("tr", Locale {
@@ -237,6 +256,7 @@ static LOCALES: &[(&str, Locale)] = &[
         week: ["", ". hafta, ", ""],
         weekdays: ["Pa", "Pt", "Sa", "Ça", "Pe", "Cu", "Ct"],
         words: ["Bugün", "Temizle"],
+        this_week: "Bu hafta",
         ..EUROPE
     }),
     ("zh", Locale {
@@ -245,6 +265,7 @@ static LOCALES: &[(&str, Locale)] = &[
         month: ["", "年", "月"],
         weekdays: ["日", "一", "二", "三", "四", "五", "六"],
         words: ["今天", "清除"],
+        this_week: "本周",
         ..YMD
     }),
 ];

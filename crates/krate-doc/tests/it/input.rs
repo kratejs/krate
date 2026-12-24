@@ -725,16 +725,13 @@ fn the_picker_of_a_date_field_opens_and_picks() {
     let mut picker = d.date_picker(field).expect("a picker");
     let page = picker.html(["white", "black", "gray", "blue", "gray"]);
     assert!(page.contains("03 2026") || page.contains("March 2026"), "{page}");
-    // Two days from the least: the day beside the chosen one cannot be.
+    // Two days from the least: the arrows pass over the others.
     assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-08".into()));
     assert_eq!(picker.key("ArrowRight", false), Picked::Changed);
-    assert_eq!(picker.key("Enter", false), Picked::Nothing);
-    picker.key("ArrowRight", false);
     assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-10".into()));
     // A month on, and not past the greatest.
     picker.key("PageDown", false);
     picker.key("PageDown", false);
-    picker.key("ArrowLeft", false);
     picker.key("ArrowLeft", false);
     assert_eq!(picker.key("Enter", false), Picked::Value("2026-04-13".into()));
     assert_eq!(picker.key("Escape", false), Picked::Close);
@@ -755,4 +752,37 @@ fn the_picker_of_a_date_field_opens_and_picks() {
     picker.html(["white", "black", "gray", "blue", "gray"]);
     picker.key("ArrowDown", false);
     assert_eq!(picker.key("Enter", false), Picked::Value("2026-W11".into()));
+}
+
+#[test]
+fn a_picker_keeps_to_what_the_field_allows_and_numbers_weeks() {
+    use krate_doc::picker::Picked;
+    let mut options = Options::new("/nonexistent", "index.html");
+    options.viewport = (800, 600);
+    let html = "<!doctype html><input type=date id=d value=2026-03-09 min=2026-03-09 step=3 max=2026-03-20>
+         <input type=week id=w value=2026-W11>";
+    let mut d = Doc::load(html, &options);
+    d.inner_mut().set_locale("de-DE");
+    d.resolve();
+    let (date, week) = (d.select("#d").unwrap(), d.select("#w").unwrap());
+    let mut picker = d.date_picker(date).expect("a picker");
+    // Every third day is allowed.
+    assert_eq!(picker.key("ArrowRight", false), Picked::Changed);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-12".into()));
+    // A week below is none of them; three weeks are.
+    assert_eq!(picker.key("ArrowDown", false), Picked::Nothing);
+    assert_eq!(picker.key("End", false), Picked::Changed);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-03-15".into()));
+    let system = picker.system();
+    assert_eq!((system.day, system.time, system.seconds), (true, false, 1_773_532_800.0));
+    assert_eq!(picker.system_value(system.seconds + 3.0 * 86400.0), Some("2026-03-18".into()));
+    assert_eq!(picker.system_value(system.seconds + 86400.0), None);
+
+    let mut picker = d.date_picker(week).expect("a picker");
+    let page = picker.html(["white", "black", "gray", "blue", "gray"]);
+    assert!(page.contains("<div class=\"week number\">11</div>"), "{page}");
+    assert!(page.contains("Diese Woche"), "{page}");
+    assert_eq!(picker.key("ArrowRight", false), Picked::Changed);
+    assert_eq!(picker.key("Enter", false), Picked::Value("2026-W12".into()));
+    assert_eq!(picker.system_value(picker.system().seconds), Some("2026-W12".into()));
 }

@@ -569,6 +569,8 @@ pub struct DatePicker {
     pub first_day: u8,
     /// "Today" and "Clear".
     pub words: [&'static str; 2],
+    /// "This week".
+    pub this_week: &'static str,
     /// The halves of the day, of a clock of 12 hours.
     pub meridiem: Option<[&'static str; 2]>,
     /// The time has seconds.
@@ -596,6 +598,7 @@ impl BaseDocument {
             weekdays: locale.weekdays,
             first_day: locale.first_day,
             words: locale.words,
+            this_week: locale.this_week,
             meridiem: locale.meridiem,
             seconds: field.precision.0,
         })
