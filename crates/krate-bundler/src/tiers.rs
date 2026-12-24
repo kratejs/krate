@@ -149,6 +149,7 @@ impl TierAnalyzer {
             generated: None,
             actions: None,
             root: None,
+            located: None,
             resolver,
             react_islands,
             packages: RwLock::default(),

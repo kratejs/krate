@@ -286,7 +286,7 @@ fn builtin_link(program: &Program<'_>) -> bool {
                     .flatten()
                     .any(|s| s.local().name == "Link")
         }
-        Statement::ExportNamedDeclaration(e) => e.declaration.as_ref().is_some_and(names),
+        Statement::ExportDeclaration(e) => names(&e.declaration),
         Statement::ExportDefaultDeclaration(e) => match &e.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                 f.id.as_ref().is_some_and(|i| i.name == "Link")
