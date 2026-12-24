@@ -214,7 +214,9 @@ async fn answers(way: Way) -> Vec<String> {
     let form = "--b\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b\r\ncontent-disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\ncontent-type: text/plain\r\n\r\nfile\r\n--b--\r\n";
     let json = [("content-type", "application/json"), ("cookie", "who=ann")];
     let multipart = [("content-type", "multipart/form-data; boundary=b")];
-    let asks: &[(Method, &str, &[(&str, &str)], &str)] = &[
+    // Method, path, headers and body.
+    type Ask<'a> = (Method, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let asks: &[Ask<'_>] = &[
         (Method::GET, "/api/builtins", &[], ""),
         (Method::POST, "/api/web", &multipart, form),
         (Method::GET, "/api/fetching", &[], ""),
@@ -380,7 +382,7 @@ fn the_build_refuses_what_needs_node() {
     };
     for (text, more, wants) in [
         (
-            format!("import {{ db }} from '../lib/db';\nexport const GET = () => new Response(db());\n"),
+            "import { db } from '../lib/db';\nexport const GET = () => new Response(db());\n".into(),
             vec![("src/lib/db.ts", "// first\nimport { readFileSync } from 'node:fs';\nexport const db = () => readFileSync('x', 'utf8');\n")],
             vec!["src/lib/db.ts:2:", "\"node:fs\" needs Node", "src/api/x.ts"],
         ),

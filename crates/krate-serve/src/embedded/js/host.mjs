@@ -312,7 +312,11 @@ function event(kind, id, data, error) {
   if (kind === 'turn') { const ok = turns.get(id); turns.delete(id); if (ok) ok(null); return; }
   const r = active.get(id);
   if (!r) return;
-  if (kind === 'abort') { r.ac.abort(); if (r.drain) r.drain(); }
+  if (kind === 'abort') {
+    r.ac.abort();
+    if (r.drain) r.drain();
+    if (r.chunk) r.chunk(null, 'the client went away');
+  }
   else if (kind === 'drain') { const ok = r.drain; r.drain = null; if (ok) ok(); }
   else if (kind === 'chunk' && r.chunk) { const take = r.chunk; r.chunk = null; take(data, error); }
 }

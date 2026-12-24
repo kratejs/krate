@@ -238,6 +238,60 @@ async fn nothing_but_bundles_can_be_imported() {
     assert_eq!(s.text("").await.1, r#"["undefined",null,"undefined"]"#);
 }
 
+/// A body over the size that is read first comes in parts, and ends with the
+/// client.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_bodies_come_in_parts() {
+    let s = Site::new(
+        limits(),
+        r#"
+let ended = '';
+export const GET = () => Response.json(ended);
+export async function POST(req) {
+  let n = 0, parts = 0;
+  try { for await (const c of req.body) { n += c.length; parts++; ended = 'reading'; } } catch (e) { ended = e.message; throw e; }
+  return Response.json([n, parts > 1]);
+}
+"#,
+    );
+    let post = |body: Body| {
+        let bundle = crate::sidecar::header_text(&s.bundle().to_string_lossy());
+        let req = Request::post("/")
+            .header("x-krate-api-bundle", bundle)
+            .header("x-krate-url", "http://a.test/api")
+            .body(body)
+            .unwrap();
+        let engines = s.engines.clone();
+        async move { engines.send("/api", req).await.unwrap() }
+    };
+    let (parts, body) = Body::channel();
+    let asked = tokio::spawn(post(body));
+    for _ in 0..40 {
+        assert!(parts.send(vec![7u8; 50_000]).await);
+    }
+    drop(parts);
+    let said = read(asked.await.unwrap()).await;
+    assert_eq!(said, (200, "[2000000,true]".into()));
+    s.engines.restart();
+
+    let (parts, body) = Body::channel();
+    let asked = tokio::spawn(post(body));
+    assert!(parts.send(vec![7u8; 10]).await);
+    let until = async |want: &str| {
+        let mut said = String::new();
+        for _ in 0..100_000 {
+            said = s.text("").await.1;
+            if said == want {
+                break;
+            }
+        }
+        assert_eq!(said, want);
+    };
+    until(r#""reading""#).await;
+    asked.abort();
+    until(r#""the client went away""#).await;
+}
+
 /// A request begins without the stores of the one that ran before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_starts_with_a_context_of_its_own() {
