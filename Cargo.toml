@@ -188,5 +188,7 @@ blitz-dom = { path = "crates/vendor/blitz-dom" }
 blitz-paint = { path = "crates/vendor/blitz-paint" }
 stylo_taffy = { path = "crates/vendor/stylo_taffy" }
 stylo = { path = "crates/vendor/stylo" }
+parley = { path = "crates/vendor/parley" }
+parley_engine = { path = "crates/vendor/parley_engine" }
 winit = { path = "crates/vendor/winit" }
 accesskit_atspi_common = { path = "crates/vendor/accesskit_atspi_common" }

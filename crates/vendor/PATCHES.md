@@ -11,6 +11,8 @@ change, wired in through `[patch.crates-io]` in the manifest of the workspace.
 | `winit` | 0.30.13 | https://github.com/rust-windowing/winit | e9809ef54b18499bb4f2cac945719ecc2a61061b |
 | `accesskit_atspi_common` | 0.21.2 | https://github.com/AccessKit/accesskit `adapters/atspi-common` | 6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8 |
 | `stylo` | 0.24.0 | https://github.com/servo/stylo `style` | 32359dc3f17780ee269980cb7a3a7f8597a1dc0e |
+| `parley` | 0.13.0 | https://github.com/linebender/parley `parley` | 32a137efbb228ad0b1c6a46b979dfb55d4584eae |
+| `parley_engine` | 0.13.0 | https://github.com/linebender/parley `parley_engine` | 32a137efbb228ad0b1c6a46b979dfb55d4584eae |
 
 The Blitz crates are `MIT OR Apache-2.0` (`stylo_taffy` also offers MPL-2.0; it is used
 here under MIT OR Apache-2.0). `LICENSE-MIT` and `LICENSE-APACHE` are taken from the
@@ -1128,3 +1130,9 @@ changelog. Used by `accesskit_unix` in `../krate-soft`.
 - What: `context.rs` (`set_app_name`).
 - Every app has the same executable, whose name the bus was given.
 - Upstreamable: as an argument.
+
+## parley, parley_engine
+
+0.13.0, https://github.com/linebender/parley, Apache-2.0 OR MIT (licence files in
+each directory), the published contents without `README.md`. Vendored for the
+memory of text layouts: a page keeps one for each of its paragraphs.
