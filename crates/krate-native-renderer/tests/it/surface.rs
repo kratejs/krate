@@ -127,24 +127,63 @@ fn names(lines: &[String]) -> BTreeSet<String> {
     lines.iter().filter_map(name).collect()
 }
 
+/// The members in the lines of a walk, as interface and name.
+fn members(lines: &[String]) -> BTreeSet<(String, String)> {
+    let member = |l: &String| {
+        let mut words = l.split(' ');
+        let (of, name) = (words.next()?, words.next()?);
+        (!matches!(of, "class" | "tag" | "svg" | "window")).then(|| (of.into(), name.into()))
+    };
+    lines.iter().filter_map(member).collect()
+}
+
 /// A part is in an app when its scripts name what it has. `provides.txt` of
 /// `krate-native-logic` lists, for each part, the names no script has without
-/// it that are hardly anybody's own; `KRATE_SURFACE_OUT` gets the new list.
+/// it that are hardly anybody's own, and in a `.members` line the other members
+/// it gives some interface, which bring it when a script reads or writes them.
+/// `KRATE_SURFACE_OUT` gets the new list.
 #[test]
 fn what_a_part_adds_brings_the_part() {
-    let mut have = names(&compiled("surface", 0));
+    let first = compiled("surface", 0);
+    let (mut have, mut pairs) = (names(&first), members(&first));
     let mut list = String::new();
     for (at, (part, _)) in web_parts::ALL.iter().enumerate() {
-        let now = names(&compiled("surface", at + 1));
+        let walk = compiled("surface", at + 1);
+        let now = names(&walk);
         let distinct = |n: &&String| {
             n.len() >= 6 && n.bytes().skip(1).any(|b| b.is_ascii_uppercase())
         };
         let new: Vec<&str> = now.difference(&have).filter(distinct).map(String::as_str).collect();
+        let added = members(&walk);
+        let others: BTreeSet<&str> = added
+            .difference(&pairs)
+            // What elements have from the start, or anything at all has for
+            // the other classes, is there without the part.
+            .filter(|(of, name)| {
+                let element = of.starts_with("HTML") && of.ends_with("Element");
+                let base = ["Element", "HTMLElement", "Node", "EventTarget"];
+                if element {
+                    !base.iter().any(|b| pairs.contains(&((*b).into(), name.clone())))
+                } else {
+                    !have.contains(name)
+                }
+            })
+            .map(|p| p.1.as_str())
+            .filter(|n| !new.contains(n))
+            .filter(|n| n.starts_with(|c: char| c.is_ascii_alphabetic()))
+            .collect();
         // Members of storage are only reached through `localStorage`.
-        if !new.is_empty() && *part != "web_storage" {
-            list.push_str(&format!("{part} {}\n", new.join(" ")));
+        if *part != "web_storage" {
+            if !new.is_empty() {
+                list.push_str(&format!("{part} {}\n", new.join(" ")));
+            }
+            if !others.is_empty() {
+                let others: Vec<&str> = others.into_iter().collect();
+                list.push_str(&format!("{part}.members {}\n", others.join(" ")));
+            }
         }
         have.extend(now);
+        pairs.extend(added);
     }
     if let Some(out) = std::env::var_os("KRATE_SURFACE_OUT") {
         std::fs::write(Path::new(&out).with_extension("provides"), &list).expect("written");

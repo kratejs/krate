@@ -25,3 +25,16 @@ fn an_app_gets_the_parts_it_names_and_what_they_need() {
         ["web_exception", "web_url", "web_net"]
     );
 }
+
+#[test]
+fn a_member_only_a_part_has_brings_the_part() {
+    for source in [
+        "v.loop = true",
+        "if (v.muted) f()",
+        "const { muted } = v",
+        "v['loop']",
+    ] {
+        assert!(names(source).contains(&"web_elements"), "{source}");
+    }
+    assert!(names("const loop = () => 0; loop(); const a = { loop: 1 }").is_empty());
+}

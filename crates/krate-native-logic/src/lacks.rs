@@ -46,6 +46,10 @@ struct Reads {
     reads: Vec<Read>,
     /// Names the script gives to properties of its own.
     own: BTreeSet<String>,
+    /// Names taken apart of a value.
+    taken: BTreeSet<String>,
+    /// The text was not this kind of script.
+    failed: bool,
 }
 
 /// What a script reads of the DOM that compiled pages lack.
@@ -358,6 +362,15 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         walk::walk_assignment_expression(self, e);
     }
 
+    fn visit_binding_property(&mut self, p: &BindingProperty<'a>) {
+        if let Some(name) = p.key.static_name()
+            && let Some(name) = name.as_str()
+        {
+            self.out.taken.insert(name.to_string());
+        }
+        walk::walk_binding_property(self, p);
+    }
+
     fn visit_object_property(&mut self, p: &ObjectProperty<'a>) {
         self.key(&p.key);
         walk::walk_object_property(self, p);
@@ -401,7 +414,30 @@ fn reads(name: &str, source: &str, module: bool) -> Reads {
         semantic: &built.semantic,
     };
     walk.visit_program(&parsed.program);
+    walk.out.failed = !parsed.diagnostics.is_empty();
     walk.out
+}
+
+/// The names a script reads or writes as members: `a.name`, `a['name']`,
+/// `'name' in a`, `{ name } = a`, and the globals it takes from the window.
+pub fn member_names(source: &str) -> BTreeSet<String> {
+    let mut read = reads("", source, true);
+    if read.failed {
+        read = reads("", source, false);
+    }
+    let mut names: BTreeSet<String> = read.reads.into_iter().map(|r| r.name).collect();
+    names.extend(read.taken);
+    names
+}
+
+/// The globals a script does not declare, and what it reads of the window.
+pub fn window_names(source: &str) -> BTreeSet<String> {
+    let mut read = reads("", source, true);
+    if read.failed {
+        read = reads("", source, false);
+    }
+    let window = read.reads.into_iter().filter(|r| r.of == Some(WINDOW));
+    window.map(|r| r.name).collect()
 }
 
 /// A name that hardly anything but the DOM uses: camel case and long.

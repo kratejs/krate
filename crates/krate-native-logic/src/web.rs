@@ -1377,12 +1377,25 @@ fn names_one_of(source: &str, name: &str) -> bool {
     found.is_some_and(|all| all.split(' ').any(|word| has_word(source, word)))
 }
 
+/// Whether one of the members that only the part `name` gives is read or
+/// written: `loop` of a media element, which no script names otherwise.
+fn has_member_of(members: &std::collections::BTreeSet<String>, name: &str) -> bool {
+    let found = PROVIDES
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(".members "));
+    found.is_some_and(|all| all.split(' ').any(|word| members.contains(word)))
+}
+
 /// The parts that scripts with these sources need, in the order they run.
 pub fn needed<'a>(sources: impl IntoIterator<Item = &'a str>) -> Vec<&'static Part> {
     let mut wanted = std::collections::BTreeSet::new();
     for source in sources {
+        let members = crate::lacks::member_names(source);
         for p in PARTS {
-            if p.triggers.iter().any(|t| has_word(source, t)) || names_one_of(source, p.name) {
+            if p.triggers.iter().any(|t| has_word(source, t))
+                || names_one_of(source, p.name)
+                || has_member_of(&members, p.name)
+            {
                 wanted.insert(p.name);
             }
         }
