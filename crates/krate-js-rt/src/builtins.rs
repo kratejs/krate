@@ -250,7 +250,12 @@ impl<'g> Ctx<'g> {
             }
         }
         match new {
-            Prop::Acc(g, s, _) => self.define_acc(o, a, Some(g), Some(s), flags),
+            Prop::Acc(g, s, _) => {
+                // The half it does not name stays.
+                let get = self.has(d, self.atom("get"))?.then_some(g);
+                let set = self.has(d, self.atom("set"))?.then_some(s);
+                self.define_acc(o, a, get, set, flags);
+            }
             Prop::Data(v, _) => {
                 let v = match old {
                     Some(Prop::Data(old, _)) if !self.has(d, self.atom("value"))? => old,
