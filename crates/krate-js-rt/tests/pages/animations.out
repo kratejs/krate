@@ -1,0 +1,10 @@
+running true 0 0 10px x true
+ready false 1 true
+finished finished 100 1 110px
+idle null 110px 1 110px 0
+paused 1 110px 0.500 0 ease-in, 1 ease-in
+1 110px steps(2)
+finished 1100 1 110px
+TypeError
+1 110px
+event finish 100

@@ -96,6 +96,11 @@ fn check(name: &str) {
 }
 
 #[test]
+fn animations_of_scripts_are_those_of_the_engine() {
+    check("animations");
+}
+
+#[test]
 fn tree_walkers_and_ranges() {
     check("walker");
 }

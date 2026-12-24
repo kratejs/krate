@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use style::animation::{AnimationState, KeyframesIterationState};
+use style::animation::{Animation, AnimationState, KeyframesIterationState};
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::context::{CascadeInputs, StyleContext, ThreadLocalStyleContext};
 use style::properties::animated_properties::{AnimationValue, AnimationValueMap};
@@ -705,6 +705,18 @@ pub struct CssAnimation {
     pub paused: bool,
 }
 
+/// What a script does to a CSS animation or transition. A transition can only
+/// be ended.
+#[derive(Clone, Copy, Debug)]
+pub enum CssAction {
+    Finish,
+    Cancel,
+    Pause,
+    Play,
+    /// To a current time in milliseconds.
+    Seek(f64),
+}
+
 impl BaseDocument {
     /// The CSS animations and transitions of an element, or of all.
     pub fn css_animations(&self, of: Option<NodeId>) -> Vec<CssAnimation> {
@@ -759,8 +771,14 @@ impl BaseDocument {
         out
     }
 
-    /// Brings a CSS animation or transition to its end, or cancels it.
-    pub fn end_css_animation(&mut self, node: NodeId, transition: bool, name: &str, cancel: bool) {
+    /// Ends, holds or moves a CSS animation or transition.
+    pub fn change_css_animation(
+        &mut self,
+        node: NodeId,
+        transition: bool,
+        name: &str,
+        action: CssAction,
+    ) {
         let now = self.script_animations.clock;
         {
             let mut sets = self.animations.sets.write();
@@ -773,27 +791,62 @@ impl BaseDocument {
                         if t.property_animation.property_id().name() != name {
                             continue;
                         }
-                        if cancel {
-                            t.state = AnimationState::Canceled;
-                        } else {
-                            t.start_time = now - t.property_animation.duration - 1.0;
+                        match action {
+                            CssAction::Cancel => t.state = AnimationState::Canceled,
+                            CssAction::Finish => {
+                                t.start_time = now - t.property_animation.duration - 1.0;
+                            }
+                            CssAction::Seek(at) => t.start_time = now + t.delay - at / 1000.0,
+                            CssAction::Pause | CssAction::Play => {}
                         }
                     }
                 } else {
                     for a in set.animations.iter_mut().filter(|a| &*a.name == name) {
-                        if cancel {
-                            a.state = AnimationState::Canceled;
-                        } else if let KeyframesIterationState::Finite(_, max) = a.iteration_state {
-                            a.iteration_state = KeyframesIterationState::Finite(max, max);
-                            a.started_at = now - a.duration - 1.0;
-                            a.state = AnimationState::Running;
-                        }
+                        change_animation(a, now, action);
                     }
                 }
             }
         }
         if let Some(node) = self.nodes.get_mut(node) {
             node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
+        self.has_active_animations = true;
+    }
+}
+
+fn change_animation(a: &mut Animation, now: f64, action: CssAction) {
+    let done = match a.iteration_state {
+        KeyframesIterationState::Infinite(done) | KeyframesIterationState::Finite(done, _) => done,
+    };
+    match action {
+        CssAction::Cancel => a.state = AnimationState::Canceled,
+        CssAction::Finish => {
+            if let KeyframesIterationState::Finite(_, max) = a.iteration_state {
+                a.iteration_state = KeyframesIterationState::Finite(max, max);
+                a.started_at = now - a.duration - 1.0;
+                a.state = AnimationState::Running;
+            }
+        }
+        CssAction::Pause => {
+            if !matches!(a.state, AnimationState::Paused(_)) && a.duration > 0.0 {
+                let progress = (now - a.started_at) / a.duration;
+                a.state = AnimationState::Paused(progress.clamp(0.0, 1.0));
+            }
+        }
+        CssAction::Play => {
+            if let AnimationState::Paused(progress) = a.state {
+                a.started_at = now - progress * a.duration;
+                a.state = AnimationState::Running;
+            }
+        }
+        CssAction::Seek(at) => {
+            let into = at / 1000.0 - a.delay - done * a.duration;
+            match a.state {
+                AnimationState::Paused(_) if a.duration > 0.0 => {
+                    a.state = AnimationState::Paused((into / a.duration).clamp(0.0, 1.0));
+                }
+                _ => a.started_at = now - into,
+            }
         }
     }
 }

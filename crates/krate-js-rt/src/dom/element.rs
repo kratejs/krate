@@ -414,7 +414,6 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         let pointer = cx.to_num(arg(args, 0))?;
         Ok(V::Bool(host(cx).has_pointer_capture(id_of(cx, this)?, pointer as u32)))
     };
-    "getAnimations" 0 |cx, _, _| Ok(cx.array(Vec::new()));
     "getAttribute" 1 |cx, this, args| {
         let id = id_of(cx, this)?;
         let n = attr_name(cx, id, arg(args, 0))?;

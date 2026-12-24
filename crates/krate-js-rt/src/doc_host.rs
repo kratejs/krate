@@ -196,6 +196,15 @@ impl DocHost {
         })
     }
 
+    /// The animations of a page on a clock of its own are on that clock.
+    fn tick(&self) {
+        if let Some(ms) = self.shared.clock.get()
+            && let Ok(mut doc) = self.doc.try_borrow_mut()
+        {
+            doc.set_time(ms / 1000.0);
+        }
+    }
+
     /// Answers requests for the page's own origin from the files of a site.
     pub fn files(mut self, root: impl Into<PathBuf>) -> Self {
         self.files = Some(root.into());
@@ -624,6 +633,7 @@ impl Host for DocHost {
     }
 
     fn flush(&self) {
+        self.tick();
         self.doc.borrow_mut().resolve_for_script();
     }
     fn rect(&self, n: Node) -> Vec<f64> {
@@ -823,6 +833,9 @@ impl Host for DocHost {
     }
     fn editing(&self, name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8> {
         let strings = krate_logic_abi::unpack(strings).1;
+        if name.starts_with("anim") {
+            self.tick();
+        }
         match name {
             "clipFormats" => {
                 let found = self.clipboard.borrow().is_some();

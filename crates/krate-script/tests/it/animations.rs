@@ -93,7 +93,10 @@ fn an_animation_is_paused_sought_and_reversed() {
     // Of a sheet's animation the script sees the time, and can end it.
     eval(&mut page, "window.s = css.getAnimations()[0]; 0");
     assert_eq!(eval(&mut page, "[s.animationName, s.playState, s.effect.getTiming().duration].join()"), "grow,running,1000");
-    eval(&mut page, "s.finish(); 0");
+    eval(&mut page, "s.pause(); s.currentTime = 500; 0");
+    ok(&mut page, "advance 100");
+    assert_eq!(eval(&mut page, "[s.playState, s.currentTime, style(css, 'width')].join()"), "paused,500,60px");
+    eval(&mut page, "s.play(); s.finish(); 0");
     ok(&mut page, "advance 40");
     assert_eq!(eval(&mut page, "style(css, 'width')"), "10px");
 }
@@ -119,4 +122,15 @@ fn transform_and_opacity_lay_out_nothing() {
     let styled = count(&page, "styled");
     ok(&mut page, "advance 1000");
     assert_eq!(count(&page, "styled"), styled);
+}
+
+/// The page that compiled scripts run says the same here.
+#[test]
+fn the_engine_says_what_compiled_pages_say() {
+    let script = include_str!("../../../krate-js-rt/tests/pages/animations.js");
+    let want = include_str!("../../../krate-js-rt/tests/pages/animations.out");
+    let mut page = open_page("waapi-both", &format!("<script>{script}</script>"));
+    ok(&mut page, "advance 500");
+    let said: Vec<String> = page.take_console().into_iter().map(|e| e.message).collect();
+    assert_eq!(said.join("\n"), want.trim_end());
 }

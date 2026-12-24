@@ -54,12 +54,7 @@ compiled Image setAttribute method
 compiled Option removeAttribute method
 compiled Option setAttribute method
 
-# Script animations and sheets made by scripts are only on the engine so far. A
-# page that asks for `animate` is compiled all the same: libraries look first.
-engine Element animate method
-engine Animation *
-engine class Animation EventTarget
-engine window Animation method
+# Sheets made by scripts are only on the engine so far.
 lacks CSSStyleSheet *
 lacks class CSSStyleSheet -
 lacks window CSSStyleSheet method

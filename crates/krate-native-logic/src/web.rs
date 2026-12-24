@@ -12,6 +12,7 @@ const DOM: &str = include_str!("../../krate-script/src/js/20-dom.js");
 const HTML: &str = include_str!("../../krate-script/src/js/30-html.js");
 const SHADOW: &str = include_str!("../../krate-script/src/js/35-shadow.js");
 const WINDOW: &str = include_str!("../../krate-script/src/js/40-window.js");
+const ANIMATIONS: &str = include_str!("../../krate-script/src/js/45-animations.js");
 const NET: &str = include_str!("../../krate-script/src/js/50-net.js");
 const BOOT: &str = include_str!("../../krate-script/src/js/60-boot.js");
 
@@ -248,7 +249,7 @@ fn dom() -> String {
         "Document",
         "compatMode characterSet charset contentType referrer cookie dir designMode styleSheets \
          scrollingElement hasFocus documentURI currentScript getElementsByName elementFromPoint \
-         elementsFromPoint createAttribute createEvent write writeln open close getAnimations",
+         elementsFromPoint createAttribute createEvent write writeln open close",
     );
     let text = members(DOM, "Text", "wholeText");
     let fonts = passage(WINDOW, "class FontFace {", "const screen = {");
@@ -955,6 +956,27 @@ expose({{ ClipboardItem }});
     )
 }
 
+/// The animations of scripts, the engine's whole file. Its door to the
+/// document is that of the editing operations.
+fn animations() -> String {
+    format!(
+        "{ANIMATIONS_SHIM}\n{ANIMATIONS}
+n.onFrame(() => {{
+  startAnimations();
+  return false;
+}});
+expose({{
+  Animation, AnimationEffect, AnimationPlaybackEvent, AnimationTimeline, CSSAnimation, CSSTransition,
+  DocumentTimeline, KeyframeEffect,
+}});
+"
+    )
+}
+
+const ANIMATIONS_SHIM: &str = r#"
+n.anim = (read, numbers, strings) => n.editing(read ? 'animRead' : 'anim', ...strings, ...numbers);
+"#;
+
 /// In the order they have to run.
 pub static PARTS: &[Part] = &[
     Part {
@@ -1018,6 +1040,29 @@ pub static PARTS: &[Part] = &[
         needs: &[],
         late: &["DOMRect", "DOMRectReadOnly"],
         body: rect,
+    },
+    Part {
+        name: "web_animations",
+        triggers: &[
+            "animate", "getAnimations", "Animation", "KeyframeEffect", "DocumentTimeline",
+            "timeline",
+        ],
+        needs: &["web_exception"],
+        late: &[
+            "Animation",
+            "AnimationEffect",
+            "AnimationPlaybackEvent",
+            "AnimationTimeline",
+            "CSSAnimation",
+            "CSSTransition",
+            "DocumentTimeline",
+            "KeyframeEffect",
+            "Element.animate",
+            "Element.getAnimations",
+            "Document.getAnimations",
+            "Document.timeline",
+        ],
+        body: animations,
     },
     Part {
         name: "web_clone",
@@ -1283,7 +1328,7 @@ pub static PARTS: &[Part] = &[
             "referrer", "characterSet", "charset", "contentType", "documentURI", "doctype",
             "designMode", "styleSheets", "scrollingElement", "hasFocus", "images", "scripts",
             "links", "adoptNode", "elementFromPoint", "elementsFromPoint",
-            "getAnimations", "HTMLDocument", "lookupNamespaceURI",
+            "HTMLDocument", "lookupNamespaceURI",
             "isDefaultNamespace", "wholeText", "fonts", "currentScript", "ariaLabel", "ariaHidden", "ariaExpanded",
             "ariaSelected", "ariaChecked", "ariaDisabled", "ariaPressed", "ariaCurrent",
             "ariaControls", "ariaDescribedBy", "ariaLabelledBy", "ariaLive", "ariaModal",

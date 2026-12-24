@@ -457,7 +457,15 @@ function arm(animation) {
   const left = s.rate > 0 ? (end - current) / s.rate : current / -s.rate;
   s.timer = setTimeout(() => {
     s.timer = 0;
-    updateFinished(animation, false);
+    // The timeline moves with the pictures. When none come any more, the end
+    // is reached all the same.
+    const late = (performance.now() - s.timeline._origin - s.start) * s.rate;
+    if (s.rate > 0 ? late >= end + 100 : late <= -100) {
+      s.hold = s.rate > 0 ? end : 0;
+      updateFinished(animation, true);
+    } else {
+      updateFinished(animation, false);
+    }
   }, Math.max(left, 4));
 }
 
@@ -824,7 +832,9 @@ class CSSAnimation extends Animation {
     const row = cssRow(this);
     return row === null ? null : row.current;
   }
-  set currentTime(value) {}
+  set currentTime(value) {
+    if (value !== null && value !== undefined) cssDo(this, 4, Number(value));
+  }
   get startTime() {
     const row = cssRow(this);
     return row === null ? null : timelineTime() - row.current;
@@ -874,8 +884,12 @@ class CSSAnimation extends Animation {
     };
   }
   set effect(value) {}
-  play() {}
-  pause() {}
+  play() {
+    cssDo(this, 3, 0);
+  }
+  pause() {
+    cssDo(this, 2, 0);
+  }
   finish() {
     endCss(this, 0);
   }
@@ -919,10 +933,16 @@ const cssRow = (animation) => {
   return cssRows(info.node).find((r) => r.transition === info.transition && r.name === info.name) || null;
 };
 
+function cssDo(animation, action, time) {
+  const info = animation._css;
+  n.anim(0, [info.node, info.transition ? 1 : 0, action, time], ['cssdo', info.name]);
+  n.requestFrame();
+}
+
 function endCss(animation, cancel) {
   const info = animation._css;
   const s = animation[kAnimation];
-  n.anim(0, [info.node, info.transition ? 1 : 0, cancel], ['cssend', info.name]);
+  cssDo(animation, cancel, 0);
   cssAnimations.delete(info.key);
   if (!cancel) settle(s.finished, animation);
   fire(animation, cancel ? 'cancel' : 'finish', null);

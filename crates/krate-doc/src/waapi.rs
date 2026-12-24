@@ -5,7 +5,7 @@
 //! node in another. A time that is not set is `NaN`.
 
 use crate::editing::script::Answer;
-use blitz_dom::script_animation::{Composite, Easing, EffectState, Keyframe, Timing};
+use blitz_dom::script_animation::{Composite, CssAction, Easing, EffectState, Keyframe, Timing};
 use blitz_dom::{BaseDocument, NodeId};
 
 fn composite(code: f64, or: Composite) -> Composite {
@@ -132,10 +132,17 @@ pub fn call(doc: &mut BaseDocument, numbers: &[f64], strings: &[&[u8]]) -> Answe
             });
             texts(rows.collect())
         }
-        // `node, transition, cancel` and the name.
-        b"cssend" => {
+        // `node, transition, action, time` and the name.
+        b"cssdo" => {
             let node = NodeId::from_u64(n(0) as u64);
-            doc.end_css_animation(node, n(1) != 0.0, &text(0), n(2) != 0.0);
+            let action = match n(2) as u8 {
+                0 => CssAction::Finish,
+                1 => CssAction::Cancel,
+                2 => CssAction::Pause,
+                3 => CssAction::Play,
+                _ => CssAction::Seek(n(3)),
+            };
+            doc.change_css_animation(node, n(1) != 0.0, &text(0), action);
             Answer::default()
         }
         _ => Answer::default(),
