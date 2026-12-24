@@ -72,6 +72,12 @@ held.releasePointerCapture(1);
 say(held.hasPointerCapture(1));
 held.remove();
 try { nothinghere(); } catch (e) { say(e.name); }
+const digits = [1, 9999999];
+let at = digits.length, over = 0;
+while (at) over = (digits[--at] = digits[at] + 5 + over) / 1e7 | 0;
+let box2 = [0];
+box2[0 + box2.push(7) - 2] = box2.length;
+say(digits, over, box2);
 const half = Object.defineProperty({}, 'a', { configurable: true, get: () => 1 });
 Object.defineProperty(half, 'a', { set: undefined });
 say(half.a, document.createElement('template').content.childNodes.length);

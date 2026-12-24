@@ -309,6 +309,30 @@ fn pauses_in(s: &Statement<'_>) -> bool {
     p.0
 }
 
+/// Whether evaluating `e` may change a variable or a property.
+struct Writes(bool);
+impl<'a> Visit<'a> for Writes {
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    fn visit_assignment_expression(&mut self, _: &AssignmentExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_update_expression(&mut self, _: &UpdateExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
+        self.0 = true;
+    }
+    fn visit_new_expression(&mut self, _: &NewExpression<'a>) {
+        self.0 = true;
+    }
+}
+fn writes(e: &Expression<'_>) -> bool {
+    let mut w = Writes(false);
+    w.visit_expression(e);
+    w.0
+}
+
 fn rust_str(s: &str) -> String {
     format!("{s:?}")
 }
@@ -2875,20 +2899,37 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 AssignmentTarget::AssignmentTargetIdentifier(i) => i.name.to_string(),
                 _ => String::new(),
             };
-            // An object that assigns has effects the value may read, as in
-            // `(p = q).a = p.b`: it comes first.
-            if let AssignmentTarget::StaticMemberExpression(m) = &a.left
-                && matches!(
-                    m.object.without_parentheses(),
-                    Expression::AssignmentExpression(_) | Expression::SequenceExpression(_)
-                )
-            {
-                let o = self.expr(&m.object).v();
-                let (pre, o) = self.hold("o", &o, pauses(&a.right));
-                let v = self.named(&a.right, &name).v();
-                let (at, ic) = (self.atom(m.property.name.as_str()), self.ic());
-                let s = self.q(&format!("cx.set({o}, {at}, v, {ic})"));
-                return ex(format!("{{ {pre}let v = {v}; {s}; v }}"), Ty::Val);
+            // The object and the key come before the value, which shows when
+            // one of them writes what another reads: `a[--i] = a[i]`, or
+            // `(p = q).a = p.b`.
+            match &a.left {
+                AssignmentTarget::StaticMemberExpression(m)
+                    if !matches!(m.object, Expression::Super(_))
+                        && (writes(&m.object) || writes(&a.right)) =>
+                {
+                    let o = self.expr(&m.object).v();
+                    let (pre, o) = self.hold("o", &o, pauses(&a.right));
+                    let v = self.named(&a.right, &name).v();
+                    let (at, ic) = (self.atom(m.property.name.as_str()), self.ic());
+                    let s = self.q(&format!("cx.set({o}, {at}, v, {ic})"));
+                    return ex(format!("{{ {pre}let v = {v}; {s}; v }}"), Ty::Val);
+                }
+                AssignmentTarget::ComputedMemberExpression(m)
+                    if !matches!(m.object, Expression::Super(_))
+                        && (writes(&m.object)
+                            || writes(&m.expression)
+                            || writes(&a.right)) =>
+                {
+                    let pause = pauses(&m.expression) || pauses(&a.right);
+                    let o = self.expr(&m.object).v();
+                    let (p1, o) = self.hold("o", &o, pause);
+                    let k = self.expr(&m.expression).v();
+                    let (p2, k) = self.hold("k", &k, pause);
+                    let v = self.named(&a.right, &name).v();
+                    let s = self.q(&format!("cx.set_index({o}, {k}, v)"));
+                    return ex(format!("{{ {p1}{p2}let v = {v}; {s}; v }}"), Ty::Val);
+                }
+                _ => {}
             }
             let v = self.named(&a.right, &name);
             let t = v.t;

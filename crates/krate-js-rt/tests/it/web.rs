@@ -548,3 +548,8 @@ fn names_made_before_a_module_came_are_those_of_its_code() {
         }
     });
 }
+
+#[test]
+fn the_parts_of_an_expression_are_evaluated_in_order() {
+    check("evaluation");
+}
