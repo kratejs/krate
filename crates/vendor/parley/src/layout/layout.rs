@@ -156,6 +156,27 @@ impl<B: Brush> Layout<B> {
         self.data.calculate_content_widths()
     }
 
+    /// Krate patch: [`Self::calculate_content_widths`], calculated once for the same boxes and
+    /// the same indent.
+    pub fn content_widths(&mut self) -> ContentWidths {
+        if let Some(known) = self.data.content_widths {
+            return known;
+        }
+        let widths = self.data.calculate_content_widths();
+        self.data.content_widths = Some(widths);
+        widths
+    }
+
+    /// Krate patch: a width that is kept as long as [`Self::content_widths`].
+    pub fn min_width(&self) -> Option<f32> {
+        self.data.min_width
+    }
+
+    /// Krate patch: sets [`Self::min_width`].
+    pub fn set_min_width(&mut self, width: f32) {
+        self.data.min_width = Some(width);
+    }
+
     /// Returns the height of the layout.
     pub fn height(&self) -> f32 {
         self.data.height
@@ -295,6 +316,11 @@ impl<B: Brush> Layout<B> {
     /// This must be called before [`Layout::break_all_lines`] or [`Layout::break_lines`].
     /// The text indentation is reset to zero when the layout is [cleared](Self::clear) or built into.
     pub fn set_text_indent(&mut self, amount: f32, options: IndentOptions) {
+        let data = &self.data;
+        if amount != data.indent_amount || (amount != 0.0 && options != data.indent_options) {
+            self.data.content_widths = None;
+            self.data.min_width = None;
+        }
         self.data.indent_amount = amount;
         self.data.indent_options = options;
     }

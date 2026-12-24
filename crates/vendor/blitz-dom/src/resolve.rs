@@ -108,6 +108,7 @@ impl Shaper<'_> {
             self.scale,
             task.node_id,
         );
+        crate::layout::inline::strut::measure(&mut layout.layout, self.nodes, task.node_id, self.scale);
         LAYOUT_CTX.set(Some(layout_ctx));
 
         ConstructionTaskResult {

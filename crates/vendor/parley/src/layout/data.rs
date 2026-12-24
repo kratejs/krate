@@ -215,6 +215,10 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) indent_amount: f32,
     /// Options controlling text-indent behavior.
     pub(crate) indent_options: IndentOptions,
+    /// Krate patch: the content widths, until a box or the indent changes.
+    pub(crate) content_widths: Option<ContentWidths>,
+    /// Krate patch: what the user of the layout made of the least of them.
+    pub(crate) min_width: Option<f32>,
 
     // Output of line breaking
     /// The lines in the
@@ -265,6 +269,8 @@ impl<B: Brush> Default for LayoutData<B> {
             layout_max_advance: 0.0,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
+            content_widths: None,
+            min_width: None,
         }
     }
 }
@@ -281,6 +287,8 @@ impl<B: Brush> LayoutData<B> {
         self.layout_max_advance = 0.0;
         self.indent_amount = 0.0;
         self.indent_options = IndentOptions::default();
+        self.content_widths = None;
+        self.min_width = None;
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();
@@ -314,6 +322,8 @@ impl<B: Brush> LayoutData<B> {
             alignment_options,
             indent_amount,
             indent_options,
+            content_widths,
+            min_width,
             lines,
             line_items,
             aligned_subtree_offsets,
@@ -337,6 +347,8 @@ impl<B: Brush> LayoutData<B> {
         to.alignment_options = *alignment_options;
         to.indent_amount = *indent_amount;
         to.indent_options = *indent_options;
+        to.content_widths = *content_widths;
+        to.min_width = *min_width;
         // Lines are broken in the layout itself, which keeps its room for them.
         debug_assert!(lines.is_empty() && line_items.is_empty());
         debug_assert!(aligned_subtree_offsets.is_empty());
@@ -366,6 +378,11 @@ impl<B: Brush> LayoutData<B> {
         )
         .baseline_offset;
         if let Some(cluster) = layout_box.inline_object_cluster {
+            let before = self.shaped_text.shaped_clusters()[cluster as usize].advance;
+            if before != layout_box.inline_box.width {
+                self.content_widths = None;
+                self.min_width = None;
+            }
             self.shaped_text
                 .set_inline_object_advance(cluster, layout_box.inline_box.width);
         }

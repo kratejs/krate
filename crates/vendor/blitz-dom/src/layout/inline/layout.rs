@@ -523,16 +523,8 @@ impl LayoutPassState<'_> {
                 // Krate patch: a strut is as wide as its side of the inline box
                 let (strut_node, strut_edge) = super::strut::decode_box_id(ibox.id);
                 if let Some(edge) = strut_edge {
-                    let sides = self.nodes[strut_node]
-                        .inline_box_sides(child_inputs.parent_size.width.unwrap_or(0.0))
-                        .unwrap_or_default();
-                    ibox.width = scale
-                        * match edge {
-                            super::strut::StrutEdge::Start => sides.start,
-                            super::strut::StrutEdge::End => sides.end,
-                        };
-                    ibox.height = 0.0;
-                    ibox.baseline = Some(0.0);
+                    let basis = child_inputs.parent_size.width.unwrap_or(0.0);
+                    super::strut::size(ibox, &self.nodes[strut_node], edge, basis, scale);
                     return;
                 }
                 let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
@@ -666,12 +658,14 @@ impl LayoutPassState<'_> {
                 // This is a little tricky as the size of the inline boxes may depend on whether we are sizing under
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
-                let content_sizes = inline_layout.layout.calculate_content_widths();
+                let content_sizes = inline_layout.layout.content_widths();
                 // Krate patch: see `strut::min_content_in_boxes`.
-                let min_content_width = super::strut::min_content_in_boxes(
-                    &mut inline_layout.layout,
-                    content_sizes.min,
-                );
+                // Nobody asks for it when the widest is wanted.
+                let min_content_width = if available_space.width == AvailableSpace::MaxContent {
+                    content_sizes.min
+                } else {
+                    super::strut::min_content_in_boxes(&mut inline_layout.layout, content_sizes.min)
+                };
                 let max_content_width = content_sizes.max;
 
                 #[cfg(feature = "floats")]
@@ -845,7 +839,7 @@ impl LayoutPassState<'_> {
         // advances in a different order to `calculate_content_widths`. Give the line breaker a
         // few ulps of slack in that case so that the content doesn't wrap.
         let max_advance = {
-            let max_content_width = inline_layout.layout.calculate_content_widths().max;
+            let max_content_width = inline_layout.layout.content_widths().max;
             let fit_width = width.max(max_content_width);
             let rounding_error = (fit_width + pbw).abs() * 8.0 * f32::EPSILON;
             if (max_content_width - width).abs() <= rounding_error {

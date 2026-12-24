@@ -88,7 +88,7 @@ pub struct Decoration<B: Brush> {
 }
 
 /// Lower and upper bounds on layout width based on its contents.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ContentWidths {
     /// The minimum content width. This is the width of the layout if _all_ soft line-breaking
     /// opportunities are taken.

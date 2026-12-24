@@ -1171,3 +1171,13 @@ memory of text layouts: a page keeps one for each of its paragraphs.
 - Test: `packed_texts_come_back` in `memory.rs` of `../krate-doc/tests/it`.
 - Upstreamable: no.
 
+### P3. Content widths are calculated once
+
+- What: `parley` `layout/layout.rs` (`content_widths`, `min_width`), `layout/data.rs`;
+  `blitz-dom` `resolve.rs` (`Shaper::shape`), `layout/inline/layout.rs`,
+  `layout/inline/strut.rs`.
+- Each layout of a paragraph calculated them at least once, on one thread. They
+  are kept until an inline box gets another width or the indent changes. Those of
+  text without boxes are calculated by the threads that shape it.
+- Test: `content_widths_follow_what_changes` in `memory.rs` of `../krate-doc/tests/it`.
+- Upstreamable: yes.

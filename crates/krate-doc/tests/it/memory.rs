@@ -69,6 +69,45 @@ fn a_cluster_of_very_many_marks_keeps_its_text() {
     assert_eq!(end, text.text.len());
 }
 
+/// Widths that are kept are forgotten when a box in the text or the indent changes.
+#[test]
+fn content_widths_follow_what_changes() {
+    let page = |indent: &str, code: &str, chip: &str| {
+        format!(
+            "<style>.f {{ display: flex }} .f > * {{ flex: none; max-width: 300px }}
+             td {{ border: 1px solid }}</style>
+             <div class=f><p id=in style='text-indent: {indent}'>some text to indent</p><p>next</p></div>
+             <table style='width: 10px'><tr><td>see <code id=co style='padding: 0 {code}'>one two</code> and more</td><td>x y</td></tr></table>
+             <div class=f><p>a <span id=ch style='display: inline-block; width: {chip}'>b</span> c</p><p>next</p></div>"
+        )
+    };
+    let boxes = |doc: &mut Doc| {
+        let all = doc.boxes();
+        all.iter()
+            .map(|b| (b.tag.clone(), b.id.clone(), b.rect))
+            .collect::<Vec<_>>()
+    };
+    let mut doc = load(&page("0", "2px", "10px"));
+    for (indent, code, chip) in [
+        ("0", "9px", "10px"),
+        ("40px", "9px", "10px"),
+        ("40px", "0", "90px"),
+        ("0", "2px", "10px"),
+    ] {
+        for (at, style) in [
+            ("#in", format!("text-indent: {indent}")),
+            ("#co", format!("padding: 0 {code}")),
+            ("#ch", format!("display: inline-block; width: {chip}")),
+        ] {
+            let node = doc.select(at).unwrap();
+            doc.set_attribute(node, "style", &style);
+        }
+        doc.resolve();
+        let mut fresh = load(&page(indent, code, chip));
+        assert_eq!(boxes(&mut doc), boxes(&mut fresh), "{indent} {code} {chip}");
+    }
+}
+
 #[test]
 fn packed_texts_come_back() {
     let page = "<style>p { width: 200px } b { letter-spacing: 1px }</style>

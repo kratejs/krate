@@ -58,6 +58,52 @@ pub fn decode_box_id(id: u64) -> (NodeId, Option<StrutEdge>) {
     (node, edge)
 }
 
+/// A strut is as wide as its side of the inline box.
+pub(crate) fn size(
+    ibox: &mut parley::InlineBox,
+    node: &crate::Node,
+    edge: StrutEdge,
+    basis: f32,
+    scale: f32,
+) {
+    let sides = node.inline_box_sides(basis).unwrap_or_default();
+    ibox.width = scale
+        * match edge {
+            StrutEdge::Start => sides.start,
+            StrutEdge::End => sides.end,
+        };
+    ibox.height = 0.0;
+    ibox.baseline = Some(0.0);
+}
+
+/// Calculates on the thread that shaped a text what its layout asks for on
+/// one thread, when no box in it has to be laid out for that.
+pub(crate) fn measure<B: parley::Brush>(
+    layout: &mut parley::Layout<B>,
+    nodes: &crate::NodeTree,
+    root: NodeId,
+    scale: f32,
+) {
+    if !(layout.inline_boxes()).all(|ibox| decode_box_id(ibox.id).1.is_some()) {
+        return;
+    }
+    let count = layout.inline_boxes().len();
+    for index in 0..count {
+        layout.edit_inline_box(index, |ibox| {
+            if let (node, Some(edge)) = decode_box_id(ibox.id) {
+                size(ibox, &nodes[node], edge, 0.0, scale);
+            }
+        });
+    }
+    let widths = layout.content_widths();
+    // Columns ask all of their cells.
+    let is_cell = (nodes[root].primary_styles())
+        .is_some_and(|s| s.clone_display() == style::values::computed::Display::TableCell);
+    if is_cell {
+        min_content_in_boxes(layout, widths.min);
+    }
+}
+
 /// Chromium's min-content width of text in inline boxes: a word that is
 /// neither first nor last in a box still counts the box's end side. A table
 /// column of inline code is that much wider than its longest word.
@@ -74,6 +120,10 @@ pub(crate) fn min_content_in_boxes<B: parley::Brush>(
         .collect();
     if ends.is_empty() {
         return min;
+    }
+    // Breaking a cell with inline code word by word costs more than all else.
+    if let Some(known) = layout.min_width() {
+        return known;
     }
     layout.break_all_lines(Some(0.0));
     let mut open: Vec<(NodeId, f32)> = Vec::new();
@@ -115,6 +165,7 @@ pub(crate) fn min_content_in_boxes<B: parley::Brush>(
         }
         (word, has_edge) = (0.0, false);
     }
+    layout.set_min_width(widest);
     widest
 }
 
