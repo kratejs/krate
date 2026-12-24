@@ -404,6 +404,9 @@ pub enum Kind<'g> {
     Host(crate::dom::HostKind<'g>),
 }
 
+/// In two cache lines. What reads and writes of properties need is in the
+/// first: the numbers, the shape and the first slots.
+#[repr(C, align(64))]
 pub struct Obj<'g> {
     pub mark: Cell<bool>,
     /// Is the prototype of something: changes to it end the caches.

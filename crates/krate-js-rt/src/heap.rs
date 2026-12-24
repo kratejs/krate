@@ -36,24 +36,35 @@ const CHUNK: usize = 256;
 /// Free chunks a pool keeps for the next task.
 const SPARE: usize = 48;
 
-struct Slot<T> {
-    live: Cell<bool>,
-    value: UnsafeCell<MaybeUninit<T>>,
-}
+/// Room for one value.
+struct Slot<T>(UnsafeCell<MaybeUninit<T>>);
 
-/// All objects of one type, in chunks that never move.
+/// Slots next to each other without a value: the first, and the end.
+type Run<T> = (NonNull<Slot<T>>, NonNull<Slot<T>>);
+
+/// All objects of one type, in chunks that never move. A slot holds a value
+/// exactly when it is in no run: nothing is noted in the slots, and a new
+/// chunk is not touched before it is used.
 pub struct Pool<T> {
     chunks: RefCell<Vec<Box<[Slot<T>]>>>,
-    /// Slots without a value, the next one last. Only `alloc`, `grow` and
-    /// `sweep` look at it, and none of them runs other code meanwhile.
-    free: UnsafeCell<Vec<NonNull<Slot<T>>>>,
+    /// The run that is being filled.
+    next: Cell<NonNull<Slot<T>>>,
+    end: Cell<NonNull<Slot<T>>>,
+    /// The other runs, in the order of the chunks and the slots in them. They
+    /// are used from the end, so the one being filled comes after all of them.
+    runs: RefCell<Vec<Run<T>>>,
+    /// How many slots those have.
+    rest: Cell<usize>,
 }
 
 impl<T> Default for Pool<T> {
     fn default() -> Self {
         Pool {
             chunks: RefCell::default(),
-            free: UnsafeCell::default(),
+            next: Cell::new(NonNull::dangling()),
+            end: Cell::new(NonNull::dangling()),
+            runs: RefCell::default(),
+            rest: Cell::new(0),
         }
     }
 }
@@ -66,79 +77,135 @@ impl<T> Pool<T> {
     where
         T: 'g,
     {
-        let slot = self.slot();
-        // SAFETY: slots in `free` are in a chunk of this pool, which lives as
-        // long as it, and hold no value, so nothing refers to the inside of
-        // this one. After the write it is only freed by `sweep` or `drop`,
-        // both with the `Vm` borrowed exclusively, when nothing with the
-        // lifetime `'g` of an `enter` exists outside the heap.
+        let p = self.slot();
+        // SAFETY: the slot is in a chunk of this pool, which lives as long as
+        // it, and held no value, so nothing refers to the inside of it. From
+        // now on it is only freed by `sweep` or `drop`, both with the `Vm`
+        // borrowed exclusively, when nothing with the lifetime `'g` of an
+        // `enter` exists outside the heap.
         unsafe {
-            let slot = slot.as_ref();
-            slot.live.set(true);
-            // Never through a `&mut`: the reference given out would come from
-            // it, and end when a collection writes the mark by its own way.
-            let p: *mut T = slot.value.get().cast();
             p.write(value);
             &*p
         }
     }
 
-    /// A slot without a value that is on no list any more.
+    /// A slot of a run, which is out of it now: the caller writes a value
+    /// before anything else runs.
     #[inline(always)]
-    fn slot(&self) -> NonNull<Slot<T>> {
-        // SAFETY: the pool is not `Sync`, and this reference ends before
-        // anything else runs.
-        match unsafe { &mut *self.free.get() }.pop() {
-            Some(slot) => slot,
-            None => self.grow(),
+    fn slot(&self) -> *mut T {
+        let mut slot = self.next.get();
+        if slot == self.end.get() {
+            slot = self.refill();
+        }
+        // SAFETY: a run that is not empty begins with a slot, and its end is
+        // at most one past the last slot of the chunk.
+        unsafe {
+            self.next.set(slot.add(1));
+            // Never through a `&mut`: the reference given out would come from
+            // it, and end when a collection writes the mark by its own way.
+            slot.as_ref().0.get().cast()
         }
     }
 
+    /// Takes the next run, or a new chunk; gives its first slot.
     #[cold]
     #[inline(never)]
-    fn grow(&self) -> NonNull<Slot<T>> {
-        let chunk: Box<[Slot<T>]> = (0..CHUNK)
-            .map(|_| Slot {
-                live: Cell::new(false),
-                value: UnsafeCell::new(MaybeUninit::uninit()),
-            })
-            .collect();
-        // The chunk is put away first: moving a box ends the pointers into it.
-        let mut chunks = self.chunks.borrow_mut();
-        chunks.push(chunk);
-        // SAFETY: as in `alloc`.
-        let free = unsafe { &mut *self.free.get() };
-        if let Some(chunk) = chunks.last() {
-            free.extend(chunk.iter().rev().map(NonNull::from));
-        }
-        match free.pop() {
-            Some(s) => s,
-            None => unreachable!("a chunk has slots"),
-        }
+    fn refill(&self) -> NonNull<Slot<T>> {
+        let (start, end) = match self.runs.borrow_mut().pop() {
+            Some(run) => {
+                self.rest.set(self.rest.get() - Self::length(run));
+                run
+            }
+            None => {
+                let chunk = Box::<[Slot<T>]>::new_uninit_slice(CHUNK);
+                // SAFETY: a slot may hold anything, like the `MaybeUninit` it is.
+                let chunk = unsafe { chunk.assume_init() };
+                // Put away first: moving a box ends the pointers into it.
+                let mut chunks = self.chunks.borrow_mut();
+                chunks.push(chunk);
+                match chunks.last() {
+                    Some(c) => Self::all(c),
+                    None => unreachable!("a chunk was added"),
+                }
+            }
+        };
+        self.end.set(end);
+        start
+    }
+
+    fn all(chunk: &[Slot<T>]) -> Run<T> {
+        let start = NonNull::from(chunk).cast::<Slot<T>>();
+        // SAFETY: one past the last slot.
+        (start, unsafe { start.add(chunk.len()) })
+    }
+
+    fn length(run: Run<T>) -> usize {
+        (run.1.addr().get() - run.0.addr().get()) / size_of::<Slot<T>>()
     }
 
     /// How many values there are.
     pub fn len(&self) -> usize {
-        // SAFETY: as in `alloc`.
-        let free = unsafe { &*self.free.get() }.len();
-        self.chunks.borrow().len() * CHUNK - free
+        let filling = Self::length((self.next.get(), self.end.get()));
+        self.chunks.borrow().len() * CHUNK - self.rest.get() - filling
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Calls `f` with each slot from the first chunk to the last, and whether
+    /// it holds a value; `end` after each chunk, to say if it stays.
+    fn walk(
+        chunks: &mut Vec<Box<[Slot<T>]>>,
+        runs: Vec<Run<T>>,
+        mut f: impl FnMut(NonNull<Slot<T>>, bool),
+        mut end: impl FnMut(&[Slot<T>]) -> bool,
+    ) {
+        let mut runs = runs.into_iter().filter(|r| r.0 != r.1).peekable();
+        chunks.retain(|c| {
+            let mut free_to = None;
+            let first = Self::all(c).0;
+            for i in 0..c.len() {
+                // From the pointer to the whole chunk, not from a reference to
+                // the slot: a run that begins here goes on into the next ones.
+                // SAFETY: `i` is a slot of the chunk.
+                let at = unsafe { first.add(i) };
+                if free_to == Some(at) {
+                    free_to = None;
+                }
+                if let Some(run) = runs.next_if(|r| r.0 == at) {
+                    free_to = Some(run.1);
+                }
+                f(at, free_to.is_none());
+            }
+            end(c)
+        });
+    }
+
+    /// All runs in order; the pool has none any more.
+    fn take_runs(&self) -> Vec<Run<T>> {
+        let mut runs = self.runs.take();
+        runs.push((self.next.get(), self.end.get()));
+        self.next.set(NonNull::dangling());
+        self.end.set(NonNull::dangling());
+        self.rest.set(0);
+        runs
+    }
+
     pub(crate) fn each(&self, mut f: impl FnMut(&T)) {
-        for s in self
-            .chunks
-            .borrow()
-            .iter()
-            .flat_map(|c| c.iter())
-            .filter(|s| s.live.get())
-        {
-            // SAFETY: a live slot holds a value.
-            f(unsafe { (*s.value.get()).assume_init_ref() });
-        }
+        let mut runs = self.runs.borrow().clone();
+        runs.push((self.next.get(), self.end.get()));
+        Self::walk(
+            &mut self.chunks.borrow_mut(),
+            runs,
+            |s, full| {
+                if full {
+                    // SAFETY: a slot in no run holds a value.
+                    f(unsafe { (*s.as_ref().0.get()).assume_init_ref() });
+                }
+            },
+            |_| true,
+        );
     }
 
     /// Frees the values without a mark, and chunks that are all free when
@@ -147,40 +214,48 @@ impl<T> Pool<T> {
     where
         T: Trace<'g>,
     {
-        // SAFETY: as in `alloc`; the destructors that run below are of heap
-        // types, which do not reach their pool.
-        let free = unsafe { &mut *self.free.get() };
-        free.clear();
+        let old = self.take_runs();
+        let runs = RefCell::new(Vec::new());
+        let open: Cell<Option<NonNull<Slot<T>>>> = Cell::new(None);
         let mut spare = 0;
-        self.chunks.borrow_mut().retain(|c| {
-            let before = free.len();
-            for s in c.iter().rev() {
-                if s.live.get() {
-                    // SAFETY: a live slot holds a value.
-                    if unsafe { (*s.value.get()).assume_init_ref() }
-                        .mark()
-                        .replace(false)
-                    {
-                        continue;
+        Self::walk(
+            &mut self.chunks.borrow_mut(),
+            old,
+            |at, full| {
+                // SAFETY: a slot in no run holds a value.
+                if full && unsafe { (*at.as_ref().0.get()).assume_init_ref() }.mark().replace(false) {
+                    if let Some(start) = open.take() {
+                        runs.borrow_mut().push((start, at));
                     }
-                    s.live.set(false);
+                    return;
+                }
+                if open.get().is_none() {
+                    open.set(Some(at));
+                }
+                if full {
                     // SAFETY: not marked, so no root reaches it, and see
                     // `alloc`. Destructors of heap types never follow their
-                    // references to other heap objects.
-                    unsafe { (*s.value.get()).assume_init_drop() };
+                    // references to other heap objects, nor reach the pool.
+                    unsafe { (*at.as_ref().0.get()).assume_init_drop() };
                 }
-                free.push(NonNull::from(s));
-            }
-            if free.len() - before < CHUNK {
-                return true;
-            }
-            spare += 1;
-            if spare > SPARE {
-                free.truncate(before);
-                return false;
-            }
-            true
-        });
+            },
+            |c| {
+                let all = Self::all(c);
+                if let Some(start) = open.take() {
+                    if start == all.0 {
+                        spare += 1;
+                        if spare > SPARE {
+                            return false;
+                        }
+                    }
+                    runs.borrow_mut().push((start, all.1));
+                }
+                true
+            },
+        );
+        let runs = runs.into_inner();
+        self.rest.set(runs.iter().map(|r| Self::length(*r)).sum());
+        self.runs.replace(runs);
     }
 }
 
@@ -189,19 +264,15 @@ impl<'g> Pool<Obj<'g>> {
     /// would be put together on the stack first.
     #[inline(always)]
     pub(crate) fn object(&self, shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
-        let slot = self.slot();
+        let p = self.slot();
         // A new field stops this pattern from compiling, until it is written
         // below.
         let _ = |o: Obj<'g>| {
             let Obj { mark: _, is_proto: _, fixed: _, seen_as: _, shape: _, slots: _, kind: _ } = o;
         };
         // SAFETY: as in `alloc`. Every field of the object is written before
-        // there is a reference to it, and the slot counts as live only then;
-        // nothing here can panic.
+        // there is a reference to it; nothing here can panic.
         unsafe {
-            let slot = slot.as_ref();
-            // As in `alloc`, no `&mut` on the way.
-            let p: *mut Obj<'g> = slot.value.get().cast();
             (&raw mut (*p).mark).write(Cell::new(false));
             (&raw mut (*p).is_proto).write(Cell::new(false));
             (&raw mut (*p).fixed).write(Cell::new(false));
@@ -209,7 +280,6 @@ impl<'g> Pool<Obj<'g>> {
             (&raw mut (*p).shape).write(Cell::new(shape));
             (&raw mut (*p).slots).write(slots);
             (&raw mut (*p).kind).write(kind);
-            slot.live.set(true);
             &*p
         }
     }
@@ -217,12 +287,18 @@ impl<'g> Pool<Obj<'g>> {
 
 impl<T> Drop for Pool<T> {
     fn drop(&mut self) {
-        for s in self.chunks.get_mut().iter_mut().flat_map(|c| c.iter_mut()) {
-            if s.live.get() {
-                // SAFETY: as in `sweep`.
-                unsafe { s.value.get_mut().assume_init_drop() };
-            }
-        }
+        let runs = self.take_runs();
+        Self::walk(
+            self.chunks.get_mut(),
+            runs,
+            |s, full| {
+                if full {
+                    // SAFETY: as in `sweep`.
+                    unsafe { (*s.as_ref().0.get()).assume_init_drop() };
+                }
+            },
+            |_| true,
+        );
     }
 }
 

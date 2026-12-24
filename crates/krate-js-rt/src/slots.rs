@@ -13,6 +13,7 @@ pub const INLINE: usize = 3;
 
 /// How many there are is known to the shape of the object.
 #[derive(Default)]
+#[repr(C)]
 pub struct Slots<'g> {
     first: [Cell<V<'g>>; INLINE],
     more: UnsafeCell<ThinVec<V<'g>>>,
