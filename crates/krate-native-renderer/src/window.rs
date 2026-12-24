@@ -18,7 +18,7 @@ use accesskit::{ActionRequest, TreeUpdate};
 use bytes::Bytes;
 use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::tiles::Frame;
-use krate_doc::{Button, CursorIcon, Image, KeyPress, Swipe};
+use krate_doc::{Button, Contact, CursorIcon, Image, KeyPress, Swipe};
 use krate_native_platform::badge::BadgeChange;
 use krate_native_platform::chrome::{
     ActivationPolicy, ChromeChange, ChromeState, Edge, Feature, JumpTask, Look, ShareItems,
@@ -144,6 +144,13 @@ pub enum WindowEvent {
     /// An item of a menu of the system, for what has the keyboard.
     Edit(PageCommand),
     Zoom(ZoomKey),
+    /// A finger or a pen, at a place in the window. The mouse is told as before.
+    Contact {
+        x: f64,
+        y: f64,
+        contact: Contact,
+        mods: Mods,
+    },
     /// The system took the pointer while buttons were down. They will not go up.
     PressLost,
     /// The button in this slot of the taskbar thumbnail was clicked.

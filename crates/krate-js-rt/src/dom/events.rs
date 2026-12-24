@@ -420,6 +420,22 @@ impl<'g> Ctx<'g> {
                 self.str(text),
             );
         }
+        if kind.starts_with("pointer") || matches!(kind, "click" | "contextmenu") {
+            let code = host(self).viewport().get(7).copied().unwrap_or(0.0) as u64;
+            let mouse = if data.get(3).is_some_and(|b| *b > 0.0) { 0.5 } else { 0.0 };
+            let (id, name, pressure) = match code {
+                0 => (1, "mouse", mouse),
+                c => (
+                    c / 10 % 10_000,
+                    if c % 10 == 2 { "pen" } else { "touch" },
+                    (c / 100_000) as f64 / 1000.0,
+                ),
+            };
+            set("pointerId", V::Num(id as f64));
+            set("pointerType", self.str(name));
+            set("pressure", V::Num(pressure));
+            set("isPrimary", V::Bool(true));
+        }
         let still = matches!(
             kind,
             "focus"

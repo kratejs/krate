@@ -31,10 +31,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_F4,
     VK_SPACE,
 };
-use windows::Win32::UI::Input::Touch::{
-    CloseGestureInfoHandle, GESTURECONFIG, GESTUREINFO, GID_PAN, GetGestureInfo, HGESTUREINFO,
-    SetGestureConfig,
-};
 use windows::Win32::UI::Shell::THBN_CLICKED;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
@@ -45,11 +41,9 @@ use super::hub::{self, Hub};
 use super::ime::Composing;
 use super::keyboard::{Keyboard, mods};
 use super::math::{Next, Turn, Wheel, cover, grown, next_paint, point};
-use super::{drops, math};
+use super::{drops, math, touch};
 use crate::blit::Painter;
 
-/// `GC_PAN` with one finger in both directions, and going on by itself after it.
-const PAN: u32 = 1 | 2 | 4 | 16;
 const BACK: u32 = APPCOMMAND_BROWSER_BACKWARD.0;
 const FORWARD: u32 = APPCOMMAND_BROWSER_FORWARD.0;
 
@@ -77,8 +71,6 @@ pub struct WinWindow {
     /// The buttons that are down, as bits.
     buttons: Cell<u8>,
     wheels: RefCell<[Wheel; 2]>,
-    /// Where the fingers were that move the page.
-    fingers: Cell<(i32, i32)>,
     keyboard: Keyboard,
     composing: Composing,
     accessible: Accessible,
@@ -204,7 +196,6 @@ impl WinWindow {
             pointer: Cell::default(),
             buttons: Cell::default(),
             wheels: RefCell::default(),
-            fingers: Cell::default(),
             keyboard: Keyboard::default(),
             composing: Composing::new(w.0),
             accessible: Accessible::new(w.0),
@@ -433,36 +424,28 @@ impl WinWindow {
         });
     }
 
-    /// Fingers move the page. Taps come as the mouse.
-    fn gesture(&self, handle: HGESTUREINFO) -> bool {
-        let mut info = GESTUREINFO {
-            cbSize: size_of::<GESTUREINFO>() as u32,
-            ..GESTUREINFO::default()
+    /// A finger or a pen. `None` for what is the mouse's: Windows then makes
+    /// its messages of it.
+    fn pointer_message(&self, message: u32, wp: WPARAM) -> Option<LRESULT> {
+        let id = (wp.0 & 0xffff) as u32;
+        let (contact, screen) = touch::read(id, message)?;
+        // A menu that is open takes the mouse, which Windows makes of the contact.
+        if self.hub.grabbing().is_some() {
+            return None;
+        }
+        let mut at = POINT {
+            x: screen.0,
+            y: screen.1,
         };
-        // SAFETY: the structure has the size it says. A gesture that is handled is
-        // closed here, the others by Windows.
-        unsafe {
-            if GetGestureInfo(handle, &raw mut info).is_err() || info.dwID != GID_PAN.0 {
-                return false;
-            }
-            let _ = CloseGestureInfoHandle(handle);
-        }
-        let at = (i32::from(info.ptsLocation.x), i32::from(info.ptsLocation.y));
-        let last = self.fingers.replace(at);
-        if info.dwFlags & GF_BEGIN != 0 {
-            let mut p = POINT { x: at.0, y: at.1 };
-            // SAFETY: the point is changed in place.
-            let _ = unsafe { ScreenToClient(self.w.0, &raw mut p) };
-            self.moved((p.x, p.y));
-        } else if last != at {
-            self.tell(WindowEvent::Wheel {
-                dx: f64::from(last.0 - at.0),
-                dy: f64::from(last.1 - at.1),
-                lines: false,
-                mods: mods(),
-            });
-        }
-        true
+        // SAFETY: the point is changed in place.
+        let _ = unsafe { ScreenToClient(self.w.0, &raw mut at) };
+        self.tell(WindowEvent::Contact {
+            x: f64::from(at.x),
+            y: f64::from(at.y),
+            contact,
+            mods: mods(),
+        });
+        Some(LRESULT(0))
     }
 
     /// What an assistive technology asked for goes to the page.
@@ -621,20 +604,8 @@ impl WinWindow {
                 self.wheel(delta, message == WM_MOUSEHWHEEL, point(lp.0));
                 return done;
             }
-            WM_GESTURENOTIFY => {
-                let config = GESTURECONFIG {
-                    dwID: GID_PAN,
-                    dwWant: PAN,
-                    dwBlock: 0,
-                };
-                let size = size_of::<GESTURECONFIG>() as u32;
-                // SAFETY: one structure of the size given.
-                let _ = unsafe { SetGestureConfig(w.0, 0, &[config], size) };
-            }
-            WM_GESTURE => {
-                if self.gesture(HGESTUREINFO(lp.0 as *mut _)) {
-                    return done;
-                }
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP | WM_POINTERCAPTURECHANGED => {
+                return self.pointer_message(message, wp);
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let system = message == WM_SYSKEYDOWN;

@@ -183,6 +183,9 @@ of the system covers it. Updates replace it together with the shell.
   fcitx offer.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
+- On Windows a pen and fingers: `pointerType` and pressure, scrolling by finger
+  with a fling and `touch-action`, and the context menu for a finger that rests.
+  Not tried on a touch screen yet.
 - Tooltips of the `title` attribute: the system's on macOS, drawn by the renderer
   elsewhere.
 - `prefers-color-scheme`, `prefers-reduced-motion` and `prefers-contrast` as the
@@ -230,7 +233,8 @@ web inspector, camera, microphone, screen capture and location.
   and Control-T.
 - On Windows and macOS, what an input method asks about the text around the caret,
   so there is no reconversion.
-- A pen and fingers as such: they act as a mouse.
+- On Windows, what follows a tap in a browser: `mousedown` and `mouseup` events
+  (the `click` comes), and `pointercancel` when a finger starts to scroll.
 - Transparent windows on Linux, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay.
 - Wayland: windows go through XWayland.
@@ -356,8 +360,8 @@ they work with the webview too. Nothing of the inspector is in a built app.
 - A `<select>` with `multiple` or a `size` above one cannot be used as a list box.
   `datalist` and the pickers of color, date and time inputs are missing.
 - Text selection works within one block at a time.
-- On Windows a pen and fingers act as the mouse, fingers scroll without a bounce,
-  and text is smoothed in shades of gray, not with ClearType.
+- On Windows fingers scroll without a bounce, a finger on a text field focuses it
+  at once, and text is smoothed in shades of gray, not with ClearType.
 - On Windows the cursors for grabbing, zooming, cells and the like are stand-ins,
   and `cursor: none` shows the arrow.
 - Style sheets are read as UTF-8, as UTF-16 with a byte order mark, or as

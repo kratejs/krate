@@ -9,7 +9,7 @@ use krate_doc::ax::{Action, Target};
 use krate_doc::editing::transfer::{Allowed, Effect, Format};
 use krate_doc::profile::{Phase, logged, mark};
 use krate_doc::tiles::Frame;
-use krate_doc::{
+use krate_doc::{Contact, ContactPhase, 
     Button, CursorIcon, Doc, EditCommand, FontConfig, Generic, KeyPress, MOD_ALT, MOD_CTRL,
     MOD_META, MOD_SHIFT, NodeId, Scheme, Swipe,
 };
@@ -677,6 +677,25 @@ impl Page {
         let (x, y) = (self.css(x), self.css(y));
         if let Some(doc) = &mut self.doc {
             doc.pointer_down(x, y, button, mods);
+        }
+        self.after_input();
+    }
+
+    pub fn contact(&mut self, x: f32, y: f32, contact: Contact, mods: u32) {
+        self.hear();
+        if contact.phase == ContactPhase::Down {
+            self.finish_composing();
+        }
+        let (x, y) = (self.css(x), self.css(y));
+        if let Some(doc) = &mut self.doc {
+            doc.contact(x, y, &contact, mods);
+        }
+        self.after_input();
+    }
+
+    pub fn long_press(&mut self, contact: Contact) {
+        if let Some(doc) = &mut self.doc {
+            doc.long_press(&contact);
         }
         self.after_input();
     }

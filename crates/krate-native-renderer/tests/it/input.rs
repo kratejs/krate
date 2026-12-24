@@ -143,3 +143,31 @@ fn a_window_moves_only_under_a_press() {
         assert!(e.to_string().contains("not supported"), "{e}");
     });
 }
+
+#[test]
+fn a_finger_that_rests_asks_for_the_context_menu() {
+    use krate_doc::{Contact, ContactPhase};
+    let page = "<body style='margin:0'><button style='height:200px;width:200px' \
+onpointerdown='window.seen = event.pointerType + \" \" + event.pressure' \
+oncontextmenu='window.menu = 1; return false'>b</button>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let contact = |phase| Contact {
+            id: 0,
+            pen: false,
+            phase,
+            pressure: 0.25,
+            tilt: (0, 0),
+            primary: true,
+        };
+        let send = |phase| {
+            let (x, y, mods) = (20.0, 20.0, 0);
+            let contact = contact(phase);
+            s.send(w, WindowEvent::Contact { x, y, contact, mods });
+        };
+        send(ContactPhase::Down);
+        assert_eq!(s.query(v, "seen").as_deref(), Ok("\"touch 0.25\""));
+        s.until("a long press", || s.query(v, "window.menu").as_deref() == Ok("1"));
+        send(ContactPhase::Up);
+    });
+}

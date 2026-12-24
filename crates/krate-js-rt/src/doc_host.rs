@@ -648,6 +648,7 @@ impl Host for DocHost {
             doc.scale() as f64,
             dark as u8 as f64,
             krate_doc::preference_bits(),
+            krate_doc::pointer_code(),
         ]
     }
     fn scroll_to(&self, x: f64, y: f64) {

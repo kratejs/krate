@@ -44,7 +44,7 @@ pub struct Win {
     over_divider: Cell<Option<Axis>>,
     dragging: Cell<bool>,
     /// In the pixels of the device.
-    pointer: Cell<(f64, f64)>,
+    pub(crate) pointer: Cell<(f64, f64)>,
     pub title: RefCell<String>,
     /// The caret the window was told last.
     caret: Cell<Option<[f64; 4]>>,
@@ -62,9 +62,10 @@ pub struct Win {
     pub watched: Cell<bool>,
     pub tip: RefCell<Tip>,
     secret: Cell<bool>,
+    pub(crate) contacts: RefCell<Vec<crate::touch::Down>>,
 }
 
-enum Target {
+pub(crate) enum Target {
     Bar,
     Divider(Axis),
     /// With the place in the view, in the pixels of the window.
@@ -99,6 +100,7 @@ impl Win {
             watched: Cell::default(),
             tip: RefCell::default(),
             secret: Cell::default(),
+            contacts: RefCell::default(),
         })
     }
 
@@ -126,7 +128,7 @@ impl Win {
         }
     }
 
-    fn view(&self, id: ViewRef) -> Option<Rc<View>> {
+    pub(crate) fn view(&self, id: ViewRef) -> Option<Rc<View>> {
         self.views.borrow().iter().find(|v| v.id == id).cloned()
     }
 
@@ -153,14 +155,14 @@ impl Win {
         has.or_else(|| self.views.borrow().first().cloned())
     }
 
-    fn place_in(&self, view: Rc<View>, x: f64, y: f64) -> Target {
+    pub(crate) fn place_in(&self, view: Rc<View>, x: f64, y: f64) -> Target {
         let (area, scale) = (view.area.get(), self.os.scale());
         let at = |v: f64, from: i32| ((v - f64::from(from)) / scale) as f32;
         let y = at(y, area.y + self.top());
         Target::View(view, at(x, area.x), y)
     }
 
-    fn target(&self, x: f64, y: f64) -> Target {
+    pub(crate) fn target(&self, x: f64, y: f64) -> Target {
         if let Some(view) = self.held.get().and_then(|(v, _)| self.view(v)) {
             return self.place_in(view, x, y);
         }
@@ -206,7 +208,7 @@ impl Win {
         self.show_cursor();
     }
 
-    fn moved(&self, mods: Mods) {
+    pub(crate) fn moved(&self, mods: Mods) {
         let (x, y) = self.pointer.get();
         if self.dragging.get() {
             if let Some(core) = core() {
@@ -236,7 +238,7 @@ impl Win {
         }
     }
 
-    fn down(self: &Rc<Self>, button: Button, mods: Mods) {
+    pub(crate) fn down(self: &Rc<Self>, button: Button, mods: Mods) {
         let (x, y) = self.pointer.get();
         match self.target(x, y) {
             Target::Bar if button == Button::Main => popup::bar_pressed(self, x, y),
@@ -256,7 +258,7 @@ impl Win {
         }
     }
 
-    fn up(&self, button: Button, mods: Mods) {
+    pub(crate) fn up(&self, button: Button, mods: Mods) {
         if self.dragging.get() {
             if button == Button::Main {
                 self.dragging.set(false);
@@ -285,7 +287,7 @@ impl Win {
     }
 
     /// The buttons that are down will not go up here.
-    fn press_lost(&self) {
+    pub(crate) fn press_lost(&self) {
         if self.dragging.replace(false)
             && let Some(core) = core()
         {
@@ -492,6 +494,15 @@ impl Win {
                 }
             }
             _ if blocked => {}
+            WindowEvent::Contact {
+                x,
+                y,
+                contact,
+                mods,
+            } => {
+                self.tip_away();
+                self.contact(x, y, contact, mods);
+            }
             WindowEvent::Down { button, mods } => {
                 self.tip_away();
                 self.down(button, mods);

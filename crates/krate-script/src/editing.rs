@@ -417,6 +417,8 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>, o: &Object<'js>) -> 
     def!("dateText", |_s, kind: String, number: f64| -> String { dates::text(&kind, number) });
     def!("clipMayWrite", |s| -> bool { s.host.clipboard_may_write() });
     def!("clicks", |s| -> i32 { i32::from(s.doc().click_count()) });
+    // What the pointer of the event is, see `krate_doc::pointer_code`.
+    def!("pointer", |_s| -> f64 { krate_doc::pointer_code() });
 
     // The data of clipboards and drags.
     def!("dtNew", |s| -> u32 { s.transfers.add(&Transfer::default()) });

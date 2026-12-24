@@ -160,6 +160,16 @@ pub fn bgra(rgba: &[u8], to: &mut [u8]) {
     }
 }
 
+/// The pressure of a contact from 0 to 1. A screen that does not measure it
+/// reports a half, as browsers do.
+pub fn pressure(raw: u32, measured: bool) -> f32 {
+    if measured {
+        raw.min(1024) as f32 / 1024.0
+    } else {
+        0.5
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +254,12 @@ mod tests {
         let mut to = [0; 8];
         super::bgra(&[1, 2, 3, 4, 5, 6, 7, 8], &mut to);
         assert_eq!(to, [3, 2, 1, 255, 7, 6, 5, 255]);
+    }
+
+    #[test]
+    fn the_pressure_of_a_contact() {
+        assert_eq!(super::pressure(512, true), 0.5);
+        assert_eq!(super::pressure(2000, true), 1.0);
+        assert_eq!(super::pressure(0, false), 0.5);
     }
 }

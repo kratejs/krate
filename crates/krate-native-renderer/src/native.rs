@@ -841,7 +841,7 @@ impl App for Events {
             };
         }
         for window in core.native.all_windows() {
-            next = [next, window.speak(), window.tip_tick(now)]
+            next = [next, window.speak(), window.tip_tick(now), window.contact_tick(now)]
                 .into_iter()
                 .flatten()
                 .min();

@@ -2102,6 +2102,8 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
   let ev;
   switch (kind) {
     case MOUSE_KIND: {
+      // 0 is the mouse.
+      const code = type.startsWith('pointer') || type === 'click' || type === 'contextmenu' ? n.pointer() : 0;
       const init = {
         bubbles,
         cancelable,
@@ -2118,8 +2120,9 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         ctrlKey: (mods & 2) !== 0,
         altKey: (mods & 4) !== 0,
         metaKey: (mods & 8) !== 0,
-        pointerId: 1,
-        pointerType: 'mouse',
+        pointerId: code ? Math.floor(code / 10) % 10000 : 1,
+        pointerType: code ? (code % 10 === 2 ? 'pen' : 'touch') : 'mouse',
+        pressure: code ? Math.floor(code / 100000) / 1000 : buttons ? 0.5 : 0,
         isPrimary: true,
       };
       ev = type.startsWith('pointer') || type === 'click' || type === 'contextmenu' ? new PointerEvent(type, init) : new MouseEvent(type, init);

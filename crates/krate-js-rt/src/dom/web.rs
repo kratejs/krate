@@ -304,6 +304,10 @@ static NATIVE: &[FnInfo] = methods! {
     "drain" 0 |cx, _, _| { cx.run_jobs(); Ok(V::Undef) };
     "now" 0 |cx, _, _| Ok(V::Num(dom(cx).time()));
     "vp" 0 |cx, _, _| Ok(some(cx, host(cx).viewport(), 6));
+    "pointer" 0 |cx, _, _| {
+        let code = host(cx).viewport().get(7).copied();
+        Ok(V::Num(code.unwrap_or(0.0)))
+    };
     "preferences" 0 |cx, _, _| {
         let bits = host(cx).viewport().get(6).copied();
         Ok(V::Num(bits.unwrap_or(0.0)))

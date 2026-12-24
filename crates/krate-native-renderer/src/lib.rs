@@ -34,6 +34,7 @@ use krate_script as script;
 mod script;
 mod storage;
 mod tooltip;
+mod touch;
 mod view;
 pub mod window;
 
