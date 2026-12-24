@@ -1,0 +1,4 @@
+0 false false
+2 true nofollow external|nofollow external  nofollow external
+nofollow me 0 undefined
+true false <a rel="nofollow me" class="one two"></a>

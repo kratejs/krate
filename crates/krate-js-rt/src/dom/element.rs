@@ -185,7 +185,15 @@ pub(super) static ELEMENT_PROPS: Props = props! {
             _ => error(cx, "SyntaxError", "contentEditable is 'true', 'false', 'plaintext-only' or 'inherit'"),
         }
     };
-    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?)))));
+    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?, "class")))));
+    "relList" |cx, this| {
+        let id = id_of(cx, this)?;
+        if !matches!(host(cx).local_name(id).as_str(), "a" | "area" | "form" | "link") {
+            return Ok(V::Undef);
+        }
+        let list = Kind::Host(HostKind::ClassList(id, "rel"));
+        Ok(V::Obj(cx.alloc(P::Host(H::ClassList), list)))
+    }, set |cx, this, v| set_attr(cx, this, "rel", v);
     "value" |cx, this| {
         let id = id_of(cx, this)?;
         Ok(host(cx).value(id).map_or(V::Undef, |v| cx.str(&v)))
@@ -478,26 +486,29 @@ pub(super) fn matches<'g>(cx: Cx<'g>, id: NodeId, s: &str) -> R<'g, bool> {
     }
 }
 
-pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (NodeId, Vec<String>)> {
+/// An element and the attribute that has its tokens.
+type List = (NodeId, &'static str);
+
+pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (List, Vec<String>)> {
     let V::Obj(Obj {
-        kind: Kind::Host(HostKind::ClassList(id)),
+        kind: Kind::Host(HostKind::ClassList(id, name)),
         ..
     }) = this
     else {
         return cx.type_error("not a DOMTokenList");
     };
-    Ok((*id, tokens(cx, *id)))
+    Ok(((*id, name), tokens(cx, *id, name)))
 }
-fn put_class<'g>(cx: Cx<'g>, id: NodeId, names: &[String]) -> R<'g> {
+fn put_class<'g>(cx: Cx<'g>, (id, name): List, names: &[String]) -> R<'g> {
     // Removing from nothing leaves no empty attribute.
-    if !names.is_empty() || host(cx).attribute(id, "class").is_some() {
-        put_attribute(cx, id, "class", Some(&names.join(" ")));
+    if !names.is_empty() || host(cx).attribute(id, name).is_some() {
+        put_attribute(cx, id, name, Some(&names.join(" ")));
     }
     Ok(V::Undef)
 }
 /// The tokens, each once, in the order they first come.
-pub(super) fn tokens<'g>(cx: Cx<'g>, id: NodeId) -> Vec<String> {
-    let c = host(cx).attribute(id, "class").unwrap_or_default();
+pub(super) fn tokens<'g>(cx: Cx<'g>, id: NodeId, name: &str) -> Vec<String> {
+    let c = host(cx).attribute(id, name).unwrap_or_default();
     let mut all: Vec<String> = Vec::new();
     for t in c.split_ascii_whitespace() {
         if !all.iter().any(|a| a == t) {
@@ -515,12 +526,12 @@ fn token_array<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, V<'g>> {
 pub(super) static CLASS_PROPS: Props = props! {
     "length" |cx, this| Ok(V::Num(class_names(cx, this)?.1.len() as f64));
     "value" |cx, this| {
-        let (id, _) = class_names(cx, this)?;
-        Ok(cx.str(&host(cx).attribute(id, "class").unwrap_or_default()))
+        let ((id, name), _) = class_names(cx, this)?;
+        Ok(cx.str(&host(cx).attribute(id, name).unwrap_or_default()))
     }, set |cx, this, v| {
-        let (id, _) = class_names(cx, this)?;
+        let ((id, name), _) = class_names(cx, this)?;
         let v = cx.to_string(v)?;
-        put_attribute(cx, id, "class", Some(&v));
+        put_attribute(cx, id, name, Some(&v));
         Ok(V::Undef)
     };
 };
@@ -533,8 +544,8 @@ pub(super) static CLASS_LIST: &[FnInfo] = methods! {
         Ok(found.map_or(V::Null, |n| cx.str(n)))
     };
     "toString" 0 |cx, this, _| {
-        let (id, _) = class_names(cx, this)?;
-        Ok(cx.str(&host(cx).attribute(id, "class").unwrap_or_default()))
+        let ((id, name), _) = class_names(cx, this)?;
+        Ok(cx.str(&host(cx).attribute(id, name).unwrap_or_default()))
     };
     "forEach" 1 |cx, this, args| {
         let (_, names) = class_names(cx, this)?;

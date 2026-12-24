@@ -89,6 +89,12 @@ fn mutation_observers_get_records() {
     check("mutation");
 }
 
+/// Without them the client router throws at every link.
+#[test]
+fn links_have_the_tokens_of_their_rel() {
+    check("links");
+}
+
 #[test]
 fn media_queries() {
     check("media");

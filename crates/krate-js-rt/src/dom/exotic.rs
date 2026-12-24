@@ -11,7 +11,7 @@ impl<'g> Ctx<'g> {
                 let c = host(self).child_at(*id, i as u32, *elements);
                 c.map(|c| node(self, c))
             }
-            HostKind::ClassList(id) => tokens(self, *id).get(i).map(|t| self.str(t)),
+            HostKind::ClassList(id, name) => tokens(self, *id, name).get(i).map(|t| self.str(t)),
             _ => None,
         }
     }
@@ -40,7 +40,7 @@ impl<'g> Ctx<'g> {
                 self.atom_index(a)
                     .and_then(|i| self.host_index(h, i as f64))
             }
-            HostKind::ClassList(_) => self
+            HostKind::ClassList(..) => self
                 .atom_index(a)
                 .and_then(|i| self.host_index(h, i as f64)),
             HostKind::Dataset(id) => {

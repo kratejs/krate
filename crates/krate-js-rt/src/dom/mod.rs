@@ -104,7 +104,8 @@ pub enum HostKind<'g> {
     Style(NodeId),
     /// What `getComputedStyle` gives.
     Computed(NodeId),
-    ClassList(NodeId),
+    /// The tokens of an attribute.
+    ClassList(NodeId, &'static str),
     Event(Box<EventData<'g>>),
     /// The parts of an address, as `Host::parse_url` gives them.
     Url(RefCell<Vec<String>>),
@@ -138,7 +139,7 @@ impl<'g> HostKind<'g> {
                 | HostKind::Dataset(_)
                 | HostKind::Style(_)
                 | HostKind::Computed(_)
-                | HostKind::ClassList(_)
+                | HostKind::ClassList(..)
         )
     }
 
