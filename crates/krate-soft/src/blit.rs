@@ -39,8 +39,9 @@ impl Painter {
         self.caches.values_mut().for_each(TileCache::rest);
     }
 
-    /// Draws a scene into `0RGB` pixels, which are those the last call left
-    /// unless they are `lost`. The result is where they changed.
+    /// Draws a scene into `ARGB` pixels, which are those the last call left
+    /// unless they are `lost`. They are opaque but for those of a clear one. The
+    /// result is where they changed.
     // The windows of macOS have several buffers in turn.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn draw(
@@ -109,7 +110,7 @@ impl Painter {
             pixels(&damage)
         };
         let _span = logged(Phase::Blit);
-        let empty = if scene.clear { 0 } else { scene.empty };
+        let empty = if scene.clear { 0 } else { scene.empty | 0xff00_0000 };
         for rect in &damage {
             // What a clear page does not paint has to be empty again.
             if scene.clear || !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
@@ -306,14 +307,11 @@ mod tests {
         };
         let mut pixels = vec![0; 10 * 6];
         Painter::default().draw(&scene, &mut pixels, (10, 6), true);
-        // The upper byte is not shown.
-        let at = |x: usize, y: usize| pixels[y * 10 + x] & 0xff_ffff;
-        assert_eq!((at(0, 0), at(3, 5)), (0xff_0000, 0xff_0000));
-        assert_eq!(
-            (at(4, 0), at(5, 5), at(6, 1)),
-            (0x11_1111, 0x11_1111, 0x11_1111)
-        );
-        assert_eq!((at(6, 2), at(9, 5)), (0x00_00ff, 0x00_00ff));
+        let at = |x: usize, y: usize| pixels[y * 10 + x];
+        let empty = 0xff11_1111;
+        assert_eq!((at(0, 0), at(3, 5)), (0xffff_0000, 0xffff_0000));
+        assert_eq!((at(4, 0), at(5, 5), at(6, 1)), (empty, empty, empty));
+        assert_eq!((at(6, 2), at(9, 5)), (0xff00_00ff, 0xff00_00ff));
     }
 
     #[test]
@@ -365,6 +363,31 @@ mod tests {
         doc.set_attribute(a, "style", "width: 200px; height: 200px");
         let changed = painter.draw(&scene(&mut doc), &mut pixels, size, false);
         assert_eq!(changed, [Rect::new(0, 0, 256, 256)]);
+    }
+
+    /// macOS shows what is behind a window where this byte is not 255.
+    #[test]
+    fn what_is_mixed_into_a_page_stays_opaque() {
+        let mut options = Options::new("", "a.html");
+        options.viewport = (300, 200);
+        let html = "<!doctype html><style>body { margin: 0 } p { position: fixed; left: 20px; top: 20px;
+            width: 90px; height: 90px; border-radius: 30px; background: rgba(0, 0, 255, .4); opacity: .7 }</style>
+            <h1>Some text</h1><p></p>";
+        let mut doc = Doc::load(html, &options);
+        doc.resolve();
+        let scene = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![Part {
+                key: 1,
+                area: Rect::new(0, 0, 300, 200),
+                frame: Rc::new(doc.record()),
+            }],
+        };
+        let mut pixels = vec![0; 300 * 200];
+        Painter::default().draw(&scene, &mut pixels, (300, 200), true);
+        assert!(pixels.iter().any(|px| px & 0xff_ffff != 0xff_ffff));
+        assert!(pixels.iter().all(|px| px >> 24 == 255));
     }
 
     #[test]

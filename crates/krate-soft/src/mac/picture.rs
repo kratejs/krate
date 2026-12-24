@@ -177,13 +177,13 @@ impl Picture {
         self.trim();
     }
 
-    /// Shows a scene. False when the window server still has all surfaces, and
-    /// nothing was drawn.
     /// Lets what is behind the view show where the pixels are not opaque.
     pub fn set_glass(&self, glass: bool) {
         self.layer.setOpaque(!glass);
     }
 
+    /// Shows a scene. False when the window server still has all surfaces, and
+    /// nothing was drawn.
     pub fn present(&mut self, scene: &Scene, size: (u32, u32)) -> bool {
         if size.0 == 0 || size.1 == 0 {
             return true;
@@ -214,7 +214,6 @@ impl Picture {
         };
         // SAFETY: the only call for this lock.
         let pixels = unsafe { locked.pixels_mut() };
-        let start = pixels.as_mut_ptr();
         // The rows are as long as those of the surface.
         let area = (to.stride, to.height);
         let damage = self
@@ -233,17 +232,6 @@ impl Picture {
         if damage.is_empty() {
             profile::log_frame();
             return true;
-        }
-        for rect in &damage {
-            for y in rect.y..rect.y + rect.height {
-                let from = y as usize * to.stride as usize + rect.x as usize;
-                // SAFETY: the painter has given the pixels back, and its rectangles
-                // are inside of them.
-                let row =
-                    unsafe { std::slice::from_raw_parts_mut(start.add(from), rect.width as usize) };
-                // The painter leaves this byte as it comes.
-                row.iter_mut().for_each(|px| *px |= 0xff00_0000);
-            }
         }
         drop(locked);
         {

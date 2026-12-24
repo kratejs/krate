@@ -1816,7 +1816,7 @@ pub fn raster_frame(frame: &Frame) -> Vec<u8> {
 }
 
 /// A premultiplied `0xAARRGGBB` pixel over another. Without `ALPHA` the one under
-/// is opaque and the upper byte is left out.
+/// is opaque, and so is the result.
 #[inline(always)]
 fn over<const ALPHA: bool>(under: u32, px: u32) -> u32 {
     let keep = 255 - (px >> 24);
@@ -1824,13 +1824,13 @@ fn over<const ALPHA: bool>(under: u32, px: u32) -> u32 {
         let (c, u) = ((px >> shift) & 0xff, (under >> shift) & 0xff);
         (c + (u * keep + 127) / 255).min(255) << shift
     };
-    let alpha = if ALPHA { mix(24) } else { 0 };
+    let alpha = if ALPHA { mix(24) } else { 0xff00_0000 };
     alpha | mix(16) | mix(8) | mix(0)
 }
 
 /// A rectangle of pixels that tiles are copied into.
 pub struct Target<'a> {
-    /// `0x00RRGGBB`; the upper byte is not meaningful.
+    /// `0xAARRGGBB`. [`blit`] leaves opaque ones where it draws.
     pub pixels: &'a mut [u32],
     pub width: u32,
     /// The part that is drawn into: left, top, right, bottom.
