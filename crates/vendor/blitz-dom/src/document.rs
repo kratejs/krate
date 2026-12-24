@@ -534,7 +534,8 @@ impl BaseDocument {
                             feature = "system-fonts",
                             not(target_arch = "wasm32")
                         )),
-                    }),
+                    })
+                    .into(),
                 };
                 font_ctx
                     .collection

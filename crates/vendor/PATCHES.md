@@ -1229,3 +1229,14 @@ memory of text layouts: a page keeps one for each of its paragraphs.
 - `revert` is gone: it kept a copy of the state for each line, and nobody called
   it. The styles of a line are in a list without an allocation of its own.
 - Upstreamable: the second part.
+
+### P6. The families of a `font-family` list are looked up once
+
+- What: `parley` `font.rs` (`Fonts`), `resolve/mod.rs` (`resolve_font_family`);
+  `FontContext::collection` is a `Fonts`, which `blitz-dom` makes from a
+  `Collection` and asks through `to_ask`.
+- Each text looked every name of its list up, which makes a copy of the name in
+  lower case: 8% of shaping the texts of a long page. Changing the collection
+  forgets what is known.
+- Test: `a_font_that_comes_later_is_used` in `fonts.rs` of `../krate-doc/tests/it`.
+- Upstreamable: yes.

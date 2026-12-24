@@ -33,3 +33,36 @@ fn a_font_of_a_page_stays_in_its_document() {
     assert_ne!(own, before);
     assert_eq!(width(""), before);
 }
+
+/// A context keeps what its lists of families came to, until it gets another font.
+#[test]
+fn a_font_that_comes_later_is_used() {
+    use parley::fontique::{Blob, Collection, CollectionOptions, FontInfoOverride, SourceCache};
+    let mut fonts = parley::FontContext {
+        collection: Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        })
+        .into(),
+        source_cache: SourceCache::default(),
+    };
+    let mut texts = parley::LayoutContext::<[u8; 4]>::new();
+    let mut width = |fonts: &mut parley::FontContext| {
+        let mut builder = texts.ranged_builder(fonts, "\u{2022}\u{2022}", 1., false);
+        let list = parley::FontFamily::Source("Nowhere, Own".into());
+        builder.push_default(parley::StyleProperty::FontFamily(list));
+        let mut text = builder.build("\u{2022}\u{2022}");
+        text.break_all_lines(None);
+        text.width()
+    };
+    assert_eq!((width(&mut fonts), width(&mut fonts)), (0., 0.));
+    let own = FontInfoOverride {
+        family_name: Some("Own"),
+        ..Default::default()
+    };
+    let bytes = Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _);
+    fonts.collection.register_fonts(bytes, Some(own));
+    let own = width(&mut fonts);
+    assert!(own > 0.);
+    assert_eq!(width(&mut fonts), own);
+}

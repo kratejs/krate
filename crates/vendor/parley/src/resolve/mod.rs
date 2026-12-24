@@ -11,7 +11,7 @@ pub(crate) use range::RangedStyleBuilder;
 use alloc::{vec, vec::Vec};
 
 use super::style::{
-    Brush, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle, FontVariation,
+    Brush, FontFamily, FontFeature, FontFeatures, FontStyle, FontVariation,
     FontVariations, FontWeight, FontWidth, StyleProperty,
 };
 use crate::font::FontContext;
@@ -19,7 +19,6 @@ use crate::style::TextStyle;
 use crate::util::nearly_eq;
 use crate::{CollapsedSpace, TextWrapMode, WhiteSpaceCollapse, WordBreak};
 use crate::{LineBreak, LineHeight, OverflowWrap, VerticalAlign, layout};
-use core::borrow::Borrow;
 use core::ops::Range;
 use fontique::FamilyId;
 use fontique::Language;
@@ -127,7 +126,6 @@ pub(crate) struct ResolveContext {
     families: Cache<FamilyId>,
     variations: Cache<FontVariation>,
     features: Cache<FontFeature>,
-    tmp_families: Vec<FamilyId>,
     tmp_variations: Vec<FontVariation>,
     tmp_features: Vec<FontFeature>,
 }
@@ -221,54 +219,7 @@ impl ResolveContext {
         fcx: &mut FontContext,
         value: &FontFamily<'_>,
     ) -> Resolved<FamilyId> {
-        self.tmp_families.clear();
-        match value {
-            FontFamily::Source(source) => {
-                for family in FontFamilyName::parse_css_list(source).map_while(Result::ok) {
-                    match family {
-                        FontFamilyName::Named(name) => {
-                            if let Some(family) = fcx.collection.family_by_name(&name) {
-                                self.tmp_families.push(family.id());
-                            }
-                        }
-                        FontFamilyName::Generic(family) => {
-                            self.tmp_families
-                                .extend(fcx.collection.generic_families(family));
-                        }
-                    }
-                }
-            }
-            FontFamily::Single(family) => match family {
-                FontFamilyName::Named(name) => {
-                    if let Some(family) = fcx.collection.family_by_name(name) {
-                        self.tmp_families.push(family.id());
-                    }
-                }
-                FontFamilyName::Generic(family) => {
-                    self.tmp_families
-                        .extend(fcx.collection.generic_families(*family));
-                }
-            },
-            FontFamily::List(families) => {
-                let families: &[FontFamilyName<'_>] = families.borrow();
-                for family in families {
-                    match family {
-                        FontFamilyName::Named(name) => {
-                            if let Some(family) = fcx.collection.family_by_name(name) {
-                                self.tmp_families.push(family.id());
-                            }
-                        }
-                        FontFamilyName::Generic(family) => {
-                            self.tmp_families
-                                .extend(fcx.collection.generic_families(*family));
-                        }
-                    }
-                }
-            }
-        }
-        let resolved = self.families.insert(&self.tmp_families);
-        self.tmp_families.clear();
-        resolved
+        self.families.insert(fcx.collection.families(value))
     }
 
     /// Resolves font variation settings.

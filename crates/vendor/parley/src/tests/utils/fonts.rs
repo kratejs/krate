@@ -58,7 +58,7 @@ pub(crate) fn create_font_context() -> FontContext {
         }
     }
     FontContext {
-        collection,
+        collection: collection.into(),
         source_cache: SourceCache::default(),
     }
 }

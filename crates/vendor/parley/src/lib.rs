@@ -160,7 +160,7 @@ pub use parley_engine::break_overrides::{
 
 pub use builder::{RangedBuilder, StyleRunBuilder, TreeBuilder};
 pub use context::LayoutContext;
-pub use font::FontContext;
+pub use font::{FontContext, Fonts};
 pub use inline_box::{InlineBox, InlineBoxKind};
 #[doc(inline)]
 pub use layout::Layout;

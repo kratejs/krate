@@ -19,7 +19,7 @@ fn query_for_font_styles<'a>(
 ) -> parley::fontique::Query<'a> {
     use parley::fontique::Attributes;
 
-    let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
+    let mut query = font_ctx.collection.to_ask().query(&mut font_ctx.source_cache);
     let families = &font_styles.font_family.families;
     let fallback = stylo_to_parley::fallback_font_family(families);
     query.set_families(

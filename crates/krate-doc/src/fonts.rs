@@ -171,7 +171,7 @@ pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
     collection.make_shared();
     let mut ctx = FontContext {
         source_cache: SourceCache::new_shared(),
-        collection,
+        collection: collection.into(),
     };
     let c = &mut ctx.collection;
     // List markers are drawn with this font.
@@ -247,7 +247,7 @@ impl Resolver {
     /// The first family of the list that exists, by its real name. A list
     /// that names no generic family ends with `serif`, the initial value.
     pub fn first_available(&mut self, list: &FontFamilyList) -> String {
-        let c = &mut self.ctx.collection;
+        let c = self.ctx.collection.to_ask();
         let mut names_generic = false;
         for family in list.iter() {
             match family {

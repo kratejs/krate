@@ -64,7 +64,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
         return;
     }
 
-    let mut fq = fcx.collection.query(&mut fcx.source_cache);
+    let mut fq = fcx.collection.to_ask().query(&mut fcx.source_cache);
 
     let mut out_of_flow_box_iter = inline_boxes
         .iter()

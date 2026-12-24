@@ -114,7 +114,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     out.clear();
     out.reserve(styles.len());
 
-    let mut query = fcx.collection.query(&mut fcx.source_cache);
+    let mut query = fcx.collection.to_ask().query(&mut fcx.source_cache);
 
     for (index, style) in styles.iter().enumerate() {
         let font_metrics = first_available_font(&mut query, rcx, style)
