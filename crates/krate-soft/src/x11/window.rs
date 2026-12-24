@@ -66,6 +66,8 @@ pub struct SoftWindow {
     redraw: Cell<bool>,
     /// The server does not show what was drawn last any more.
     lost: Cell<bool>,
+    /// The size the server told last.
+    told: Cell<Option<(u32, u32)>>,
     painted: Cell<Option<Instant>>,
     drags: Arc<Drags>,
     /// Files of a program that knows no proxies, which `winit` hears of.
@@ -184,6 +186,7 @@ impl SoftWindow {
             opened: Cell::default(),
             redraw: Cell::new(true),
             lost: Cell::new(true),
+            told: Cell::default(),
             painted: Cell::default(),
             drags: drags.clone(),
             dropped: RefCell::default(),
@@ -302,7 +305,8 @@ impl SoftWindow {
                 self.redraw.set(true);
                 return None;
             }
-            Raw::Resized(_) => {
+            Raw::Resized(size) => {
+                self.told.set(Some((size.width, size.height)));
                 self.placed();
                 WindowEvent::Resized
             }
@@ -312,6 +316,7 @@ impl SoftWindow {
             }
             Raw::Ime(ime) => return self.composed(ime),
             Raw::ScaleFactorChanged { scale_factor, .. } => {
+                self.told.set(None);
                 self.server.set_scale(self.xid, scale_factor);
                 WindowEvent::Resized
             }
@@ -428,8 +433,11 @@ impl OsWindow for SoftWindow {
     }
 
     fn size(&self) -> (u32, u32) {
-        let size = self.window.inner_size();
-        (size.width, size.height)
+        // The server is only asked, and waited for, until it told the size.
+        self.told.get().unwrap_or_else(|| {
+            let size = self.window.inner_size();
+            (size.width, size.height)
+        })
     }
 
     fn scale(&self) -> f64 {
