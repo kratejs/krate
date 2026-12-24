@@ -321,18 +321,28 @@ impl<'f, 'h> Writer<'f, 'h> {
     }
 
     /// Renders an instance's body with the head owner it sets, and with
-    /// the dev inspector's marks on its output.
+    /// the marks of a dev build on its output: the inspector's and the
+    /// instance's call site.
     fn owned_body(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
-        if !self.opts.dev_inspect || self.text_only > 0 {
+        if !self.opts.dev_inspect && i.call.is_empty() || self.text_only > 0 {
             return self.owned_head(i, f);
         }
-        let c = crate::devmarks::DevComponent::of(i, self.dev_stack.last().map(String::as_str));
-        self.dev_stack.push(c.key.clone());
+        let inspected = self.opts.dev_inspect.then(|| {
+            crate::devmarks::DevComponent::of(i, self.dev_stack.last().map(String::as_str))
+        });
+        if let Some(c) = &inspected {
+            self.dev_stack.push(c.key.clone());
+        }
         let start = self.out.len();
         self.owned_head(i, f);
-        self.dev_stack.pop();
+        if inspected.is_some() {
+            self.dev_stack.pop();
+        }
         let old_len = self.out.len();
-        let marked = crate::devmarks::mark_roots(&self.out[start..], &c.encode());
+        let mut marked = crate::devmarks::mark_call(&self.out[start..], i.call);
+        if let Some(c) = &inspected {
+            marked = crate::devmarks::mark_roots(&marked, &c.encode());
+        }
         let delta = marked.len() as isize - (old_len - start) as isize;
         self.out.truncate(start);
         self.out.push_str(&marked);

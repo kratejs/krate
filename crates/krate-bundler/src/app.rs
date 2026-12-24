@@ -142,6 +142,10 @@ pub struct AppConfig {
     /// component inspector (`data-kd` and the component table, see
     /// krate_renderer::devmarks). Never set for a production build.
     pub dev_inspect: bool,
+    /// Dev builds only: the project's JSX names its source in the page, for
+    /// visual editors (see [`krate_frontend::jsxsrc`]). Never set for a
+    /// production build or an app.
+    pub source_locations: bool,
     /// Optional shared tier analyzer reused across dev page builds.
     pub tiers: Option<Arc<TierAnalyzer>>,
     /// Optional preloaded runtime manifest reused across dev page builds.
@@ -189,6 +193,7 @@ impl AppConfig {
             meta_files: None,
             scenes: Some(Arc::new(crate::scene3d::matc::Matc::from_env())),
             dev_inspect: false,
+            source_locations: false,
             tiers: None,
             manifest: None,
             hooks: None,
@@ -208,6 +213,11 @@ impl AppConfig {
             server_routes: Default::default(),
             runtime_url: None,
         }
+    }
+
+    /// The project whose JSX names its source, with source locations.
+    pub fn located_root(&self) -> Option<PathBuf> {
+        self.source_locations.then(|| self.root.clone())
     }
 
     /// Whether a specifier names one of the host modules.
@@ -470,6 +480,10 @@ pub struct IslandUse {
     pub react_key: Option<String>,
     /// The placeholder in the page's HTML.
     pub key: String,
+    /// The call site in a dev build with source locations, or ""
+    /// ([`krate_ir::ir::External::call`]).
+    #[serde(default)]
+    pub call: String,
     /// The captured bindings as a JavaScript object, when all are known at
     /// build time (the island can then be server-rendered).
     pub props: Option<String>,
@@ -890,6 +904,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 .with_sources(cfg.module_source.clone())
                 .with_actions(cfg.actions.clone(), action_runtime(cfg))
                 .with_root(&cfg.root)
+                .with_source_locations(cfg.located_root())
                 .with_source_memo(),
         ),
     };
@@ -1361,6 +1376,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 }))
             };
             req.transform_key = format!("{} {}", names.key(), icons.key());
+            crate::client::locate_sources(&mut req, &tiers);
             req.virtual_modules
                 .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
             // Only the island entries of async pages read the context registry
@@ -2488,6 +2504,7 @@ fn compile_page_in<'a>(
                         island: island.clone(),
                         react_key: x.key.map(str::to_owned),
                         key: key.clone(),
+                        call: x.call.to_owned(),
                         props,
                         cap: None,
                         id_prefix: None,
@@ -2692,6 +2709,7 @@ fn compile_page_in<'a>(
                 island: i.clone(),
                 react_key: None,
                 key: String::new(),
+                call: String::new(),
                 props: None,
                 cap: None,
                 id_prefix: None,
@@ -2708,6 +2726,7 @@ fn compile_page_in<'a>(
                 island: i.clone(),
                 react_key: None,
                 key: String::new(),
+                call: String::new(),
                 props: None,
                 cap: None,
                 id_prefix: None,
@@ -2747,6 +2766,7 @@ fn compile_page_in<'a>(
                         island: island.clone(),
                         react_key: None,
                         key: String::new(),
+                        call: String::new(),
                         props: None,
                         cap: None,
                         id_prefix: None,
@@ -3461,6 +3481,7 @@ fn island_request(
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),
     }));
+    crate::client::locate_sources(&mut req, tiers);
     req.jsx_import_source = Some("react".into());
     let mut react_islands = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -4104,7 +4125,10 @@ fn write_page(
         }
         let placeholder = format!("<!--krate:island:{}-->", u.key);
         let (attrs, inner) = match ssr.get(&u.key) {
-            Some(html) => (" data-ssr=\"\"", html.clone()),
+            Some(html) => (
+                " data-ssr=\"\"",
+                krate_renderer::devmarks::mark_call(html, &u.call),
+            ),
             None => (
                 "",
                 u.waiting.clone().unwrap_or_else(|| {

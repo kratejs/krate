@@ -35,8 +35,8 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
-pub use host::{CssScopeUse, PARAM_PLACEHOLDER, PageRoute, RouteParam, layout_takes_params};
 use host::{ApiFn, NAMESPACE_APIS, Shared};
+pub use host::{CssScopeUse, PARAM_PLACEHOLDER, PageRoute, RouteParam, layout_takes_params};
 pub(crate) use host::{HostState, Special};
 
 /// The decline reason of a setter called while rendering.
@@ -249,7 +249,10 @@ pub fn compile_page_routed<'a, 'm>(
     if let Some(r) = &route
         && r.is_template()
     {
-        let catch_all = r.params.iter().any(|(_, v)| matches!(v, RouteParam::Many(_)));
+        let catch_all = r
+            .params
+            .iter()
+            .any(|(_, v)| matches!(v, RouteParam::Many(_)));
         lw.evaluator.set_stand_in(PARAM_PLACEHOLDER, catch_all);
     }
     if route.as_ref().is_some_and(|r| r.prerendered) {
@@ -789,6 +792,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             spread_deps: Vec::new(),
             props_ir: &[],
             span,
+            site: "",
             layout: has_inner,
             class,
         };
@@ -826,7 +830,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     /// outside any).
     fn jsx_module(&self, fallback: usize) -> String {
         let m = self.jsx_modules.last().copied().unwrap_or(fallback);
-        self.mods.get(m).map_or_else(String::new, |m| m.path.to_owned())
+        self.mods
+            .get(m)
+            .map_or_else(String::new, |m| m.path.to_owned())
     }
 
     /// Records a build error at `span` of module `m`, once per place and
@@ -849,11 +855,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             hint,
             &module.source[line_start..line_end],
         );
-        if !self
-            .diagnostics
-            .iter()
-            .any(|x| x.file == d.file && x.line == d.line && x.col == d.col && x.message == d.message)
-        {
+        if !self.diagnostics.iter().any(|x| {
+            x.file == d.file && x.line == d.line && x.col == d.col && x.message == d.message
+        }) {
             self.diagnostics.push(d);
         }
     }
@@ -921,7 +925,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 else {
                     continue;
                 };
-                if self.evaluator.is_pending(krate_eval::ModuleId(m as u32), symbol) {
+                if self
+                    .evaluator
+                    .is_pending(krate_eval::ModuleId(m as u32), symbol)
+                {
                     return true;
                 }
                 if let oxc_ast::AstKind::VariableDeclarator(d) =
@@ -1292,6 +1299,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             partial,
             layout: call.layout,
             source,
+            call: call.site,
         };
         Node::Component(self.alloc.alloc(inst))
     }
@@ -1428,6 +1436,8 @@ pub(crate) struct CallSite<'a> {
     spread_deps: Vec<CellId>,
     props_ir: &'a [Prop<'a>],
     span: Span,
+    /// See [`crate::ir::Instance::call`].
+    site: &'a str,
     layout: bool,
     /// The value is a class component.
     class: bool,
@@ -1481,12 +1491,14 @@ fn is_primitive_literal(expr: &Expression<'_>) -> bool {
         | Expression::BooleanLiteral(_)
         | Expression::NullLiteral(_) => true,
         Expression::TemplateLiteral(t) => t.expressions.is_empty(),
-        Expression::UnaryExpression(u) => matches!(
-            u.operator,
-            oxc_syntax::operator::UnaryOperator::UnaryNegation
-                | oxc_syntax::operator::UnaryOperator::UnaryPlus
-                | oxc_syntax::operator::UnaryOperator::LogicalNot
-        ) && is_primitive_literal(&u.argument),
+        Expression::UnaryExpression(u) => {
+            matches!(
+                u.operator,
+                oxc_syntax::operator::UnaryOperator::UnaryNegation
+                    | oxc_syntax::operator::UnaryOperator::UnaryPlus
+                    | oxc_syntax::operator::UnaryOperator::LogicalNot
+            ) && is_primitive_literal(&u.argument)
+        }
         _ => false,
     }
 }

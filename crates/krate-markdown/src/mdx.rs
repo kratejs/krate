@@ -100,6 +100,20 @@ impl Document {
 /// Compiles a document. `mdx` enables JSX and expressions everywhere and
 /// turns off indented code blocks.
 pub fn compile(src: &str, cfg: &Config, host: &dyn Host, mdx: bool) -> Document {
+    compile_located(src, cfg, host, mdx, None)
+}
+
+/// [`compile`]; with `path` the rendered headings, paragraphs, lists, list
+/// items and tables name their line in the file, as
+/// `data-krate-src="<path>:<line>:1"` (dev source locations). A document
+/// whose JSX or expressions span several lines gets none.
+pub fn compile_located(
+    src: &str,
+    cfg: &Config,
+    host: &dyn Host,
+    mdx: bool,
+    path: Option<&str>,
+) -> Document {
     let (fm, body) = frontmatter::parse(src);
     let mut doc = Document {
         frontmatter: fm,
@@ -121,9 +135,14 @@ pub fn compile(src: &str, cfg: &Config, host: &dyn Host, mdx: bool) -> Document 
     // The line pass.
     let mut markers: Vec<Marker> = Vec::new();
     let mut out: Vec<Cow<'_, str>> = Vec::with_capacity(lines.len());
+    // The line in the file of each line of `out`.
+    let mut from: Vec<usize> = Vec::with_capacity(lines.len());
+    let mut at = 0;
     let mut fence = Fence::default();
     let mut i = 0;
     while i < lines.len() {
+        from.resize(out.len(), at);
+        at = i + line_off + 1;
         let line = lines[i];
         let t = line.trim();
         if fence.feed(line) {
@@ -188,6 +207,8 @@ pub fn compile(src: &str, cfg: &Config, host: &dyn Host, mdx: bool) -> Document 
         i += 1;
     }
 
+    from.resize(out.len(), at);
+
     // Protect JSX and expressions outside fences.
     let mut tokens = Tokens::new(doc.frontmatter.as_ref(), &doc.esm);
     let mut text = String::with_capacity(body.len());
@@ -225,7 +246,10 @@ pub fn compile(src: &str, cfg: &Config, host: &dyn Host, mdx: bool) -> Document 
     }
 
     let mut ids = IdSet::default();
-    let rendered = render::render_with(&text, cfg, host, &tokens, mdx, &mut ids);
+    let located = path
+        .filter(|_| text.matches('\n').count() + 1 == from.len())
+        .map(|path| render::Lines { path, lines: &from });
+    let rendered = render::render_with(&text, cfg, host, &tokens, mdx, &mut ids, located.as_ref());
     doc.headings = rendered.headings;
 
     let mut segs: Vec<Segment> = Vec::new();
@@ -798,12 +822,25 @@ pub fn aside_jsx(kind: &str, title: &str, html: &str) -> String {
 
 /// `<p>KRMDXF3X ...</p>`: a paragraph that starts with a block-level tag
 /// is the tag's content, not a paragraph.
+/// The first paragraph whose content `is` what is looked for: where its tag
+/// (with a source location or without) starts and ends.
+fn paragraph(h: &str, is: impl Fn(&str) -> bool) -> Option<(usize, usize)> {
+    h.match_indices("<p").find_map(|(p, _)| {
+        let rest = &h[p + 2..];
+        let end = match rest.strip_prefix(" data-krate-src=\"") {
+            Some(value) => rest.len() - value.len() + value.find('"')? + 1,
+            None => 0,
+        };
+        let inner = p + 2 + end + 1;
+        (rest[end..].starts_with('>') && is(&h[inner..])).then_some((p, inner))
+    })
+}
+
 fn unwrap_flow_paragraphs(h: &str) -> String {
     let mut out = String::with_capacity(h.len());
     let mut rest = h;
-    while let Some(p) = rest.find("<p>KRMDXF") {
+    while let Some((p, inner_start)) = paragraph(rest, |inner| inner.starts_with("KRMDXF")) {
         out.push_str(&rest[..p]);
-        let inner_start = p + 3;
         match rest[inner_start..].find("</p>") {
             Some(end) => {
                 out.push_str(&rest[inner_start..inner_start + end]);
@@ -826,20 +863,11 @@ fn unwrap_flow_paragraphs(h: &str) -> String {
 fn drop_empty_paragraphs(h: &str) -> String {
     let mut out = String::with_capacity(h.len());
     let mut rest = h;
-    while let Some(p) = rest.find("<p>") {
-        let after = &rest[p + 3..];
-        let ws = after.len() - after.trim_start().len();
-        if after[ws..].starts_with("</p>") {
-            out.push_str(&rest[..p]);
-            let mut skip = p + 3 + ws + 4;
-            if rest[skip..].starts_with('\n') {
-                skip += 1;
-            }
-            rest = &rest[skip..];
-        } else {
-            out.push_str(&rest[..p + 3]);
-            rest = &rest[p + 3..];
-        }
+    while let Some((p, inner)) = paragraph(rest, |inner| inner.trim_start().starts_with("</p>")) {
+        out.push_str(&rest[..p]);
+        let after = rest[inner..].trim_start();
+        let after = after.strip_prefix("</p>").unwrap_or(after);
+        rest = after.strip_prefix('\n').unwrap_or(after);
     }
     out.push_str(rest);
     out
@@ -1591,6 +1619,58 @@ mod tests {
 
     fn mdx(s: &str) -> Document {
         compile(s, &Config::default(), &NoHost, true)
+    }
+
+    #[test]
+    fn blocks_name_their_line() {
+        let src = "---\ntitle: T\n---\n# Head\n\nA *b* c.\n\n> quote\n\n1. one\n2. two\n\n:::note\ninside\n:::\n\n| a |\n| - |\n| 1 |\n\nlast\n";
+        let cfg = Config::default();
+        let at = |mdx: bool| {
+            compile_located(src, &cfg, &NoHost, mdx, Some("src/a.md")).html(&cfg, &NoHost)
+        };
+        let html = at(false);
+        for want in [
+            "<h1 id=\"head\" data-krate-src=\"src/a.md:4:1\">Head</h1>",
+            "<p data-krate-src=\"src/a.md:6:1\">A <em>b</em> c.</p>",
+            "<p data-krate-src=\"src/a.md:8:1\">quote</p>",
+            "<ol data-krate-src=\"src/a.md:10:1\">",
+            "<li data-krate-src=\"src/a.md:11:1\">two</li>",
+            "<table data-krate-src=\"src/a.md:17:1\">",
+            "<p data-krate-src=\"src/a.md:21:1\">last</p>",
+        ] {
+            assert!(html.contains(want), "missing {want} in\n{html}");
+        }
+        assert_eq!(at(true), html);
+        // The marks are all that differs.
+        let mut plain = String::new();
+        let mut rest = html.as_str();
+        while let Some(i) = rest.find(" data-krate-src=\"") {
+            plain.push_str(&rest[..i]);
+            let value = &rest[i + 17..];
+            rest = &value[value.find('"').unwrap() + 1..];
+        }
+        plain.push_str(rest);
+        assert_eq!(
+            plain,
+            compile(src, &cfg, &NoHost, false).html(&cfg, &NoHost)
+        );
+    }
+
+    #[test]
+    fn located_mdx_keeps_its_structure() {
+        let cfg = Config::default();
+        let one = "{/* c */}\n\n<Card />\n\ntext {1 + 1}\n";
+        let doc = compile_located(one, &cfg, &NoHost, true, Some("a.mdx"));
+        let module = page_module(&doc, &cfg, &NoHost);
+        assert!(
+            !module.contains("><Card"),
+            "the tag stays out of a paragraph: {module}"
+        );
+        assert!(module.contains("a.mdx:5:1"), "{module}");
+        // Lines are not known past JSX of several lines.
+        let two = "<Card\n  a=\"b\"\n/>\n\ntext\n";
+        let html = compile_located(two, &cfg, &NoHost, true, Some("a.mdx")).html(&cfg, &NoHost);
+        assert!(!html.contains("data-krate-src"), "{html}");
     }
 
     #[test]

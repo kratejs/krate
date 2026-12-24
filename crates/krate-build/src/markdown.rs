@@ -33,6 +33,7 @@ pub struct MarkdownEnv {
     assets: Mutex<BTreeMap<String, PathBuf>>,
     /// Files each Markdown page module read besides itself (images).
     module_inputs: Mutex<BTreeMap<PathBuf, Vec<PathBuf>>>,
+    source_locations: bool,
 }
 
 impl MarkdownEnv {
@@ -63,7 +64,15 @@ impl MarkdownEnv {
             images,
             assets: Mutex::default(),
             module_inputs: Mutex::default(),
+            source_locations: false,
         }
+    }
+
+    /// Whether the blocks of Markdown pages name their line in the file
+    /// (see [`krate_frontend::jsxsrc`]).
+    pub fn with_source_locations(mut self, on: bool) -> Self {
+        self.source_locations = on;
+        self
     }
 
     /// The host for a document at `file`.
@@ -77,9 +86,18 @@ impl MarkdownEnv {
 
     /// Compiles a document.
     pub fn compile(&self, file: &Path, src: &str) -> (Document, Vec<PathBuf>) {
+        self.compile_in(file, src, None)
+    }
+
+    fn compile_in(
+        &self,
+        file: &Path,
+        src: &str,
+        located: Option<&str>,
+    ) -> (Document, Vec<PathBuf>) {
         let host = self.host(file);
         let mdx = file.extension().is_some_and(|e| e == "mdx");
-        let doc = krate_markdown::compile(src, &self.config, &host, mdx);
+        let doc = krate_markdown::compile_located(src, &self.config, &host, mdx, located);
         let inputs = host.inputs.into_inner().unwrap_or_default();
         (doc, inputs)
     }
@@ -95,7 +113,11 @@ impl MarkdownEnv {
         file: &Path,
         src: &str,
     ) -> Result<String, Vec<krate_diag::Diagnostic>> {
-        let (doc, inputs) = self.compile(file, src);
+        let located = self
+            .source_locations
+            .then(|| krate_frontend::jsxsrc::rel_path(&self.root, file))
+            .flatten();
+        let (doc, inputs) = self.compile_in(file, src, located.as_deref());
         let mut read = self.module_inputs.lock().expect("module inputs");
         if inputs.is_empty() {
             read.remove(file);

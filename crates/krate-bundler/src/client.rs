@@ -2496,6 +2496,39 @@ impl SourceTransform for KrateTransform {
     }
 }
 
+/// A transform that reads project files with their source marks (a dev
+/// build with source locations).
+struct Located {
+    inner: Arc<dyn SourceTransform>,
+    tiers: Arc<TierAnalyzer>,
+}
+
+impl SourceTransform for Located {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        match self.tiers.locate(path, source) {
+            Some(marked) => {
+                let out = self.inner.transform(path, &marked);
+                out.or(Some(Ok(marked)))
+            }
+            None => self.inner.transform(path, source),
+        }
+    }
+}
+
+/// Puts source marks in the project files `req` bundles, when the build has
+/// source locations.
+pub(crate) fn locate_sources(req: &mut crate::bundler::BundleRequest, tiers: &Arc<TierAnalyzer>) {
+    if tiers.locates()
+        && let Some(inner) = req.transform.take()
+    {
+        req.transform_key.push_str(" located");
+        req.transform = Some(Arc::new(Located {
+            inner,
+            tiers: tiers.clone(),
+        }));
+    }
+}
+
 /// The stylesheet-only transform of island bundles (their sources are
 /// compiled by the bundler's own JSX transform).
 pub struct StyleTransform {

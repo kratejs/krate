@@ -69,6 +69,9 @@ pub fn build_server_bundles(
         let has_islands = group[0].server_islands.is_some();
         let request = |without: &BTreeSet<String>| {
             let mut req = server_request(cfg, compiler);
+            // Pages only: what an API route or an image route renders is no
+            // page of the site.
+            crate::client::locate_sources(&mut req, tiers);
             req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
             if has_islands {
                 let renderers = crate::server_islands::Renderers {

@@ -2,6 +2,7 @@
 //! children, parent and context, built from the oxc AST as owned data so
 //! edits can work on byte offsets after the AST is gone.
 
+use krate_frontend::jsxsrc::{fn_results, map_callback, roots};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
@@ -306,93 +307,6 @@ fn expr_kind(e: &Expression<'_>) -> ExprKind {
         },
         Expression::ObjectExpression(_) => ExprKind::Object,
         _ => ExprKind::Other,
-    }
-}
-
-/// The callback of `xs.map(fn)` / `xs.flatMap(fn)` when it is an arrow.
-fn map_callback<'a, 'b>(c: &'b CallExpression<'a>) -> Option<&'b ArrowFunctionExpression<'a>> {
-    let Expression::StaticMemberExpression(m) = c.callee.without_parentheses() else {
-        return None;
-    };
-    if m.property.name != "map" && m.property.name != "flatMap" {
-        return None;
-    }
-    match c.arguments.first()? {
-        Argument::ArrowFunctionExpression(a) => Some(a),
-        _ => None,
-    }
-}
-
-/// The expressions an arrow returns (not those of nested functions).
-fn fn_results<'a, 'b>(f: &'b ArrowFunctionExpression<'a>) -> Vec<&'b Expression<'a>> {
-    fn stmts<'a, 'b>(list: &'b [Statement<'a>], expr: bool, out: &mut Vec<&'b Expression<'a>>) {
-        for st in list {
-            match st {
-                Statement::ReturnStatement(r) => {
-                    if let Some(v) = &r.argument {
-                        out.push(v);
-                    }
-                }
-                Statement::ExpressionStatement(e) if expr => out.push(&e.expression),
-                Statement::BlockStatement(b) => stmts(&b.body, expr, out),
-                Statement::IfStatement(i) => {
-                    stmts(std::slice::from_ref(&i.consequent), expr, out);
-                    if let Some(a) = &i.alternate {
-                        stmts(std::slice::from_ref(a), expr, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out = Vec::new();
-    match &f.body {
-        ArrowFunctionBody::FunctionBody(b) => stmts(&b.statements, false, &mut out),
-        body => {
-            if let Some(e) = body.as_expression() {
-                out.push(e);
-            }
-        }
-    }
-    out
-}
-
-/// The elements an expression renders at its top level (starts).
-fn roots(e: &Expression<'_>, out: &mut Vec<usize>) {
-    match e {
-        Expression::JSXElement(el) => out.push(el.span.start as usize),
-        Expression::JSXFragment(f) => roots_of_children(&f.children, out),
-        Expression::ConditionalExpression(c) => {
-            roots(&c.consequent, out);
-            roots(&c.alternate, out);
-        }
-        Expression::LogicalExpression(l) => {
-            roots(&l.right, out);
-            if l.operator != LogicalOperator::And {
-                roots(&l.left, out);
-            }
-        }
-        Expression::ParenthesizedExpression(p) => roots(&p.expression, out),
-        Expression::TSAsExpression(t) => roots(&t.expression, out),
-        Expression::TSSatisfiesExpression(t) => roots(&t.expression, out),
-        Expression::TSTypeAssertion(t) => roots(&t.expression, out),
-        Expression::TSNonNullExpression(t) => roots(&t.expression, out),
-        _ => {}
-    }
-}
-
-fn roots_of_children(children: &[JSXChild<'_>], out: &mut Vec<usize>) {
-    for c in children {
-        match c {
-            JSXChild::Element(el) => out.push(el.span.start as usize),
-            JSXChild::Fragment(f) => roots_of_children(&f.children, out),
-            JSXChild::ExpressionContainer(ec) => {
-                if let Some(e) = ec.expression.as_expression() {
-                    roots(e, out);
-                }
-            }
-            _ => {}
-        }
     }
 }
 

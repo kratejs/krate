@@ -106,10 +106,12 @@ impl<'a> Lower<'a, '_> {
                 };
                 if (prop == "Provider" || prop == "Consumer") && known != Some(false) {
                     let obj = match &m.object {
-                        JSXMemberExpressionObject::IdentifierReference(r) => Expression::Identifier(
-                            self.g
-                                .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
-                        ),
+                        JSXMemberExpressionObject::IdentifierReference(r) => {
+                            Expression::Identifier(
+                                self.g
+                                    .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+                            )
+                        }
                         JSXMemberExpressionObject::MemberExpression(inner) => {
                             self.jsx_member(inner)
                         }
@@ -226,7 +228,17 @@ impl<'a> Lower<'a, '_> {
                 let (props, k) = self.component_props(attrs, children, code, renderer);
                 key = k;
                 let f = self.cl("el");
-                self.g.call(f, vec![c, props])
+                let made = self.g.call(f, vec![c, props]);
+                let name_end = oxc_span::GetSpan::span(&el.opening_element.name).end;
+                match krate_frontend::jsxsrc::call_site(self.source, name_end) {
+                    // A dev build with source locations.
+                    Some(site) if self.renderer_depth == 0 => {
+                        let f = self.cl("located");
+                        let site = self.g.str(site);
+                        self.g.call(f, vec![made, site])
+                    }
+                    _ => made,
+                }
             }
             Tag::Fragment => {
                 for a in attrs.iter() {
@@ -964,7 +976,8 @@ impl<'a> Lower<'a, '_> {
                     };
                     written &= self.mark_icons(&mut name);
                     a.value = Some(JSXAttributeValue::ExpressionContainer(
-                        self.g.boxed(JSXExpressionContainer::new(SPAN, name.into(), &self.g)),
+                        self.g
+                            .boxed(JSXExpressionContainer::new(SPAN, name.into(), &self.g)),
                     ));
                 }
                 JSXAttributeItem::Attribute(_) => {}

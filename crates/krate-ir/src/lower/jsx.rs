@@ -768,6 +768,7 @@ impl<'a> Lowerer<'a, '_> {
                     slot,
                     module: self.module(m).path,
                     captures,
+                    call: self.call_site(m, el),
                     source,
                     imported,
                     name,
@@ -946,6 +947,12 @@ impl<'a> Lowerer<'a, '_> {
         self.lower_value(m, &v, out);
     }
 
+    /// The call site a source with locations gives the component tag `el`.
+    fn call_site(&self, m: usize, el: &JSXElement<'a>) -> &'a str {
+        let end = el.opening_element.name.span().end;
+        krate_frontend::jsxsrc::call_site(self.module(m).source, end).unwrap_or("")
+    }
+
     /// Lowers a call of a user component.
     fn lower_component_call(
         &mut self,
@@ -1008,6 +1015,7 @@ impl<'a> Lowerer<'a, '_> {
             spread_deps,
             props_ir,
             span: el.span,
+            site: self.call_site(m, el),
             layout: false,
             class,
         })
@@ -1235,7 +1243,10 @@ impl<'a> Lowerer<'a, '_> {
             return false;
         };
         let module = self.module(m);
-        if module.imports.api_of(module.semantic.scoping(), &call.callee) != Some(Api::CreatePortal)
+        if module
+            .imports
+            .api_of(module.semantic.scoping(), &call.callee)
+            != Some(Api::CreatePortal)
         {
             return false;
         }
@@ -1503,9 +1514,14 @@ fn portal_selector(container: &Expression<'_>) -> Option<String> {
             };
             let s = match arg.as_expression().map(inner) {
                 Some(Expression::StringLiteral(s)) => s.value.as_str()?.to_owned(),
-                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => {
-                    t.quasis.first()?.value.cooked.as_ref()?.as_str()?.to_owned()
-                }
+                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => t
+                    .quasis
+                    .first()?
+                    .value
+                    .cooked
+                    .as_ref()?
+                    .as_str()?
+                    .to_owned(),
                 _ => return None,
             };
             if s.is_empty() {

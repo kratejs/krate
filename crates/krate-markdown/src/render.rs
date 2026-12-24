@@ -111,7 +111,15 @@ impl PlainText for Identity {
 
 /// Renders a Markdown body (without frontmatter).
 pub fn render(src: &str, cfg: &Config, host: &dyn Host) -> Rendered {
-    render_with(src, cfg, host, &Identity, false, &mut IdSet::default())
+    render_with(
+        src,
+        cfg,
+        host,
+        &Identity,
+        false,
+        &mut IdSet::default(),
+        None,
+    )
 }
 
 /// Heading ids already used in a document.
@@ -136,6 +144,14 @@ impl IdSet {
     }
 }
 
+/// Where the lines of a rendered text are in the file: its blocks get
+/// `data-krate-src="<path>:<line>:1"`.
+pub(crate) struct Lines<'l> {
+    pub path: &'l str,
+    /// The line in the file of each line of the text.
+    pub lines: &'l [usize],
+}
+
 pub(crate) fn render_with(
     src: &str,
     cfg: &Config,
@@ -143,6 +159,7 @@ pub(crate) fn render_with(
     plain: &dyn PlainText,
     mdx: bool,
     ids: &mut IdSet,
+    located: Option<&Lines<'_>>,
 ) -> Rendered {
     let mut opts = Options::ENABLE_FOOTNOTES | Options::ENABLE_DEFINITION_LIST;
     if cfg.gfm {
@@ -159,13 +176,34 @@ pub(crate) fn render_with(
     } else {
         src.into()
     };
-    let events: Vec<Event<'_>> = Parser::new_ext(&src, opts).collect();
+    let mut sources = Vec::new();
+    let events: Vec<Event<'_>> = match located {
+        None => Parser::new_ext(&src, opts).collect(),
+        Some(l) => {
+            let ends: Vec<usize> = src.match_indices('\n').map(|(i, _)| i).collect();
+            let path = escape::attr(l.path);
+            Parser::new_ext(&src, opts)
+                .into_offset_iter()
+                .map(|(e, at)| {
+                    let line = l.lines.get(ends.partition_point(|&i| i < at.start));
+                    sources.push(match (&e, line) {
+                        (Event::Start(t), Some(line)) if has_source(t) => {
+                            format!(" data-krate-src=\"{path}:{line}:1\"")
+                        }
+                        _ => String::new(),
+                    });
+                    e
+                })
+                .collect()
+        }
+    };
     let mut w = Writer {
         cfg,
         host,
         plain,
         ids,
         events: &events,
+        sources: &sources,
         out: String::with_capacity(src.len() * 2),
         headings: Vec::new(),
         footnotes: Footnotes::default(),
@@ -279,6 +317,8 @@ struct Writer<'w, 'e> {
     plain: &'w dyn PlainText,
     ids: &'w mut IdSet,
     events: &'w [Event<'e>],
+    /// The source attribute of each event's element; empty without.
+    sources: &'w [String],
     out: String,
     headings: Vec<Heading>,
     footnotes: Footnotes,
@@ -298,7 +338,7 @@ const TABLE_FOCUS_COLS: usize = 4;
 const TABLE_FOCUS_CHARS: usize = 80;
 const TABLE_LABEL_COLUMNS: usize = 3;
 
-impl Writer<'_, '_> {
+impl<'w> Writer<'w, '_> {
     fn run(&mut self) {
         let events = self.events;
         let mut i = 0;
@@ -347,6 +387,11 @@ impl Writer<'_, '_> {
             }
             i = end;
         }
+    }
+
+    /// The source attribute of the element the event at `i` starts.
+    fn source(&self, i: usize) -> &'w str {
+        self.sources.get(i).map_or("", String::as_str)
     }
 
     /// Writes the event at `i` (and any it consumes); returns the next
@@ -416,17 +461,23 @@ impl Writer<'_, '_> {
     }
 
     fn start(&mut self, tag: &Tag<'_>, i: usize) -> usize {
+        let at = self.source(i);
         // A block after inline text in a tight list item starts on its own
         // line (goldmark ends the item's text block with a newline).
         if is_block(tag)
             && !self.list_stack.is_empty()
             && !self.out.ends_with('\n')
-            && !self.out.ends_with("<li>")
+            && !matches!(
+                i.checked_sub(1).map(|p| &self.events[p]),
+                Some(Event::Start(Tag::Item))
+            )
         {
             self.out.push('\n');
         }
         match tag {
-            Tag::Paragraph => self.out.push_str("<p>"),
+            Tag::Paragraph => {
+                let _ = write!(self.out, "<p{at}>");
+            }
             Tag::Heading { level, .. } => return self.heading(*level, i),
             Tag::BlockQuote(kind) => match (kind, self.cfg.admonitions) {
                 (Some(k), true) => {
@@ -443,20 +494,24 @@ impl Writer<'_, '_> {
             Tag::HtmlBlock => {}
             Tag::List(Some(1)) => {
                 self.list_stack.push(false);
-                self.out.push_str("<ol>\n");
+                let _ = writeln!(self.out, "<ol{at}>");
             }
             Tag::List(Some(n)) => {
                 self.list_stack.push(false);
-                let _ = writeln!(self.out, "<ol start=\"{n}\">");
+                let _ = writeln!(self.out, "<ol start=\"{n}\"{at}>");
             }
             Tag::List(None) => {
                 self.list_stack.push(false);
-                self.out.push_str("<ul>\n");
+                let _ = writeln!(self.out, "<ul{at}>");
             }
             // A loose item's paragraphs start on a new line.
             Tag::Item => match self.events.get(i + 1) {
-                Some(Event::Start(t)) if is_block(t) => self.out.push_str("<li>\n"),
-                _ => self.out.push_str("<li>"),
+                Some(Event::Start(t)) if is_block(t) => {
+                    let _ = writeln!(self.out, "<li{at}>");
+                }
+                _ => {
+                    let _ = write!(self.out, "<li{at}>");
+                }
             },
             Tag::FootnoteDefinition(label) => return self.footnote_definition(label, i),
             Tag::DefinitionList => self.out.push_str("<dl>\n"),
@@ -563,13 +618,14 @@ impl Writer<'_, '_> {
         let end = matching_end(self.events, i);
         let text = self.plain_text(&self.events[i + 1..end]);
         let n = level as u8;
+        let at = self.source(i);
         let text = collapse_ws(&self.plain.plain(&text));
         let id = if self.cfg.heading_anchors {
             let id = self.ids.unique(&text);
-            let _ = write!(self.out, "<h{n} id=\"{}\">", escape::attr(&id));
+            let _ = write!(self.out, "<h{n} id=\"{}\"{at}>", escape::attr(&id));
             id
         } else {
-            let _ = write!(self.out, "<h{n}>");
+            let _ = write!(self.out, "<h{n}{at}>");
             String::new()
         };
         let start = self.out.len();
@@ -718,7 +774,7 @@ impl Writer<'_, '_> {
                 escape::attr(&label)
             );
         }
-        self.out.push_str("<table>\n");
+        let _ = writeln!(self.out, "<table{}>", self.source(i));
         self.table = Some(TableState {
             alignments: alignments.to_vec(),
             cell: 0,
@@ -808,6 +864,14 @@ impl Writer<'_, '_> {
         }
         self.out.push_str("</ol>\n</section>\n");
     }
+}
+
+/// Whether a block names its source line.
+fn has_source(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Paragraph | Tag::Heading { .. } | Tag::List(_) | Tag::Item | Tag::Table(_)
+    )
 }
 
 /// Whether a tag is a block (not inline content).

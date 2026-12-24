@@ -266,6 +266,7 @@ fn run(
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),
     }));
+    crate::client::locate_sources(&mut req, tiers);
     req.minify = false;
     req.jsx_import_source = Some("react".into());
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
