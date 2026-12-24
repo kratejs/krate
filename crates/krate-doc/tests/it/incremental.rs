@@ -127,6 +127,35 @@ fn a_large_change_reaches_every_element() {
 }
 
 #[test]
+fn an_animation_starts_again_after_display_none() {
+    let mut doc = load(
+        "<!doctype html><style>@keyframes grow { from { width: 10px } to { width: 110px } }
+         .a { width: 10px; animation: grow 1s linear forwards } .off { display: none }
+         </style><div id=outer><div id=inner class=a></div></div><div id=own class=a></div>",
+    );
+    let (outer, inner, own) = (at(&doc, "#outer"), at(&doc, "#inner"), at(&doc, "#own"));
+    let mut show = |time: f64, class: Option<&str>| {
+        doc.set_time(time);
+        if let Some(class) = class {
+            doc.set_attribute(outer, "class", class);
+            doc.set_attribute(own, "class", if class.is_empty() { "a" } else { "a off" });
+        }
+        doc.resolve();
+        doc.resolve();
+        [doc.style(inner, "width"), doc.style(own, "width")].join(" ")
+    };
+    show(0.0, None);
+    assert_eq!(show(0.5, None), "60px 60px");
+    show(0.75, Some("off"));
+    assert_eq!(show(5.0, Some("")), "10px 10px");
+    assert_eq!(show(5.25, None), "35px 35px");
+    // Also one that had ended.
+    assert_eq!(show(7.0, None), "110px 110px");
+    show(7.5, Some("off"));
+    assert_eq!(show(8.0, Some("")), "10px 10px");
+}
+
+#[test]
 fn a_transition_goes_on_without_new_ones() {
     let mut doc = load(
         "<!doctype html><style>#a { color: rgb(0, 0, 0); transition: color 1s linear; width: 10px }

@@ -4,9 +4,9 @@ use blitz_traits::node_id::NodeId;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use crate::StyleThreading;
+use crate::{NodeTree, StyleThreading};
 use crate::node::Node;
-use style::animation::AnimationState;
+use style::animation::{AnimationState, DocumentAnimationSet};
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::selector_parser::RestyleDamage;
@@ -140,9 +140,11 @@ impl crate::document::BaseDocument {
             // A subtree that becomes `display: none` skips the out-of-flow pass.
             // Clear its hoisted lists so rounding won't visit boxes from the
             // last visible layout that have lost their styles or been removed.
-            for node_id in traverser.newly_hidden_nodes.into_inner().unwrap() {
+            let hidden = traverser.newly_hidden_nodes.into_inner().unwrap();
+            for &node_id in &hidden {
                 self.clear_subtree_hoisted_children(node_id);
             }
+            end_animations_under(&self.animations, &self.nodes, &hidden);
         }
         self.pending_style_image_nodes
             .extend(nodes_needing_style_image_flush);
@@ -249,6 +251,27 @@ impl crate::document::BaseDocument {
         style::thread_state::exit(ThreadState::LAYOUT);
 
         Some(styles.primary().clone())
+    }
+}
+
+/// Krate patch: the animations and transitions of what became `display:
+/// none`, and of all inside it, end, so that they start again when it
+/// comes back. The descendants are not styled, which would tell.
+fn end_animations_under(animations: &DocumentAnimationSet, nodes: &NodeTree, hidden: &[NodeId]) {
+    if hidden.is_empty() {
+        return;
+    }
+    let mut sets = animations.sets.write();
+    for (key, set) in sets.iter_mut() {
+        let mut at = Some(NodeId::from_u64(key.node.id() as u64));
+        while let Some(id) = at {
+            if hidden.contains(&id) {
+                set.animations.clear();
+                set.transitions.clear();
+                break;
+            }
+            at = nodes.get(id).and_then(|node| node.flat_parent_id());
+        }
     }
 }
 

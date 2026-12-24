@@ -1134,7 +1134,10 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   and transitions. Keyframes are computed against the element's rules without
   animations and are computed again when those or the parent's style change.
   A sample that does not change costs no style.
-- `css_animations` and `end_css_animation` show and end those of sheets.
+- `css_animations` and `change_css_animation` show and move those of sheets.
+- What becomes `display: none` ends the animations of all inside it
+  (`stylo/traversal.rs`), as in browsers; they start again when it comes back.
+  Test: `an_animation_starts_again_after_display_none` (`incremental.rs`).
 - Repro: `../krate-script/tests/it/animations.rs`.
 - Upstreamable: the drawing, with an interface of its own.
 
