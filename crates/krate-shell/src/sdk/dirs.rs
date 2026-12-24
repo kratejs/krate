@@ -156,7 +156,7 @@ pub fn ensure_unswappable(dir: &Path) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let user = rustix::process::getuid().as_raw();
         let group = rustix::process::getgid().as_raw();
-        for above in std::fs::canonicalize(dir)?.ancestors().skip(1) {
+        for above in krate_diag::paths::canonicalize(dir)?.ancestors().skip(1) {
             let found = std::fs::metadata(above)?;
             let mode = found.mode();
             // Root, and the number sandboxes show for users they do not map.
