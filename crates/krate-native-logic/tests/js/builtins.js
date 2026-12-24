@@ -287,3 +287,21 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   proxy.fresh = 3;
   out('proxy receiver', target, calls);
 }
+{
+  const seen = [];
+  const parsed = JSON.parse('[9007199254740993, 2, {"nested":1.0e2}]', function (key, value, context) {
+    seen.push([key, context.source]);
+    if (key === '0') {
+      this[1] = 5;
+      return String(BigInt(context.source));
+    }
+    return value;
+  });
+  out('JSON reviver sources', parsed, seen);
+  const s = Symbol('key');
+  const key = { [Symbol.toPrimitive]() { return s; } };
+  out('symbol property', Object.prototype.propertyIsEnumerable.call({ [s]: true }, key));
+  const descriptors = [];
+  descriptors.item = { value: 7 };
+  out('enumerable descriptors', Object.create(null, descriptors).item);
+}

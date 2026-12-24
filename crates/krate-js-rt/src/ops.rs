@@ -291,7 +291,7 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn to_key(&'g self, v: V<'g>) -> R<'g, Atom> {
-        Ok(match v {
+        Ok(match self.to_prim(v, "string")? {
             V::Sym(a) => a,
             V::Str(s) => self.str_atom(s),
             v => {
@@ -303,7 +303,7 @@ impl<'g> Ctx<'g> {
 
     /// `ToPropertyKey` for a property that is read or written right away.
     pub fn property_key(&'g self, v: V<'g>) -> R<'g, Atom> {
-        Ok(match v {
+        Ok(match self.to_prim(v, "string")? {
             V::Sym(a) => a,
             V::Str(s) => self.key_atom(s),
             v => {
@@ -552,11 +552,14 @@ impl<'g> Ctx<'g> {
         let V::Obj(proto) = self.get_atom(class, self.names.prototype)? else {
             return self.type_error("Function has non-object prototype in instanceof check");
         };
-        let at = match o.kind {
-            Kind::Proxy => self.prototype_of(o)?,
-            _ => o.proto(),
-        };
-        Ok(Self::above(at, proto))
+        let mut at = self.prototype_of(o)?;
+        while let Some(p) = at {
+            if std::ptr::eq(p, proto) {
+                return Ok(true);
+            }
+            at = self.prototype_of(p)?;
+        }
+        Ok(false)
     }
 
     /// `k in v`.

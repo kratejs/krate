@@ -34,11 +34,14 @@ input, the live date picker and the complete CI matrix remain unverified.
   The compiled runtime now handles detached and immutable buffers,
   half-precision views, iterator helpers, keyed promises, async delegation,
   parameter initialization order and proxy receivers. Indexed getters and
-  setters can change later elements during a sort.
-- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,715
-  compiled and from 4,665 to 4,786 on QuickJS. The 496 compiled gains
+  setters can change later elements during a sort. JSON revivers receive
+  the original primitive token while the value is unchanged. Borrowed array
+  methods read properties as callbacks run. Function.prototype is callable,
+  and async functions have their own prototype chain.
+- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,739
+  compiled and from 4,665 to 4,786 on QuickJS. The 520 compiled gains
   include three negative syntax tests whose metadata used extra spaces.
-  These count only when the parser rejects the source. The retained 102
+  These count only when the parser rejects the source. The retained 78
   IDs were already failing before this follow-up.
 - Compiled and QuickJS editing went from 240 to 247 matches in 252 recorded
   Chromium cases with `--mac-shortcuts`, Liberation Sans and US date order.

@@ -773,7 +773,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         } else if generator {
             "Generator"
         } else if is_async {
-            "Arrow"
+            "Async"
         } else {
             kind
         };
@@ -1027,7 +1027,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         }
         if self.a.fns[self.f.id].derived {
             return format!(
-                "return Ok(match {v} {{ v @ V::Obj(_) => v, _ => cx.ready(cell(this).v.get())? }});\n"
+                "return Ok(match {v} {{ v @ V::Obj(_) => v, V::Undef => cx.ready(cell(this).v.get())?, _ => return cx.type_error(\"Derived constructors may only return an object or undefined\") }});\n"
             );
         }
         format!("return Ok({v});\n")

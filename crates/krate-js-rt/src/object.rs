@@ -1272,7 +1272,8 @@ impl<'g> crate::rt::Ctx<'g> {
             return Ok(true);
         };
         if flags & C == 0 {
-            return self.type_error(&format!("Cannot delete property '{}'", self.atom_name(a)));
+            // Reflect reports a refusal. The strict delete operator throws.
+            return Ok(false);
         }
         if o.is_proto() {
             self.epoch.set(self.epoch.get().wrapping_add(1));
@@ -1404,7 +1405,13 @@ impl<'g> crate::rt::Ctx<'g> {
             return Ok(keys);
         }
         let mut keys = self.exotic_keys(o);
-        let named = keys.len();
+        // For strings the virtual length precedes ordinary names, but
+        // all additional numeric keys must still sort ahead of length.
+        let named = if matches!(&o.kind, Kind::Boxed(v) if matches!(v.get(), V::Str(_))) {
+            keys.len().saturating_sub(1)
+        } else {
+            keys.len()
+        };
         keys.extend(
             o.shape
                 .get()
@@ -1771,6 +1778,10 @@ impl<'g> crate::rt::Ctx<'g> {
                     .chain([self.names.length])
                     .collect()
             }
+            Kind::Boxed(v) if let V::Str(s) = v.get() => (0..s.len())
+                .map(|i| self.index_atom(i))
+                .chain([self.names.length])
+                .collect(),
             Kind::Module(m) => m.list.iter().map(|e| self.atom(e.0)).collect(),
             Kind::Direct(_) => crate::direct::keys(self, o),
             Kind::Func(f) => {

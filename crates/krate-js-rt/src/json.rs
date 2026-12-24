@@ -367,26 +367,77 @@ pub fn json_parse<'g>(cx: Cx<'g>, s: &str) -> R<'g> {
     }
 }
 
+// Retain source spans only when a reviver was supplied. Its earlier calls
+// can replace later properties, so source belongs to the original value.
+struct Parsed<'a, 'g> {
+    value: V<'g>,
+    source: Option<&'a str>,
+    children: std::collections::HashMap<u32, Parsed<'a, 'g>>,
+}
+
+impl<'a, 'g> Parser<'a, 'g> {
+    fn recorded(&mut self) -> R<'g, Parsed<'a, 'g>> {
+        self.cx.check_stack()?;
+        let kind = self.next();
+        let start = self.i;
+        let mut children = std::collections::HashMap::new();
+        if !matches!(kind, Some(b'[' | b'{')) {
+            let value = self.value()?;
+            return Ok(Parsed { value, source: Some(&self.text[start..self.i]), children });
+        }
+        let array = kind == Some(b'[');
+        let end = if array { b']' } else { b'}' };
+        self.i += 1;
+        let mut items = Vec::new();
+        let object = (!array).then(|| self.cx.object());
+        if !self.eat(end) {
+            loop {
+                let key = if array { self.cx.index_atom(items.len()) } else { self.name()? };
+                let child = self.recorded()?;
+                if let Some(o) = object {
+                    self.cx.define(o, key, child.value, DEFAULT);
+                } else {
+                    items.push(child.value);
+                }
+                children.insert(key.0, child);
+                if self.eat(end) { break; }
+                if !self.eat(b',') { return self.fail(); }
+            }
+        }
+        let value = object.map_or_else(|| self.cx.array(items), V::Obj);
+        Ok(Parsed { value, source: None, children })
+    }
+}
+
 /// `JSON.parse(text, reviver)`.
 pub(crate) fn parse<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g> {
     let s = cx.to_js(arg(args, 0))?;
-    let v = match s.ascii() {
-        Some(s) => json_parse(cx, s)?,
-        None => json_parse(cx, &s.utf8())?,
-    };
     let reviver = arg(args, 1);
     if cx.type_of(reviver) != "function" {
-        return Ok(v);
+        return match s.ascii() {
+            Some(s) => json_parse(cx, s),
+            None => json_parse(cx, &s.utf8()),
+        };
     }
+    let text = s.utf8();
+    let mut parser = Parser {
+        cx, text: &text, i: 0, values: Vec::new(),
+        templates: [const { None }; TEMPLATES],
+    };
+    let parsed = parser.recorded()?;
+    if parser.next().is_some() { return parser.fail(); }
     let holder = cx.object();
     let key = cx.atom("");
-    cx.define(holder, key, v, DEFAULT);
-    revive(cx, reviver, V::Obj(holder), key)
+    cx.define(holder, key, parsed.value, DEFAULT);
+    revive(cx, reviver, V::Obj(holder), key, Some(&parsed))
 }
 
-fn revive<'g>(cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom) -> R<'g> {
+fn revive<'g>(
+    cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom, parsed: Option<&Parsed<'_, 'g>>,
+) -> R<'g> {
     cx.check_stack()?;
     let v = cx.get_atom(holder, key)?;
+    let parsed = parsed.filter(|p| p.value.same_value(v));
     if let V::Obj(o) = v {
         let names = if is_array(o) {
             let n = cx.to_num(cx.get_atom(v, cx.names.length)?)? as usize;
@@ -396,13 +447,21 @@ fn revive<'g>(cx: Cx<'g>, reviver: V<'g>, holder: V<'g>, key: Atom) -> R<'g> {
             cx.enum_keys(o)?
         };
         for a in names {
-            match revive(cx, reviver, v, a)? {
+            let child = parsed.and_then(|p| p.children.get(&a.0));
+            match revive(cx, reviver, v, a, child)? {
                 V::Undef => _ = cx.delete(o, a)?,
-                x => cx.define(o, a, x, DEFAULT),
+                x => {
+                    let desc = cx.descriptor(crate::object::Prop::Data(x, DEFAULT));
+                    cx.define_result(o, a, desc)?;
+                }
             }
         }
     }
-    cx.call(reviver, holder, &[cx.atom_value(key), v])
+    let context = cx.object();
+    if let Some(source) = parsed.and_then(|p| p.source) {
+        cx.define(context, cx.atom("source"), cx.str(source), DEFAULT);
+    }
+    cx.call(reviver, holder, &[cx.atom_value(key), v, V::Obj(context)])
 }
 
 /// The name of a value, for whoever asks for it.

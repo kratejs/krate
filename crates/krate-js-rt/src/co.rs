@@ -345,14 +345,6 @@ impl<'g> Ctx<'g> {
             }
             if let In::Return(v) = with {
                 // Keep the request at the front until the returned value settles.
-                if matches!(v, V::Obj(obj) if matches!(obj.kind, Kind::Promise(_)))
-                    && self.get_atom(v, self.names.constructor).is_err()
-                {
-                    let error = self.caught();
-                    co.queue.borrow_mut().pop_front();
-                    self.settle(p, State::Failed(error));
-                    continue;
-                }
                 self.wait_for(self.promise_of(v), Waiter::Co(o));
                 return;
             }

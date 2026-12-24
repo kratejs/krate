@@ -166,7 +166,7 @@ impl<'g> Ctx<'g> {
         } as usize)
     }
 
-    fn descriptor(&'g self, p: Prop<'g>) -> V<'g> {
+    pub(crate) fn descriptor(&'g self, p: Prop<'g>) -> V<'g> {
         let o = self.object();
         let set = |n: &str, v| self.define(o, self.atom(n), v, DEFAULT);
         let f = p.flags();
@@ -222,7 +222,7 @@ impl<'g> Ctx<'g> {
     }
 
     /// A refusal is distinct from an exception thrown by a trap or descriptor getter.
-    fn define_result(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, bool> {
+    pub(crate) fn define_result(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, bool> {
         let V::Obj(d) = d else {
             return self.type_error("Property description must be an object");
         };
@@ -315,10 +315,29 @@ fn arg_obj<'g>(cx: Cx<'g>, args: &[V<'g>], i: usize) -> R<'g, &'g Obj<'g>> {
     }
 }
 
+// A borrowed array method snapshots length only. Empty slots let present()
+// read the original receiver in callback order, including inherited indices.
+fn callback_input<'g>(cx: Cx<'g>, this: V<'g>, callback: V<'g>) -> R<'g, (V<'g>, &'g Items<'g>, V<'g>)> {
+    let o = to_object(cx, this)?;
+    let target = V::Obj(o);
+    if let Some(items) = o.array() {
+        return Ok((target, items, function(cx, callback)?));
+    }
+    let length = array_length(cx, target)?;
+    let f = function(cx, callback)?;
+    if length > 1 << 26 {
+        return cx.range_error("Invalid array length");
+    }
+    let slots = Items::default();
+    slots.resize(length, V::Empty);
+    let list = cx.items(slots);
+    Ok((target, list.array().expect("array storage"), f))
+}
+
 /// A method of `loops` with a function that is a value.
 macro_rules! called {
     ($cx:ident, $this:ident, $args:ident, $method:ident) => {{
-        let (l, f) = ($cx.elements($this)?, function($cx, arg($args, 0))?);
+        let ($this, l, f) = callback_input($cx, $this, arg($args, 0))?;
         let own = arg($args, 1);
         $cx.$method($this, l, |x, i| $cx.call(f, own, &[x, i, $this]))
     }};
@@ -445,6 +464,7 @@ static ARRAY: List = methods! {
     "lastIndexOf" 1 |cx, this, args| array_search(cx, this, "lastIndexOf", args);
     "includes" 1 |cx, this, args| array_search(cx, this, "includes", args);
     "join" 1 |cx, this, args| {
+        let this = V::Obj(to_object(cx, this)?);
         let list = cx.array_like(this)?;
         let sep = match arg(args, 0) {
             V::Undef => cx.str(","),
@@ -706,7 +726,7 @@ pub(crate) fn is_of_arrays(f: &'static FnInfo, name: &str) -> bool {
 }
 
 fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
-    let (a, f) = (cx.elements(this)?, function(cx, arg(args, 0))?);
+    let (this, a, f) = callback_input(cx, this, arg(args, 0))?;
     if !right {
         return cx.reduce_on(this, a, args.get(1).copied(), |v, x, i| cx.call(f, V::Undef, &[v, x, i, this]));
     }
@@ -1652,16 +1672,15 @@ fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
         _ if v.nullish() => return cx.type_error("Cannot convert undefined or null to object"),
         _ => return Ok(cx.array(Vec::new())),
     };
-    let names = match cx.listed(o) {
-        Some(names) => names,
-        None => cx.enum_keys(o)?.into(),
-    };
     if what == 0 {
-        let names = names.iter().map(|a| cx.atom_value(*a)).collect();
+        let names = cx.enum_keys(o)?.into_iter().map(|a| cx.atom_value(a)).collect();
         return Ok(V::Obj(cx.items(names)));
     }
+    // Entries and values interleave descriptor checks and property reads.
+    let names = cx.own_keys(o)?;
     let out = Items::with_room(names.len());
-    for a in names.iter().copied() {
+    for a in names {
+        if a.is_symbol() { continue; }
         // A getter that ran may have taken a later one away or hidden it.
         let x = match cx.own(o, a)? {
             Some(p) if p.flags() & E != 0 => match p {
@@ -1799,6 +1818,9 @@ static OBJECT_STATIC: List = methods! {
 
 fn define_all<'g>(cx: Cx<'g>, o: &'g Obj<'g>, d: &'g Obj<'g>) -> R<'g, ()> {
     for a in cx.own_keys(d)? {
+        if !cx.own(d, a)?.is_some_and(|p| p.flags() & E != 0) {
+            continue;
+        }
         let one = cx.get_atom(V::Obj(d), a)?;
         cx.define_from(o, a, one)?;
     }
@@ -2175,7 +2197,7 @@ pub(crate) fn constructible(mut v: V<'_>) -> bool {
         } else if o.func().is_some_and(|f| std::ptr::eq(f, &BOUND)) {
             v = o.env()[0];
         } else {
-            return o.func().is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator | FnKind::AsyncGenerator));
+            return o.func().is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Async | FnKind::Generator | FnKind::AsyncGenerator));
         }
     }
     false
@@ -2650,7 +2672,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         P::Object,
         OBJECT_STATIC,
     );
-    cx.add_class(
+    let function = cx.add_class(
         ctor!("Function" 1 |cx, args| {
             // The one use in packages: how they ask for the global object.
             static GLOBAL: FnInfo = FnInfo::new("anonymous", |cx, _, _, _| Ok(V::Obj(cx.global())), 0, FnKind::Function);
@@ -2664,6 +2686,24 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         P::Function,
         &[],
     );
+    // These constructors are reachable through prototypes, never globals.
+    for (kind, info) in [
+        (P::AsyncFunction, ctor!("AsyncFunction" 1 |cx, _| cx.type_error("Dynamic async functions require the script engine"))),
+        (P::GeneratorFunction, ctor!("GeneratorFunction" 1 |cx, _| cx.type_error("Dynamic generators require the script engine"))),
+        (P::AsyncGeneratorFunction, ctor!("AsyncGeneratorFunction" 1 |cx, _| cx.type_error("Dynamic generators require the script engine"))),
+    ] {
+        let proto = cx.proto(kind);
+        if matches!(kind, P::AsyncFunction) {
+            cx.set_proto(proto, Some(cx.proto(P::Function)));
+            cx.define(proto, cx.names.to_string_tag, cx.str("AsyncFunction"), C);
+        }
+        let constructor = cx.func(info, &[]);
+        if let V::Obj(o) = constructor {
+            cx.set_proto(o, Some(function));
+            cx.add(o, cx.names.prototype, V::Obj(proto), 0);
+            cx.define(proto, cx.names.constructor, constructor, C);
+        }
+    }
     cx.add_class(ctor!("Array" 1 |cx, args| {
         let items = match args {
             [V::Num(n)] if *n >= 0.0 && n.fract() == 0.0 && *n < 67_108_864.0 => vec![V::Empty; *n as usize],

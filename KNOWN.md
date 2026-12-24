@@ -31,8 +31,8 @@ file is the list of work.
   only on the engine; a page that uses them runs there.
 - Some properties differ in detail; `crates/krate-native-logic/src/lacks.txt`
   lists them (`engine`, `lacks`, `refuses`).
-- On Apple silicon 4,715 of 4,817 selected strict-script test262 tests
-  passed compiled and 4,786 passed on QuickJS. The 102 compiled failures
+- On Apple silicon 4,739 of 4,817 selected strict-script test262 tests
+  passed compiled and 4,786 passed on QuickJS. The 78 compiled failures
   remain in `crates/krate-native-logic/tools/test262/expected.tsv`.
 - With Mac shortcuts, US date order and Liberation Sans, both engines matched
   247 of 252 Chromium editing traces. Link drag entry, whitespace and selection

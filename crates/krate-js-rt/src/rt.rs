@@ -38,13 +38,14 @@ pub enum FnKind {
     Derived,
     /// A built-in constructor: makes the object itself.
     Ctor,
+    Async,
     Generator,
     AsyncGenerator,
 }
 
 impl FnKind {
     pub fn has_prototype(self) -> bool {
-        !matches!(self, FnKind::Arrow)
+        !matches!(self, FnKind::Arrow | FnKind::Async)
     }
     /// Only `new` may run it.
     #[inline]
@@ -140,11 +141,12 @@ pub enum P {
     StringIterator,
     MapIterator,
     SetIterator,
+    AsyncFunction,
 
     #[cfg(feature = "dom")]
     Host(crate::dom::H),
 }
-const BUILTINS: usize = 40;
+const BUILTINS: usize = 41;
 /// Powers of two, so that a masked number needs no check.
 const PROTOS: usize = 128;
 const MODULES: usize = 1024;
@@ -194,6 +196,7 @@ impl P {
             P::StringIterator => 37,
             P::MapIterator => 38,
             P::SetIterator => 39,
+            P::AsyncFunction => 40,
 
         }
     }
@@ -580,7 +583,10 @@ impl<'g> Ctx<'g> {
         assert!(count <= PROTOS);
         self.protos[0].set(Some(object));
         for (index, slot) in self.protos.iter().enumerate().take(count).skip(1) {
-            let kind = if index == P::Array.at() {
+            let kind = if index == P::Function.at() {
+                static EMPTY: FnInfo = FnInfo::new("", |_, _, _, _| Ok(V::Undef), 0, FnKind::Arrow);
+                Kind::Func(&EMPTY)
+            } else if index == P::Array.at() {
                 Kind::Array(Items::default())
             } else if index == P::Number.at() {
                 Kind::Boxed(crate::slot::Slot::of(V::Num(0.0)))
@@ -1255,6 +1261,7 @@ impl<'g> Ctx<'g> {
 
     fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
         let proto = match info.kind {
+            FnKind::Async => P::AsyncFunction,
             FnKind::Generator => P::GeneratorFunction,
             FnKind::AsyncGenerator => P::AsyncGeneratorFunction,
             _ => P::Function,
@@ -1272,8 +1279,11 @@ impl<'g> Ctx<'g> {
         let (of_class, of_proto) = match parent {
             None => (self.proto(P::Function), Some(self.proto(P::Object))),
             Some(V::Null) => (self.proto(P::Function), None),
-            Some(V::Obj(p)) if p.func().is_some() => {
+            Some(V::Obj(p)) if p.func().is_some_and(|f| f.kind.has_prototype() && !f.kind.is_generator()) => {
                 let proto = self.get_atom(V::Obj(p), self.names.prototype)?;
+                if !matches!(proto, V::Null | V::Obj(_)) {
+                    return self.type_error("Class extends value has an invalid prototype");
+                }
                 (p, proto.obj())
             }
             Some(_) => return self.type_error("Class extends value is not a constructor or null"),
@@ -1606,7 +1616,7 @@ impl<'g> Ctx<'g> {
             return self.construct_as(bound, &args, target);
         }
         match func.kind {
-            FnKind::Arrow | FnKind::Generator | FnKind::AsyncGenerator => {
+            FnKind::Arrow | FnKind::Async | FnKind::Generator | FnKind::AsyncGenerator => {
                 self.type_error(&format!("{} is not a constructor", func.name))
             }
             FnKind::Ctor => {

@@ -49,7 +49,7 @@ fn callable(v: V<'_>) -> bool {
         .is_some_and(|o| o.func().is_some() || matches!(o.kind, Kind::Proxy))
 }
 
-fn intrinsic(c: V<'_>) -> bool {
+pub(crate) fn intrinsic(c: V<'_>) -> bool {
     c.obj()
         .and_then(Obj::func)
         .is_some_and(|f| std::ptr::eq(f, &CONSTRUCTOR))
