@@ -118,6 +118,10 @@ pub struct AppConfig {
     /// API routes (`/api/users/[id]` and their module) and the middleware
     /// module, bundled for the server's sidecar.
     pub server_routes: crate::server::ServerRoutes,
+    /// Which server code runs in the server's own process.
+    pub embedded: crate::embedded::Embedded,
+    /// `serverExternalPackages`: packages that are not bundled.
+    pub server_external_packages: Vec<String>,
     /// Serve the whole runtime, untrimmed, as its own ES modules at this
     /// URL instead of bundling it into each page (`/_krate/runtime-v1`).
     /// The dev server builds pages one at a time: each bundles only its
@@ -219,6 +223,8 @@ impl AppConfig {
             asset_index: None,
             cache: None,
             server_routes: Default::default(),
+            embedded: Default::default(),
+            server_external_packages: Vec::new(),
             runtime_url: None,
         }
     }

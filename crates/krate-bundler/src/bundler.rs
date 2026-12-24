@@ -23,6 +23,15 @@ pub enum Platform {
     /// Cloudflare Workers: package conditions `workerd`, `worker`, then
     /// the browser's; Node built-ins stay imports (`nodejs_compat`).
     Worker,
+    /// The engine in the server's own process (see [`crate::embedded`]).
+    Embedded,
+}
+
+impl Platform {
+    /// Server code, where Node's modules are not bundled.
+    pub fn is_server(self) -> bool {
+        matches!(self, Platform::Node | Platform::Embedded)
+    }
 }
 
 /// An entry point: the output name and the module (a path or a virtual id).
@@ -264,6 +273,9 @@ pub struct BundleOutput {
     /// module id, or by specifier for what is left external.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub graph: BTreeMap<String, Vec<String>>,
+    /// For [`Platform::Embedded`]: the imports it keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign: Vec<crate::embedded::Foreign>,
     pub warnings: Vec<Diagnostic>,
 }
 

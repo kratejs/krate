@@ -186,6 +186,15 @@ pub fn action_exports(src: &str, rel: &str) -> Result<Vec<String>, String> {
                                 "{rel}: server action module exports a destructured binding; every export must be a named function"
                             ));
                         };
+                        // Where the module runs is no action.
+                        if id.name == "runtime"
+                            && matches!(
+                                decl.init.as_ref().map(|e| e.get_inner_expression()),
+                                Some(Expression::StringLiteral(_))
+                            )
+                        {
+                            continue;
+                        }
                         if decl.init.as_ref().is_some_and(never_callable) {
                             return Err(not_fn("non-function", &id.name));
                         }
@@ -778,7 +787,7 @@ pub struct ManifestEntry {
     pub captures: Vec<String>,
 }
 
-/// Bundles every `"use server"` module for Node into `.krate/actions` and
+/// Bundles every `"use server"` module into `.krate/actions` and
 /// writes the manifest the server's action endpoint reads. The key that
 /// seals bound arguments is in the manifest unless `KRATE_ACTION_SECRET`
 /// supplies it (Go's prepareActions).
@@ -798,11 +807,6 @@ pub fn build_action_bundles(
     };
     let _ = std::fs::remove_dir_all(&dir);
     let mods = reg.modules();
-    let mut req = crate::server::server_request(cfg, compiler);
-    req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
-        tiers.clone(),
-    )));
-    req.entry_names = "[name]-[hash].mjs".into();
     let names: Vec<String> = mods
         .iter()
         .enumerate()
@@ -824,30 +828,74 @@ pub fn build_action_bundles(
             format!("{stem}{i}")
         })
         .collect();
-    for (m, name) in mods.iter().zip(&names) {
-        req.entries.push(crate::bundler::EntryPoint {
-            name: name.clone(),
-            module: m.abs.to_string_lossy().into_owned(),
-        });
-    }
     let inline = reg.inline_modules();
     let inline_names: Vec<String> = (0..inline.len()).map(|i| format!("inline{i}")).collect();
-    for (m, name) in inline.iter().zip(&inline_names) {
-        req.virtual_modules
-            .insert(m.module_id.clone(), m.hoisted.module.clone());
-        req.entries.push(crate::bundler::EntryPoint {
-            name: name.clone(),
-            module: m.module_id.clone(),
-        });
+    // Each entry with its module, the file it is from, and whether the engine
+    // in the server runs it.
+    let runs_here = |file: &Path| cfg.embedded.pages && !crate::embedded::wants_node(file);
+    let files: Vec<PathBuf> = inline.iter().map(|m| cfg.root.join(&m.rel)).collect();
+    let mut list: Vec<(&String, String, &Path, bool)> = Vec::new();
+    for (m, name) in mods.iter().zip(&names) {
+        let module = m.abs.to_string_lossy().into_owned();
+        list.push((name, module, &m.abs, runs_here(&m.abs)));
     }
-    let out = crate::app::bundle_cached(cfg, "server-actions", &req, bundler, compiler)?;
-    for f in &out.files {
-        let contents = crate::app::server_file(cfg, &f.path, &f.contents);
-        crate::app::write_file(&dir.join(&f.path), &contents)?;
+    for ((m, name), file) in inline.iter().zip(&inline_names).zip(&files) {
+        list.push((name, m.module_id.clone(), file, runs_here(file)));
+    }
+    let mut paths: BTreeMap<String, String> = BTreeMap::new();
+    for here in [false, true] {
+        let group: Vec<_> = list.iter().filter(|e| e.3 == here).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let mut req = crate::server::server_request(cfg, compiler);
+        req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
+            tiers.clone(),
+        )));
+        req.entry_names = "[name]-[hash].mjs".into();
+        if here {
+            crate::embedded::request(cfg, &mut req);
+        }
+        for m in &inline {
+            req.virtual_modules
+                .insert(m.module_id.clone(), m.hoisted.module.clone());
+        }
+        for (name, module, _, _) in &group {
+            req.entries.push(crate::bundler::EntryPoint {
+                name: (*name).clone(),
+                module: module.clone(),
+            });
+        }
+        let cache_name = if here {
+            "server-actions-opon"
+        } else {
+            "server-actions"
+        };
+        let out = crate::app::bundle_cached(cfg, cache_name, &req, bundler, compiler)?;
+        if here {
+            let owners: Vec<_> = group
+                .iter()
+                .map(|(name, _, file, _)| crate::embedded::Owner {
+                    entry: name,
+                    file,
+                    page: false,
+                })
+                .collect();
+            crate::embedded::check(cfg, &out, &owners)?;
+        }
+        for f in &out.files {
+            let contents = crate::app::server_file(cfg, &f.path, &f.contents);
+            crate::app::write_file(&dir.join(&f.path), &contents)?;
+        }
+        for (name, ..) in &group {
+            if let Some(e) = out.entry(name) {
+                paths.insert((*name).clone(), e.path.clone());
+            }
+        }
     }
     let mut entries = Vec::new();
     for (m, name) in mods.iter().zip(&names) {
-        let file = out.entry(name).ok_or_else(|| {
+        let file = paths.get(name).ok_or_else(|| {
             vec![Diagnostic::error(format!(
                 "no server action bundle for {}",
                 m.rel
@@ -857,7 +905,7 @@ pub fn build_action_bundles(
             entries.push(ManifestEntry {
                 id: id.clone(),
                 export: export.clone(),
-                file: file.path.clone(),
+                file: file.clone(),
                 source: m.rel.clone(),
                 inline: false,
                 captures: Vec::new(),
@@ -865,7 +913,7 @@ pub fn build_action_bundles(
         }
     }
     for (m, name) in inline.iter().zip(&inline_names) {
-        let file = out.entry(name).ok_or_else(|| {
+        let file = paths.get(name).ok_or_else(|| {
             vec![Diagnostic::error(format!(
                 "no server action bundle for the inline actions of {}",
                 m.rel
@@ -875,7 +923,7 @@ pub fn build_action_bundles(
             entries.push(ManifestEntry {
                 id: a.id.clone(),
                 export: a.export.clone(),
-                file: file.path.clone(),
+                file: file.clone(),
                 source: m.rel.clone(),
                 inline: true,
                 captures: a.captures.clone(),
