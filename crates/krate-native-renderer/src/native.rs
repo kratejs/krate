@@ -714,6 +714,9 @@ impl Native for Renderer {
             ChromeChange::StartResize(edge) => Some(*edge),
             other => return window.os.change_chrome(other),
         };
+        if edge.is_none() && window.carry() {
+            return Ok(());
+        }
         match window.take_press()? {
             Some(()) => window.os.drag(edge),
             None => Ok(()),

@@ -255,6 +255,31 @@ initFields(PointerEvent, {
   isPrimary: false,
 });
 
+class Touch {
+  constructor(init) {
+    Object.assign(this, { clientX: 0, clientY: 0, screenX: 0, screenY: 0, pageX: 0, pageY: 0, radiusX: 0, radiusY: 0, rotationAngle: 0, force: 0 }, init);
+  }
+}
+
+class TouchList extends Array {
+  item(i) {
+    return this[i] === undefined ? null : this[i];
+  }
+}
+
+class TouchEvent extends UIEvent {
+  get touches() {
+    return this._i.touches || new TouchList();
+  }
+  get targetTouches() {
+    return this._i.targetTouches || new TouchList();
+  }
+  get changedTouches() {
+    return this._i.changedTouches || new TouchList();
+  }
+}
+initFields(TouchEvent, { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+
 class WheelEvent extends MouseEvent {}
 initFields(WheelEvent, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
 
@@ -488,7 +513,8 @@ class EventTarget {
       cb: callback,
       capture,
       once: !!(o && o.once),
-      passive: !!(o && o.passive),
+      // As in browsers, a touch listener at the root cannot prevent unless it says so.
+      passive: o !== null && o.passive !== undefined ? !!o.passive : (type === 'touchstart' || type === 'touchmove') && (self === globalThis || self === windowTarget || self === self.ownerDocument || self === globalThis.document || (self.ownerDocument != null && self === self.ownerDocument.body)),
       removed: false,
     };
     const signal = o && o.signal;

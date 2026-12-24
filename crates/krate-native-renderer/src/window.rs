@@ -522,6 +522,12 @@ pub trait OsWindow {
     /// or to resize it at an edge.
     fn drag(&self, edge: Option<Edge>) -> Result<()>;
 
+    /// Moves the window by device pixels, for a finger on a drag region: the loop of
+    /// the system follows only a mouse. False when the window cannot be moved so.
+    fn move_by(&self, _dx: i32, _dy: i32) -> bool {
+        false
+    }
+
     /// A page has begun to drag something with the button that is down. The window goes on
     /// telling where the pointer is, and takes what is dragged to other programs; when it
     /// is dropped there, [`WindowEvent::DragDone`] says so. False when it cannot.

@@ -1068,6 +1068,16 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Test: `as_the_cache_of_taffy` in `memory.rs` of `../krate-doc/tests/it`.
 - Upstreamable: to taffy.
 
+### 71. Touch events are the application's
+
+- What: `events/driver.rs`, `events/pointer.rs` (`TouchPan`, `touch_pan_axes`,
+  `start_pan`, `pan_move`, `end_pan`). The engine sends no touch events of its own,
+  and a pen makes mouse events as a mouse does.
+- Why: a browser tells `touchstart`, `pointercancel` and the mouse events of a tap
+  in an order, and at targets, that only who follows the fingers knows.
+- Repro: `../krate-doc/tests/it/input.rs`.
+- Upstreamable: the public pan.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

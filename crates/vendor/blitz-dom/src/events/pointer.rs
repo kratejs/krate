@@ -207,6 +207,60 @@ fn touch_action_pan_axes(doc: &BaseDocument, node_id: NodeId) -> (bool, bool) {
     (allow_x, allow_y)
 }
 
+/// Krate patch: a pan of a finger that the application runs itself, so that it
+/// can tell the page in the order a browser does.
+pub struct TouchPan(PanState);
+
+impl BaseDocument {
+    /// Whether `touch-action` lets a finger pan from `node`, across and down.
+    pub fn touch_pan_axes(&self, node: NodeId) -> (bool, bool) {
+        touch_action_pan_axes(self, node)
+    }
+
+    /// Starts a pan at a place of the viewport.
+    pub fn start_pan(&mut self, target: NodeId, x: f32, y: f32) -> TouchPan {
+        let (allow_x, allow_y) = touch_action_pan_axes(self, target);
+        self.scroll_animation = ScrollAnimationState::None;
+        TouchPan(PanState {
+            target,
+            last_x: x,
+            last_y: y,
+            allow_x,
+            allow_y,
+            samples: VecDeque::with_capacity(200),
+        })
+    }
+
+    /// Scrolls with the finger. True when something moved.
+    pub fn pan_move(&mut self, pan: &mut TouchPan, x: f32, y: f32) -> bool {
+        let time_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let target = pan.0.target;
+        let (dx, dy) = pan.0.update(time_ms, x, y);
+        self.scroll_chain_by(Some(target), dx, dy)
+    }
+
+    /// The finger came up: what it scrolled may go on by itself.
+    pub fn end_pan(&mut self, pan: TouchPan) {
+        let time_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        if let Some(fling) = pan.0.generate_fling(time_ms) {
+            self.scroll_animation = ScrollAnimationState::Fling(fling);
+            self.shell_provider.request_redraw();
+        }
+    }
+
+    /// Whether a scrollbar that shows is at a point of the page.
+    pub fn scrollbar_at(&self, x: f32, y: f32) -> bool {
+        matches!(self.hit_with_scrollbar(x, y), (_, Some(bar))
+            if self.scrollbar_opacity(bar.scrollbar.node_id) > 0.0)
+    }
+}
+
 pub(crate) fn handle_pointermove(
     doc: &mut BaseDocument,
     target: NodeId,

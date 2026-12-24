@@ -895,11 +895,14 @@ pub(crate) fn on_event(
             text = e.value.clone();
         }
         D::Focus(_) | D::Blur(_) | D::FocusIn(_) | D::FocusOut(_) => kind = 4,
-        // Touch events mirror pointer events the page already saw, and the
-        // input method's own events have no DOM counterpart here.
-        D::TouchStart(_) | D::TouchMove(_) | D::TouchEnd(_) | D::TouchCancel(_) | D::Ime(_) => {
-            return Hooked::default();
+        D::TouchStart(e) | D::TouchMove(e) | D::TouchEnd(e) | D::TouchCancel(e) => {
+            kind = 6;
+            x = e.client_x();
+            y = e.client_y();
+            mods = mods_bits(e.mods);
         }
+        // The input method's own events have no DOM counterpart here.
+        D::Ime(_) => return Hooked::default(),
         _ => {}
     }
     let target = num(event.target);

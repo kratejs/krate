@@ -68,6 +68,10 @@ const EVENTS: &[&str] = &[
     "compositionstart",
     "compositionupdate",
     "compositionend",
+    "touchstart",
+    "touchmove",
+    "touchend",
+    "touchcancel",
 ];
 /// Between animation frames of compiled pages.
 const FRAME: Duration = Duration::from_millis(16);

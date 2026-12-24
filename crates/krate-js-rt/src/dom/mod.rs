@@ -257,6 +257,8 @@ pub struct Dom<'g> {
     state: Cell<V<'g>>,
     /// The text control with the focus and what it held when it got it.
     held: RefCell<Option<(NodeId, String)>>,
+    /// The fingers that are down: identifier, what it went down on, place, force.
+    fingers: RefCell<Vec<(u64, NodeId, f64, f64, f64)>>,
     ready: Cell<&'static str>,
     /// The names of the handler properties of events.
     on: RefCell<FastMap<Atom, Atom>>,

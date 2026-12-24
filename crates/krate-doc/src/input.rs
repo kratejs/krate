@@ -219,7 +219,7 @@ impl Doc {
         }
     }
 
-    fn driver(&mut self) -> EventDriver<'_, Handler> {
+    pub(crate) fn driver(&mut self) -> EventDriver<'_, Handler> {
         let handler = Handler {
             listeners: self.listeners.clone(),
             outcome: self.outcome.clone(),
@@ -306,7 +306,10 @@ impl Doc {
             let event = self.pointer(x, y, Button::Main, mods);
             self.dispatch(node, DomEventData::PointerCancel(event));
         }
-        self.shell.drag_started();
+        // What a finger drags stays in the page: the systems take only drags of a mouse.
+        if !self.finger_drag {
+            self.shell.drag_started();
+        }
         self.edit(|ed| ed.drag_begins());
     }
 

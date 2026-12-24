@@ -95,7 +95,8 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
 
         drop(doc);
 
-        let is_mouse = event.is_mouse();
+        // Krate patch: a pen too.
+        let is_mouse = event.is_mouse() || event.is_pen();
 
         if let Some(target) = prev_hover_node_id {
             self.handle_dom_event(DomEvent::new(
@@ -463,55 +464,35 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     /// event, and then run its default action.
     fn dispatch_input_pointer_event(&mut self, mut ptr_event: DomEvent) {
         type MakeData = fn(BlitzPointerEvent) -> DomEventData;
-        let (data, make_mouse_data, make_touch_data): (_, Option<MakeData>, MakeData) =
-            match &ptr_event.data {
-                DomEventData::PointerMove(data) => (
-                    data.clone(),
-                    Some(DomEventData::MouseMove),
-                    DomEventData::TouchMove,
-                ),
-                DomEventData::PointerDown(data) => (
-                    data.clone(),
-                    Some(DomEventData::MouseDown),
-                    DomEventData::TouchStart,
-                ),
-                DomEventData::PointerUp(data) => (
-                    data.clone(),
-                    Some(DomEventData::MouseUp),
-                    DomEventData::TouchEnd,
-                ),
-                // `pointercancel` has no mouse-compatibility event, but does generate a
-                // `touchcancel` for touch-like inputs.
-                DomEventData::PointerCancel(data) => {
-                    (data.clone(), None, DomEventData::TouchCancel)
-                }
-                _ => return self.dispatch_event(ptr_event),
-            };
+        let (data, make_mouse_data): (_, Option<MakeData>) = match &ptr_event.data {
+            DomEventData::PointerMove(data) => (data.clone(), Some(DomEventData::MouseMove)),
+            DomEventData::PointerDown(data) => (data.clone(), Some(DomEventData::MouseDown)),
+            DomEventData::PointerUp(data) => (data.clone(), Some(DomEventData::MouseUp)),
+            // `pointercancel` has no mouse-compatibility event.
+            DomEventData::PointerCancel(data) => (data.clone(), None),
+            _ => return self.dispatch_event(ptr_event),
+        };
         let target = ptr_event.target;
 
         let mut event_state = EventState::default();
         event_state = self.run_handler_event(&mut ptr_event, event_state);
         let mut default_prevented = is_default_prevented(&ptr_event, &event_state);
 
-        // Generate the corresponding compatibility event (mouse events for the
-        // mouse, touch events for fingers and pen/stylus input) and expose it to
-        // script. The default action is always run on the pointer event, after the
-        // compatibility event's handlers (which can also prevent it), so that the
-        // shell layer and default actions remain pointer-based.
-        if !default_prevented {
-            if data.is_mouse() {
-                if let Some(make_mouse_data) = make_mouse_data {
-                    let mut mouse_event =
-                        DomEvent::new(target, make_mouse_data(data), EventDispatchSource::Input);
-                    event_state = self.run_handler_event(&mut mouse_event, event_state);
-                    default_prevented = is_default_prevented(&mouse_event, &event_state);
-                }
-            } else if data.is_finger() || data.is_pen() {
-                let mut touch_event =
-                    DomEvent::new(target, make_touch_data(data), EventDispatchSource::Input);
-                event_state = self.run_handler_event(&mut touch_event, event_state);
-                default_prevented = is_default_prevented(&touch_event, &event_state);
-            }
+        // Generate the corresponding mouse event and expose it to script. The default
+        // action is always run on the pointer event, after the compatibility event's
+        // handlers (which can also prevent it).
+        //
+        // Krate patch: a pen is a mouse here, as in browsers. Touch events are not made
+        // here: whoever takes the fingers sends them, in the order a browser does and at
+        // the element a finger went down on.
+        if !default_prevented
+            && (data.is_mouse() || data.is_pen())
+            && let Some(make_mouse_data) = make_mouse_data
+        {
+            let mut mouse_event =
+                DomEvent::new(target, make_mouse_data(data), EventDispatchSource::Input);
+            event_state = self.run_handler_event(&mut mouse_event, event_state);
+            default_prevented = is_default_prevented(&mouse_event, &event_state);
         }
 
         self.run_default_action(&mut ptr_event, default_prevented);

@@ -522,3 +522,160 @@ fn a_finger_taps_pans_and_holds() {
     assert!(doc.take_effects().context_menu.is_some());
     assert_eq!(krate_doc::pointer_code(), 0.0);
 }
+
+/// What a page hears from a finger, in the order of Chromium.
+#[test]
+fn a_finger_makes_the_events_of_a_browser() {
+    use krate_doc::{Contact, ContactPhase as P, window_node};
+    const HEARD: &[&str] = &[
+        "pointerover", "pointerenter", "pointerdown", "touchstart", "pointermove", "touchmove",
+        "pointerup", "pointercancel", "pointerout", "pointerleave", "touchend", "touchcancel",
+        "mouseover", "mouseenter", "mousemove", "mousedown", "focus", "mouseup", "click",
+        "contextmenu", "mouseout", "mouseleave",
+    ];
+    let html = "<body style='margin:0;height:3000px'><button id=i style='display:block;height:40px;width:300px'>b</button>\
+<div id=row style='height:60px;width:300px;touch-action:pan-y'></div>\
+<p id=text style='margin:0;font:16px monospace;line-height:20px'>words to take</p>\
+<div id=drag draggable=true style='height:40px;width:300px'>thing</div>";
+    let mut doc = krate_doc::Doc::load(html, &krate_doc::Options::new("", "index.html"));
+    doc.resolve();
+    let heard = Rc::new(RefCell::new(Vec::<String>::new()));
+    let prevent = Rc::new(RefCell::new(String::new()));
+    for name in HEARD {
+        let (heard, prevent) = (heard.clone(), prevent.clone());
+        doc.listeners().add(window_node(), name, true, move |event, _| {
+            // Once for each dispatch: the boundary events visit every ancestor.
+            // A touch event that cannot be prevented is marked with `!`.
+            let marked = event.name.starts_with("touch") && !event.cancelable;
+            let said = format!("{}{}", event.name, if marked { "!" } else { "" });
+            if heard.borrow().last() != Some(&said) {
+                heard.borrow_mut().push(said);
+            }
+            if *prevent.borrow() == event.name {
+                event.prevent_default();
+            }
+        });
+    }
+    let finger = |id: u32, phase| Contact {
+        id,
+        pen: false,
+        phase,
+        pressure: 0.5,
+        tilt: (0, 0),
+        primary: id == 0,
+    };
+    let tap = |doc: &mut Doc, x: f32, y: f32| {
+        heard.borrow_mut().clear();
+        doc.contact(x, y, &finger(0, P::Down), 0);
+        doc.contact(x, y, &finger(0, P::Up), 0);
+        heard.borrow().join(" ")
+    };
+    let down = "pointerover pointerenter pointerdown touchstart";
+    let up = "pointerup pointerout pointerleave touchend";
+    let mouse = "mouseover mouseenter mousemove mousedown focus mouseup click";
+    assert_eq!(tap(&mut doc, 20.0, 10.0), format!("{down} {up} {mouse}"));
+    assert_eq!(doc.focused(), doc.select("#i"));
+    // Elsewhere: the mouse leaves what was tapped before, the new pointer does not.
+    let next = tap(&mut doc, 20.0, 110.0);
+    assert!(next.starts_with("pointerover") && next.contains("touchend mouseout"), "{next}");
+    // A prevented `pointerdown` takes the mouse events and the focus, not the click.
+    doc.click_at(20.0, 2000.0);
+    prevent.replace("pointerdown".into());
+    let all = tap(&mut doc, 20.0, 10.0);
+    assert_eq!(all, format!("{down} {up} click"));
+    assert_eq!(doc.focused(), None);
+    for name in ["touchstart", "touchend"] {
+        prevent.replace(name.into());
+        assert_eq!(tap(&mut doc, 20.0, 10.0), format!("{down} {up}"), "{name}");
+    }
+    prevent.replace(String::new());
+
+    let drag = |doc: &mut Doc, from: (f32, f32), by: (f32, f32)| {
+        heard.borrow_mut().clear();
+        doc.contact(from.0, from.1, &finger(0, P::Down), 0);
+        for step in 1..4 {
+            let at = |v: f32, d: f32| v + d * step as f32;
+            doc.contact(at(from.0, by.0), at(from.1, by.1), &finger(0, P::Move), 0);
+        }
+        doc.contact(from.0 + 3.0 * by.0, from.1 + 3.0 * by.1, &finger(0, P::Up), 0);
+        heard.borrow().join(" ")
+    };
+    // Across a `pan-y` row the pointer goes on: a carousel takes it from here.
+    let across = drag(&mut doc, (10.0, 60.0), (30.0, 0.0));
+    assert!(!across.contains("pointercancel") && across.contains("pointerup"), "{across}");
+    assert!(!across.contains("click"), "{across}");
+    // Down it the page pans: the pointer is cancelled and only the touch goes on.
+    let along = drag(&mut doc, (10.0, 90.0), (0.0, -20.0));
+    assert!(
+        along.contains("touchmove pointercancel pointerout pointerleave touchmove! touchend!"),
+        "{along}"
+    );
+    doc.resolve();
+    assert!(doc.viewport_scroll().1 > 10.0);
+    // A prevented `touchmove` keeps the pointer.
+    doc.scroll_viewport_to(0.0, 0.0);
+    prevent.replace("touchmove".into());
+    let held = drag(&mut doc, (10.0, 90.0), (0.0, -20.0));
+    assert!(!held.contains("pointercancel"), "{held}");
+    assert_eq!(doc.viewport_scroll().1, 0.0);
+    prevent.replace(String::new());
+
+    // A second finger does not click, and ends no pan of the first.
+    heard.borrow_mut().clear();
+    doc.contact(10.0, 200.0, &finger(0, P::Down), 0);
+    doc.contact(10.0, 10.0, &finger(1, P::Down), 0);
+    doc.contact(10.0, 10.0, &finger(1, P::Up), 0);
+    assert!(!heard.borrow().join(" ").contains("click"));
+    doc.contact(10.0, 200.0, &finger(0, P::Cancel), 0);
+
+    // A long press on text selects the word and offers the menu when let go.
+    doc.take_effects();
+    doc.contact(10.0, 110.0, &finger(0, P::Down), 0);
+    assert!(doc.long_press(&finger(0, P::Down)));
+    assert_eq!(doc.selected_text().trim(), "words");
+    assert!(doc.take_effects().context_menu.is_none());
+    doc.contact(10.0, 110.0, &finger(0, P::Up), 0);
+    assert!(doc.take_effects().context_menu.is_some());
+    // On what can be dragged it takes it, inside the page.
+    heard.borrow_mut().clear();
+    doc.contact(10.0, 130.0, &finger(0, P::Down), 0);
+    assert!(doc.long_press(&finger(0, P::Down)));
+    doc.contact(40.0, 130.0, &finger(0, P::Move), 0);
+    assert!(doc.dragging() && !doc.take_effects().drag);
+    assert!(heard.borrow().join(" ").contains("pointercancel"));
+    doc.contact(40.0, 130.0, &finger(0, P::Up), 0);
+    assert!(!doc.dragging());
+}
+
+/// On a scrollbar that takes room a finger drags the thumb, and the page hears
+/// nothing of it.
+#[test]
+fn a_finger_drags_a_scrollbar() {
+    use krate_doc::{Contact, ContactPhase as P, ScrollbarPlatform, window_node};
+    let html = "<body style='margin:0'><div id=bar style='height:100px;width:100px;overflow-y:scroll'>\
+<div style='height:400px'></div></div>";
+    let mut opts = krate_doc::Options::new("", "index.html");
+    opts.scrollbars = ScrollbarPlatform::Classic;
+    let mut doc = krate_doc::Doc::load(html, &opts);
+    doc.resolve();
+    let heard = Rc::new(RefCell::new(0));
+    for name in ["pointerdown", "touchstart", "mousedown", "click"] {
+        let heard = heard.clone();
+        doc.listeners()
+            .add(window_node(), name, true, move |_, _| *heard.borrow_mut() += 1);
+    }
+    for (phase, y) in [(P::Down, 25.0), (P::Move, 40.0), (P::Up, 40.0)] {
+        let finger = Contact {
+            id: 1,
+            pen: false,
+            phase,
+            pressure: 0.5,
+            tilt: (0, 0),
+            primary: true,
+        };
+        doc.contact(92.0, y, &finger, 0);
+    }
+    let bar = doc.select("#bar").unwrap();
+    assert!(doc.scroll_offset(bar).1 > 20.0, "{:?}", doc.scroll_offset(bar));
+    assert_eq!(*heard.borrow(), 0);
+}

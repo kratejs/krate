@@ -63,6 +63,8 @@ pub struct Win {
     pub tip: RefCell<Tip>,
     secret: Cell<bool>,
     pub(crate) contacts: RefCell<Vec<crate::touch::Down>>,
+    /// The finger or pen that moves the window, and where on the window it holds it.
+    pub(crate) carried: Cell<Option<(u32, f64, f64)>>,
 }
 
 pub(crate) enum Target {
@@ -101,6 +103,7 @@ impl Win {
             tip: RefCell::default(),
             secret: Cell::default(),
             contacts: RefCell::default(),
+            carried: Cell::default(),
         })
     }
 

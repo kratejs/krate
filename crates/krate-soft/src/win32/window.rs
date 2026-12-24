@@ -948,6 +948,18 @@ impl OsWindow for WinWindow {
         profile::log_frame();
     }
 
+    fn move_by(&self, dx: i32, dy: i32) -> bool {
+        let mut at = windows::Win32::Foundation::RECT::default();
+        // SAFETY: the window is there, and the rectangle is written by the call.
+        unsafe {
+            if IsZoomed(self.w.0).as_bool() || GetWindowRect(self.w.0, &raw mut at).is_err() {
+                return false;
+            }
+            let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(self.w.0, None, at.left + dx, at.top + dy, 0, 0, how).is_ok()
+        }
+    }
+
     fn drag(&self, edge: Option<Edge>) -> Result<()> {
         self.w.grab(edge);
         Ok(())

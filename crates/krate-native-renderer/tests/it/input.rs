@@ -171,3 +171,30 @@ oncontextmenu='window.menu = 1; return false'>b</button>";
         send(ContactPhase::Up);
     });
 }
+
+#[test]
+fn a_finger_on_a_drag_region_carries_the_window() {
+    use krate_doc::{Contact, ContactPhase};
+    play(&[("/", "<p>x</p>")], |s| {
+        let (w, _) = s.open("/");
+        let send = |phase, x, y| {
+            let contact = Contact {
+                id: 7,
+                pen: false,
+                phase,
+                pressure: 0.5,
+                tilt: (0, 0),
+                primary: true,
+            };
+            s.send(w, WindowEvent::Contact { x, y, contact, mods: 0 });
+        };
+        let ask = |change: ChromeChange| s.desktop(move |d| d.change_chrome(w, change));
+        s.windows()[0].log.take();
+        send(ContactPhase::Down, 20.0, 20.0);
+        ask(ChromeChange::StartDrag).expect("carried");
+        send(ContactPhase::Move, 30.0, 25.0);
+        send(ContactPhase::Up, 30.0, 25.0);
+        send(ContactPhase::Move, 90.0, 90.0);
+        assert_eq!(s.windows()[0].log.take().join(", "), "move 10 5");
+    });
+}

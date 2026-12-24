@@ -2074,6 +2074,23 @@ const KEY_KIND = 2;
 const INPUT_KIND = 3;
 const FOCUS_KIND = 4;
 const WHEEL_KIND = 5;
+const TOUCH_KIND = 6;
+
+// The fingers that are down, by identifier.
+const fingers = new Map();
+
+function touchEvent(type, target, x, y, mods, code, bubbles, cancelable) {
+  const id = Math.floor(code / 10) % 10000;
+  const down = fingers.get(id);
+  const at = type === 'touchstart' || down === undefined ? target : down.target;
+  const [, , scrollX, scrollY] = n.vp();
+  const touch = new Touch({ identifier: id, target: at, clientX: x, clientY: y, screenX: x, screenY: y, pageX: x + scrollX, pageY: y + scrollY, force: Math.floor(code / 100000) / 1000 });
+  if (type === 'touchend' || type === 'touchcancel') fingers.delete(id);
+  else fingers.set(id, touch);
+  const touches = TouchList.from(fingers.values());
+  const init = { bubbles, cancelable, composed: true, view: windowTarget, touches, targetTouches: TouchList.from(touches.filter((t) => t.target === at)), changedTouches: TouchList.of(touch), shiftKey: (mods & 1) !== 0, ctrlKey: (mods & 2) !== 0, altKey: (mods & 4) !== 0, metaKey: (mods & 8) !== 0 };
+  return new TouchEvent(type, init);
+}
 
 // Which of several keys with one name it is.
 function keyLocation(code) {
@@ -2121,13 +2138,16 @@ function nativeEvent(id, type, kind, flags, x, y, button, buttons, mods, text, c
         altKey: (mods & 4) !== 0,
         metaKey: (mods & 8) !== 0,
         pointerId: code ? Math.floor(code / 10) % 10000 : 1,
-        pointerType: code ? (code % 10 === 2 ? 'pen' : 'touch') : 'mouse',
+        pointerType: code ? (code % 2 === 0 ? 'pen' : 'touch') : 'mouse',
         pressure: code ? Math.floor(code / 100000) / 1000 : buttons ? 0.5 : 0,
-        isPrimary: true,
+        isPrimary: code % 10 < 3,
       };
       ev = type.startsWith('pointer') || type === 'click' || type === 'contextmenu' ? new PointerEvent(type, init) : new MouseEvent(type, init);
       break;
     }
+    case TOUCH_KIND:
+      ev = touchEvent(type, target, x, y, mods, n.pointer(), bubbles, cancelable);
+      break;
     case WHEEL_KIND:
       ev = new WheelEvent(type, { bubbles, cancelable, composed: true, view: windowTarget, clientX: x, clientY: y, deltaX: dx, deltaY: dy, shiftKey: (mods & 1) !== 0, ctrlKey: (mods & 2) !== 0, altKey: (mods & 4) !== 0, metaKey: (mods & 8) !== 0 });
       break;

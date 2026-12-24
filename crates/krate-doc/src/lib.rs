@@ -153,8 +153,11 @@ pub struct Doc {
     pointer: Option<(f32, f32)>,
     /// The finger or pen whose event is being handled.
     contact: Option<(blitz_traits::events::BlitzPointerId, blitz_traits::events::PointerDetails, bool)>,
-    /// Where the first finger went down, while it may still tap.
-    tap: Option<(f32, f32)>,
+    /// The fingers that are down.
+    fingers: Vec<contact::Gesture>,
+    finger_drag: bool,
+    /// Where the mouse events of the last tap were.
+    tapped: Option<(f32, f32)>,
     find: find::FindState,
     /// `NodeTree::moves` when the last frame was recorded.
     drawn: Option<u64>,
@@ -240,7 +243,9 @@ impl Doc {
             buttons: 0,
             pointer: None,
             contact: None,
-            tap: None,
+            fingers: Vec::new(),
+            finger_drag: false,
+            tapped: None,
             find: find::FindState::default(),
             drawn: None,
             typeahead: (String::new(), None),

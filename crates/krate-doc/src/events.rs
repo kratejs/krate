@@ -654,7 +654,19 @@ pub(crate) struct Outcome {
     /// target and the point in the viewport.
     pub context_menu: Rc<Cell<Option<(NodeId, f32, f32)>>>,
     pub editing: Rc<Cell<bool>>,
+    /// Which events nobody hears, `QUIET_POINTER` and its like: a finger
+    /// acts as a mouse for a moment and the page has heard of it already.
+    pub quiet: Rc<Cell<u8>>,
+    /// A listener prevented the default of the last touch event.
+    pub touch_prevented: Rc<Cell<bool>>,
 }
+
+/// The pointer events are not told.
+pub(crate) const QUIET_POINTER: u8 = 1;
+/// The mouse events are not told.
+pub(crate) const QUIET_MOUSE: u8 = 2;
+/// The press does nothing: neither focus nor selection.
+pub(crate) const QUIET_PRESS: u8 = 4;
 
 /// The engine calls this once per DOM event, before the default action.
 pub(crate) struct Handler {
@@ -676,6 +688,43 @@ impl EventHandler for Handler {
     ) {
         let is_tab = self.own_tab
             && matches!(&event.data, DomEventData::KeyDown(e) if e.key == Key::Named(keyboard_types::NamedKey::Tab));
+        use DomEventData as D;
+        // What the engine does for a finger by itself (panning, the click of a
+        // tap) is done by `contact`, which knows the order of a browser.
+        let finger = matches!(&event.data,
+            D::PointerDown(e) | D::PointerMove(e) | D::PointerUp(e) | D::PointerCancel(e)
+                if e.is_finger());
+        let quiet = self.outcome.quiet.get();
+        if quiet != 0 && event.is_trusted() {
+            let pointer = matches!(
+                event.data,
+                D::PointerDown(_)
+                    | D::PointerMove(_)
+                    | D::PointerUp(_)
+                    | D::PointerCancel(_)
+                    | D::PointerOver(_)
+                    | D::PointerOut(_)
+                    | D::PointerEnter(_)
+                    | D::PointerLeave(_)
+            );
+            let mouse = matches!(
+                event.data,
+                D::MouseDown(_)
+                    | D::MouseMove(_)
+                    | D::MouseUp(_)
+                    | D::MouseOver(_)
+                    | D::MouseOut(_)
+                    | D::MouseEnter(_)
+                    | D::MouseLeave(_)
+            );
+            if pointer && quiet & QUIET_POINTER != 0 || mouse && quiet & QUIET_MOUSE != 0 {
+                if quiet & QUIET_PRESS != 0 && matches!(event.data, D::PointerDown(_)) {
+                    self.outcome.press_prevented.set(true);
+                    state.prevent_default();
+                }
+                return;
+            }
+        }
         let mut prevented = false;
         if !self.listeners.is_empty() {
             let mut guard = doc.inner_mut();
@@ -698,6 +747,9 @@ impl EventHandler for Handler {
         }
         if matches!(event.data, DomEventData::KeyDown(_) | DomEventData::KeyPress(_)) {
             self.outcome.keydown_prevented.set(prevented);
+        }
+        if matches!(event.data, D::TouchStart(_) | D::TouchMove(_) | D::TouchEnd(_) | D::TouchCancel(_)) {
+            self.outcome.touch_prevented.set(prevented && event.cancelable);
         }
         if prevented
             && matches!(
@@ -741,7 +793,7 @@ impl EventHandler for Handler {
             DomEventData::PointerDown(e) | DomEventData::MouseDown(e)
                 if e.button == blitz_traits::events::MouseEventButton::Secondary
         );
-        if prevented || handled || is_tab || own_key || own_select || secondary {
+        if prevented || handled || is_tab || own_key || own_select || secondary || finger {
             state.prevent_default();
         }
     }

@@ -27,9 +27,17 @@ pub(super) fn listen<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], on: bool) -> R
         V::Obj(_) => cx.get_named(options, name).map(|v| v.truthy()),
         v => Ok(name == "capture" && v.truthy()),
     };
-    let (capture, once, passive) = (flag("capture")?, flag("once")?, flag("passive")?);
+    let (capture, once, mut passive) = (flag("capture")?, flag("once")?, flag("passive")?);
     let dm = dom(cx);
     let who = who(cx, this);
+    // As in browsers, a touch listener at the root cannot prevent unless it says so.
+    let unsaid = !matches!(options, V::Obj(_)) || matches!(cx.get_named(options, "passive")?, V::Undef);
+    if unsaid && matches!(&*cx.atom_name(kind), "touchstart" | "touchmove") {
+        passive |= match who {
+            Who::Object(_) => this.strict_eq(V::Obj(cx.global())) || this.nullish(),
+            Who::Node(id) => id == host(cx).document() || host(cx).local_name(id) == "body",
+        };
+    }
     let same = |l: &Listener<'g>| l.kind == kind && l.capture == capture && l.f.strict_eq(f);
     if !on {
         if let Some(l) = dm.listeners.borrow_mut().get_mut(&who) {
@@ -128,6 +136,7 @@ fn class_of(name: &str, edit: bool) -> &'static str {
         "focus" | "blur" | "focusin" | "focusout" => "FocusEvent",
         "input" | "beforeinput" if edit => "InputEvent",
         "wheel" => "WheelEvent",
+        _ if name.starts_with("touch") => "TouchEvent",
         _ if name.starts_with("pointer") => "PointerEvent",
         _ if name.starts_with("mouse") => "MouseEvent",
         _ if name.starts_with("key") => "KeyboardEvent",
@@ -427,14 +436,17 @@ impl<'g> Ctx<'g> {
                 0 => (1, "mouse", mouse),
                 c => (
                     c / 10 % 10_000,
-                    if c % 10 == 2 { "pen" } else { "touch" },
+                    if c % 2 == 0 { "pen" } else { "touch" },
                     (c / 100_000) as f64 / 1000.0,
                 ),
             };
             set("pointerId", V::Num(id as f64));
             set("pointerType", self.str(name));
             set("pressure", V::Num(pressure));
-            set("isPrimary", V::Bool(true));
+            set("isPrimary", V::Bool(code == 0 || code % 10 < 3));
+        }
+        if kind.starts_with("touch") {
+            self.touches(init, kind, target, data);
         }
         let still = matches!(
             kind,
@@ -498,6 +510,61 @@ impl<'g> Ctx<'g> {
                 0
             }
         }
+    }
+
+    /// The lists of a touch event: every finger that is down, those that went down
+    /// on the same node, and the one it is about.
+    fn touches(&'g self, init: &'g crate::object::Obj<'g>, kind: &str, target: NodeId, data: &[f64]) {
+        let view = host(self).viewport();
+        let code = view.get(7).copied().unwrap_or(0.0) as u64;
+        let id = code / 10 % 10_000;
+        let (x, y) = (data.first().copied(), data.get(1).copied());
+        let mut fingers = dom(self).fingers.borrow().clone();
+        let at = fingers.iter().position(|f| f.0 == id);
+        let on = at.filter(|_| kind != "touchstart").map_or(target, |i| fingers[i].1);
+        let finger = (id, on, x.unwrap_or(0.0), y.unwrap_or(0.0), (code / 100_000) as f64 / 1000.0);
+        match at {
+            Some(i) => fingers[i] = finger,
+            None => fingers.push(finger),
+        }
+        if matches!(kind, "touchend" | "touchcancel") {
+            fingers.retain(|f| f.0 != id);
+        }
+        dom(self).fingers.borrow_mut().clone_from(&fingers);
+        let scroll = (view.get(2).copied().unwrap_or(0.0), view.get(3).copied().unwrap_or(0.0));
+        let touch = |f: &(u64, NodeId, f64, f64, f64)| {
+            let o = self.object();
+            let set = |n: &str, v: V<'g>| self.define(o, self.atom(n), v, 7);
+            set("identifier", V::Num(f.0 as f64));
+            set("target", node(self, f.1));
+            for (name, value) in [
+                ("clientX", f.2),
+                ("clientY", f.3),
+                ("screenX", f.2),
+                ("screenY", f.3),
+                ("pageX", f.2 + scroll.0),
+                ("pageY", f.3 + scroll.1),
+                ("force", f.4),
+            ] {
+                set(name, V::Num(value));
+            }
+            V::Obj(o)
+        };
+        // The one it is about is one object in every list it is in.
+        let about = touch(&finger);
+        let mut all = Vec::new();
+        let mut same = Vec::new();
+        for f in &fingers {
+            let object = if f.0 == id { about } else { touch(f) };
+            all.push(object);
+            if f.1 == on {
+                same.push(object);
+            }
+        }
+        let set = |n: &str, v: V<'g>| self.define(init, self.atom(n), v, 7);
+        set("touches", self.array(all));
+        set("targetTouches", self.array(same));
+        set("changedTouches", self.array(vec![about]));
     }
 
     /// Reads or writes `indeterminate` of a checkbox, where the part with

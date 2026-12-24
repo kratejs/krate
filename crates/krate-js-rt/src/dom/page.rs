@@ -49,6 +49,7 @@ impl<'g> Ctx<'g> {
             known: RefCell::new(modules.to_vec()),
             state: Cell::default(),
             held: RefCell::default(),
+            fingers: RefCell::default(),
             ready: Cell::new("loading"),
             on: RefCell::default(),
             hooks: Default::default(),

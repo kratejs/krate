@@ -203,6 +203,12 @@ impl OsWindow for PaperWindow {
     fn set_min_size(&self, width: i32, height: i32) {
         self.least.set((width, height));
     }
+    fn move_by(&self, dx: i32, dy: i32) -> bool {
+        if (dx, dy) != (0, 0) {
+            self.log.borrow_mut().push(format!("move {dx} {dy}"));
+        }
+        true
+    }
     fn drag(&self, edge: Option<Edge>) -> Result<()> {
         self.log.borrow_mut().push(format!("drag {edge:?}"));
         Ok(())
