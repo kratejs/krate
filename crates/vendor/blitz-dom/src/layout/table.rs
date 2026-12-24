@@ -873,7 +873,10 @@ fn collect_table_cells(
         return;
     };
 
-    if display.outside() == DisplayOutside::None {
+    // Krate patch: `display: contents` is outside of nothing too, and upstream left
+    // out the rows of a row group that has it.
+    if display.inside() == DisplayInside::None {
+        node.forget_own_box();
         node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
         return;
     }
@@ -881,7 +884,7 @@ fn collect_table_cells(
     // Absolutely positioned boxes are out-of-flow: they are laid out by their containing
     // block rather than as part of the table grid.
     let position = node.primary_styles().unwrap().clone_position();
-    if position.is_absolutely_positioned() {
+    if position.is_absolutely_positioned() && display.inside() != DisplayInside::Contents {
         oof_children.push((node_id, stylo_taffy::convert::position(position)));
         return;
     }
@@ -920,6 +923,10 @@ fn collect_table_cells(
         }
     }
     let node = &mut doc.nodes[node_id];
+    // Krate patch: what is no cell is no box.
+    if !is_anonymous_cell && display.inside() != DisplayInside::TableCell {
+        node.forget_own_box();
+    }
 
     match display.inside() {
         DisplayInside::TableRowGroup

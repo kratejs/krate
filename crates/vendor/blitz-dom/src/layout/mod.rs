@@ -4,6 +4,7 @@
 //! However, in Blitz, we do a style pass then a layout pass.
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
+use crate::marks::FLOATS_OUT;
 use crate::node::{ComputedStyleRef, ImageData, NodeData, SpecialElementData};
 use crate::{document::BaseDocument, dom_node_id, marks, node::Node, taffy_node_id};
 use blitz_traits::node_id::NodeId as DomNodeId;
@@ -1080,11 +1081,25 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         &mut self,
         node_id: NodeId,
         inputs: taffy::LayoutInput,
-        block_ctx: Option<&mut BlockContext<'_>>,
+        mut block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, block_ctx)
-        })
+        // Krate patch: floats are no part of what a layout is kept for. A box beside
+        // some, and one whose floats the boxes after it flow around, is laid out
+        // anew, and keeps nothing that a later layout without them would take.
+        let id = crate::dom_node_id(node_id);
+        let beside = block_ctx.as_ref().is_some_and(|context| context.has_floats());
+        if beside || (block_ctx.is_some() && self.nodes.marks.of(id) & FLOATS_OUT != 0) {
+            self.nodes[id].clear_layout_cache();
+            return self.compute_child_layout_internal(node_id, inputs, block_ctx);
+        }
+        let context = block_ctx.as_deref_mut();
+        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+            tree.compute_child_layout_internal(node_id, inputs, context)
+        });
+        if block_ctx.is_some_and(|context| context.has_floats()) {
+            self.nodes.marks.set(id, FLOATS_OUT);
+        }
+        output
     }
 }
 

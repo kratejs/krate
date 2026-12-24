@@ -110,42 +110,134 @@ fn inside(doc: &Doc, mut node: krate_doc::NodeId, of: krate_doc::NodeId) -> bool
     true
 }
 
+/// What a run of changes makes its classes and contents from.
+struct Kit {
+    classes: &'static [&'static str],
+    html: &'static [&'static str],
+    /// Steps beyond the ten that every run has.
+    more: usize,
+}
+
+const FIRST: Kit = Kit {
+    classes: &CLASSES,
+    html: &HTML,
+    more: 0,
+};
+
+const WIDER_CSS: &str = ".tg{display:table-row-group}.th{display:table-header-group}\
+.tc{display:table-caption}.it{display:inline-table}.fr{display:flow-root}.s{position:sticky;top:0}\
+.if{display:inline-flex}.fr2{float:right;width:30px}.col{display:table-column}\
+.m::marker{content:'*'}.tf{display:table-footer-group}.h{visibility:hidden}.w{width:50px}\
+.pf::before{content:'f';float:left}.pa::after{content:'p';position:absolute}\
+.pc::before{content:'t';display:table-cell}.pn::before{content:counter(k);counter-increment:k}";
+const WIDER_CLASSES: [&str; 36] = [
+    "", "c", "n", "b", "f", "g", "i", "ib", "t", "tr", "td", "li", "a", "x", "fl", "ov", "p", "q",
+    "r", "c p q", "tg", "th", "tc", "it", "fr", "s", "if", "fr2", "col", "m li", "tf", "w", "pf",
+    "pa", "pc", "pn li",
+];
+const WIDER_HTML: [&str; 22] = [
+    "<div>block <span>in</span></div>",
+    "text <b>bold</b> and <div>block</div> tail",
+    "<span class=c><em>e</em> <div>d</div></span>",
+    "<ul><li class=p>x<li>y</ul>",
+    "<table><tr><td>1<td>2</table>",
+    " ",
+    "<div class='c q'><div class=a>abs</div>t</div>",
+    "<details open><summary>s</summary>body</details>",
+    "<dialog><div>in dialog <span>s</span></div></dialog>",
+    "plain words",
+    "<span>in <span>in <i>side</i></span></span>",
+    "<table><caption>cap</caption><colgroup><col><col></colgroup><thead><tr><th>h</thead>\
+     <tbody><tr><td rowspan=2>a<td>b<tr><td colspan=2>c</tbody><tfoot><tr><td>f</table>",
+    "<ol start=3><li>one<li><div>two</div><li class=c><li>in</li></ol>",
+    "<div class=t><div>loose</div><div class=td>cell</div> text </div>",
+    "<div class=fl>float</div>after",
+    "<div class=f> a <span>b</span><div class=c> d <p>e</p></div></div>",
+    "<div class=r><div class=x>fix</div><div class=s>stick</div></div>",
+    "<button>b <div>in</div></button><input value=v><select><option>o<option>p</select>",
+    "<div class=td>orphan cell</div><div class=tr><div class=td>in row</div></div>",
+    "<div class=c></div><span></span><!--note-->",
+    "<p class='p q'>para<br>broken</p>",
+    "<svg width=20 height=20><rect width=10 height=10></rect></svg><img width=5 height=5>",
+];
+
+const WIDER: Kit = Kit {
+    classes: &WIDER_CLASSES,
+    html: &WIDER_HTML,
+    more: 3,
+};
+
+/// The numbers of the steps a shrinking run leaves out.
+fn left_out() -> Vec<usize> {
+    let steps = std::env::var("KRATE_BOX_SKIP").unwrap_or_default();
+    steps.split(',').filter_map(|step| step.parse().ok()).collect()
+}
+
 /// Boxes of every kind added, moved, removed and restyled. A debug build
 /// reads every list in reach after each resolve.
-fn change_at_random(seed: u64) {
+fn change_at_random(seed: u64, kit: &Kit) {
     let mut n = Numbers(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let more = if kit.more > 0 { WIDER_CSS } else { "" };
     let mut doc = load(&format!(
-        "<!doctype html><style>{CSS}</style><body><div id=root>\
+        "<!doctype html><style>{CSS}{more}</style><body><div id=root>\
          <div>a <span>b</span> <div>c</div></div><section>d</section></div>"
     ));
     let root = at(&doc, "#root");
-    for _ in 0..40 {
+    let skipped = left_out();
+    let trace = std::env::var_os("KRATE_BOX_TRACE").is_some();
+    for step in 0..40 {
         let all = elements(&doc, root);
         let a = all[n.below(all.len())];
         let b = all[n.below(all.len())];
-        match n.below(10) {
+        let op = n.below(10 + kit.more);
+        let skip = skipped.contains(&step);
+        if trace && !skip {
+            let name = |id| {
+                let class = dom::attribute(doc.inner(), id, "class").unwrap_or_default();
+                format!("{}.{class}#{}", dom::tag(doc.inner(), id), id.as_u64() as u32)
+            };
+            eprintln!("step {step}: op {op} a {} b {}", name(a), name(b));
+        }
+        // What a step draws is drawn also if it is left out.
+        match op {
             0 | 1 => {
-                let class = CLASSES[n.below(CLASSES.len())];
-                doc.set_attribute(a, "class", class);
+                let class = kit.classes[n.below(kit.classes.len())];
+                if trace && !skip {
+                    eprintln!("  class {class:?}");
+                }
+                if !skip {
+                    doc.set_attribute(a, "class", class);
+                }
             }
-            2 if a != root => doc.remove(a),
+            2 if a != root && !skip => doc.remove(a),
             3 => {
-                doc.append_html(a, HTML[n.below(HTML.len())]);
+                let html = kit.html[n.below(kit.html.len())];
+                if trace && !skip {
+                    eprintln!("  append {html:?}");
+                }
+                if !skip {
+                    doc.append_html(a, html);
+                }
             }
-            4 if a != root && !inside(&doc, b, a) => {
+            4 if a != root && !inside(&doc, b, a) && !skip => {
                 doc.inner_mut().mutate().append_children(b, &[a])
             }
-            5 if a != root && b != root && !inside(&doc, b, a) && a != b => {
+            5 if a != root && b != root && !inside(&doc, b, a) && a != b && !skip => {
                 doc.inner_mut().mutate().insert_nodes_before(b, &[a])
             }
             6 => {
                 let text = ["", " ", "new text", "two\nlines"][n.below(4)];
-                doc.set_text_content(a, text);
+                if trace && !skip {
+                    eprintln!("  text {text:?}");
+                }
+                if !skip {
+                    doc.set_text_content(a, text);
+                }
             }
             // Every arm keeps to the numbers it took when it found a bug.
             7 => {
                 let on = !toplayer::is_modal(doc.inner(), a);
-                if dom::tag(doc.inner(), a).eq_ignore_ascii_case("dialog") {
+                if !skip && dom::tag(doc.inner(), a).eq_ignore_ascii_case("dialog") {
                     if on {
                         doc.set_attribute(a, "open", "");
                     }
@@ -153,33 +245,109 @@ fn change_at_random(seed: u64) {
                 }
             }
             8 => {
-                let html = HTML[n.below(HTML.len())];
-                doc.insert_html_before(if a == root { b } else { a }, html);
+                let html = kit.html[n.below(kit.html.len())];
+                if trace && !skip {
+                    eprintln!("  before {html:?}");
+                }
+                if !skip {
+                    doc.insert_html_before(if a == root { b } else { a }, html);
+                }
+            }
+            // A text node of its own, among whatever is there.
+            10 => {
+                let children = dom::children(doc.inner(), a);
+                let text = ["", " ", "words that are long enough to wrap in a box"][n.below(3)];
+                if !children.is_empty() {
+                    let child = children[n.below(children.len())];
+                    if !skip && !dom::is_element(doc.inner(), child) {
+                        doc.set_text(child, text);
+                    }
+                }
+            }
+            11 => {
+                let (name, value) = [
+                    ("colspan", "2"),
+                    ("rowspan", "2"),
+                    ("open", ""),
+                    ("style", "display:inline"),
+                    ("style", "display:block;float:left"),
+                    ("style", "position:absolute"),
+                    ("style", "display:contents"),
+                    ("style", ""),
+                    ("start", "7"),
+                    ("type", "checkbox"),
+                ][n.below(10)];
+                if trace && !skip {
+                    eprintln!("  attribute {name}={value:?}");
+                }
+                if !skip {
+                    doc.set_attribute(a, name, value);
+                }
+            }
+            12 => {
+                let name = ["open", "style", "class", "colspan"][n.below(4)];
+                if !skip {
+                    doc.remove_attribute(a, name);
+                }
             }
             _ => {
                 let children = dom::children(doc.inner(), a);
                 if !children.is_empty() {
                     let child = children[n.below(children.len())];
-                    doc.remove(child);
+                    if !skip {
+                        doc.remove(child);
+                    }
                 }
             }
         }
         if n.below(3) != 0 {
+            if trace {
+                let mut html = String::new();
+                dom::outer_html(doc.inner(), root, &mut html);
+                eprintln!("step {step}: resolve");
+                eprintln!("  html {html}");
+            }
             doc.resolve();
         }
+    }
+    if trace {
+        let mut html = String::new();
+        dom::outer_html(doc.inner(), root, &mut html);
+        eprintln!("  html {html}");
     }
     doc.resolve();
     assert_eq!(doc.inner().mended_layout_lists(), 0, "seed {seed}");
 }
 
+/// The seeds `KRATE_BOX_SEEDS=from..to` asks for, or those given.
+fn seeds(or: std::ops::Range<u64>) -> std::ops::Range<u64> {
+    let asked = std::env::var("KRATE_BOX_SEEDS").ok();
+    let asked = asked.as_deref().and_then(|asked| asked.split_once(".."));
+    let asked = asked.and_then(|(from, to)| Some(from.parse().ok()?..to.parse().ok()?));
+    asked.unwrap_or(or)
+}
+
+fn run(kit: &Kit, seeds: std::ops::Range<u64>) {
+    let mut failed = Vec::new();
+    for seed in seeds {
+        let run = std::panic::catch_unwind(|| change_at_random(seed, kit));
+        if run.is_err() {
+            failed.push(seed);
+            if failed.len() == 8 {
+                break;
+            }
+        }
+    }
+    assert!(failed.is_empty(), "seeds {failed:?}");
+}
+
+/// With `KRATE_DOC_VERIFY_RESOLVE` every change is compared with a whole build.
 #[test]
 fn lists_of_boxes_name_only_nodes_there_are() {
-    // Comparing with a whole layout finds more than stale lists here.
-    if krate_doc::verifying() {
-        return;
-    }
-    for seed in 1..800 {
-        let run = std::panic::catch_unwind(|| change_at_random(seed));
-        assert!(run.is_ok(), "seed {seed}");
-    }
+    run(&FIRST, seeds(1..800));
+}
+
+#[test]
+fn boxes_of_every_kind_follow_every_change() {
+    run(&WIDER, seeds(1..300));
 }

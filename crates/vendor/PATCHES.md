@@ -975,6 +975,23 @@ cover it.
 - Why: a page asks for the same few with every event; parsing was two thirds of a
   `closest`.
 - Repro: test `selectors_are_kept_by_their_text` (`../krate-doc/tests/it/dom.rs`).
+
+### 64. Which change builds which box
+
+- What: `blitz-dom` `layout/{construct,damage,table,mod}.rs`, `resolve.rs`, `marks.rs`,
+  `Node::forget_own_box`.
+- A box lists what is in it: it is built again for a change in it, stopping at boxes
+  (53). What a node listed is forgotten when it stops being a box (part of a line, a
+  table's row or group, `display: contents`, asked to be built and was not), and a
+  node listed without a list is built although nothing changed in it.
+- A table is built from the styles of all it lays out, anonymous cells and captions
+  too, and from its spacing.
+- `display: contents` passes `order` on to the flex or grid box, its pseudo-elements
+  are made before the box it is in is classified, and a row group that has it keeps
+  its rows. Pseudo-elements deep in a line are made.
+- A layout beside floats, or one that left floats to the boxes after it, is not kept:
+  the cache has no floats in its key.
+- Repro: `../krate-doc/tests/it/boxes.rs`, `box_lists.rs`.
 - Upstreamable: yes.
 
 ## winit

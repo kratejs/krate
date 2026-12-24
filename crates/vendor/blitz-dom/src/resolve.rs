@@ -1,5 +1,6 @@
 //! Resolve style and layout
 
+use style::values::specified::box_::DisplayInside;
 use blitz_traits::node_id::NodeId;
 use thin_vec::ThinVec;
 use std::cell::RefCell;
@@ -427,7 +428,18 @@ impl BaseDocument {
         let after = self.resolve_digest(false);
         self.nodes.verified += self.nodes.geometry_generation() - generation;
         assert_eq!(before.len(), after.len(), "KRATE_DOC_VERIFY_RESOLVE: nodes");
-        if let Some((a, b)) = before.iter().zip(&after).find(|(a, b)| a != b) {
+        let differ: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+        if let Some((a, b)) = differ.first() {
+            let short = |node: &(Option<NodeId>, String, Option<StyleValues>)| {
+                let text: String = node.1.chars().take(150).collect();
+                format!("{:?} {text}", node.0)
+            };
+            let all: String = differ
+                .iter()
+                .take(12)
+                .map(|(a, b)| format!("\n  was  {}\n  full {}", short(a), short(b)))
+                .collect();
+            eprintln!("KRATE_DOC_VERIFY_RESOLVE: {} nodes differ:{all}", differ.len());
             panic!(
                 "KRATE_DOC_VERIFY_RESOLVE: a change left out what a whole layout changes:\n  {a:?}\n  {b:?}"
             );
@@ -451,6 +463,13 @@ impl BaseDocument {
             {
                 continue;
             }
+            // What is in a hidden box keeps the layout it last had, unless layout
+            // itself went there. A whole layout does not go there either.
+            if self.is_in_hidden_box(id) {
+                let name = node.data.downcast_element().map(|e| e.name.local.to_string());
+                out.push((Some(id), format!("{name:?} hidden"), None));
+                continue;
+            }
             out.push((
                 Some(id),
                 format!(
@@ -459,7 +478,7 @@ impl BaseDocument {
                     node.final_layout(),
                     node.unrounded_layout(),
                     node.scroll_offset(),
-                    node.paint_children.borrow().as_ref().map(|c| c.len()),
+                    node.paint_children.borrow().as_ref().map_or(0, |c| c.len()),
                 ),
                 node.primary_styles().map(|style| StyleValues((*style).clone())),
             ));
@@ -470,6 +489,18 @@ impl BaseDocument {
             None,
         ));
         out
+    }
+
+    fn is_in_hidden_box(&self, id: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(node) = at.and_then(|id| self.nodes.get(id)) {
+            let display = node.display_style();
+            if display.is_some_and(|display| display.inside() == DisplayInside::None) {
+                return true;
+            }
+            at = node.parent;
+        }
+        false
     }
 
     fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> Rect {
@@ -604,10 +635,16 @@ impl BaseDocument {
                 return;
             };
 
+            // Krate patch: a box without a list was never built, or was no box for
+            // a while (`Node::forget_own_box`). It may be listed now without
+            // anything having changed in it: a sibling left, or it moved.
+            let is_unbuilt = node.element_data().is_some() && node.layout_children.borrow().is_none();
+
             // Krate patch: a subtree without damage was constructed before
             // and nothing in it changed; walking it rebuilt the same lists.
             // The same subtrees `propagate_damage_flags` skips.
-            if node.damage().is_some_and(|d| d.is_empty())
+            if !is_unbuilt
+                && node.damage().is_some_and(|d| d.is_empty())
                 && !node.has_damaged_descendants()
                 && !node.is_anonymous()
             {
@@ -615,7 +652,10 @@ impl BaseDocument {
             }
 
             let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
-            let _flags = doc.nodes[node_id].flags;
+            if is_unbuilt {
+                doc.nodes[node_id].invalidate_layout_cache();
+                damage |= ALL_DAMAGE;
+            }
 
             if damage.intersects(CONSTRUCT_FC | CONSTRUCT_BOX) {
                 //} || flags.contains(NodeFlags::IS_INLINE_ROOT) {

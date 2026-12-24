@@ -450,6 +450,7 @@ fn collect_layout_children_with_wrap(
     }
 
     flush_pseudo_elements(doc, container_node_id);
+    flush_contents_pseudos(doc, container_node_id);
 
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
@@ -548,6 +549,7 @@ fn collect_layout_children_with_wrap(
     match container_display.inside() {
         DisplayInside::None => {}
         DisplayInside::Contents => {
+            doc.nodes[container_node_id].forget_own_box();
             doc.nodes[container_node_id]
                 .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
             // display:contents is transparent for box generation: hoist the
@@ -840,6 +842,24 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     }
 }
 
+/// Krate patch: what the container is classified by includes the pseudo-elements
+/// of the `display: contents` boxes in it. Upstream made them when the box was
+/// collected, after it had been asked about them.
+fn flush_contents_pseudos(doc: &mut BaseDocument, node_id: NodeId) {
+    let mut at = 0;
+    while let Some(&child_id) = doc.nodes[node_id].children.get(at) {
+        at += 1;
+        if doc.nodes.marks.of(child_id) & (PLAIN | COMMENT) != 0 {
+            continue;
+        }
+        let display = doc.nodes[child_id].display_style();
+        if display.is_some_and(|display| display.inside() == DisplayInside::Contents) {
+            flush_pseudo_elements(doc, child_id);
+            flush_contents_pseudos(doc, child_id);
+        }
+    }
+}
+
 /// Whether the `display: contents` node `node_id` holds in-flow inline content and nothing
 /// block-level, looking through nested `display: contents` children and pseudo-elements.
 fn contents_holds_only_inlines(doc: &BaseDocument, node_id: NodeId) -> bool {
@@ -1049,7 +1069,9 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
         doc.iter_children_mut(node_id, |child_id, doc| {
             flush_pseudo_elements(doc, child_id);
-            let display = doc.nodes[node_id]
+            // Krate patch: that of the child. Upstream asked the parent, which
+            // left out the pseudo-elements of boxes deeper in a line.
+            let display = doc.nodes[child_id]
                 .display_style()
                 .unwrap_or(Display::inline());
             let do_recurse = match (display.outside(), display.inside()) {
@@ -1090,6 +1112,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                     }
                     (DisplayOutside::None, DisplayInside::Contents) => {
+                        node.forget_own_box();
                         node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         iter_children_and_pseudos!(nodes[node_id], |child_id| {
                             find_inline_layout_embedded_boxes_recursive(
@@ -1108,6 +1131,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         } else if *tag_name == local_name!("br") {
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         } else {
+                            node.forget_own_box();
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                             iter_children_and_pseudos!(nodes[node_id], |child_id| {
                                 find_inline_layout_embedded_boxes_recursive(

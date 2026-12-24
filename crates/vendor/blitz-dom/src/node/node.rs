@@ -547,6 +547,31 @@ impl Node {
         }
     }
 
+    /// Krate patch: the node has no box of its own (it is part of a line, of a
+    /// table's grid, hoisted by `display: contents`, or nothing lists it). What it
+    /// listed when it had one would be taken for its contents if it got one again.
+    pub(crate) fn forget_own_box(&mut self) {
+        // A script that asks where a `display: contents` element is gets nothing,
+        // also if it had a box before.
+        let display = self.display_style();
+        if display.is_some_and(|display| display.inside() == DisplayInside::Contents) {
+            self.layout_parent.set(None);
+            if let Some(data) = self.try_layout_data_mut() {
+                data.unrounded_layout = taffy::Layout::new();
+                data.final_layout = taffy::Layout::new();
+            }
+        }
+        if self.layout_children.get_mut().take().is_none() {
+            return;
+        }
+        *self.paint_children.get_mut() = None;
+        self.forget_paint_index();
+        self.flags.reset_construction_flags();
+        if let Some(element) = self.element_data_mut() {
+            element.take_inline_layout();
+        }
+    }
+
     pub fn is_or_contains_block(&self) -> bool {
         let display = self.display_style().unwrap_or(StyloDisplay::inline());
 

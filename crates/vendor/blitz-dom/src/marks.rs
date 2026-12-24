@@ -36,6 +36,9 @@ pub(crate) const NUMBERED: u16 = 1 << 8;
 /// The node is a comment. The runtime of Krate has one before every row of a list.
 pub(crate) const COMMENT: u16 = 1 << 9;
 
+/// Floats came out of the box into the block formatting context it is in.
+pub(crate) const FLOATS_OUT: u16 = 1 << 10;
+
 const NEW: u16 = TOUCHED | RELAYOUT | UNROUNDED;
 
 #[derive(Default)]

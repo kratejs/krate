@@ -1,5 +1,6 @@
 mod ax;
 mod box_lists;
+mod boxes;
 mod dom;
 mod editing;
 mod filters;

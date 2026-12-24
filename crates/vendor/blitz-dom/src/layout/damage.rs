@@ -57,6 +57,11 @@ pub(crate) const BOX_CHANGED: RestyleDamage =
 /// Krate patch: a box that is new where it is.
 pub(crate) const NEW_BOX: RestyleDamage = ALL_DAMAGE.union(BOX_CHANGED);
 
+/// Krate patch: the size, padding or border changed. A table reads them of the boxes
+/// it lays out as cells when it is built, whatever their `display` is.
+pub(crate) const SIZED: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0010_0000_0000);
+
 impl BaseDocument {
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
     /// node whose subtree needs relayout.
@@ -76,6 +81,10 @@ impl BaseDocument {
         } else {
             return RestyleDamage::empty();
         };
+        let mut own_damage = own_damage;
+        if own_damage.contains(SIZED) && self.is_table_part(node_id) {
+            own_damage |= NEW_BOX;
+        }
         let mut damage = own_damage;
 
         // Krate patch: a box that is another one now, or none, lists its children anew. Until
@@ -121,6 +130,12 @@ impl BaseDocument {
                 self.nodes[node_id].display_constructed_as().inside(),
                 DisplayInside::Flex | DisplayInside::Grid
             );
+        // The items of a `display: contents` box are those of the box it is in.
+        let is_contents = self.nodes[node_id].display_constructed_as().inside() == DisplayInside::Contents;
+        let passed_on = match is_contents {
+            true => damage_from_children & REORDER_CHILDREN,
+            false => RestyleDamage::empty(),
+        };
         damage_from_children.remove(REORDER_CHILDREN | BOX_CHANGED);
         damage |= damage_from_children;
 
@@ -132,7 +147,7 @@ impl BaseDocument {
         }
 
         // Compute damage to propagate to parent
-        let mut damage_for_parent = damage; // & RestyleDamage::RELAYOUT;
+        let mut damage_for_parent = damage | passed_on; // & RestyleDamage::RELAYOUT;
 
         if reorder {
             damage.insert(CONSTRUCT_BOX);
@@ -225,6 +240,31 @@ impl BaseDocument {
 
         // Propagate damage to parent
         damage_for_parent
+    }
+
+    /// Whether a table is built from the style of the node: it is in one, a row
+    /// group or a row, also through `display: contents`.
+    fn is_table_part(&self, node_id: NodeId) -> bool {
+        let mut parent = self.nodes[node_id].parent;
+        while let Some(id) = parent {
+            let node = &self.nodes[id];
+            match node.display_style().map(|display| display.inside()) {
+                Some(DisplayInside::Contents) => parent = node.parent,
+                display => {
+                    return matches!(
+                        display,
+                        Some(
+                            DisplayInside::Table
+                                | DisplayInside::TableRow
+                                | DisplayInside::TableRowGroup
+                                | DisplayInside::TableHeaderGroup
+                                | DisplayInside::TableFooterGroup
+                        )
+                    );
+                }
+            }
+        }
+        false
     }
 
     /// Refresh owned anonymous boxes without revisiting their DOM children.
@@ -338,6 +378,10 @@ impl BaseDocument {
                 self.nodes.marks.unset(node_id, TOUCHED);
             }
             return;
+        }
+        // Krate patch: a box that asked to be built and was not is in no list.
+        if node.damage().is_some_and(|d| d.intersects(CONSTRUCT_BOX | CONSTRUCT_FC)) {
+            node.forget_own_box();
         }
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
         let children = std::mem::take(&mut node.children);
@@ -485,6 +529,16 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
 
     let text_shaping_needs_recollect = || text_is_collected_otherwise(old, new);
 
+    let is_sized_otherwise = || {
+        old.get_position() != new.get_position()
+            || old.get_padding() != new.get_padding()
+            || old.get_border() != new.get_border()
+    };
+    let sized = || match is_sized_otherwise() {
+        true => SIZED,
+        false => RestyleDamage::empty(),
+    };
+
     // Table layout bakes the sizes of the table and its internal boxes into the table
     // context when the table is constructed.
     let table_needs_rebuild = || {
@@ -498,9 +552,9 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
                 | DisplayInside::TableFooterGroup
                 | DisplayInside::TableRow
                 | DisplayInside::TableCell
-        ) && (old.get_position() != new.get_position()
-            || old.get_padding() != new.get_padding()
-            || old.get_border() != new.get_border())
+        ) && (is_sized_otherwise()
+            || old.get_inherited_table() != new.get_inherited_table()
+            || old.get_table() != new.get_table())
     };
 
     #[allow(
@@ -523,12 +577,12 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             Position::Absolute | Position::Fixed
         )
     {
-        RestyleDamage::RELAYOUT | REORDER_CHILDREN
+        RestyleDamage::RELAYOUT | REORDER_CHILDREN | sized()
     } else {
         // This element needs to be laid out again, but does not have any damage to
         // its box. In the future, we will distinguish between types of damage to the
         // fragment as well.
-        RestyleDamage::RELAYOUT
+        RestyleDamage::RELAYOUT | sized()
     }
 }
 

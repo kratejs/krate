@@ -1,0 +1,113 @@
+//! A change must come to the boxes that a document of the result would have.
+//! Each was found by `box_lists` or by reading what construction relies on.
+
+use krate_doc::{dom, Doc, Options};
+
+fn load(body: &str) -> Doc {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (400, 300);
+    Doc::load(&format!("<!doctype html><body>{body}"), &opts)
+}
+
+fn at(doc: &Doc, selector: &str) -> krate_doc::NodeId {
+    doc.select(selector).unwrap()
+}
+
+/// Changes the document and compares where its elements with an id are with
+/// where they are in a document loaded with the result.
+fn check(body: &str, change: impl FnOnce(&mut Doc)) {
+    let mut doc = load(body);
+    change(&mut doc);
+    doc.resolve();
+    let mut html = String::new();
+    dom::outer_html(doc.inner(), at(&doc, "body"), &mut html);
+    let whole = load(&html);
+    let ids: Vec<&str> = html.split("id=\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+    assert!(!ids.is_empty());
+    for id in ids {
+        let selector = format!("#{id}");
+        assert_eq!(doc.rect(at(&doc, &selector)), whole.rect(at(&whole, &selector)), "{selector} in {html}");
+    }
+}
+
+fn style(selector: &'static str, value: &'static str) -> impl FnOnce(&mut Doc) {
+    move |doc| {
+        let node = at(doc, selector);
+        doc.set_attribute(node, "style", value);
+    }
+}
+
+#[test]
+fn rows_of_a_group_with_display_contents_are_laid_out() {
+    let body = "<table><tbody id=g><tr><td><div id=d>one</div></td></tr></tbody></table><p id=p>after</p>";
+    check(body, style("#g", "display:contents"));
+    let mut doc = load(body);
+    doc.set_attribute(at(&doc, "#g"), "style", "display:contents");
+    doc.resolve();
+    let cell = at(&doc, "td");
+    doc.append_html(cell, "<div id=n>two</div>");
+    doc.resolve();
+    assert!(doc.rect(at(&doc, "#n")).unwrap()[3] > 0.0);
+}
+
+#[test]
+fn a_row_moved_out_of_its_table_is_built() {
+    let body = "<div style='display:table'><div id=r style='display:table-row'>\
+        <div id=c style='display:table-cell'>cell</div></div></div><div id=to></div>";
+    check(body, |doc| {
+        let (row, to) = (at(doc, "#r"), at(doc, "#to"));
+        doc.inner_mut().mutate().append_children(to, &[row]);
+    });
+}
+
+#[test]
+fn a_pseudo_element_of_a_contents_box_counts_from_the_first() {
+    check(
+        "<style>#c{display:contents}#c::after{content:'a';display:block}</style><div id=o></div>",
+        |doc| {
+            let to = at(doc, "#o");
+            doc.append_html(to, "<div id=c><b id=b>bold</b></div>");
+        },
+    );
+}
+
+#[test]
+fn a_pseudo_element_deep_in_a_line_is_made() {
+    let doc = load("<style>b::before{content:'before the word '}</style><p><i><b id=b>word</b></i></p>");
+    let plain = load("<p><i><b id=b>word</b></i></p>");
+    let width = |doc: &Doc| doc.rect(at(doc, "#b")).unwrap()[2];
+    assert!(width(&doc) > width(&plain) * 2.0, "{} {}", width(&doc), width(&plain));
+}
+
+#[test]
+fn order_counts_in_a_box_with_display_contents() {
+    check(
+        "<div style='display:flex'><div style='display:contents'><div id=a>a</div><div id=b>b</div></div></div>",
+        style("#a", "order:1"),
+    );
+}
+
+#[test]
+fn a_table_reads_what_is_no_cell_anew() {
+    let body = "<div style='display:table'><div id=a>a</div><div id=b>b</div></div>";
+    check(body, style("#a", "width:200px"));
+    check(body, style("#a", "padding:20px"));
+    check("<table><caption id=c>cap</caption><tr><td id=d>d</table>", style("#c", "padding:9px"));
+}
+
+#[test]
+fn a_table_reads_its_spacing_anew() {
+    check("<table id=t><tr><td id=a>a<td id=b>b</table>", style("#t", "border-spacing:20px"));
+}
+
+/// What is laid out beside a float is not the same without it beside.
+#[test]
+fn a_box_is_not_kept_as_it_was_beside_a_float() {
+    check(
+        "<div style='float:left'><div style='float:left'>one two</div><div id=c>x</div></div>",
+        |doc| {
+            let c = at(doc, "#c");
+            doc.insert_html_before(c, "<div id=n>block</div>");
+        },
+    );
+}
