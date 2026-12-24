@@ -910,7 +910,7 @@ pub static PARTS: &[Part] = &[
         name: "web_parser",
         triggers: &["DOMParser", "XMLSerializer"],
         needs: &[],
-        late: &["DOMParser"],
+        late: &["DOMParser", "XMLSerializer"],
         body: parser,
     },
     Part {
@@ -960,7 +960,7 @@ pub static PARTS: &[Part] = &[
         name: "web_media",
         triggers: &["matchMedia"],
         needs: &["web_events"],
-        late: &["MediaQueryList", "MediaQueryListEvent", "matchMedia"],
+        late: &["MediaQueryList", "matchMedia"],
         body: media,
     },
     Part {
@@ -1051,7 +1051,7 @@ pub static PARTS: &[Part] = &[
             "Request",
             "Response",
             "fetch",
-            "XMLHttpRequest",
+            "XMLHttpRequest", "XMLHttpRequestEventTarget",
         ],
         body: net,
     },
@@ -1399,6 +1399,7 @@ mod tests {
     /// after something else of the part was used.
     #[test]
     fn a_part_that_runs_late_names_all_it_gives() {
+        let mut wrong = Vec::new();
         for p in PARTS.iter().filter(|p| !p.late.is_empty()) {
             let body = (p.body)();
             let given = body.split("expose({").nth(1).expect("the names it gives");
@@ -1410,7 +1411,10 @@ mod tests {
                 .filter(|n| !n.is_empty())
                 .collect();
             let named = p.late.iter().copied().filter(|n| !n.contains('.'));
-            assert_eq!(given, named.collect(), "{}", p.name);
+            let named: std::collections::BTreeSet<&str> = named.collect();
+            if given != named {
+                wrong.push(format!("{}: gives {given:?}, names {named:?}", p.name));
+            }
             // Members it adds to classes that are not its own.
             let direct = ["Element", "Document", "Node", "HTMLElement"]
                 .map(|class| (class, format!("defineProperty({class}.prototype, '")));
@@ -1422,9 +1426,12 @@ mod tests {
                         .next()
                         .unwrap_or_default();
                     let name = format!("{class}.{member}");
-                    assert!(p.late.contains(&name.as_str()), "{}: {name}", p.name);
+                    if !p.late.contains(&name.as_str()) {
+                        wrong.push(format!("{}: {name}", p.name));
+                    }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
