@@ -54,6 +54,12 @@ pub(super) fn deliver_click<'g>(
     Ok(go)
 }
 
+fn capture<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], on: bool) -> R<'g> {
+    let pointer = cx.to_num(arg(args, 0))?;
+    host(cx).capture_pointer(id_of(cx, this)?, pointer as u32, on);
+    Ok(V::Undef)
+}
+
 /// Remembers what a text control holds as it gets the focus.
 pub(super) fn hold(cx: Cx<'_>, id: NodeId) {
     let text = match host(cx).local_name(id).as_str() {
@@ -402,9 +408,12 @@ pub(super) static ELEMENT: &[FnInfo] = methods! {
         Ok(cx.array(names))
     };
     // Pointers are not captured, as on the script engine.
-    "setPointerCapture" 1 |_cx, _, _| Ok(V::Undef);
-    "releasePointerCapture" 1 |_cx, _, _| Ok(V::Undef);
-    "hasPointerCapture" 1 |_cx, _, _| Ok(V::Bool(false));
+    "setPointerCapture" 1 |cx, this, args| capture(cx, this, args, true);
+    "releasePointerCapture" 1 |cx, this, args| capture(cx, this, args, false);
+    "hasPointerCapture" 1 |cx, this, args| {
+        let pointer = cx.to_num(arg(args, 0))?;
+        Ok(V::Bool(host(cx).has_pointer_capture(id_of(cx, this)?, pointer as u32)))
+    };
     "getAnimations" 0 |cx, _, _| Ok(cx.array(Vec::new()));
     "getAttribute" 1 |cx, this, args| {
         let id = id_of(cx, this)?;

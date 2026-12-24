@@ -7,6 +7,7 @@
 //! its nodes.
 
 use blitz_dom::node::{SpecialElementData, TextInputData};
+use blitz_traits::events::BlitzPointerId;
 use blitz_dom::{BaseDocument, CopyStyleGetters, NodeData, NodeId, QualName, local_name, ns};
 use std::collections::HashMap;
 use style::properties::ComputedValues;
@@ -551,6 +552,29 @@ pub fn set_indeterminate(doc: &mut BaseDocument, id: NodeId, on: bool) {
         }
         node.mark_ancestors_dirty();
     });
+}
+
+/// The pointer that scripts name `pointer`: 1 is the mouse.
+fn pointer_of(pointer: u32) -> BlitzPointerId {
+    let code = crate::contact::pointer_code() as u64;
+    match pointer {
+        0 | 1 => BlitzPointerId::MOUSE,
+        _ if code % 10 == 2 => BlitzPointerId::PEN,
+        p => BlitzPointerId::finger(u64::from(p - 2)),
+    }
+}
+
+/// `setPointerCapture` and `releasePointerCapture` of an element.
+pub fn capture_pointer(doc: &mut BaseDocument, id: NodeId, pointer: u32, on: bool) {
+    if on {
+        doc.set_pointer_capture(id, pointer_of(pointer));
+    } else {
+        doc.release_pointer_capture(pointer_of(pointer), Some(id));
+    }
+}
+
+pub fn has_pointer_capture(doc: &BaseDocument, id: NodeId, pointer: u32) -> bool {
+    doc.has_pointer_capture(id, pointer_of(pointer))
 }
 
 pub fn set_checked(doc: &mut BaseDocument, id: NodeId, on: bool) {

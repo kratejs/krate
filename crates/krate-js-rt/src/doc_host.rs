@@ -565,6 +565,12 @@ impl Host for DocHost {
     fn checked(&self, n: Node) -> Option<bool> {
         self.with(|doc| d::checked(doc, id(n)))
     }
+    fn capture_pointer(&self, n: Node, pointer: u32, on: bool) {
+        self.with(|doc| d::capture_pointer(doc, id(n), pointer, on));
+    }
+    fn has_pointer_capture(&self, n: Node, pointer: u32) -> bool {
+        self.with(|doc| d::has_pointer_capture(doc, id(n), pointer))
+    }
     fn set_checked(&self, n: Node, on: bool) {
         self.with(|doc| d::set_checked(doc, id(n), on));
     }

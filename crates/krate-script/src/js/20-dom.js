@@ -1508,10 +1508,14 @@ class Element extends Node {
   checkVisibility() {
     return n.rendered(this[kId]) !== 0;
   }
-  setPointerCapture() {}
-  releasePointerCapture() {}
-  hasPointerCapture() {
-    return false;
+  setPointerCapture(pointerId) {
+    n.capture(this[kId], +pointerId, 1);
+  }
+  releasePointerCapture(pointerId) {
+    n.capture(this[kId], +pointerId, 0);
+  }
+  hasPointerCapture(pointerId) {
+    return n.captured(this[kId], +pointerId) !== 0;
   }
   getAnimations() {
     return [];

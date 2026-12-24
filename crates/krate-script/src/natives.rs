@@ -1599,6 +1599,12 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             .checkbox_input_checked()
             .map(|c| c as i32)
     });
+    def!("capture", |s, id: f64, pointer: f64, on: i32| {
+        krate_doc::dom::capture_pointer(s.doc(), nid(id), pointer as u32, on != 0)
+    });
+    def!("captured", |s, id: f64, pointer: f64| -> i32 {
+        krate_doc::dom::has_pointer_capture(s.doc(), nid(id), pointer as u32) as i32
+    });
     def!("setChecked", |s, id: f64, checked: i32| {
         s.redraw();
         set_checked(&s, nid(id), checked != 0)

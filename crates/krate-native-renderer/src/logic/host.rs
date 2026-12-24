@@ -927,6 +927,12 @@ impl Host for Bridge {
     fn checked(&self, n: Node) -> Option<bool> {
         d::checked(self.doc(), id(n))
     }
+    fn capture_pointer(&self, n: Node, pointer: u32, on: bool) {
+        d::capture_pointer(self.doc(), id(n), pointer, on);
+    }
+    fn has_pointer_capture(&self, n: Node, pointer: u32) -> bool {
+        d::has_pointer_capture(self.doc(), id(n), pointer)
+    }
     fn set_checked(&self, n: Node, on: bool) {
         self.0.redraw();
         d::set_checked(self.doc(), id(n), on);

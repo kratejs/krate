@@ -1160,3 +1160,22 @@ fn a_frame_asks_about_all_targets_at_once() {
     let (_, counts) = krate_doc::profile::take();
     assert!(counts.flushes < 60, "{counts:?}");
 }
+
+#[test]
+fn a_captured_pointer_keeps_its_events_until_released() {
+    let script = "const a = document.getElementById('a'); let seen = [];
+        a.onpointerdown = (e) => a.setPointerCapture(e.pointerId);
+        a.onpointermove = (e) => seen.push(e.clientX + ':' + a.hasPointerCapture(e.pointerId));";
+    let root = site(
+        "capture",
+        &[(
+            "index.html",
+            &format!("{DOC}<div id=a style='position:absolute;left:0;top:0;width:50px;height:50px'></div><script>{script}</script>"),
+        )],
+    );
+    let mut page = open(&root, "index.html");
+    for line in ["mouse down 10 10 0 0", "mouse move 200 10 0 0", "mouse up 200 10 0 0", "mouse move 300 10 0 0"] {
+        ok(&mut page, line);
+    }
+    assert_eq!(eval(&mut page, "seen.join()"), "\"200:true\"");
+}

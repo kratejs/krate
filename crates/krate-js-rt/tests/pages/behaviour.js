@@ -64,6 +64,14 @@ say(box.checked);
 box.remove();
 tag.remove();
 around.remove();
+say(new Date(2026, 0, 5, 9, 7).toLocaleString());
+const held = document.body.appendChild(document.createElement('i'));
+held.setPointerCapture(1);
+say(held.hasPointerCapture(1), document.body.hasPointerCapture(1));
+held.releasePointerCapture(1);
+say(held.hasPointerCapture(1));
+held.remove();
+try { nothinghere(); } catch (e) { say(e.name); }
 const half = Object.defineProperty({}, 'a', { configurable: true, get: () => 1 });
 Object.defineProperty(half, 'a', { set: undefined });
 say(half.a, document.createElement('template').content.childNodes.length);

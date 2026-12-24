@@ -337,6 +337,9 @@ interface! {
         fn blob_drop(url: &str) -> ();
         /// A link with `download` was clicked.
         fn download(url: &str, name: &str) -> ();
+        /// `setPointerCapture`, or with `on` false `releasePointerCapture`.
+        fn capture_pointer(node: Node, pointer: u32, on: bool) -> ();
+        fn has_pointer_capture(node: Node, pointer: u32) -> bool;
     }
 }
 
