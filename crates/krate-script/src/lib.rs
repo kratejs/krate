@@ -456,10 +456,13 @@ include!("prelude.rs");
 #[cfg(any(test, not(prelude_from_source)))]
 static PRELUDE_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prelude.bin"));
 
-/// The function that installs the platform layer, from the bytecode.
+#[cfg(any(test, not(prelude_from_source)))]
+static ANIMATIONS_BYTECODE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/animations.bin"));
+
+/// The function a script of the platform layer gives, from its bytecode.
 /// `None` when this engine is not the one it was made for.
 #[cfg(any(test, not(prelude_from_source)))]
-fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
+fn compiled_function<'js>(ctx: &Ctx<'js>, bytecode: &[u8]) -> Option<Function<'js>> {
     use rquickjs::qjs;
     let raw = ctx.as_raw().as_ptr();
     // SAFETY: the bytecode is the output of the build script and never changed,
@@ -471,8 +474,8 @@ fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
             return None;
         }
         let flags = qjs::JS_READ_OBJ_BYTECODE as _;
-        let len = PRELUDE_BYTECODE.len() as _;
-        let script = qjs::JS_ReadObject(raw, PRELUDE_BYTECODE.as_ptr(), len, flags);
+        let len = bytecode.len() as _;
+        let script = qjs::JS_ReadObject(raw, bytecode.as_ptr(), len, flags);
         if qjs::JS_IsException(script) {
             // The format is another one.
             drop(ctx.catch());
@@ -487,14 +490,28 @@ fn compiled_prelude<'js>(ctx: &Ctx<'js>) -> Option<Function<'js>> {
     function
 }
 
+/// The animations of scripts, when a page first asks for them.
+pub(crate) fn animations_module<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+    #[cfg(not(prelude_from_source))]
+    let found = compiled_function(ctx, ANIMATIONS_BYTECODE)
+        .ok_or_else(|| rquickjs::Error::new_loading("the platform layer"));
+    #[cfg(prelude_from_source)]
+    let found = parsed_function(ctx, animations_source(), ANIMATIONS_NAME);
+    found
+}
+
 /// The same from the source, for a target that cannot read what this machine
 /// compiled.
 #[cfg(any(test, prelude_from_source))]
-fn parsed_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+fn parsed_function<'js>(
+    ctx: &Ctx<'js>,
+    source: String,
+    name: &str,
+) -> rquickjs::Result<Function<'js>> {
     let mut options = rquickjs::context::EvalOptions::default();
     options.strict = false;
-    options.filename = Some(PRELUDE_NAME.to_string());
-    ctx.eval_with_options(prelude_source(), options)
+    options.filename = Some(name.to_string());
+    ctx.eval_with_options(source, options)
 }
 
 /// How large the heap is when the engine collects garbage first. The platform
@@ -651,10 +668,10 @@ impl Script {
             };
             let natives = natives::install(ctx, &sh).map_err(fail)?;
             #[cfg(not(prelude_from_source))]
-            let prelude =
-                compiled_prelude(ctx).ok_or("the platform layer is for another engine")?;
+            let prelude = compiled_function(ctx, PRELUDE_BYTECODE)
+                .ok_or("the platform layer is for another engine")?;
             #[cfg(prelude_from_source)]
-            let prelude = parsed_prelude(ctx).map_err(fail)?;
+            let prelude = parsed_function(ctx, prelude_source(), PRELUDE_NAME).map_err(fail)?;
             let api: Object = prelude.call((natives,)).map_err(fail)?;
             let get = |name: &str| -> Result<Persistent<Function<'static>>, String> {
                 let f: Function = api.get(name).map_err(fail)?;
@@ -1140,8 +1157,8 @@ mod tests {
         runtime.set_max_stack_size(4 * 1024 * 1024);
         let context = Context::full(&runtime).unwrap();
         context.with(|ctx| {
-            let ahead = compiled_prelude(&ctx).expect("bytecode for this engine");
-            let parsed = parsed_prelude(&ctx).expect("a script");
+            let ahead = compiled_function(&ctx, PRELUDE_BYTECODE).expect("bytecode for this engine");
+            let parsed = parsed_function(&ctx, prelude_source(), PRELUDE_NAME).expect("a script");
             for f in [ahead, parsed] {
                 assert_eq!(f.get::<_, i32>("length").unwrap(), 1);
                 // It fails at the first native, in a line of the source.
@@ -1149,6 +1166,9 @@ mod tests {
                 let (_, stack) = caught(&ctx, error);
                 assert!(stack.contains("krate:prelude:"), "{stack}");
             }
+            // And the part that waits.
+            compiled_function(&ctx, ANIMATIONS_BYTECODE).expect("bytecode for this engine");
+            parsed_function(&ctx, animations_source(), ANIMATIONS_NAME).expect("a script");
         });
     }
 }

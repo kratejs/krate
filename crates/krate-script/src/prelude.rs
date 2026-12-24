@@ -8,7 +8,7 @@ const PRELUDE: &[&str] = &[
     include_str!("js/30-html.js"),
     include_str!("js/35-shadow.js"),
     include_str!("js/40-window.js"),
-    include_str!("js/45-animations.js"),
+    include_str!("js/46-animations-lazy.js"),
     include_str!("js/50-net.js"),
     include_str!("js/60-boot.js"),
 ];
@@ -23,3 +23,19 @@ fn prelude_source() -> String {
         PRELUDE.join("\n")
     )
 }
+
+/// The animations of scripts, a script of their own that runs when a page
+/// first asks for one. What the platform layer has in its scope is given to it.
+fn animations_source() -> String {
+    format!(
+        "(function (scope) {{ 'use strict';
+const {{ n, kId, wrap, mixin, domError, queueTask, queueMicrotask, setTimeout, clearTimeout, performance, Element, Document, EventTarget, Event }} = scope;
+{}
+return {{ startAnimations, Animation, AnimationEffect, AnimationPlaybackEvent, AnimationTimeline, CSSAnimation, CSSTransition, DocumentTimeline, KeyframeEffect }};
+}})",
+        include_str!("js/45-animations.js")
+    )
+}
+
+/// The name of that script in stack traces.
+const ANIMATIONS_NAME: &str = "krate:animations";

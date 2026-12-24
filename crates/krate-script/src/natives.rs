@@ -2117,6 +2117,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("virtual", |s| s.options.virtual_time.is_some() as i32);
     def!("wake", |s| s.wake());
     // The animations of scripts; see `krate_doc::waapi`.
+    o.set(
+        "animationsModule",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| crate::animations_module(&ctx))?,
+    )?;
     {
         let s = sh.clone();
         let call = move |ctx: Ctx<'js>,

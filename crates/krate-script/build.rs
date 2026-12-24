@@ -16,8 +16,13 @@ fn main() {
     // Deep enough for the parser on every host.
     runtime.set_max_stack_size(0);
     let context = Context::full(&runtime).expect("a context");
-    let bytes = context.with(|ctx| compile(ctx.as_raw().as_ptr()));
-    std::fs::write(format!("{out}/prelude.bin"), bytes).expect("writing the bytecode");
+    for (file, source, name) in [
+        ("prelude.bin", prelude_source(), PRELUDE_NAME),
+        ("animations.bin", animations_source(), ANIMATIONS_NAME),
+    ] {
+        let bytes = context.with(|ctx| compile(ctx.as_raw().as_ptr(), source, name));
+        std::fs::write(format!("{out}/{file}"), bytes).expect("writing the bytecode");
+    }
     #[allow(unsafe_code)]
     // SAFETY: a constant string.
     let version = unsafe { CStr::from_ptr(qjs::JS_GetVersion()) };
@@ -34,9 +39,9 @@ fn main() {
 /// The script compiled and not run. It keeps the lines for stack traces and
 /// leaves the source out.
 #[allow(unsafe_code)]
-fn compile(ctx: *mut qjs::JSContext) -> Vec<u8> {
-    let source = CString::new(prelude_source()).expect("no zero in the source");
-    let name = CString::new(PRELUDE_NAME).expect("a name");
+fn compile(ctx: *mut qjs::JSContext, source: String, name: &str) -> Vec<u8> {
+    let source = CString::new(source).expect("no zero in the source");
+    let name = CString::new(name).expect("a name");
     let flags = qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY;
     let write = qjs::JS_WRITE_OBJ_BYTECODE | qjs::JS_WRITE_OBJ_STRIP_SOURCE;
     // SAFETY: the context lives through the call, the strings end in a zero, and

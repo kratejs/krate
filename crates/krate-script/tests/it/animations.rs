@@ -134,3 +134,21 @@ fn the_engine_says_what_compiled_pages_say() {
     let said: Vec<String> = page.take_console().into_iter().map(|e| e.message).collect();
     assert_eq!(said.join("\n"), want.trim_end());
 }
+
+/// A page that asks for none has none of them made.
+#[test]
+fn they_are_made_when_first_asked_for() {
+    let mut page = open_page("waapi-lazy", "<div id=a></div>");
+    ok(&mut page, "advance 20");
+    let made = |page: &mut Opened| {
+        let heap = ok(page, "heap");
+        let from = heap.find("\"objects\":").expect("a count") + 10;
+        let digits = heap[from..].split(|c: char| !c.is_ascii_digit()).next();
+        digits.unwrap().parse::<u32>().expect("a number")
+    };
+    let before = made(&mut page);
+    assert_eq!(eval(&mut page, "typeof a.animate"), "function");
+    assert!(made(&mut page) < before + 20);
+    assert_eq!(eval(&mut page, "a.getAnimations().length + typeof Animation"), "0function");
+    assert!(made(&mut page) > before + 50);
+}
