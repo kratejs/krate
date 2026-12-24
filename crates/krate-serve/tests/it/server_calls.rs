@@ -10,8 +10,8 @@ use serde_json::json;
 
 use crate::common::*;
 
-fn project(name: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+fn project(name: &str, way: Way) -> PathBuf {
+    let root = way.dir(name);
     let _ = std::fs::remove_dir_all(&root);
     let w = |rel: &str, text: &str| write(&root, rel, text);
     w(
@@ -113,7 +113,7 @@ export default async function Fixed() {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
-    krate_build::Builder::for_project(&root, config(&root))
+    krate_build::Builder::for_project(&root, way.config(&root))
         .build(&krate_build::BuildOptions::default())
         .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
     root
@@ -163,12 +163,11 @@ async fn check(base: &str) {
     assert!(call.text().contains("added 2 for ada"), "{}", call.text());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_component_runs_the_action_itself() {
+async fn a_server_component_runs_the_action_itself(way: Way) {
     if !prerequisites() {
         return;
     }
-    let root = project("krate-serve-server-calls");
+    let root = project("krate-serve-server-calls", way);
     let s = Running::start(&root).await;
     let base = format!("http://{}", s.addr);
     let built = std::fs::read_to_string(root.join("dist/fixed/index.html")).unwrap();
@@ -193,11 +192,14 @@ async fn a_server_component_runs_the_action_itself() {
     }
     s.stop().await;
 
-    let files = krate_build::deploy::emit("node", &config(&root), &root, &root.join("dist"), false)
-        .unwrap();
+    let files =
+        krate_build::deploy::emit("node", &way.config(&root), &root, &root.join("dist"), false)
+            .unwrap();
     let server = root.join("dist/.krate/server/server.mjs");
     assert!(files.contains(&server), "{files:?}");
     let secret = ("KRATE_ACTION_SECRET", "a-test-secret-of-32-characters!!");
     let server = node_server(&server, &[secret]).await;
     check(&server.base).await;
 }
+
+both_ways!(a_server_component_runs_the_action_itself,);

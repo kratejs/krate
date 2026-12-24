@@ -4,7 +4,7 @@
 //! come last, and hydration keeps the streamed content (no fallback comes
 //! back) with the page live. Concurrent requests stay apart.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use crate::common::*;
@@ -56,10 +56,10 @@ export default function Page() {
 }
 "#;
 
-fn fixture() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-suspense");
+fn fixture(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || {
+        let root = way.dir("krate-serve-suspense");
         let _ = std::fs::remove_dir_all(&root);
         write(
             &root,
@@ -73,7 +73,7 @@ fn fixture() -> &'static Path {
         let dst = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
-        let report = krate_build::Builder::for_project(&root, config(&root))
+        let report = krate_build::Builder::for_project(&root, way.config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
         assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -86,7 +86,7 @@ fn suspense_pages_classify_as_streaming() {
     if !prerequisites() {
         return;
     }
-    let root = fixture();
+    let root = fixture(Way::Node);
     let manifest = std::fs::read_to_string(root.join("dist/.krate/manifest.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&manifest).unwrap();
     let page = v["pages"]
@@ -98,12 +98,11 @@ fn suspense_pages_classify_as_streaming() {
     assert_eq!(page["mode"], "streaming", "{page}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fallbacks_first_then_boundaries_as_they_finish() {
+async fn fallbacks_first_then_boundaries_as_they_finish(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
     // Each part waits until what comes before it is here: the document (both
     // fallbacks, the boundary that resolved at once) goes out before the
     // boundaries; then the fast one, though it is second, then the slow one.
@@ -146,12 +145,11 @@ async fn fallbacks_first_then_boundaries_as_they_finish() {
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_streams_are_independent() {
+async fn concurrent_streams_are_independent(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = std::sync::Arc::new(Running::start(fixture()).await);
+    let srv = std::sync::Arc::new(Running::start(fixture(way)).await);
     let mut tasks = Vec::new();
     for _ in 0..12 {
         let srv = srv.clone();
@@ -175,7 +173,7 @@ async fn streamed_pages_hydrate_cleanly_in_browsers() {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture(Way::Node)).await;
     for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/streaming.mjs");
@@ -211,3 +209,8 @@ async fn streamed_pages_hydrate_cleanly_in_browsers() {
     }
     s.stop().await;
 }
+
+both_ways!(
+    fallbacks_first_then_boundaries_as_they_finish,
+    concurrent_streams_are_independent,
+);

@@ -3,7 +3,7 @@
 //! API `maxDuration` budgets (504 at the deadline, the handler aborted) and
 //! the early hints of request-time pages.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -23,10 +23,10 @@ export default async function Post({ params }: { params: Promise<{ slug: string 
 }
 "#;
 
-fn fixture() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-options");
+fn fixture(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || {
+        let root = way.dir("krate-serve-options");
         let _ = std::fs::remove_dir_all(&root);
         write(&root, "package.json", r#"{"name":"options-fixture","private":true,"type":"module"}"#);
         write(
@@ -91,7 +91,7 @@ export function POST() {
         let dst = root.join("node_modules/@krate/runtime");
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
-        let report = krate_build::Builder::for_project(&root, config(&root))
+        let report = krate_build::Builder::for_project(&root, way.config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
         assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -103,12 +103,11 @@ fn json(r: &Res) -> serde_json::Value {
     serde_json::from_slice(&r.body).unwrap_or_else(|_| panic!("not JSON: {}", r.text()))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn cors_answers_preflights_and_marks_responses() {
+async fn cors_answers_preflights_and_marks_responses(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start_with(fixture(), |c| {
+    let srv = Running::start_with(fixture(way), |c| {
         c.cors.enabled = true;
         c.cors.origins = vec!["https://app.test".into()];
         c.cors.credentials = true;
@@ -149,8 +148,7 @@ async fn cors_answers_preflights_and_marks_responses() {
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn forwarded_headers_follow_trust_proxy() {
+async fn forwarded_headers_follow_trust_proxy(way: Way) {
     if !prerequisites() {
         return;
     }
@@ -159,26 +157,25 @@ async fn forwarded_headers_follow_trust_proxy() {
         ("x-forwarded-proto", "https"),
         ("x-real-ip", "1.2.3.4"),
     ];
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
     let v = json(&get(&srv.url("/api/echo"), &spoof).await);
     assert_eq!(v["for"], "127.0.0.1", "{v}");
     assert_eq!(v["proto"], "http");
     assert_eq!(v["host"], srv.addr.to_string());
     assert!(v["real"].is_null());
     srv.stop().await;
-    let srv = Running::start_with(fixture(), |c| c.server.trust_proxy = true).await;
+    let srv = Running::start_with(fixture(way), |c| c.server.trust_proxy = true).await;
     let v = json(&get(&srv.url("/api/echo"), &spoof).await);
     assert_eq!(v["for"], "1.2.3.4, 127.0.0.1", "{v}");
     assert_eq!(v["proto"], "https");
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn api_routes_answer_504_at_their_max_duration() {
+async fn api_routes_answer_504_at_their_max_duration(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
     // Loads the route first: the limit counts that too, and a slow machine may
     // need more than one request for it.
     let loaded =
@@ -207,7 +204,7 @@ async fn a_slow_start_does_not_use_up_the_budget_of_a_route() {
     if !prerequisites() {
         return;
     }
-    let root = fixture();
+    let root = fixture(Way::Node);
     let asked = gate().asked("start");
     gate().close("start");
     let srv = Running::start(root).await;
@@ -233,7 +230,7 @@ fn early_hints_list_the_shell_preloads() {
     if !prerequisites() {
         return;
     }
-    let shell = std::fs::read_to_string(fixture().join("dist/dyn/index.html")).unwrap();
+    let shell = std::fs::read_to_string(fixture(Way::Node).join("dist/dyn/index.html")).unwrap();
     let hints = krate_serve::shell::early_hints(&shell);
     assert!(!hints.is_empty(), "{shell}");
     for h in &hints {
@@ -244,12 +241,11 @@ fn early_hints_list_the_shell_preloads() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn generate_metadata_runs_per_request() {
+async fn generate_metadata_runs_per_request(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
     for slug in ["hello", "other"] {
         let r = get(&srv.url(&format!("/m/{slug}/")), &[]).await;
         assert_eq!(r.status, StatusCode::OK);
@@ -274,8 +270,9 @@ async fn the_sidecar_clusters_for_its_worker_settings() {
     if !prerequisites() {
         return;
     }
-    let srv =
-        std::sync::Arc::new(Running::start_with(fixture(), |c| c.ssr.renderer_workers = 2).await);
+    let srv = std::sync::Arc::new(
+        Running::start_with(fixture(Way::Node), |c| c.ssr.renderer_workers = 2).await,
+    );
     // The system gives a connection to one of them; a slow machine may have
     // only the first one up.
     let mut pids = std::collections::BTreeSet::new();
@@ -316,8 +313,8 @@ async fn revalidations_reach_other_instances_through_redis() {
         c.cache.url = url.clone();
         c.cache.prefix = format!("krate-test-{}:", std::process::id());
     };
-    let a = Running::start_with(fixture(), shared).await;
-    let b = Running::start_with(fixture(), shared).await;
+    let a = Running::start_with(fixture(Way::Node), shared).await;
+    let b = Running::start_with(fixture(Way::Node), shared).await;
     for s in [&a, &b] {
         assert_eq!(
             get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
@@ -347,3 +344,10 @@ async fn revalidations_reach_other_instances_through_redis() {
     a.stop().await;
     b.stop().await;
 }
+
+both_ways!(
+    cors_answers_preflights_and_marks_responses,
+    forwarded_headers_follow_trust_proxy,
+    api_routes_answer_504_at_their_max_duration,
+    generate_metadata_runs_per_request,
+);

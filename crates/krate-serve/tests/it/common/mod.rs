@@ -39,6 +39,71 @@ pub fn prerequisites() -> bool {
     false
 }
 
+/// What runs the server's JavaScript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// The Node sidecar.
+    Node,
+    /// The engines in the server's process.
+    Opon,
+}
+
+/// Roots that are built once for each way.
+pub type Roots = [OnceLock<PathBuf>; 2];
+
+impl Way {
+    /// The directory of a fixture for this way.
+    pub fn dir(self, name: &str) -> PathBuf {
+        let name = match self {
+            Way::Node => name.to_owned(),
+            Way::Opon => format!("{name}-opon"),
+        };
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name)
+    }
+
+    /// The build of a fixture for this way, made when it is asked for first.
+    pub fn once(self, roots: &'static Roots, make: impl FnOnce() -> PathBuf) -> &'static Path {
+        roots[self as usize].get_or_init(make)
+    }
+
+    pub fn configure(self, cfg: &mut krate_config::Config) {
+        if self == Way::Opon {
+            for r in [
+                &mut cfg.ssr.api_runtime,
+                &mut cfg.ssr.middleware_runtime,
+                &mut cfg.ssr.ssr_runtime,
+            ] {
+                *r = "opon".into();
+            }
+        }
+    }
+
+    pub fn config(self, root: &Path) -> krate_config::Config {
+        let mut cfg = config(root);
+        self.configure(&mut cfg);
+        cfg
+    }
+}
+
+/// Makes a test for each way of functions that take one.
+macro_rules! both_ways {
+    ($($name:ident),* $(,)?) => {
+        mod node {
+            $(#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $name() {
+                super::$name($crate::common::Way::Node).await;
+            })*
+        }
+        mod opon {
+            $(#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+            async fn $name() {
+                super::$name($crate::common::Way::Opon).await;
+            })*
+        }
+    };
+}
+pub(crate) use both_ways;
+
 pub fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -451,15 +516,19 @@ pub fn fixture_copy(name: &str) -> PathBuf {
     root
 }
 
-/// Builds the fixture once per test binary.
+/// The fixture with the sidecar, built once per test binary.
 pub fn fixture() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-fixture");
+    fixture_for(Way::Node)
+}
+
+pub fn fixture_for(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || {
+        let root = way.dir("krate-serve-fixture");
         let _ = std::fs::remove_dir_all(&root);
         write_project(&root);
         link_runtime(&root);
-        let report = krate_build::Builder::for_project(&root, config(&root))
+        let report = krate_build::Builder::for_project(&root, way.config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
         assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -483,6 +552,8 @@ impl Running {
     pub async fn start_with(root: &Path, edit: impl FnOnce(&mut krate_config::Config)) -> Running {
         let site = Arc::new(BuiltSite::open(&root.join("dist")).unwrap());
         let mut cfg = config(root);
+        // One process, or one engine: module state is in one place.
+        cfg.ssr.renderer_workers = 1;
         edit(&mut cfg);
         let server = Server::bind(
             ServeOptions {
@@ -516,6 +587,16 @@ impl Running {
 
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
+    }
+
+    /// Stops what runs the site's JavaScript; the server goes on without.
+    pub async fn stop_js(&self) {
+        if let Some(sc) = self.app.sidecar.get() {
+            sc.stop(Duration::from_secs(3)).await;
+        }
+        if let Some(e) = self.app.engines.get() {
+            e.stop();
+        }
     }
 
     /// Stops the server and waits for it (and its sidecar) to finish.
