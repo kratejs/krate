@@ -175,7 +175,8 @@ export interface HighlightConfig {
   languages?: string[];
 }
 
-export type RuntimeName = "quickjs" | "node" | "bun" | "deno";
+/** "opon" runs code inside the server; "quickjs" is its old name. */
+export type RuntimeName = "opon" | "quickjs" | "node" | "bun" | "deno";
 
 /** Shared cache store (`cache`). */
 export interface CacheConfig {
@@ -215,15 +216,24 @@ export interface SSRConfig {
    * --max-old-space-size in NODE_OPTIONS wins.
    */
   nodeHeapLimit?: number;
+  /**
+   * What runs the middleware: "node" (default), "bun" or "deno" in a process
+   * of their own, or "opon" inside the server, which then needs no Node.
+   */
   middlewareRuntime?: RuntimeName;
   /**
-   * Runtime for API routes. "scriptc" is experimental and production only:
-   * routes scriptc accepts run in one native executable, the rest in QuickJS.
+   * What runs JavaScript API routes: "node" (default), "bun" or "deno" in a
+   * process of their own, or "opon" inside the server, which then needs no
+   * Node. A route with `export const runtime = "nodejs"` still runs in Node.
    */
   apiRuntime?: RuntimeName | "scriptc";
   /** With `apiRuntime: "scriptc"`, fail the build when a route cannot be compiled. */
   scriptcStrict?: boolean;
-  ssrRuntime?: "quickjs" | "node" | "bun" | "deno";
+  /**
+   * What renders pages per request and runs server actions: "node" (default),
+   * "bun" or "deno" in a process of their own, or "opon" inside the server.
+   */
+  ssrRuntime?: RuntimeName;
   /**
    * Size of the embedded QuickJS API worker pool; module state persists
    * across requests. Default 1. Ignored with `apiIsolation`.
