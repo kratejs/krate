@@ -4,7 +4,7 @@ use crate::value::Text;
 
 pub fn text(s: &str) -> Text {
     if s.is_ascii() {
-        Text::Ascii(s.into())
+        Text::ascii(s)
     } else {
         Text::Wide(s.encode_utf16().collect())
     }
@@ -71,7 +71,8 @@ pub fn number(n: f64) -> String {
     let mut digits: String = digits.chars().filter(|c| *c != '.').collect();
     // Of two shortest forms that are as near, the one that ends even, as
     // browsers print it: 22.776809692382812, not ...813.
-    if digits.ends_with(['1', '3', '5', '7', '9']) {
+    let decimals = digits.len() as i32 - 1 - exp;
+    if digits.ends_with(['1', '3', '5', '7', '9']) && ties(n, decimals) {
         let all = format!("{:.40e}", n.abs());
         let all: String = all.split('e').next().unwrap_or("").replace('.', "");
         let (low, rest) = all.split_at(digits.len().min(all.len()));
@@ -101,6 +102,19 @@ pub fn number(n: f64) -> String {
         format!("{}{rest}e{sign}{}", &digits[..1], exp.abs())
     };
     format!("{sign}{body}")
+}
+
+/// Whether the number can be as near to two texts with so many decimals: it is
+/// in the middle of them only if it ends one decimal later. A number that is
+/// an odd one times two to the power of `-n` has `n` decimals.
+fn ties(n: f64, decimals: i32) -> bool {
+    let (exp, part) = ((n.to_bits() >> 52 & 0x7ff) as i32, n.to_bits() & ((1 << 52) - 1));
+    let (whole, exp) = match exp {
+        0 => (part, -1074),
+        e => (part | 1 << 52, e - 1075),
+    };
+    let last = -(exp + whole.trailing_zeros() as i32);
+    last <= 0 || last == decimals + 1
 }
 
 pub fn is_space(c: char) -> bool {
@@ -266,5 +280,39 @@ mod tests {
         ] {
             assert_eq!(number(n), text);
         }
+    }
+
+    /// The check that saves the long form says no only when the long form
+    /// would too.
+    #[test]
+    fn ties_are_found() {
+        assert_eq!(number(22.776_809_692_382_812), "22.776809692382812");
+        assert_eq!(number(5e-324), "5e-324");
+        let mut found = 0;
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for i in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // Numbers of single precision end soon, which makes ties.
+            let n = match i % 2 {
+                0 => f64::from(f32::from_bits(x as u32)),
+                _ => f64::from_bits(x),
+            };
+            if !n.is_finite() {
+                continue;
+            }
+            let e = format!("{n:e}");
+            let (d, exp) = e.split_once('e').expect("an exponent");
+            let d = d.trim_start_matches('-').replace('.', "");
+            let all = format!("{:.800e}", n.abs()).replace('.', "");
+            let rest = &all.split('e').next().expect("digits")[d.len()..];
+            if rest.starts_with('5') && rest[1..].bytes().all(|b| b == b'0') {
+                found += 1;
+                let decimals = d.len() as i32 - 1 - exp.parse::<i32>().expect("a number");
+                assert!(ties(n, decimals), "{n}");
+            }
+        }
+        assert!(found > 10, "{found}");
     }
 }

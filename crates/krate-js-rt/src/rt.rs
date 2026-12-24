@@ -835,7 +835,7 @@ impl<'g> Ctx<'g> {
         debug_assert!(s.is_ascii());
         match s.as_bytes() {
             [one] => V::Str(self.unit_text(*one)),
-            _ => self.text(Text::Ascii(s.into())),
+            _ => self.text(Text::ascii(s)),
         }
     }
 
@@ -855,9 +855,11 @@ impl<'g> Ctx<'g> {
         if let Some(Some(s)) = self.units.borrow().get(i) {
             return s;
         }
-        let s = self.pools.strs.alloc(JsStr::new(Text::Ascii(
-            (i as u8 as char).to_string().into(),
-        )));
+        // With its name, so that comparing it to a literal is one look.
+        let mut one = [0];
+        let one = (i as u8 as char).encode_utf8(&mut one);
+        let named = self.atom_entry(self.atom(one)).0;
+        let s = named.unwrap_or_else(|| self.pools.strs.alloc(JsStr::new(Text::ascii(one))));
         self.units.borrow_mut()[i] = Some(s);
         s
     }

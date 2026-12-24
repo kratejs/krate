@@ -3,6 +3,8 @@
 use crate::object::{Func, IterState, Kind, Obj, Prop};
 use crate::rt::{Ctx, Cx, P};
 use crate::regs::{In, Out, cut};
+use crate::grown::Short;
+use crate::text::Digits;
 use crate::value::*;
 use std::cell::RefCell;
 
@@ -185,8 +187,8 @@ impl<'g> Ctx<'g> {
             V::Num(n) => {
                 if (0.0..10.0).contains(&n) && n.fract() == 0.0 {
                     self.unit_str(b'0' as u16 + n as u16)
-                } else if let Some(d) = crate::text::Digits::of(n) {
-                    self.text(Text::Ascii(d.text().into()))
+                } else if let Some(d) = Digits::of(n) {
+                    self.text(Text::ascii(d.text()))
                 } else {
                     self.str(&crate::text::number(n))
                 }
@@ -303,18 +305,28 @@ impl<'g> Ctx<'g> {
             _ => None,
         };
         if let Some(n) = parts.iter().fold(Some(0), room) {
+            let mut short = Short::EMPTY;
+            let fits = n <= Short::MOST
+                && parts.iter().all(|p| match p {
+                    V::Str(s) => short.push(s.ascii().unwrap_or_default()),
+                    V::Num(n) => Digits::of(*n).is_some_and(|d| short.push(d.text())),
+                    _ => false,
+                });
+            if fits {
+                return Ok(Text::Short(short));
+            }
             let mut all = String::with_capacity(n);
             for p in parts {
                 match p {
                     V::Str(s) => all.push_str(s.ascii().unwrap_or_default()),
-                    V::Num(n) => match crate::text::Digits::of(*n) {
+                    V::Num(n) => match Digits::of(*n) {
                         Some(d) => all.push_str(d.text()),
                         None => all.push_str(&crate::text::number(*n)),
                     },
                     _ => {}
                 }
             }
-            return Ok(Text::Ascii(all.into_boxed_str()));
+            return Ok(Text::ascii_owned(all));
         }
         let mut out = Builder::default();
         for p in parts {

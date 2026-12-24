@@ -1,6 +1,6 @@
 //! Values and strings.
 
-use crate::grown::{Grown, GrownStr};
+use crate::grown::{Grown, GrownStr, Short};
 use crate::heap::{Trace, Tracer};
 use crate::object::Obj;
 use crate::regs::In;
@@ -64,6 +64,8 @@ impl<'g> Trace<'g> for VarCell<'g> {
 }
 
 pub enum Text {
+    /// ASCII of a few characters, as most texts are.
+    Short(Short),
     /// Only ASCII, so that a byte is a code unit.
     Ascii(Box<str>),
     Wide(Box<[u16]>),
@@ -83,10 +85,30 @@ impl Text {
     #[inline(always)]
     pub fn view(&self) -> View<'_> {
         match self {
+            Text::Short(s) => View::Ascii(s.all()),
             Text::Ascii(s) => View::Ascii(s),
             Text::Wide(s) => View::Wide(s),
             Text::GrownAscii(s) => View::Ascii(s.all()),
             Text::GrownWide(s) => View::Wide(s.all()),
+        }
+    }
+
+    /// A text that is known to be ASCII.
+    #[inline]
+    pub fn ascii(s: &str) -> Text {
+        debug_assert!(s.is_ascii());
+        match Short::new(s) {
+            Some(s) => Text::Short(s),
+            None => Text::Ascii(s.into()),
+        }
+    }
+
+    /// The same of one that has its memory already.
+    pub fn ascii_owned(s: String) -> Text {
+        debug_assert!(s.is_ascii());
+        match Short::new(&s) {
+            Some(s) => Text::Short(s),
+            None => Text::Ascii(s.into_boxed_str()),
         }
     }
 
@@ -200,6 +222,11 @@ impl JsStr {
         if std::ptr::eq(self, other) {
             return true;
         }
+        // Texts that have different names are different.
+        let (a, b) = (self.atom.get(), other.atom.get());
+        if a != 0 && b != 0 && (a | b) & Atom::DYNAMIC == 0 {
+            return a == b;
+        }
         match (self.view(), other.view()) {
             (View::Ascii(a), View::Ascii(b)) => a == b,
             (View::Wide(a), View::Wide(b)) => a == b,
@@ -241,11 +268,20 @@ impl Builder {
         }
     }
 
+    /// `str` of a text that is known to be ASCII.
+    pub fn ascii(&mut self, s: &str) {
+        debug_assert!(s.is_ascii());
+        if self.wide.is_empty() {
+            self.ascii.push_str(s);
+        } else {
+            self.wide.extend(s.bytes().map(u16::from));
+        }
+    }
+
     pub fn js(&mut self, s: &JsStr) {
         match s.view() {
             // Known to be ASCII, so it is not looked at again.
-            View::Ascii(t) if self.wide.is_empty() => self.ascii.push_str(t),
-            View::Ascii(t) => self.str(t),
+            View::Ascii(t) => self.ascii(t),
             View::Wide(t) => self.units(t),
         }
     }
@@ -268,9 +304,9 @@ impl Builder {
 
     pub fn finish(self) -> Text {
         if self.wide.is_empty() {
-            Text::Ascii(self.ascii.into_boxed_str())
+            Text::ascii_owned(self.ascii)
         } else if self.wide.iter().all(|u| *u < 128) {
-            Text::Ascii(self.wide.iter().map(|u| *u as u8 as char).collect())
+            Text::ascii_owned(self.wide.iter().map(|u| *u as u8 as char).collect())
         } else {
             Text::Wide(self.wide.into_boxed_slice())
         }

@@ -12,6 +12,61 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
+/// A short text of ASCII, where a pointer to it would be.
+#[derive(Clone, Copy)]
+pub struct Short {
+    len: u8,
+    bytes: [u8; Short::MOST],
+}
+
+impl Short {
+    pub const MOST: usize = 22;
+
+    pub const EMPTY: Short = Short {
+        len: 0,
+        bytes: [0; Short::MOST],
+    };
+
+    #[inline]
+    pub fn new(s: &str) -> Option<Short> {
+        let mut t = Short::EMPTY;
+        t.push(s).then_some(t)
+    }
+
+    /// Adds `s`, when it has room.
+    #[inline]
+    pub fn push(&mut self, s: &str) -> bool {
+        let (at, s) = (self.len as usize, s.as_bytes());
+        let Some(to) = self.bytes.get_mut(at..at + s.len()) else {
+            return false;
+        };
+        // Two pieces that may cover each other, instead of a call that looks
+        // at the length again.
+        if let (Some(a), Some(b)) = (s.first_chunk::<8>(), s.last_chunk::<8>()) {
+            if let Some(m) = s.get(8..16) {
+                to[8..16].copy_from_slice(m);
+            }
+            to[..8].copy_from_slice(a);
+            let from = to.len() - 8;
+            to[from..].copy_from_slice(b);
+        } else {
+            for (to, b) in to.iter_mut().zip(s) {
+                *to = *b;
+            }
+        }
+        self.len += s.len() as u8;
+        true
+    }
+
+    #[inline(always)]
+    pub fn all(&self) -> &str {
+        // SAFETY: only `push` changes the fields. It keeps `len` within the
+        // array and puts whole texts one behind the other, so the first `len`
+        // bytes are UTF-8.
+        unsafe { str::from_utf8_unchecked(self.bytes.get_unchecked(..self.len as usize)) }
+    }
+}
+
 struct Head {
     /// How many texts use the buffer.
     users: Cell<usize>,
@@ -152,6 +207,23 @@ impl GrownStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_texts_hold_what_was_pushed() {
+        let all = "abcdefghijklmnopqrstuvwxyz";
+        for n in 0..=all.len() {
+            for m in 0..=all.len() - n {
+                let mut t = Short::EMPTY;
+                let fits = t.push(&all[..n]) && t.push(&all[n..n + m]);
+                assert_eq!(fits, n + m <= Short::MOST, "{n} {m}");
+                if fits {
+                    assert_eq!(t.all(), &all[..n + m]);
+                }
+            }
+        }
+        assert!(Short::new(all).is_none());
+        assert_eq!(size_of::<crate::value::Text>(), 24);
+    }
 
     #[test]
     fn texts_share_a_start_and_stay_what_they_were() {
