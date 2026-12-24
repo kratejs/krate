@@ -931,7 +931,7 @@ impl Doc {
             if style.get_box().display.is_none() {
                 continue;
             }
-            for &child in node.children.iter().rev() {
+            for &child in node.flat_children().iter().rev() {
                 stack.push(child);
             }
             // A negative tabindex takes an element out of the Tab order; it
@@ -1051,7 +1051,7 @@ impl Doc {
             {
                 continue;
             }
-            for &child in node.children.iter().rev() {
+            for &child in node.flat_children().iter().rev() {
                 stack.push(child);
             }
             if radio_name(&self.doc, n).as_deref() == Some(name.as_str())

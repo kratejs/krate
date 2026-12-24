@@ -26,6 +26,8 @@ pub(crate) struct Shadow {
     /// This node is a shadow root.
     pub(crate) is_root: bool,
     pub(crate) open: bool,
+    /// Made by the parser; the first `attachShadow` takes it over.
+    pub(crate) declarative: bool,
     /// On a root: the style sheets inside it.
     pub(crate) styles: Option<Box<AuthorStyles<DocumentStyleSheet>>>,
     /// On an element that is assigned: the slot.
@@ -79,6 +81,15 @@ impl Node {
     /// otherwise the parent (the host for a shadow root).
     pub fn flat_parent_id(&self) -> Option<NodeId> {
         self.shadow_data().and_then(|s| s.slot).or(self.parent)
+    }
+
+    /// The parent in the flat tree: the host for what is right in its root.
+    pub(crate) fn flat_tree_parent(&self) -> Option<&Node> {
+        let parent = &self.tree()[self.flat_parent_id()?];
+        match parent.is_shadow_root() {
+            true => parent.parent_node(),
+            false => Some(parent),
+        }
     }
 
     /// The shadow root whose tree holds this node.
@@ -137,6 +148,61 @@ impl BaseDocument {
     pub fn shadow_root_of(&self, host: NodeId) -> Option<(NodeId, bool)> {
         let root = self.get_node(host)?.shadow_root_id()?;
         Some((root, self.get_node(root)?.shadow_data()?.open))
+    }
+
+    /// Makes the roots that `<template shadowrootmode>` declares in a page.
+    pub fn attach_declarative_shadow_roots(&mut self) {
+        let mut stack = vec![self.root_node().id];
+        while let Some(id) = stack.pop() {
+            let node = &self.nodes[id];
+            let template = node
+                .element_data()
+                .filter(|e| e.name.local == local_name!("template"));
+            let mode = template.and_then(|e| e.attr(crate::LocalName::from("shadowrootmode")));
+            let open = match mode {
+                Some("open") => Some(true),
+                Some("closed") => Some(false),
+                _ => None,
+            };
+            let (Some(open), Some(host)) = (open, node.parent) else {
+                stack.extend(node.children.iter().rev().copied());
+                continue;
+            };
+            if self.nodes[host].element_data().is_none() || self.shadow_root_of(host).is_some() {
+                continue;
+            }
+            let mut mutator = self.mutate();
+            let contents = mutator.template_contents(id);
+            let name = crate::QualName::new(None, crate::ns!(html), "#document-fragment".into());
+            let root = mutator.create_element(name, Vec::new());
+            drop(mutator);
+            self.attach_shadow(host, root, open);
+            if let Some(data) = self.nodes[root].shadow_data_mut() {
+                data.declarative = true;
+            }
+            let mut mutator = self.mutate();
+            mutator.reparent_children(contents, root);
+            mutator.remove_and_drop_node(id);
+            drop(mutator);
+            stack.push(root);
+        }
+    }
+
+    /// The root the parser made for a host, emptied for a script that
+    /// attaches one of the same mode.
+    pub fn take_declarative_root(&mut self, host: NodeId, open: bool) -> Option<NodeId> {
+        let root = self.get_node(host)?.shadow_root_id()?;
+        let data = self.nodes[root].shadow_data_mut()?;
+        if !data.declarative || data.open != open {
+            return None;
+        }
+        data.declarative = false;
+        self.mutate().remove_and_drop_all_children(root);
+        Some(root)
+    }
+
+    pub fn shadow_root_count(&self) -> usize {
+        self.shadow_roots.len()
     }
 
     /// The elements of a shadow tree that are slots, in tree order.

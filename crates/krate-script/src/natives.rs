@@ -1262,6 +1262,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     // Shadow trees and custom elements.
     def!("attachShadow", |s, host: f64, open: i32| {
         let doc = s.doc();
+        if let Some(root) = doc.take_declarative_root(nid(host), open != 0) {
+            return num(root);
+        }
         let root = parse::holder(&mut doc.mutate(), FRAGMENT);
         if doc.attach_shadow(nid(host), root, open != 0) {
             num(root)
@@ -1270,6 +1273,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             -1.0
         }
     });
+    def!("shadows", |s| s.doc().shadow_root_count() as i32);
     def!("shadowRoot", |s, host: f64| out(s
         .doc()
         .get_node(nid(host))

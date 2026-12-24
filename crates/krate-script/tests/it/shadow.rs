@@ -11,6 +11,10 @@ fn open(name: &str, body: &str) -> Page {
     std::fs::create_dir_all(&root).unwrap();
     // The engine has no named access on the window.
     let body = body.replacen("<script>", "<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;\n", 1);
+    let body = match body.contains("<script>") {
+        true => body,
+        false => format!("{body}<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;</script>"),
+    };
     let page = format!(
         "<!doctype html><html><head><style>body {{ margin: 0 }} div {{ height: 10px }}</style></head><body>{body}"
     );
@@ -151,4 +155,21 @@ fn slotchange_tells_what_was_assigned() {
     );
     eval(&mut page, "(h.append('a'), h.append(document.createElement('p')), 1)");
     assert_eq!(eval(&mut page, "got.join()"), "2");
+}
+
+#[test]
+fn declared_roots_tab_order_and_reuse() {
+    let mut page = open(
+        "shadow-declared",
+        "<div id=h><template shadowrootmode=open><style>p { height: 25px; margin: 0 }</style><p id=p>in</p><button id=first>1</button><slot></slot></template><button id=second>2</button></div>\
+         <button id=third>3</button>",
+    );
+    assert_eq!(eval(&mut page, "[h.shadowRoot.getElementById('p').getBoundingClientRect().height, h.querySelector('template'), h.shadowRoot.children.length].join()"), "25,,4");
+    let mut order = Vec::new();
+    for _ in 0..3 {
+        page.exec("key Tab");
+        order.push(eval(&mut page, "(() => { let a = document.activeElement; return a.shadowRoot ? a.shadowRoot.activeElement.id : a.id })()"));
+    }
+    assert_eq!(order, ["first", "second", "third"]);
+    assert_eq!(eval(&mut page, "(() => { const r = h.attachShadow({mode: 'open'}); return r === h.shadowRoot && r.childNodes.length === 0 })()"), "true");
 }

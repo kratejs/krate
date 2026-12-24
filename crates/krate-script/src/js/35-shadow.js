@@ -365,3 +365,7 @@ class CustomElementRegistry {
 }
 globalThis.CustomElementRegistry = CustomElementRegistry;
 globalThis.customElements = new CustomElementRegistry();
+
+// Roots the page declared in its markup.
+shadowCount = n.shadows();
+reactions += shadowCount;

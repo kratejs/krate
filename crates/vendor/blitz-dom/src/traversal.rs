@@ -190,19 +190,19 @@ impl BaseDocument {
         let mut look_in_children = true;
         loop {
             // Next is first child
-            let next = if look_in_children && !node.children.is_empty() {
-                let node_id = node.children[0];
+            let next = if look_in_children && !node.flat_children().is_empty() {
+                let node_id = node.flat_children()[0];
                 &self.nodes[node_id]
             }
             // Next is next sibling or parent
-            else if let Some(parent) = node.parent_node() {
+            else if let Some(parent) = node.flat_tree_parent() {
                 let self_idx = parent
-                    .children
+                    .flat_children()
                     .iter()
                     .position(|id| *id == node.id)
                     .unwrap();
                 // Next is next sibling
-                if let Some(sibling_id) = parent.children.get(self_idx + 1) {
+                if let Some(sibling_id) = parent.flat_children().get(self_idx + 1) {
                     look_in_children = true;
                     &self.nodes[*sibling_id]
                 }
@@ -232,7 +232,7 @@ impl BaseDocument {
     /// The node that comes last within `node`'s subtree in document order,
     /// which is what precedes `node`'s successor in reverse order.
     fn deepest_last_descendant<'a>(&'a self, mut node: &'a Node) -> &'a Node {
-        while let Some(last_child_id) = node.children.last() {
+        while let Some(last_child_id) = node.flat_children().last() {
             node = &self.nodes[*last_child_id];
         }
         node
@@ -244,16 +244,16 @@ impl BaseDocument {
         let start_id = start.id;
         let mut node = start;
         loop {
-            let prev = if let Some(parent) = node.parent_node() {
+            let prev = if let Some(parent) = node.flat_tree_parent() {
                 let self_idx = parent
-                    .children
+                    .flat_children()
                     .iter()
                     .position(|id| *id == node.id)
                     .unwrap();
                 // Previous is the deepest last descendant of the previous
                 // sibling, or the parent when there is no previous sibling
                 if self_idx > 0 {
-                    self.deepest_last_descendant(&self.nodes[parent.children[self_idx - 1]])
+                    self.deepest_last_descendant(&self.nodes[parent.flat_children()[self_idx - 1]])
                 } else {
                     parent
                 }

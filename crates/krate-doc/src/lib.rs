@@ -188,6 +188,9 @@ impl Doc {
 
         let t0 = Instant::now();
         let mut doc = HtmlDocument::from_html(html, config).into_inner();
+        if html.contains("shadowrootmode") {
+            doc.attach_declarative_shadow_roots();
+        }
         // The provider answers inside `fetch`, so every response (and those
         // of nested requests such as fonts named by a stylesheet) is queued
         // by the time the messages are handled.
