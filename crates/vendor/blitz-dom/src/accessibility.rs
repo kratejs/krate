@@ -211,7 +211,7 @@ impl BlitzDomNode {
         match &self.data {
             NodeData::Text(data) => out.push(&data.content),
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for &child_id in &self.children {
+                for &child_id in self.flat_children() {
                     self.with(child_id).write_flat_text_content(out);
                 }
             }

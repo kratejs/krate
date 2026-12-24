@@ -182,7 +182,7 @@ pub(crate) fn break_allowed_between(before: Option<char>, after: Option<char>) -
 fn inline_children(node: &crate::Node) -> impl Iterator<Item = NodeId> + '_ {
     node.before()
         .into_iter()
-        .chain(node.children.iter().copied())
+        .chain(node.flat_children().iter().copied())
         .chain(node.after())
 }
 

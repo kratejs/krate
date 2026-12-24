@@ -143,6 +143,11 @@ impl BaseDocument {
 
         // Process messages that have been sent to our message channel (e.g. loaded resource)
         self.handle_messages();
+        // Krate patch: see `crate::shadow`.
+        if !self.shadow_roots.is_empty() {
+            self.flush_pending_device_changes();
+            self.update_shadow_trees();
+        }
 
         // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
         // still loading, don't resolve styles or layout (matching how browsers block

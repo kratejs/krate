@@ -25,10 +25,10 @@ pub(super) fn collect_list_item_children(
 ) {
     // Krate patch: most boxes have no list items.
     let is_other = |id: NodeId| doc.nodes.marks.of(id) & (LIST_ITEM | MARKER) == 0;
-    if doc.nodes[node_id].children.iter().all(|id| is_other(*id)) {
+    if doc.nodes[node_id].flat_children().iter().all(|id| is_other(*id)) {
         return;
     }
-    let mut children = doc.nodes[node_id].children.clone();
+    let mut children = doc.nodes[node_id].flat_children().clone();
     if reversed {
         children.reverse();
     }

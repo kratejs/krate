@@ -425,6 +425,9 @@ pub struct BaseDocument {
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
     /// Whether the DOM or focus changed since the accessibility tree was last pushed
     pub(crate) has_changes: bool,
+    /// Krate patch: see `crate::shadow`. Empty for most documents.
+    pub(crate) shadow_roots: Vec<NodeId>,
+    pub(crate) shadow_styles_dirty: bool,
     /// Set of changed nodes for updating the accessibility tree
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
 
@@ -616,6 +619,8 @@ impl BaseDocument {
             pending_resource_deallocations: Vec::new(),
 
             has_changes: false,
+            shadow_roots: Vec::new(),
+            shadow_styles_dirty: false,
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
@@ -1343,6 +1348,9 @@ impl BaseDocument {
             for &child in &node.children {
                 self.drop_node_ignoring_parent_with(child, on_drop);
             }
+            if let Some(root) = node.shadow_root_id() {
+                self.drop_node_ignoring_parent_with(root, on_drop);
+            }
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
@@ -1564,6 +1572,24 @@ impl BaseDocument {
     }
 
     pub fn add_stylesheet_for_node(&mut self, stylesheet: DocumentStyleSheet, node_id: NodeId) {
+        // Krate patch: a sheet inside a shadow tree applies to that tree alone.
+        if self.nodes[node_id].containing_shadow_root().is_some() {
+            crate::net::fetch_font_face(
+                self.tx.clone(),
+                self.id,
+                Some(node_id),
+                &stylesheet.0,
+                &self.net_provider,
+                &self.shell_provider,
+                &self.guard.read(),
+                self.abort_signal.as_ref(),
+            );
+            if let Some(element) = self.nodes[node_id].element_data_mut() {
+                element.special_data = SpecialElementData::Stylesheet(stylesheet);
+            }
+            self.shadow_styles_dirty = true;
+            return;
+        }
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
         self.stylesheet_generation += 1;
 
@@ -1806,6 +1832,20 @@ impl BaseDocument {
     }
 
     fn snapshot_node_impl(&mut self, node_id: NodeId, changed_attr: Option<&LocalName>) {
+        // Krate patch: `:host()`, `::slotted()` and `::part()` reach across the
+        // boundary, so an attribute around a shadow tree restyles its host.
+        if changed_attr.is_some() && !self.shadow_roots.is_empty() {
+            if let Some(node) = self.nodes.get(node_id) {
+                let host = match node.containing_shadow_root() {
+                    Some(root) => self.nodes[root].parent,
+                    None => node.shadow_root_id().map(|_| node_id),
+                };
+                if let Some(host) = host {
+                    self.nodes[host].set_restyle_hint(RestyleHint::restyle_subtree());
+                    self.nodes[host].mark_ancestors_dirty();
+                }
+            }
+        }
         let node = &mut self.nodes[node_id];
 
         // Do not snapshot nodes that have never been styled. A snapshot records an element's
@@ -2667,6 +2707,9 @@ impl BaseDocument {
         if changes.is_empty() {
             return;
         }
+
+        // Krate patch: media queries of shadow trees are answered anew.
+        self.shadow_styles_dirty |= !self.shadow_roots.is_empty();
 
         let media_data = make_media_data(&self.viewport, self.media_type.clone());
         let device = self.stylist.device_mut();

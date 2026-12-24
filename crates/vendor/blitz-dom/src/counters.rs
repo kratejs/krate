@@ -236,7 +236,7 @@ impl BaseDocument {
                 texts.insert((id, true), text);
             }
         }
-        for &child in &node.children {
+        for &child in node.flat_children() {
             if self.nodes[child].is_element() {
                 self.count(child, depth + 1, scope, texts);
             }

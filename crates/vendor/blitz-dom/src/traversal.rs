@@ -80,7 +80,7 @@ impl Iterator for AncestorTraverser<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let current_node = self.doc.get_node(self.current)?;
-        self.current = current_node.parent?;
+        self.current = current_node.flat_parent_id()?;
         Some(self.current)
     }
 }
@@ -153,6 +153,11 @@ impl BaseDocument {
                 iter_subtree_mut_inner(doc, child_id, cb);
             }
             doc.nodes[node_id].children = children;
+            // Krate patch: a shadow tree goes where its host goes.
+            if let Some(root) = doc.nodes[node_id].shadow_root_id() {
+                cb(root, doc);
+                iter_subtree_mut_inner(doc, root, cb);
+            }
         }
     }
 

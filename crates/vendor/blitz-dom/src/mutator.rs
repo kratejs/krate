@@ -1358,7 +1358,10 @@ impl<'doc> DocumentMutator<'doc> {
 
             // If the node has an "id" attribute, store it in the ID map.
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
-                doc.add_to_id_map(&id_attr, node_id);
+                // Krate patch: the document does not find what a shadow tree holds.
+                if node.containing_shadow_root().is_none() {
+                    doc.add_to_id_map(&id_attr, node_id);
+                }
             }
             if doc.nodes[node_id].data.is_element_with_tag_name(&local_name!("base")) {
                 doc.base_elements.push(node_id);
@@ -1566,6 +1569,8 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn unload_stylesheet(&mut self, node_id: NodeId) {
+        // Krate patch: the sheets of shadow trees are gathered anew.
+        self.doc.shadow_styles_dirty |= !self.doc.shadow_roots.is_empty();
         let node = &mut self.doc.nodes[node_id];
         let Some(element) = node.element_data_mut() else {
             unreachable!();

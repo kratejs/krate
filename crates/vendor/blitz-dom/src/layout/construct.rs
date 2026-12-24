@@ -87,7 +87,7 @@ impl LayoutChildren {
 
     fn maybe_push_anon_block(&mut self, doc: &mut BaseDocument) {
         fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
-            for child_id in doc.nodes[node_id].children.iter().copied() {
+            for child_id in doc.nodes[node_id].flat_children().iter().copied() {
                 let child = &doc.nodes[child_id];
                 if !child.is_collapsible_whitespace_node() {
                     return false;
@@ -183,7 +183,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
         child_node.data.kind() != NodeKind::Comment
     }));
@@ -264,7 +264,7 @@ fn push_hoisted_children_and_pseudos(
         push_hoisted_child(doc, before, out, wrap);
     }
     // Take children array from node to avoid borrow checker issues.
-    let children = std::mem::take(&mut doc.nodes[container_node_id].children);
+    let children = doc.nodes[container_node_id].take_flat_children();
     for child_id in children.iter().copied() {
         let child = &doc.nodes[child_id];
         if child.data.kind() == NodeKind::Comment || child.is_collapsible_whitespace_node() {
@@ -272,7 +272,7 @@ fn push_hoisted_children_and_pseudos(
         }
         push_hoisted_child(doc, child_id, out, wrap);
     }
-    doc.nodes[container_node_id].children = children;
+    doc.nodes[container_node_id].put_flat_children(children);
     if let Some(after) = doc.nodes[container_node_id].after() {
         push_hoisted_child(doc, after, out, wrap);
     }
@@ -283,7 +283,7 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
         layout_children.push(before);
     }
     let marks = &node.tree().marks;
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
         let mark = marks.of(*child_id);
         if mark & (PLAIN | COMMENT) != 0 {
             return mark & PLAIN != 0;
@@ -334,7 +334,7 @@ fn classify_flow_children(
     // in the container's formatting context, and any other pseudo generates its own
     // inline or block box in that formatting context.
     let pseudo_ids = node.before().into_iter().chain(node.after());
-    let child_ids = node.children.iter().copied().chain(pseudo_ids);
+    let child_ids = node.flat_children().iter().copied().chain(pseudo_ids);
     for child_id in child_ids {
         // Krate patch: the mark has the answer to all that is asked below.
         let mark = doc.nodes.marks.of(child_id);
@@ -556,7 +556,7 @@ fn collect_layout_children_with_wrap(
     // Skip further construction if the node has no children or psuedo-children
     {
         let node = &doc.nodes[container_node_id];
-        if node.children.is_empty() && node.before().is_none() && node.after().is_none() {
+        if node.flat_children().is_empty() && node.before().is_none() && node.after().is_none() {
             return;
         }
     }
@@ -584,7 +584,7 @@ fn collect_layout_children_with_wrap(
             // display:contents hoists its text content into the container.
             let container = &doc.nodes[container_node_id];
             let has_text_node_or_contents = container
-                .children
+                .flat_children()
                 .iter()
                 .copied()
                 .chain(container.before())
@@ -869,7 +869,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
 /// collected, after it had been asked about them.
 fn flush_contents_pseudos(doc: &mut BaseDocument, node_id: NodeId) {
     let mut at = 0;
-    while let Some(&child_id) = doc.nodes[node_id].children.get(at) {
+    while let Some(&child_id) = doc.nodes[node_id].flat_children().get(at) {
         at += 1;
         if doc.nodes.marks.of(child_id) & (PLAIN | COMMENT) != 0 {
             continue;

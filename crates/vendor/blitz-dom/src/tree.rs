@@ -49,6 +49,8 @@ pub struct NodeTree {
     /// Krate patch: nodes that were styled `position: sticky`, for
     /// `BaseDocument::sticky_boxes`. Some may not be any more.
     pub(crate) sticky: Mutex<Vec<NodeId>>,
+    /// Krate patch: see `crate::shadow`. Never goes back to false.
+    pub(crate) has_shadow_roots: bool,
     /// Krate patch: see `marks`.
     pub(crate) marks: Marks,
     /// Krate patch: see `layout::block_runs`.
@@ -73,6 +75,7 @@ impl NodeTree {
             viewport_scroll: crate::Point::ZERO,
             verified: 0,
             sticky: Mutex::default(),
+            has_shadow_roots: false,
             marks: Marks::default(),
             block_runs: Default::default(),
             float_keys: Default::default(),

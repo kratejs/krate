@@ -49,6 +49,9 @@ pub(crate) fn parse_classes(value: &str) -> ThinVec<Atom> {
 }
 
 pub struct ElementData {
+    /// Krate patch: see `crate::shadow`.
+    pub(crate) shadow: crate::shadow::ShadowSlot,
+
     /// The elements tag name, namespace and prefix
     pub name: QualName,
 
@@ -334,6 +337,7 @@ impl Clone for ElementData {
     /// styled or laid out.
     fn clone(&self) -> Self {
         Self {
+            shadow: Default::default(),
             name: self.name.clone(),
             id: self.id.clone(),
             classes: self.classes.clone(),
@@ -464,6 +468,7 @@ impl ElementData {
             list_item_data: None,
             special_data: SpecialElementData::None,
             template_contents: None,
+            shadow: Default::default(),
             used_box: Default::default(),
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),

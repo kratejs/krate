@@ -106,7 +106,7 @@ impl BaseDocument {
         }
 
         let mut damage_from_children = RestyleDamage::empty();
-        let children = std::mem::take(&mut self.nodes[node_id].children);
+        let children = self.nodes[node_id].take_flat_children();
         for child in children.iter() {
             if !self.nodes.marks.is_clean(*child) {
                 damage_from_children |= self.propagate_damage_flags(*child);
@@ -140,7 +140,7 @@ impl BaseDocument {
         damage |= damage_from_children;
 
         // Put children back
-        self.nodes[node_id].children = children;
+        self.nodes[node_id].put_flat_children(children);
 
         // Krate patch: a `<select>` shows the text of an option, also of elements in
         // one, which have no styles to say that they changed.
@@ -376,7 +376,7 @@ impl BaseDocument {
             if id != node_id && !node.may_have_boxes() && self.nodes.marks.is_clean(id) {
                 continue;
             }
-            stack.extend(node.children.iter().copied());
+            stack.extend(node.flat_children().iter().copied());
             stack.extend(node.anonymous_blocks.iter().copied());
             stack.extend(node.before());
             stack.extend(node.after());
@@ -461,7 +461,7 @@ impl BaseDocument {
         }
         // What moved into one has not changed itself.
         if node_holds_no_boxes && !hidden {
-            for child in self.nodes[node_id].children.clone() {
+            for child in self.nodes[node_id].flat_children().clone() {
                 if self.nodes.get(child).is_some_and(crate::node::Node::may_have_boxes) {
                     self.hide_boxes(child);
                 }
@@ -470,7 +470,7 @@ impl BaseDocument {
         let hidden = hidden || node_holds_no_boxes;
         let node = &mut self.nodes[node_id];
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
-        let children = std::mem::take(&mut node.children);
+        let children = node.take_flat_children();
         if has_damage && !is_anonymous {
             self.note_change(node_id);
         }
@@ -496,7 +496,7 @@ impl BaseDocument {
 
         let node = &mut self.nodes[node_id];
         node.anonymous_blocks = anonymous_blocks;
-        node.children = children;
+        node.put_flat_children(children);
         node.clear_damage_mut();
         node.unset_damaged_descendants();
         node.unset_dirty_descendants();

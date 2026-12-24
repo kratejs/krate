@@ -356,7 +356,7 @@ impl Node {
     /// The `dirty_descendants` flag, if this node kind carries it (element or
     /// document nodes). Returns `None` for text/comment nodes.
     #[inline]
-    fn dirty_descendants_flag(&self) -> Option<&AtomicBool> {
+    pub(crate) fn dirty_descendants_flag(&self) -> Option<&AtomicBool> {
         match &self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
                 Some(&data.dirty_descendants)
@@ -743,7 +743,7 @@ impl Node {
     /// This propagates the dirty flag up the tree so that the style traversal
     /// knows to visit the subtree containing this node.
     pub fn mark_ancestors_dirty(&self) {
-        let mut current_id = self.parent;
+        let mut current_id = self.flat_parent_id();
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
             parent.touch();
@@ -754,7 +754,7 @@ impl Node {
                     break;
                 }
             }
-            current_id = parent.parent;
+            current_id = parent.flat_parent_id();
         }
     }
 
@@ -1237,6 +1237,9 @@ impl Node {
 
     // Get the nth node in the parents child list
     pub fn forward(&self, n: usize) -> Option<&Node> {
+        if self.is_shadow_root() {
+            return None;
+        }
         let child_idx = self.child_index().unwrap_or(0);
         self.tree()[self.parent?]
             .children
@@ -1245,6 +1248,9 @@ impl Node {
     }
 
     pub fn backward(&self, n: usize) -> Option<&Node> {
+        if self.is_shadow_root() {
+            return None;
+        }
         let child_idx = self.child_index().unwrap_or(0);
         if child_idx < n {
             return None;

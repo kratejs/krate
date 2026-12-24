@@ -282,7 +282,7 @@ pub(crate) fn build_table_context(
     let wm = table_wm(doc, table_root_node_id);
     let root_node = &mut doc.nodes[table_root_node_id];
 
-    let children = std::mem::take(&mut root_node.children);
+    let children = root_node.take_flat_children();
 
     let Some(stylo_styles) = root_node.primary_styles() else {
         panic!("Ignoring table because it has no styles");
@@ -602,7 +602,7 @@ pub(crate) fn build_table_context(
         .chain(oof_children.iter().map(|(node_id, _)| *node_id))
         .collect();
     let root_node = &mut doc.nodes[table_root_node_id];
-    root_node.children = children;
+    root_node.put_flat_children(children);
 
     (
         TableContext {
@@ -793,7 +793,7 @@ fn collect_columns(
     match display.inside() {
         DisplayInside::TableColumnGroup => {
             let first_column = columns.len();
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
+            let children = doc.nodes[node_id].take_flat_children();
             for child_id in children.iter().copied() {
                 collect_columns(doc, child_id, wm, columns, column_sizes);
                 // Krate patch: what is no column in a group of them is no box.
@@ -804,14 +804,14 @@ fn collect_columns(
                     doc.hide_boxes(child_id);
                 }
             }
-            doc.nodes[node_id].children = children;
+            doc.nodes[node_id].put_flat_children(children);
             for column in &mut columns[first_column..] {
                 column.group.get_or_insert(node_id);
             }
         }
         DisplayInside::TableColumn => {
             // Krate patch: nor is anything in a column.
-            for child_id in node.children.clone() {
+            for child_id in node.flat_children().clone() {
                 if doc.nodes[child_id].may_have_boxes() {
                     doc.hide_boxes(child_id);
                 }
@@ -954,7 +954,7 @@ fn collect_table_cells(
         | DisplayInside::TableFooterGroup
         | DisplayInside::Contents => {
             let first_row = rows.len();
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
+            let children = doc.nodes[node_id].take_flat_children();
             for child_id in children.iter().copied() {
                 // Krate patch: a box that is no table part is laid out as a
                 // cell, and its own boxes are still to be built, as are those
@@ -991,7 +991,7 @@ fn collect_table_cells(
                     percent_columns,
                 );
             }
-            doc.nodes[node_id].children = children;
+            doc.nodes[node_id].put_flat_children(children);
             if display.inside() != DisplayInside::Contents {
                 for row in &mut rows[first_row..] {
                     row.group.get_or_insert(node_id);
@@ -1015,7 +1015,7 @@ fn collect_table_cells(
                 anonymous: false,
             });
 
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
+            let children = doc.nodes[node_id].take_flat_children();
             for child_id in children.iter().copied() {
                 collect_table_cells(
                     doc,
@@ -1033,7 +1033,7 @@ fn collect_table_cells(
                     percent_columns,
                 );
             }
-            doc.nodes[node_id].children = children;
+            doc.nodes[node_id].put_flat_children(children);
         }
         _ if is_anonymous_cell || display.inside() == DisplayInside::TableCell => {
             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);

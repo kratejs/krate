@@ -64,6 +64,7 @@ mod counters;
 mod scrollbars;
 pub use scrollbars::{ScrollbarHit, ScrollbarGeometry, ScrollbarPart, ScrollbarPlatform, WebkitLook};
 mod selection;
+mod shadow;
 /// Implementations that interact with servo's style engine
 mod stylo;
 mod stylo_to_cursor_icon;
