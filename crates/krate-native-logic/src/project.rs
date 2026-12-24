@@ -230,6 +230,12 @@ pub fn write(plan: &Plan, out: &Path, runtime: &Runtime<'_>) -> std::io::Result<
             .collect();
         let _ = writeln!(code, "        ({page:?}, &[{}]),", list.join(", "));
     }
+    // Inline scripts by their text, for the router, which makes them again.
+    code.push_str("    ],\n    inline: &[\n");
+    for (name, key) in written.scripts.iter().filter(|s| s.1.contains('#')) {
+        let hash = krate_logic_abi::script_hash(&plan.scripts[key]);
+        let _ = writeln!(code, "        ({hash:#x}, &{name}::MOD),");
+    }
     code.push_str("    ],\n};\nkrate_js_rt::logic_library!(SITE);\n");
     write_changed(&out.join("krate_app_logic/Cargo.toml"), &toml)?;
     write_changed(&out.join("krate_app_logic/lib.rs"), &code)?;

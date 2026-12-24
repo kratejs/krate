@@ -10,6 +10,8 @@ use std::cell::RefCell;
 pub struct Site {
     pub modules: &'static [&'static ModInfo],
     pub pages: &'static [(&'static str, &'static [&'static ModInfo])],
+    /// The inline scripts, by the hash of their text.
+    pub inline: &'static [(u64, &'static ModInfo)],
 }
 
 pub struct Page {
@@ -21,7 +23,10 @@ pub struct Page {
 impl Page {
     pub fn new(host: Box<dyn Host>, site: &'static Site) -> Self {
         let mut vm = Vm::new();
-        vm.enter(|cx| cx.open(host, site.modules));
+        vm.enter(|cx| {
+            cx.open(host, site.modules);
+            cx.know(site);
+        });
         Page {
             vm: RefCell::new(vm),
             site,
@@ -138,8 +143,9 @@ impl Logic for Page {
         *self.vm.borrow_mut() = Vm::new();
     }
 
-    // Not written yet; without this the default would end the app.
-    fn traversed(&self, _url: &str, _state: &str) {}
+    fn traversed(&self, url: &str, state: &str) {
+        self.with(|cx| cx.traversed(url, state));
+    }
 
     fn open_first(&self, page: &str, count: u32) -> bool {
         let Some((_, scripts)) = self.site.pages.iter().find(|p| p.0 == page) else {

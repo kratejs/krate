@@ -4,11 +4,11 @@
 //! with what is outside the document: the first place of each operation here
 //! is where that one starts from.
 
-use blitz_dom::{BaseDocument, NodeData, NodeId, QualName};
 use crate::heap::Lent;
+use blitz_dom::{BaseDocument, NodeData, NodeId, QualName};
 use krate_doc::editing::script::Scripted;
-use krate_logic_abi::pack;
 use krate_doc::{Dispatcher, Doc, dom as d, parse, toplayer};
+use krate_logic_abi::pack;
 use krate_logic_abi::{Host, Node, inserted};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -40,6 +40,17 @@ pub struct Shared {
     pub stress: Cell<bool>,
     /// What went to the console of a `Page`.
     pub logs: RefCell<Vec<(u32, String)>>,
+    /// The entries of the session with their states, and the one that is shown.
+    entries: RefCell<Vec<(String, String)>>,
+    entry: Cell<usize>,
+    /// The page scrolls itself on the way back; this host never does.
+    pub manual: Cell<bool>,
+    /// Scripts for an engine beside the logic, which is not here.
+    pub beside: RefCell<Vec<String>>,
+    /// Pages it would have loaded.
+    pub navigated: RefCell<Vec<String>>,
+    /// Entries the session went to, which the page has to be told.
+    pub traversed: RefCell<VecDeque<(String, String)>>,
 }
 
 pub struct DocHost {
@@ -199,6 +210,19 @@ impl DocHost {
         self.shared.clone()
     }
 
+    /// A file of the site, by its address.
+    fn file(&self, url: &str) -> Option<Vec<u8>> {
+        let u = url::Url::parse(url).ok()?;
+        if u.origin() != self.url.borrow().origin() {
+            return None;
+        }
+        let path = u.path().trim_start_matches('/');
+        if path.split('/').any(|p| p == "..") {
+            return None;
+        }
+        std::fs::read(self.files.as_ref()?.join(path)).ok()
+    }
+
     fn answer(&self, id: u32, url: &str) {
         let page = self.url.borrow();
         let found = url::Url::parse(url)
@@ -210,6 +234,10 @@ impl DocHost {
                     path.push_str("index.html");
                 }
                 let root = self.files.as_ref()?;
+                // A page is asked for without its file, as a link names it.
+                if !root.join(&path).is_file() && root.join(&path).join("index.html").is_file() {
+                    path.push_str("/index.html");
+                }
                 let ok = !path.split('/').any(|p| p == "..");
                 ok.then(|| std::fs::read(root.join(&path)).ok())
                     .flatten()
@@ -754,7 +782,9 @@ impl Host for DocHost {
             }
             "clipReadFormat" => {
                 let text = self.clipboard.borrow();
-                let text = text.as_ref().filter(|_| strings.first() == Some(&&b"text/plain"[..]));
+                let text = text
+                    .as_ref()
+                    .filter(|_| strings.first() == Some(&&b"text/plain"[..]));
                 return pack(&[], &text.iter().map(|t| t.as_bytes()).collect::<Vec<_>>());
             }
             "clipWriteFormats" => {
@@ -813,7 +843,16 @@ impl Host for DocHost {
         parts(&u)
     }
     fn history_length(&self) -> u32 {
-        1
+        self.shared.entries.borrow().len().max(1) as u32
+    }
+    fn scroll_restoration(&self, manual: bool) {
+        self.shared.manual.set(manual);
+    }
+    fn exists(&self, url: &str) -> bool {
+        self.file(url).is_some()
+    }
+    fn run_beside(&self, url: &str) {
+        self.shared.beside.borrow_mut().push(url.to_string());
     }
     fn set_indeterminate(&self, n: Node, on: bool) {
         self.with(|doc| d::set_indeterminate(doc, id(n), on));
@@ -825,7 +864,7 @@ impl Host for DocHost {
         }
     }
     fn navigate(&self, url: &str, _: bool) {
-        eprintln!("navigate {url}");
+        self.shared.navigated.borrow_mut().push(url.to_string());
     }
     fn sanitize_value(&self, n: Node, kind: &str, text: &str) -> String {
         self.with(|doc| krate_doc::editing::list::sanitized(doc, id(n), kind, text))
@@ -844,16 +883,7 @@ impl Host for DocHost {
         krate_doc::editing::dates::text(kind, number)
     }
     fn image_size(&self, url: &str) -> Vec<f64> {
-        let page = self.url.borrow();
-        let bytes = url::Url::parse(url)
-            .ok()
-            .filter(|u| u.origin() == page.origin())
-            .and_then(|u| {
-                let path = u.path().trim_start_matches('/').to_string();
-                let ok = !path.split('/').any(|p| p == "..");
-                let root = self.files.as_ref()?;
-                ok.then(|| std::fs::read(root.join(path)).ok()).flatten()
-            });
+        let bytes = self.file(url);
         match bytes {
             Some(b) => {
                 let (w, h) = d::image_size(&b);
@@ -1052,7 +1082,15 @@ impl Host for DocHost {
             Err(_) => Vec::new(),
         }
     }
-    fn push_state(&self, url: &str, state: &str, _: bool) {
+    fn push_state(&self, url: &str, state: &str, replace: bool) {
+        let mut all = self.shared.entries.borrow_mut();
+        if all.is_empty() {
+            all.push((self.url.borrow().to_string(), "null".into()));
+        }
+        let at = self.shared.entry.get() + usize::from(!replace);
+        all.truncate(at);
+        all.push((url.to_string(), state.to_string()));
+        self.shared.entry.set(at);
         if let Ok(u) = url::Url::parse(url) {
             *self.url.borrow_mut() = u;
         }
@@ -1061,8 +1099,18 @@ impl Host for DocHost {
     fn state(&self) -> Option<String> {
         self.state.borrow().clone()
     }
-    /// One page is one entry here.
-    fn history_go(&self, _: i32) {}
+    fn history_go(&self, by: i32) {
+        let to = self.shared.entry.get() as i64 + i64::from(by);
+        let all = self.shared.entries.borrow();
+        let Some(entry) = usize::try_from(to).ok().and_then(|i| all.get(i)) else {
+            return;
+        };
+        self.shared.entry.set(to as usize);
+        if let Ok(u) = url::Url::parse(&entry.0) {
+            *self.url.borrow_mut() = u;
+        }
+        self.shared.traversed.borrow_mut().push_back(entry.clone());
+    }
 }
 
 /// Lets `ms` milliseconds pass on the virtual clock of a `DocHost`, as
@@ -1078,6 +1126,11 @@ pub fn advance(vm: &mut crate::Vm, host: &Shared, ms: f64) {
         let answer = host.answers.borrow_mut().pop_front();
         if let Some(a) = answer {
             vm.enter(|cx| cx.answer(a.id, a.part, a.status, &a.text, &a.bytes));
+            continue;
+        }
+        let went = host.traversed.borrow_mut().pop_front();
+        if let Some((url, state)) = went {
+            vm.enter(|cx| cx.traversed(&url, &state));
             continue;
         }
         let wait = vm.enter(|cx| cx.turn(false));

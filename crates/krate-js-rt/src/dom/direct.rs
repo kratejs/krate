@@ -65,7 +65,7 @@ pub(crate) fn put_in<'g>(
         // With an observer to tell, or for its error.
         return insert(cx, parent, node(cx, id), maybe(cx, before)).map(drop);
     }
-    dom(cx).detached.borrow_mut().remove(&id);
+    loads::look(cx);
     Ok(())
 }
 

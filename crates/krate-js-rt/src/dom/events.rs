@@ -333,6 +333,10 @@ impl<'g> Ctx<'g> {
     ) -> u32 {
         // Not an event of the page: the renderer says it after `keydown` and
         // `change` of an Enter in a field.
+        if kind == "besideran" {
+            loads::ran_beside(self, text);
+            return 0;
+        }
         if kind == "implicitsubmit" {
             self.submit_implicitly(target);
             self.run_jobs();

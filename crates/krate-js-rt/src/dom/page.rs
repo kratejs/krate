@@ -23,11 +23,28 @@ impl<'g> Ctx<'g> {
             on: RefCell::default(),
             hooks: Default::default(),
             exact: RefCell::default(),
+            site: Cell::default(),
+            loads: RefCell::default(),
+            loaded: RefCell::default(),
+            beside: RefCell::default(),
+            platform: RefCell::default(),
+            script: Cell::new(V::Null),
+            manual: Cell::new(false),
+            at: RefCell::default(),
         }));
+        let at = host(self).url();
+        dom(self).at.replace(at);
+        // After a reload the entry has the state it was given.
+        if let Some(s) = host(self).state()
+            && let Ok(state) = crate::builtins::json_parse(self, &s)
+        {
+            dom(self).state.set(state);
+        }
         web::install(self);
         // Their names are made before the scripts make any of their own.
         modules.iter().for_each(|m| self.register(m));
         self.set_global("document", node(self, host(self).document()));
+        loads::platform(self, &HashSet::new());
     }
 
     /// `import(...)` of a module that was compiled in.

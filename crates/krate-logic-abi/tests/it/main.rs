@@ -172,11 +172,27 @@ fn a_panic_does_not_cross() {
     assert!(l.open("a"));
 }
 
+#[test]
+fn a_script_with_only_a_text_has_an_address() {
+    use krate_logic_abi::{script_hash, script_text, script_url};
+    for (text, module) in [
+        ("a = 1 % 2, 'é';\n", false),
+        ("", true),
+        ("import 'x'", true),
+    ] {
+        let url = script_url(text, module);
+        assert!(url.is_ascii() && !url.contains([' ', '\n']));
+        assert_eq!(script_text(&url), Some((text.to_string(), module)));
+    }
+    assert_eq!(script_text("https://a.example/x.js"), None);
+    assert_ne!(script_hash("a"), script_hash("b"));
+}
+
 /// The numbers of operations are part of the interface: this list only grows,
 /// at its end, and `VERSION` with it.
 #[test]
 fn numbers_stay() {
     assert_eq!(VERSION, 3);
-    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 117));
+    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 119));
     assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 16));
 }

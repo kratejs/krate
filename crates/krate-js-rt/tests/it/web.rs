@@ -96,6 +96,16 @@ fn links_have_the_tokens_of_their_rel() {
 }
 
 #[test]
+fn links_and_scripts_that_a_script_makes_load() {
+    check("loads");
+}
+
+#[test]
+fn a_page_hears_when_the_session_goes_back() {
+    check("history");
+}
+
+#[test]
 fn media_queries() {
     check("media");
 }
@@ -275,10 +285,20 @@ fn what_a_page_logs_reaches_the_host() {
     });
     let modules: &'static [&'static ModInfo] = Box::leak(Box::new([parts[0], *script]));
     let pages = Box::leak(Box::new([("page.html", modules)]));
-    let page = Page::new(Box::new(host), Box::leak(Box::new(Site { modules, pages })));
+    let page = Page::new(
+        Box::new(host),
+        Box::leak(Box::new(Site {
+            modules,
+            pages,
+            inline: &[],
+        })),
+    );
     assert!(page.open("page.html"));
     let logs = shared.logs.borrow();
-    assert_eq!(logs.first(), Some(&(1, "auto auto manual null".to_string())));
+    assert_eq!(
+        logs.first(),
+        Some(&(1, "auto auto manual null".to_string()))
+    );
 }
 
 #[test]
@@ -289,4 +309,61 @@ fn elements_have_their_handler_properties() {
 #[test]
 fn what_controls_stand_on() {
     check("adjacent");
+}
+
+/// The engine beside the logic runs what the build has not seen, unless it
+/// needs what only compiled code has.
+#[test]
+fn inline_scripts_the_build_has_not_seen_go_to_the_engine() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(&dir, "page.html")).expect("the page");
+    let host = DocHost::new(doc, &format!("{}/page.html", krate_doc::ORIGIN)).expect("an address");
+    let shared = host.shared();
+    Vm::new().enter(|cx| {
+        cx.open(Box::new(host), &[]);
+        let add = |text: &str| {
+            let doc = cx.get_named(V::Obj(cx.global()), "document").ok().unwrap();
+            let s = cx
+                .call_named(doc, "createElement", &[cx.str("script")])
+                .ok()
+                .unwrap();
+            cx.set_named(s, "textContent", cx.str(text)).ok().unwrap();
+            let body = cx.get_named(doc, "body").ok().unwrap();
+            cx.call_named(body, "appendChild", &[s]).ok().unwrap();
+            cx.console.take().join("\n")
+        };
+        assert!(add("document.title = 'x'; const cart = 1").contains("runs on the script engine"));
+        cx.set_global("cart", V::Num(1.0));
+        // A name it declares, and a member of something else.
+        assert!(add("var cart = 2; a.cart").contains("runs on the script engine"));
+        let why = add("window.cart += 1; console.log(cart)");
+        assert!(why.contains("it uses `cart`"), "{why}");
+        assert_eq!(shared.beside.borrow().len(), 2);
+    });
+}
+
+/// A fragment is empty and without a parent once it was put in: nothing else
+/// would ever free it.
+#[test]
+fn fragments_are_freed_after_they_were_put_in() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pages");
+    let doc = krate_doc::Doc::open(&krate_doc::Options::new(&dir, "page.html")).expect("the page");
+    let host = DocHost::new(doc, &format!("{}/page.html", krate_doc::ORIGIN)).expect("an address");
+    let mut vm = Vm::new();
+    vm.enter(|cx| {
+        cx.open(Box::new(host), &[]);
+        let doc = cx.get_named(V::Obj(cx.global()), "document").ok().unwrap();
+        let body = cx.get_named(doc, "body").ok().unwrap();
+        for _ in 0..50 {
+            let f = cx
+                .call_named(doc, "createDocumentFragment", &[])
+                .ok()
+                .unwrap();
+            cx.call_named(f, "append", &[cx.str("text")]).ok().unwrap();
+            cx.call_named(body, "appendChild", &[f]).ok().unwrap();
+        }
+    });
+    assert!(vm.enter(|cx| cx.node_count().1) >= 50);
+    vm.collect();
+    assert_eq!(vm.enter(|cx| cx.node_count().1), 0);
 }

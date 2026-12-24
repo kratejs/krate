@@ -53,6 +53,49 @@ pub fn missing(what: &str) -> ! {
     panic!("the native renderer has no `{what}` for compiled pages yet")
 }
 
+/// What an inline script of the site is known by: a hash of its text, the same
+/// for the build and for the page (FNV-1a).
+pub fn script_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+const SCRIPT: &str = "data:text/javascript";
+
+/// The address `Host::run_beside` takes for a script that has only a text.
+pub fn script_url(text: &str, module: bool) -> String {
+    let mut out = format!("{SCRIPT}{},", if module { ";type=module" } else { "" });
+    for b in text.bytes() {
+        match b {
+            b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => out.push(b as char),
+            b => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The text in such an address, and whether it is a module.
+pub fn script_text(url: &str) -> Option<(String, bool)> {
+    let (kind, text) = url.strip_prefix(SCRIPT)?.split_once(',')?;
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [b, after @ ..] = rest {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match after {
+            [a, c, more @ ..] if *b == b'%' => {
+                out.push((hex(*a)? * 16 + hex(*c)?) as u8);
+                rest = more;
+            }
+            _ => {
+                out.push(*b);
+                rest = after;
+            }
+        }
+    }
+    Some((String::from_utf8(out).ok()?, kind == ";type=module"))
+}
+
 /// `insert` answers with one of these.
 pub mod inserted {
     pub const DONE: u32 = 0;
@@ -264,6 +307,13 @@ interface! {
         /// is made by [`pack`], the answer too. The one operation from inside
         /// which the host calls the logic (`Logic::user_event`).
         fn editing(name: &str, numbers: &[f64], strings: &[u8]) -> Vec<u8>;
+
+        /// Whether there is a file at an address: what tells `load` from
+        /// `error` for a link or a script that a script made.
+        fn exists(url: &str) -> bool;
+        /// `history.scrollRestoration`: with `manual` the page itself scrolls
+        /// when the session goes to another entry of its document.
+        fn scroll_restoration(manual: bool) -> ();
     }
 }
 

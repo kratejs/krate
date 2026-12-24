@@ -167,6 +167,8 @@ pub struct State {
     scale: Cell<f32>,
     dark: Cell<bool>,
     scroll: Cell<(f64, f64)>,
+    /// The page scrolls itself on the way back.
+    manual: Cell<bool>,
     navigation: RefCell<Option<Navigation>>,
     frame: Cell<bool>,
     /// Reads the files of the site, as the document does.
@@ -199,6 +201,7 @@ impl State {
             scale: Cell::new(1.0),
             dark: Cell::new(false),
             scroll: Cell::default(),
+            manual: Cell::default(),
             navigation: RefCell::default(),
             frame: Cell::new(false),
             files: RefCell::default(),
@@ -384,7 +387,10 @@ impl State {
         if to.same_document {
             self.set_url(&to.url);
             self.traversals.borrow_mut().push((to.url, to.state));
-            self.scroll_root(to.scroll.0, to.scroll.1);
+            // Before the page hears of it, so not when it wants to do this.
+            if !self.manual.get() {
+                self.scroll_root(to.scroll.0, to.scroll.1);
+            }
             self.net.wake();
         } else {
             self.load(&to.url, false, Some(to.index));
@@ -1128,6 +1134,13 @@ impl Host for Bridge {
     fn set_indeterminate(&self, n: Node, on: bool) {
         self.0.redraw();
         d::set_indeterminate(self.doc(), id(n), on);
+    }
+    fn scroll_restoration(&self, manual: bool) {
+        self.0.manual.set(manual);
+    }
+    fn exists(&self, url: &str) -> bool {
+        let files = self.0.files.borrow().clone();
+        files.is_some_and(|f| f.read_url(url).is_some())
     }
     fn image_size(&self, url: &str) -> Vec<f64> {
         let files = self.0.files.borrow().clone();

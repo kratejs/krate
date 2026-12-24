@@ -191,6 +191,7 @@ pub(super) static NODE: &[FnInfo] = methods! {
         let id = id_of(cx, this)?;
         let deep = arg(args, 0).truthy();
         let new = host(cx).clone_node(id, deep);
+        loads::copied(cx, id, new);
         Ok(new_node(cx, new))
     };
     "isEqualNode" 1 |cx, this, args| {

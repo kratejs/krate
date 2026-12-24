@@ -146,7 +146,7 @@ fn site() -> Option<&'static Site> {
     let modules: &'static [&'static ModInfo] = Box::leak(modules.into_boxed_slice());
     let page: &'static str = Box::leak(format!("{name}.html").into_boxed_str());
     let pages = Box::leak(Box::new([(page, modules)]));
-    Some(Box::leak(Box::new(Site { modules, pages })))
+    Some(Box::leak(Box::new(Site { modules, pages, inline: &[] })))
 }
 
 unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {

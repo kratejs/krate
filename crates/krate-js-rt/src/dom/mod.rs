@@ -48,18 +48,20 @@ mod element;
 mod errors;
 mod events;
 mod exotic;
+mod loads;
 mod nodes;
 mod page;
 mod web;
 mod window;
 
+pub(crate) use direct::current_event;
 use document::*;
 use element::*;
-use events::*;
-pub(crate) use direct::current_event;
-pub use events::{dispatch, fire, new_event};
-use nodes::*;
 pub(crate) use errors::{uncaught, unhandled};
+use events::*;
+pub use events::{dispatch, fire, new_event};
+pub(crate) use loads::{platform, window_names};
+use nodes::*;
 pub(crate) use window::install;
 
 /// Prototypes of the platform's objects.
@@ -200,6 +202,21 @@ pub struct Dom<'g> {
     next: Cell<u32>,
     event: Cell<V<'g>>,
     pub known: RefCell<Vec<&'static ModInfo>>,
+    site: Cell<Option<&'static crate::page::Site>>,
+    /// Links and scripts a script made that have not loaded yet.
+    loads: RefCell<Vec<NodeId>>,
+    /// Links that loaded, and what.
+    loaded: RefCell<FastMap<NodeId, String>>,
+    /// Scripts an engine beside the logic runs.
+    beside: RefCell<Vec<(NodeId, String)>>,
+    /// Names on the window that the platform put there.
+    platform: RefCell<HashSet<u32>>,
+    /// The classic script that runs.
+    script: Cell<V<'g>>,
+    /// The page scrolls itself on the way back.
+    manual: Cell<bool>,
+    /// The address the page was last told.
+    at: RefCell<String>,
     state: Cell<V<'g>>,
     ready: Cell<&'static str>,
     /// The names of the handler properties of events.
@@ -309,6 +326,8 @@ impl<'g> Dom<'g> {
         let there = |id: &NodeId| self.host.node_type(*id) != 0;
         self.ties.borrow_mut().retain(|id, _| there(id));
         self.marks.borrow_mut().retain(there);
+        self.loads.borrow_mut().retain(there);
+        self.loaded.borrow_mut().retain(|id, _| there(id));
     }
 
     fn id(&self) -> u32 {
@@ -518,6 +537,9 @@ fn put_attribute(cx: Cx<'_>, id: NodeId, name: &str, value: Option<&str>) {
     if let Some(old) = old {
         record(cx, Change::Attribute(id, name, old));
     }
+    if matches!(name, "href" | "rel" | "src") {
+        loads::changed(cx, id, name);
+    }
 }
 
 /// `CharacterData.replaceData`, in UTF-16 units; the document moves the ranges
@@ -549,7 +571,9 @@ fn insert<'g>(cx: Cx<'g>, parent: NodeId, v: V<'g>, before: V<'g>) -> R<'g> {
     });
     let why = match host(cx).insert(parent, id, anchor) {
         inserted::DONE => {
-            dom(cx).detached.borrow_mut().remove(&id);
+            // It stays on the list of what may be freed until the next
+            // collection looks: a fragment has no parent after this either.
+            loads::look(cx);
             if let Some((added, was)) = moved
                 && !added.is_empty()
             {

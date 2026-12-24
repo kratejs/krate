@@ -5,7 +5,10 @@
 
 use std::cell::RefCell;
 
-use krate_logic_abi::{Entry, Host, Logic, Node, RemoteHost, Table, VERSION, outcome, serve_logic};
+use krate_logic_abi::{
+    Entry, Host, Logic, Node, RemoteHost, Table, VERSION, outcome, script_text, script_url,
+    serve_logic,
+};
 
 use crate::logic::{app_of, press, text};
 use crate::paper::play_in;
@@ -38,7 +41,12 @@ impl Logic for Page {
         true
     }
 
-    fn event(&self, kind: &str, target: Node, _: bool, _: &[f64], _: &str) -> u32 {
+    fn event(&self, kind: &str, target: Node, _: bool, _: &[f64], text: &str) -> u32 {
+        // What the engine ran for the logic, by its address.
+        if kind == "besideran" {
+            let (what, _) = script_text(text).expect("an inline script");
+            self.say(&format!("ran {} bytes;", what.len()));
+        }
         if kind != "click" {
             return 0;
         }
@@ -54,6 +62,21 @@ impl Logic for Page {
             }
             "theirs" => {
                 self.say("theirs;");
+                0
+            }
+            "manual" | "auto" => {
+                self.host.flush();
+                let url = format!("{}two", self.host.url());
+                self.host.push_state(&url, "null", false);
+                self.host.scroll_to(0.0, 300.0);
+                let id = self.host.attribute(target, "id");
+                self.host
+                    .scroll_restoration(id.as_deref() == Some("manual"));
+                self.host.history_go(-1);
+                0
+            }
+            "inline" => {
+                self.host.run_beside(&script_url(INLINE, false));
                 0
             }
             "push" => {
@@ -88,6 +111,9 @@ impl Logic for Page {
     fn environment_changed(&self, _: bool) {}
     fn scrolled(&self) {}
     fn traversed(&self, url: &str, state: &str) {
+        if self.host.element_by_id("tall").is_some() {
+            return self.say(&format!("at {};", self.host.viewport()[3]));
+        }
         self.say(&format!(
             "moved {} {state};",
             url.rsplit('/').next().unwrap_or_default()
@@ -136,6 +162,43 @@ const PAGE: &str = r##"<button id=ours>ours</button> <button id=theirs>theirs</b
 <button id=push>push</button> <button id=forth>forth</button> <button id=back>back</button>
 <button id=read>read</button> <input type=checkbox id=held> <p id=logic></p><p id=engine></p>
 <script src="/foreign.js"></script><script type=module src="/own.js"></script>"##;
+
+/// A script the build has not seen, as a page makes one from fetched HTML.
+const INLINE: &str = "globalThis.times = (globalThis.times || 0) + 1;
+document.getElementById('engine').textContent += `inline ${times} \u{e9};`;";
+
+#[test]
+fn an_inline_script_the_build_has_not_seen_runs_on_the_engine() {
+    let dir = app_of("inline", Some(entry as Entry), r#""index.html":"compiled""#);
+    let page = "<button id=inline>inline</button> <p id=logic></p><p id=engine></p>\
+        <script>document.getElementById('engine').textContent = 'ran twice'</script>";
+    play_in(dir, false, &[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        // The engine starts for it, and leaves the scripts of the page alone.
+        press(s, w, v, "inline");
+        text(s, v, "engine", "inline 1 \u{e9};");
+        press(s, w, v, "inline");
+        text(s, v, "engine", "inline 1 \u{e9};inline 2 \u{e9};");
+        let ran = format!("ran {0} bytes;ran {0} bytes;", INLINE.len());
+        text(s, v, "logic", &ran);
+    });
+}
+
+/// A router keeps the place of the entry it leaves, so the page may not have
+/// moved when it hears of the way back.
+#[test]
+fn a_page_that_scrolls_itself_is_not_scrolled_on_the_way_back() {
+    let page = "<div id=top style='position: fixed; top: 0'><button id=manual>m</button> <button id=auto>a</button></div>\
+        <p id=logic></p><div id=tall style='height: 4000px'></div>";
+    for (id, at) in [("manual", "at 300;"), ("auto", "at 0;")] {
+        let dir = app_of("back", Some(entry as Entry), r#""index.html":"compiled""#);
+        play_in(dir, false, &[("/", page)], |s| {
+            let (w, v) = s.open("/");
+            press(s, w, v, id);
+            text(s, v, "logic", at);
+        });
+    }
+}
 
 #[test]
 fn a_script_of_another_origin_runs_beside_compiled_code() {

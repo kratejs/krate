@@ -15,9 +15,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use krate_doc::{
-    UserEvent, UserHook, UserKind,
-    BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook,
-    window_node,
+    BaseDocument, Doc, DomEvent, Event, Hooked, ListenerId, NodeId, Payload, ScriptHook, UserEvent,
+    UserHook, UserKind, window_node,
 };
 use krate_logic_abi::{Entry, Logic, RemoteLogic, Table, VERSION, outcome, serve_host};
 use krate_native_platform::backend::Renderer;
@@ -429,6 +428,22 @@ impl Scripts {
         let Some(page) = &self.page else {
             return;
         };
+        if let Some((text, module)) = krate_logic_abi::script_text(url) {
+            if !page.beside {
+                self.start_beside(doc, &[]);
+            }
+            let mut quoted = String::new();
+            krate_doc::json_str(&text, &mut quoted);
+            let module = if module { "s.type = 'module'; " } else { "" };
+            // It runs as the element gets into the document, and leaves it as it was.
+            let js = format!(
+                "{{const s = document.createElement('script'); {module}s.textContent = {quoted}; document.head.appendChild(s); s.remove()}}"
+            );
+            if let Err(e) = self.engine.eval_detached(doc, &js) {
+                eprintln!("krate: an inline script: {e}");
+            }
+            return;
+        }
         let mut quoted = String::new();
         krate_doc::json_str(url, &mut quoted);
         if !page.beside {
@@ -562,6 +577,13 @@ impl Scripts {
             .unwrap_or_default()
         {
             self.run_beside(doc, &url);
+            // The element that asked for it hears of it.
+            if let (Some(page), Some((state, _))) = (&self.page, &self.host) {
+                let none = krate_logic_abi::Node(0);
+                state.enter(doc, || {
+                    page.logic.event("besideran", none, false, &[], &url)
+                });
+            }
         }
         let (Some(page), Some((state, _))) = (&mut self.page, &self.host) else {
             return tick;
@@ -815,11 +837,9 @@ fn changed(held: &Held, doc: &BaseDocument, node: NodeId) -> bool {
 /// After an engine started on a compiled page: the events of editing stay the
 /// compiled code's, and the listeners of the engine hear them too.
 fn heard_by_both(doc: &mut Doc, compiled: Option<UserHook>) {
-    let engine = doc.user_hook().filter(|e| {
-        compiled
-            .as_ref()
-            .is_none_or(|c| !std::rc::Rc::ptr_eq(c, e))
-    });
+    let engine = doc
+        .user_hook()
+        .filter(|e| compiled.as_ref().is_none_or(|c| !std::rc::Rc::ptr_eq(c, e)));
     let (Some(compiled), Some(engine)) = (compiled.clone(), engine) else {
         doc.set_user_hook(compiled);
         return;

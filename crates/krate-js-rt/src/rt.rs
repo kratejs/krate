@@ -4,8 +4,8 @@ use crate::heap::{Pools, Tracer};
 use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots};
 use crate::regs::{In, Out};
 use crate::value::*;
-use std::collections::HashSet;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -482,8 +482,10 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn init(&'g self) {
-        let object =
-            self.pools.objs.object(self.no_proto(), Slots::default(), Kind::Plain);
+        let object = self
+            .pools
+            .objs
+            .object(self.no_proto(), Slots::default(), Kind::Plain);
         object.is_proto.set(true);
         #[cfg(feature = "dom")]
         let count = BUILTINS + crate::dom::H::COUNT;
@@ -701,7 +703,10 @@ impl<'g> Ctx<'g> {
                 return (None, NO_INDEX);
             };
             let s = *m.string.get_or_insert_with(|| {
-                let s = self.pools.strs.alloc(JsStr::new(crate::text::text(&m.text)));
+                let s = self
+                    .pools
+                    .strs
+                    .alloc(JsStr::new(crate::text::text(&m.text)));
                 s.atom.set(a.0);
                 s
             });
@@ -950,7 +955,9 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn alloc_with(&'g self, proto: &'g Obj<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
-        self.pools.objs.object(self.root_of(Some(proto)), Slots::default(), kind)
+        self.pools
+            .objs
+            .object(self.root_of(Some(proto)), Slots::default(), kind)
     }
 
     /// The object a constructor makes: of `new.target` when a class extends it.
@@ -1005,7 +1012,9 @@ impl<'g> Ctx<'g> {
             m.shapes[site].set(Some(s));
             s
         });
-        self.pools.objs.object(shape, Slots::from_slice(values), Kind::Plain)
+        self.pools
+            .objs
+            .object(shape, Slots::from_slice(values), Kind::Plain)
     }
 
     #[inline(always)]
@@ -1568,8 +1577,17 @@ impl<'g> Ctx<'g> {
         for d in info.deps {
             self.run_module(d)?;
         }
+        #[cfg(feature = "dom")]
+        let before = info
+            .url
+            .starts_with("krate:")
+            .then(|| crate::dom::window_names(self));
         (info.run)(self, &[], V::Undef, &[])?;
         m.state.set(2);
+        #[cfg(feature = "dom")]
+        if let Some(before) = before {
+            crate::dom::platform(self, &before);
+        }
         Ok(())
     }
 

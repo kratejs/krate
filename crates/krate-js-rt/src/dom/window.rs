@@ -38,13 +38,74 @@ pub(super) static URL_METHODS: &[FnInfo] = methods! {
     "toString" 0 |cx, this, _| url_part(cx, this, 0);
 };
 
+/// A place to scroll to; one that is not given stays as it is.
+fn offset<'g>(cx: Cx<'g>, v: V<'g>, now: f64) -> R<'g, f64> {
+    if matches!(v, V::Undef) {
+        return Ok(now);
+    }
+    let n = cx.to_num(v)?;
+    Ok(if n.is_nan() { 0.0 } else { n })
+}
+
+/// Goes to an address; the host knows a part of this page from another page.
+fn visit<'g>(cx: Cx<'g>, v: V<'g>, replace: bool) -> R<'g> {
+    let text = cx.to_string(v)?;
+    let to = host(cx).parse_url(&text, Some(&host(cx).url()));
+    let Some(to) = to.first() else {
+        let why = format!(
+            "Failed to set the 'href' property on 'Location': '{text}' is not a valid URL."
+        );
+        return error(cx, "SyntaxError", &why);
+    };
+    host(cx).navigate(to, replace);
+    Ok(V::Undef)
+}
+fn visit_part<'g>(cx: Cx<'g>, part: u32, v: V<'g>) -> R<'g> {
+    let v = cx.to_string(v)?;
+    let to = host(cx).set_url_part(&host(cx).url(), part, &v);
+    if let Some(to) = to.first() {
+        host(cx).navigate(to, false);
+    }
+    Ok(V::Undef)
+}
+pub(super) static LOCATION: &[FnInfo] = methods! {
+    "assign" 1 |cx, _, args| visit(cx, arg(args, 0), false);
+    "replace" 1 |cx, _, args| visit(cx, arg(args, 0), true);
+    "reload" 0 |cx, _, _| { host(cx).history_go(0); Ok(V::Undef) };
+};
+pub(super) static LOCATION_PROPS: Props = props! {
+    "href" |cx, this| url_part(cx, this, 0), set |cx, _this, v| visit(cx, v, false);
+    "protocol" |cx, this| url_part(cx, this, 1), set |cx, _this, v| visit_part(cx, 1, v);
+    "host" |cx, this| url_part(cx, this, 2), set |cx, _this, v| visit_part(cx, 2, v);
+    "hostname" |cx, this| url_part(cx, this, 3), set |cx, _this, v| visit_part(cx, 3, v);
+    "port" |cx, this| url_part(cx, this, 4), set |cx, _this, v| visit_part(cx, 4, v);
+    "pathname" |cx, this| url_part(cx, this, 5), set |cx, _this, v| visit_part(cx, 5, v);
+    "search" |cx, this| url_part(cx, this, 6), set |cx, _this, v| visit_part(cx, 6, v);
+    "hash" |cx, this| url_part(cx, this, 7), set |cx, _this, v| visit_part(cx, 7, v);
+};
+
 pub(super) static HISTORY: &[FnInfo] = methods! {
     "pushState" 3 |cx, _, args| go(cx, args, false);
     "replaceState" 3 |cx, _, args| go(cx, args, true);
     "back" 0 |cx, _, _| { host(cx).history_go(-1); Ok(V::Undef) };
     "forward" 0 |cx, _, _| { host(cx).history_go(1); Ok(V::Undef) };
+    "go" 1 |cx, _, args| {
+        let by = cx.to_num(arg(args, 0))?;
+        host(cx).history_go(if by.is_nan() { 0 } else { by as i32 });
+        Ok(V::Undef)
+    };
 };
 pub(super) static HISTORY_PROPS: Props = props! {
+    "length" |cx, _this| Ok(V::Num(host(cx).history_length().into()));
+    "scrollRestoration" |cx, _this| Ok(cx.str(if dom(cx).manual.get() { "manual" } else { "auto" })),
+        set |cx, _this, v| {
+            let v = cx.to_string(v)?;
+            if matches!(v.as_str(), "auto" | "manual") {
+                dom(cx).manual.set(v == "manual");
+                host(cx).scroll_restoration(v == "manual");
+            }
+            Ok(V::Undef)
+        };
     "state" |cx, _this| Ok(match dom(cx).state.get() { V::Undef => V::Null, v => v });
 };
 pub(super) fn go<'g>(cx: Cx<'g>, args: &[V<'g>], replace: bool) -> R<'g> {
@@ -62,6 +123,7 @@ pub(super) fn go<'g>(cx: Cx<'g>, args: &[V<'g>], replace: bool) -> R<'g> {
     };
     if let Some(to) = to.first() {
         host(cx).push_state(to, &state, replace);
+        loads::enter(cx, to);
     }
     Ok(V::Undef)
 }
@@ -204,8 +266,11 @@ pub(super) static WINDOW: &[FnInfo] = methods! {
             o @ V::Obj(_) => (cx.get_named(o, "left")?, cx.get_named(o, "top")?),
             x => (x, arg(args, 1)),
         };
-        let n = |v| cx.to_num(v).map(|n| if n.is_nan() { 0.0 } else { n });
-        let (x, y) = (n(x)?, n(y)?);
+        // How far it goes is known once what was put in has its layout.
+        host(cx).flush();
+        let now = host(cx).viewport();
+        let now = |at: usize| now.get(at).copied().unwrap_or(0.0);
+        let (x, y) = (offset(cx, x, now(2))?, offset(cx, y, now(3))?);
         host(cx).scroll_to(x, y);
         Ok(V::Undef)
     };
@@ -316,12 +381,21 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         arg(a, 1)
     ));
     let node_constants = [
-        "ELEMENT_NODE=1", "ATTRIBUTE_NODE=2", "TEXT_NODE=3", "CDATA_SECTION_NODE=4",
-        "PROCESSING_INSTRUCTION_NODE=7", "COMMENT_NODE=8", "DOCUMENT_NODE=9",
-        "DOCUMENT_TYPE_NODE=10", "DOCUMENT_FRAGMENT_NODE=11",
-        "DOCUMENT_POSITION_DISCONNECTED=1", "DOCUMENT_POSITION_PRECEDING=2",
-        "DOCUMENT_POSITION_FOLLOWING=4", "DOCUMENT_POSITION_CONTAINS=8",
-        "DOCUMENT_POSITION_CONTAINED_BY=16", "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC=32",
+        "ELEMENT_NODE=1",
+        "ATTRIBUTE_NODE=2",
+        "TEXT_NODE=3",
+        "CDATA_SECTION_NODE=4",
+        "PROCESSING_INSTRUCTION_NODE=7",
+        "COMMENT_NODE=8",
+        "DOCUMENT_NODE=9",
+        "DOCUMENT_TYPE_NODE=10",
+        "DOCUMENT_FRAGMENT_NODE=11",
+        "DOCUMENT_POSITION_DISCONNECTED=1",
+        "DOCUMENT_POSITION_PRECEDING=2",
+        "DOCUMENT_POSITION_FOLLOWING=4",
+        "DOCUMENT_POSITION_CONTAINS=8",
+        "DOCUMENT_POSITION_CONTAINED_BY=16",
+        "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC=32",
     ];
     let constructor = cx.get_named(V::Obj(p(H::Node)), "constructor");
     for (name, value) in node_constants.iter().filter_map(|c| c.split_once('=')) {
@@ -421,11 +495,12 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     let location = cx.object();
     cx.add_methods(location, URL_METHODS);
     add_props(cx, location, URL_PROPS);
+    cx.add_methods(location, LOCATION);
+    add_props(cx, location, LOCATION_PROPS);
     cx.set_global("location", V::Obj(location));
     let history = cx.object();
     cx.add_methods(history, HISTORY);
     add_props(cx, history, HISTORY_PROPS);
-    cx.define(history, cx.atom("scrollRestoration"), cx.str("auto"), 7);
     cx.set_global("history", V::Obj(history));
     let css = cx.object();
     cx.add_methods(css, CSS);

@@ -3419,6 +3419,7 @@ dependencies = [
 name = "krate-native-logic"
 version = "0.6.0"
 dependencies = [
+ "krate-logic-abi",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",

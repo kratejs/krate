@@ -27,6 +27,7 @@ pub(super) static DOCUMENT_PROPS: Props = props! {
     "head" |cx, this| first_tag(cx, this, "head");
     "documentElement" |cx, this| first_tag(cx, this, "html");
     "readyState" |cx, _this| Ok(cx.str(dom(cx).ready.get()));
+    "currentScript" |cx, _this| Ok(dom(cx).script.get());
     "URL" |cx, _this| Ok(cx.str(&host(cx).url()));
     "hidden" |_cx, _this| Ok(V::Bool(false));
     "defaultView" |cx, this| {
@@ -48,7 +49,9 @@ pub(super) static DOCUMENT_PROPS: Props = props! {
 };
 
 pub(super) fn create<'g>(cx: Cx<'g>, ns: &str, name: &str) -> V<'g> {
-    new_node(cx, host(cx).create_element(ns, name))
+    let id = host(cx).create_element(ns, name);
+    loads::made(cx, id, name);
+    new_node(cx, id)
 }
 
 pub(super) static DOCUMENT: &[FnInfo] = methods! {

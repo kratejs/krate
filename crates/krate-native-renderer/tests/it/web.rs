@@ -24,7 +24,11 @@ unsafe extern "C" fn user(version: u32, host: *const Table) -> *const Table {
     modules.push(*script);
     let modules: &'static [&'static ModInfo] = Box::leak(modules.into_boxed_slice());
     let pages = Box::leak(Box::new([("index.html", modules)]));
-    let site = Box::leak(Box::new(Site { modules, pages }));
+    let site = Box::leak(Box::new(Site {
+        modules,
+        pages,
+        inline: &[],
+    }));
     // SAFETY: the renderer made the table and keeps it.
     let host: Box<dyn Host> = Box::new(unsafe { RemoteHost::new(host) });
     serve_logic(Box::new(Page::new(host, site)))
