@@ -320,7 +320,7 @@ hand, and CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
 - **Packages** are those of the webview shell without its WebView2 runtime. The shell is
   in the platform packages for Windows.
 
-Open: the checks KR7320 to KR7264, the dependencies of packages, a release of the shell for Linux in
+Open: the checks KR7320 to KR7323, the dependencies of packages, a release of the shell for Linux in
 the npm packages, and what `native/renderer.md` lists as not built.
 
 ## 4. Values on the wire
