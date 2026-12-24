@@ -5,7 +5,10 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.7.0-alpha.6 (2026-12-24)
+
+Faster rebuilds in `krate dev`, and fixes for visual editors and other tools that work on a site while it runs. This is
+a prerelease: install it with `npm install @krate/core@alpha`.
 
 ### Changed
 
