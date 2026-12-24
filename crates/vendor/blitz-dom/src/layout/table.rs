@@ -197,6 +197,9 @@ pub struct TableRow {
     /// specified length `height`. Such rows do not receive excess table height when there
     /// are unconstrained rows to receive it instead.
     pub is_constrained: bool,
+    /// Krate patch: a box that is no table part and in no row has one of its
+    /// own, which is not a box: `node_id` is that of the box.
+    pub anonymous: bool,
 }
 
 /// The used width of one border side: border widths are not adjusted for
@@ -905,6 +908,8 @@ fn collect_table_cells(
             | DisplayInside::Flex
             | DisplayInside::Grid
             | DisplayInside::GridLanes
+            // Krate patch: a table in a table too (upstream drew nothing of it).
+            | DisplayInside::Table
     );
     if is_anonymous_cell {
         let parent_is_row = node
@@ -919,6 +924,7 @@ fn collect_table_cells(
                 group: None,
                 height: None,
                 is_constrained: false,
+                anonymous: true,
             });
         }
     }
@@ -947,6 +953,7 @@ fn collect_table_cells(
                             | DisplayInside::Flex
                             | DisplayInside::Grid
                             | DisplayInside::GridLanes
+                            | DisplayInside::Table
                             | DisplayInside::TableCell
                     )
                 });
@@ -991,6 +998,7 @@ fn collect_table_cells(
                 group: None,
                 height,
                 is_constrained: height.is_some(),
+                anonymous: false,
             });
 
             let children = std::mem::take(&mut doc.nodes[node_id].children);
@@ -1169,7 +1177,9 @@ fn collect_table_cells(
             //     display.inside()
             // );
         }
-        DisplayInside::TableColumnGroup | DisplayInside::TableColumn | DisplayInside::Table => {
+        DisplayInside::TableColumnGroup | DisplayInside::TableColumn => {
+            // Krate patch: a column is no box.
+            node.forget_own_box();
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             //Ignore
         }
@@ -1178,7 +1188,7 @@ fn collect_table_cells(
             // Ignore
         }
         // Handled by the guarded arm above
-        DisplayInside::TableCell => {}
+        DisplayInside::TableCell | DisplayInside::Table => {}
     }
 }
 
@@ -1581,7 +1591,8 @@ impl TableContext {
         }
         let mut groups: Vec<(NodeId, f32, f32)> = Vec::new();
         for (row, &(top, bottom)) in self.rows.iter().zip(&row_y) {
-            if !top.is_finite() || !bottom.is_finite() {
+            // Krate patch: the row's place would replace that of the box.
+            if row.anonymous || !top.is_finite() || !bottom.is_finite() {
                 continue;
             }
             doc.mark_unrounded(row.node_id);

@@ -306,7 +306,8 @@ impl ElementCx<'_, '_> {
             .map(|row| {
                 [
                     row.group.and_then(background_color),
-                    background_color(row.node_id),
+                    // Krate patch: not that of a box that is its own row.
+                    (!row.anonymous).then(|| background_color(row.node_id)).flatten(),
                 ]
             })
             .collect();

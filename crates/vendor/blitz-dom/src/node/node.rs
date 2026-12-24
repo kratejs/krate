@@ -561,10 +561,10 @@ impl Node {
                 data.final_layout = taffy::Layout::new();
             }
         }
-        if self.layout_children.get_mut().take().is_none() {
+        let listed = self.layout_children.get_mut().take().is_some();
+        if self.paint_children.get_mut().take().is_none() && !listed {
             return;
         }
-        *self.paint_children.get_mut() = None;
         self.forget_paint_index();
         self.flags.reset_construction_flags();
         if let Some(element) = self.element_data_mut() {

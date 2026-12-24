@@ -175,3 +175,38 @@ fn boxes_beside_floats_follow_them() {
     check(body, |doc| doc.remove(at(doc, "#f")));
     check(body, |doc| doc.set_text_content(at(doc, "#a"), "short"));
 }
+
+/// A table that is in a table and in no cell of it is laid out in one, as
+/// browsers wrap it.
+#[test]
+fn a_table_in_a_table_is_drawn() {
+    let body = "<section id=s>d<table><tr><td><button id=b>b</button></table></section>";
+    let whole = load(&body.replace("id=s", "id=s style='display:inline-table'"));
+    let button = whole.rect(at(&whole, "#b")).unwrap();
+    assert!(button[2] > 0.0 && button[3] > 0.0, "{button:?}");
+    check(body, |doc| doc.set_attribute(at(doc, "#s"), "style", "display:inline-table"));
+}
+
+/// A box that becomes a column is none any more.
+#[test]
+fn a_column_lists_nothing() {
+    let mut doc = load("<div style='display:table'><div id=c><p>text</p></div></div>");
+    let column = at(&doc, "#c");
+    doc.set_attribute(column, "style", "display:table-column");
+    doc.resolve();
+    let node = doc.inner().get_node(column).unwrap();
+    assert!(node.layout_children.borrow().is_none() && node.paint_children.borrow().is_none());
+}
+
+/// A box in a table and in no row gets a row and a cell of its own, and keeps
+/// the size of that cell: the row's replaced it.
+#[test]
+fn a_box_with_a_row_of_its_own_keeps_its_column() {
+    let doc = load(
+        "<div style='display:table'><div id=a>x</div><div style='display:table-row'>\
+         <div style='display:table-cell'>1</div>\
+         <div style='display:table-cell'>a much longer second column</div></div></div>",
+    );
+    let width = doc.rect(at(&doc, "#a")).unwrap()[2];
+    assert!(width < 50.0, "{width}");
+}
