@@ -7,7 +7,8 @@ var LOG = (...parts) => {
 };
 var show = (v, depth = 0) => {
   if (typeof v === 'number') return Object.is(v, -0) ? '-0' : '' + v;
-  if (typeof v === 'string') return JSON.stringify(v);
+  // Halves of surrogate pairs do not survive the way out on either side alike.
+  if (typeof v === 'string') return JSON.stringify(v).replace(/\\ud[89a-f][0-9a-f]{2}|[\ud800-\udfff]/g, '?');
   if (typeof v === 'bigint') return v + 'n';
   if (typeof v === 'symbol') return v.toString();
   if (typeof v === 'function') return 'fn';

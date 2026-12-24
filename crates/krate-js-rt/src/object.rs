@@ -1769,10 +1769,18 @@ impl<'g> crate::rt::Ctx<'g> {
 
     /// A `#name` is only read and written where it was defined.
     fn private_there(&'g self, v: V<'g>, a: Atom) -> R<'g, ()> {
-        if a.is_private() && !matches!(v, V::Obj(o) if o.proxied().is_none() && self.has(o, a)?) {
-            return self.type_error("The object has no such private member");
+        if !a.is_private() {
+            return Ok(());
         }
-        Ok(())
+        // Methods are on the prototype; what is static is on the class itself
+        // and not on one that extends it.
+        let there = match v {
+            V::Obj(o) if o.proxied().is_some() => false,
+            V::Obj(o) if o.func().is_some() => self.has_own(o, a)?,
+            V::Obj(o) => self.has(o, a)?,
+            _ => false,
+        };
+        if there { Ok(()) } else { self.type_error("The object has no such private member") }
     }
 
     #[inline(always)]

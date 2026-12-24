@@ -1710,7 +1710,8 @@ static NUMBER: List = methods! {
             out.push('.');
             out.push_str(f);
         }
-        Ok(cx.str(&if n < 0.0 { format!("-{out}") } else { out }))
+        // Minus zero has its sign here.
+        Ok(cx.str(&if n.is_sign_negative() && !n.is_nan() { format!("-{out}") } else { out }))
     };
     "valueOf" 0 |cx, this, _| num(this_num(cx, this)?);
 };

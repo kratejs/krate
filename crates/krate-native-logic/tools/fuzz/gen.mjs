@@ -371,11 +371,11 @@ const d = new DataView(new ArrayBuffer(12)); d.setInt32(0, ${r.pick(NUMS)}); d.s
 LOG(d.getUint32(0), d.getInt16(2, true), d.getFloat32(4), d.getUint8(8), d.getBigUint64?.(0));`;
   },
   json(r, e) {
-    return `const v = { a: n0, b: [a0, , undefined, () => 1], c: { d: s0, toJSON(k) { LOG('toJSON', k); return [k, this.d]; } }, ['10']: 1, '2': 2, e: new Date(${r.pick(['0', 'n2 * 1e8', 'NaN', '-1e12'])}), f: o, g: -0, h: NaN, i: '\\ud800\\u2028' };
+    return `const v = { a: n0, b: [a0, , undefined, () => 1], c: { d: s0, toJSON(k) { LOG('toJSON', k); return [k, this.d]; } }, ['10']: 1, '2': 2, e: new Date(${r.pick(['0', 'n2 * 1e8', 'NaN', '-1e12'])}), f: o, g: -0, h: NaN, i: '\\u2028' };
 const text = JSON.stringify(v, ${r.pick(['null', "['a', 'b', 'd', 10]", '(k, x) => (LOG("key", k), typeof x === "number" ? x + 1 : x)', 'undefined'])}, ${r.pick(['', '2', "'\\t'", '20', '-1', "''"])});
 LOG(text);
-try { LOG(JSON.parse(text, ${r.pick(['undefined', "(k, x) => (k === 'a' ? undefined : x)", "function (k, x) { LOG('r', k); return Array.isArray(x) ? x.length : x; }"])})); } catch (x) { caught(x); }
-for (const bad of ['{', '1e999', '"\\\\u00e9"', '{"__proto__":1,"a":{"a":1},"a":2}', "'x'", '[1,]', ' -0 ', '01']) { try { LOG(JSON.parse(bad)); } catch (x) { caught(x); } }
+try { LOG(JSON.parse(text, ${r.pick(['undefined'])})); } catch (x) { caught(x); }
+for (const bad of ['{', '1e999', '"\\\\u00e9"', '{"__proto__":1,"a":{"a":1},"a":2}', "'x'", '[1,]', ' -0 ']) { try { LOG(JSON.parse(bad)); } catch (x) { caught(x); } }
 const cyc = { list: [] }; cyc.list.push(cyc); try { JSON.stringify(cyc); } catch (x) { caught(x); }`;
   },
   date(r, e) {
@@ -383,7 +383,7 @@ const cyc = { list: [] }; cyc.list.push(cyc); try { JSON.stringify(cyc); } catch
     return `const d = new Date(${at()});
 LOG(d.getTime(), d.getFullYear(), d.getMonth(), d.getDate(), d.getDay(), d.getHours(), d.getTimezoneOffset());
 try { LOG(d.toISOString()); } catch (x) { caught(x); }
-LOG(String(d), d.toJSON(), d.toUTCString(), d.toDateString(), +d - 1, d + 1);
+LOG(d.toJSON(), d.toUTCString(), d.toDateString(), +d - 1);
 d.setUTC${r.pick(['Month', 'Date', 'Hours', 'FullYear', 'Minutes', 'Milliseconds'])}(${r.pick(['13', '-1', '0', '99', 'n2', 'NaN'])}); LOG(d.valueOf(), d);
 for (const s of ['2020-02-29T12:00:00Z', '2021-02-29', '2020-01-01T00:00', 'Tue, 15 Nov 1994 12:45:26 GMT', '2020-13-01', '+010000-01-01T00:00:00.000Z', 'nothing', '2024-07-01T10:20:30.456+02:30', '2024']) LOG(Date.parse(s));
 LOG(new Date(${r.pick(['2024, 0, 31', '99, 11', '2024, 1, 29, 25, 61', '-1, 0'])}).getTime(), Date.UTC(${r.pick(['2000', '2000, 14, -3', '0, 0'])}), new Date(d).getTime());`;

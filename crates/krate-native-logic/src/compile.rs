@@ -3591,8 +3591,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             let step = if self.f.is_async {
                 let r = self.q("co.wait(cx, r).await");
                 let answer = self.q("cx.answered(r)");
+                let last = self.q("co.wait(cx, v).await");
                 format!(
-                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); {given} }}; let r = {r}; let (v, done) = {answer};"
+                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = {r}; let (v, done) = {answer};"
                 )
             } else {
                 // A generator that goes on needs no object for its answer.
@@ -3617,6 +3618,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             v
         };
         let sent = self.q("r");
+        // An async generator that is to return awaits the value where it waits.
+        let back = if self.f.is_async {
+            let v = self.q("co.wait(cx, v).await");
+            format!("let v = {v}; {back}")
+        } else {
+            back
+        };
         ex(
             format!("(match co.give(cx, {v}).await {{ Ok(r) => {sent}, Err(v) => {{ {back} }} }})"),
             Ty::Val,
