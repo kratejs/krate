@@ -246,3 +246,32 @@ fn a_hidden_scroll_container_keeps_its_position() {
     doc.resolve();
     assert_eq!(doc.scroll_offset(a), (0.0, 0.0), "put back");
 }
+
+/// An image is drawn as one thing whatever its `display` says, also with what a
+/// script put in it, which gets no box. It was built as a table and layout ended
+/// the program.
+#[test]
+fn an_image_with_a_child_is_still_an_image() {
+    for display in ["table", "inline-table", "flex", "grid", "block"] {
+        let mut doc = load(&format!("<img id=i width=20 height=20 style='display:{display}'>"));
+        let image = at(&doc, "#i");
+        doc.append_html(image, "<div id=c>in</div>");
+        doc.resolve();
+        assert_eq!(doc.rect(image).unwrap()[2..], [20.0, 20.0], "{display}");
+        assert_eq!(doc.rect(at(&doc, "#c")).unwrap()[2..], [0.0, 0.0], "{display}");
+    }
+}
+
+/// What a script moves into a column or a group of them is no box.
+#[test]
+fn what_is_in_a_column_gets_no_box() {
+    for into in ["#g", "#c"] {
+        let mut doc = load("<div id=m><p>x</p></div><table><colgroup id=g><col id=c></colgroup><tr><td>y</table>");
+        let (moved, column) = (at(&doc, "#m"), at(&doc, into));
+        doc.inner_mut().mutate().append_children(column, &[moved]);
+        doc.resolve();
+        let node = doc.inner().get_node(moved).unwrap();
+        assert!(node.layout_children.borrow().is_none(), "{into}");
+        assert_eq!(doc.rect(moved).unwrap()[2..], [0.0, 0.0], "{into}");
+    }
+}

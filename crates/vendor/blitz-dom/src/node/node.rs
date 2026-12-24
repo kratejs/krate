@@ -574,6 +574,11 @@ impl Node {
     /// Krate patch: what is in this element gets no box: it is drawn as one
     /// thing.
     pub(crate) fn holds_no_boxes(&self) -> bool {
+        // One with `display: contents` hands what is in it to the box it is in.
+        let contents = self.display_style();
+        if contents.is_some_and(|display| display.inside() == DisplayInside::Contents) {
+            return false;
+        }
         self.element_data().is_some_and(|element| {
             matches!(element.name.local.as_ref(), "img" | "svg" | "textarea" | "canvas")
                 || matches!(

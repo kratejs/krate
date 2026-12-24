@@ -1038,6 +1038,8 @@ cover it.
 - A measurement of a line places no box.
 - A table in a table and in no cell is laid out in one; the row made for a box that
   is its own does not write its place over the box's; a column keeps no lists.
+- An image or canvas is drawn as one thing whatever its `display` says (one with a
+  child and `display: table` ended the program); nothing in a column is a box.
 - What is hidden, or in an element drawn as one thing, has no layout. A hidden
   scroll container keeps its position and reports none, as in Chromium.
 - Repro: `../krate-doc/tests/it/boxes.rs`, `incremental.rs`, `box_lists.rs`.

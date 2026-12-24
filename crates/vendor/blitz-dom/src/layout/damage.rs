@@ -357,7 +357,7 @@ impl BaseDocument {
 
     /// Krate patch: the boxes of an element in a hidden box, and of all in it,
     /// are no more. What has not changed and has none is not looked into.
-    fn hide_boxes(&mut self, node_id: NodeId) {
+    pub(crate) fn hide_boxes(&mut self, node_id: NodeId) {
         let parent = self.nodes[node_id].layout_parent.get();
         let listed = parent
             .and_then(|parent| self.nodes.get(parent))

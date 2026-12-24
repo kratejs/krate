@@ -529,6 +529,16 @@ fn collect_layout_children_with_wrap(
             return;
         }
 
+        // Krate patch: a replaced element is drawn as one thing whatever its
+        // `display` says, and what a script puts in it gets no box. Upstream
+        // built an image with a child as a table or a flex box of it.
+        if matches!(tag_name, "img" | "canvas") {
+            doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+                doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+            });
+            return;
+        }
+
         //Only ol tags have start and reversed attributes
         let (mut index, reversed) = if tag_name == "ol" {
             (

@@ -796,6 +796,13 @@ fn collect_columns(
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
                 collect_columns(doc, child_id, wm, columns, column_sizes);
+                // Krate patch: what is no column in a group of them is no box.
+                let column = doc.nodes[child_id]
+                    .display_style()
+                    .is_some_and(|d| d.inside() == DisplayInside::TableColumn);
+                if !column && doc.nodes[child_id].may_have_boxes() {
+                    doc.hide_boxes(child_id);
+                }
             }
             doc.nodes[node_id].children = children;
             for column in &mut columns[first_column..] {
@@ -803,6 +810,13 @@ fn collect_columns(
             }
         }
         DisplayInside::TableColumn => {
+            // Krate patch: nor is anything in a column.
+            for child_id in node.children.clone() {
+                if doc.nodes[child_id].may_have_boxes() {
+                    doc.hide_boxes(child_id);
+                }
+            }
+            let node = &doc.nodes[node_id];
             let style = table_taffy_style(&node.primary_styles().unwrap(), wm);
             let span: u16 = node
                 .attr(local_name!("span"))
