@@ -661,6 +661,39 @@ impl Host for DocHost {
     fn user_agent(&self) -> String {
         "KrateNative".into()
     }
+    fn compare(&self, a: Node, b: Node) -> u32 {
+        // The bits of `compareDocumentPosition`.
+        let (a, b) = (id(a), id(b));
+        if a == b {
+            return 0;
+        }
+        self.with(|doc| {
+            let path = |mut at: NodeId| {
+                let mut all = vec![at];
+                while let Some(up) = doc.get_node(at).and_then(|n| n.parent) {
+                    all.push(up);
+                    at = up;
+                }
+                all.reverse();
+                all
+            };
+            let (pa, pb) = (path(a), path(b));
+            if pa.first() != pb.first() {
+                return 1 | 32 | if a.as_u64() < b.as_u64() { 4 } else { 2 };
+            }
+            let shared = pa.iter().zip(&pb).take_while(|(x, y)| x == y).count();
+            if shared == pa.len() {
+                return 16 | 4;
+            }
+            if shared == pb.len() {
+                return 8 | 2;
+            }
+            let siblings = kids(doc, pa[shared - 1]);
+            let at = |n: NodeId| siblings.iter().position(|c| *c == n);
+            if at(pa[shared]) < at(pb[shared]) { 4 } else { 2 }
+        })
+    }
+
     fn log(&self, level: u32, message: &str) {
         eprintln!("{message}");
         self.shared.logs.borrow_mut().push((level, message.into()));

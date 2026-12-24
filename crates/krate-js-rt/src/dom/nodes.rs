@@ -181,6 +181,11 @@ pub(super) static NODE: &[FnInfo] = methods! {
         let (a, b) = (id_of(cx, this)?, id_of(cx, args[0])?);
         Ok(V::Bool(host(cx).contains(a, b)))
     };
+    "compareDocumentPosition" 1 |cx, this, args| {
+        let (a, b) = (id_of(cx, this)?, id_of(cx, arg(args, 0))?);
+        Ok(V::Num(host(cx).compare(a, b).into()))
+    };
+    "isSameNode" 1 |_cx, this, args| Ok(V::Bool(this.strict_eq(arg(args, 0))));
     "hasChildNodes" 0 |cx, this, _| { let id = id_of(cx, this)?; Ok(V::Bool(host(cx).child_count(id, false) > 0)) };
     "cloneNode" 1 |cx, this, args| {
         let id = id_of(cx, this)?;

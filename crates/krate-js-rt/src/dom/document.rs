@@ -28,6 +28,11 @@ pub(super) static DOCUMENT_PROPS: Props = props! {
     "documentElement" |cx, this| first_tag(cx, this, "html");
     "readyState" |cx, _this| Ok(cx.str(dom(cx).ready.get()));
     "URL" |cx, _this| Ok(cx.str(&host(cx).url()));
+    "hidden" |_cx, _this| Ok(V::Bool(false));
+    "defaultView" |cx, this| {
+        let own = id_of(cx, this)? == host(cx).document();
+        Ok(if own { V::Obj(cx.global()) } else { V::Null })
+    };
     "visibilityState" |cx, _this| Ok(cx.str("visible"));
     "activeElement" |cx, _this| {
         match host(cx).active() { Some(id) => Ok(node(cx, id)), None => first_tag(cx, _this, "body") }

@@ -246,6 +246,15 @@ macro_rules! class {
     }};
 }
 
+/// `HANDLER_NAMES` of the script engine.
+const HANDLERS: &str = "abort blur cancel change click close contextmenu copy cut dblclick drag \
+    dragend dragenter dragleave dragover dragstart drop error focus focusin focusout input invalid \
+    keydown keypress keyup load mousedown mouseenter mouseleave mousemove mouseout mouseover \
+    mouseup paste pointercancel pointerdown pointerenter pointerleave pointermove pointerout \
+    pointerover pointerup reset resize scroll scrollend select submit toggle touchcancel touchend \
+    touchmove touchstart transitionend animationend animationstart animationiteration wheel \
+    beforeinput";
+
 pub(crate) fn install<'g>(cx: Cx<'g>) {
     let p = |h: H| cx.proto(P::Host(h));
     for (h, up) in [
@@ -267,6 +276,16 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         cx.type_error("Illegal constructor")
     }
     super::errors::install(cx);
+    // Handler properties are there before a script sets one: a library asks
+    // `'onclick' in element` for the name of an event.
+    for name in HANDLERS.split(' ') {
+        let a = cx.atom(&format!("on{name}"));
+        for o in [p(H::Element), p(H::Document), cx.global()] {
+            if o.shape.get().find(a).is_none() {
+                cx.define(o, a, V::Null, 7);
+            }
+        }
+    }
     class!(cx, "Node", H::Node, |cx, _a| no(cx));
     class!(cx, "Element", H::Element, |cx, _a| no(cx));
     class!(cx, "HTMLElement", H::HtmlElement, |cx, _a| no(cx));
@@ -296,6 +315,22 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         cx.to_key(arg(a, 0))?,
         arg(a, 1)
     ));
+    let node_constants = [
+        "ELEMENT_NODE=1", "ATTRIBUTE_NODE=2", "TEXT_NODE=3", "CDATA_SECTION_NODE=4",
+        "PROCESSING_INSTRUCTION_NODE=7", "COMMENT_NODE=8", "DOCUMENT_NODE=9",
+        "DOCUMENT_TYPE_NODE=10", "DOCUMENT_FRAGMENT_NODE=11",
+        "DOCUMENT_POSITION_DISCONNECTED=1", "DOCUMENT_POSITION_PRECEDING=2",
+        "DOCUMENT_POSITION_FOLLOWING=4", "DOCUMENT_POSITION_CONTAINS=8",
+        "DOCUMENT_POSITION_CONTAINED_BY=16", "DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC=32",
+    ];
+    let constructor = cx.get_named(V::Obj(p(H::Node)), "constructor");
+    for (name, value) in node_constants.iter().filter_map(|c| c.split_once('=')) {
+        let (a, v) = (cx.atom(name), V::Num(value.parse().unwrap_or_default()));
+        cx.define(p(H::Node), a, v, E);
+        if let Ok(V::Obj(class)) = constructor {
+            cx.define(class, a, v, E);
+        }
+    }
     for name in [
         "UIEvent",
         "MouseEvent",

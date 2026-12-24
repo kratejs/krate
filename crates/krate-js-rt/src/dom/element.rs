@@ -251,7 +251,68 @@ fn rect<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, [f64; 4]> {
     Ok(<[f64; 4]>::try_from(r).unwrap_or_default())
 }
 
+/// Where `insertAdjacent*` puts a node: the parent and what it goes before.
+/// None outside an element that has no parent.
+fn adjacent<'g>(cx: Cx<'g>, id: NodeId, position: V<'g>) -> R<'g, Option<(NodeId, V<'g>)>> {
+    let position = cx.to_string(position)?.to_ascii_lowercase();
+    let h = host(cx);
+    let found = match position.as_str() {
+        "beforebegin" => h.parent(id).map(|p| (p, Some(id))),
+        "afterbegin" => Some((id, h.first_child(id, false))),
+        "beforeend" => Some((id, None)),
+        "afterend" => h.parent(id).map(|p| (p, h.next_sibling(id, false))),
+        _ => {
+            return error(
+                cx,
+                "SyntaxError",
+                &format!("'{position}' is not one of the positions"),
+            );
+        }
+    };
+    Ok(found.map(|(p, before)| (p, maybe(cx, before))))
+}
+
 pub(super) static ELEMENT: &[FnInfo] = methods! {
+    "insertAdjacentElement" 2 |cx, this, args| {
+        let element = arg(args, 1);
+        id_of(cx, element)?;
+        match adjacent(cx, id_of(cx, this)?, arg(args, 0))? {
+            Some((parent, before)) => { insert(cx, parent, element, before)?; Ok(element) }
+            None => Ok(V::Null),
+        }
+    };
+    "insertAdjacentText" 2 |cx, this, args| {
+        let text = cx.to_string(arg(args, 1))?;
+        if let Some((parent, before)) = adjacent(cx, id_of(cx, this)?, arg(args, 0))? {
+            insert(cx, parent, new_text(cx, &text), before)?;
+        }
+        Ok(V::Undef)
+    };
+    "insertAdjacentHTML" 2 |cx, this, args| {
+        let id = id_of(cx, this)?;
+        let html = cx.to_string(arg(args, 1))?;
+        let Some((parent, before)) = adjacent(cx, id, arg(args, 0))? else {
+            return error(cx, "NoModificationAllowedError", "The element has no parent.");
+        };
+        let fragment = host(cx).parse_fragment(Some(parent), &html);
+        insert(cx, parent, new_node(cx, fragment), before)?;
+        Ok(V::Undef)
+    };
+    "hasAttributes" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        Ok(V::Bool(!host(cx).attributes(id).is_empty()))
+    };
+    "getAttributeNames" 0 |cx, this, _| {
+        let id = id_of(cx, this)?;
+        let all = host(cx).attributes(id);
+        let names = all.as_chunks::<2>().0.iter().map(|a| cx.str(&a[0])).collect();
+        Ok(cx.array(names))
+    };
+    // Pointers are not captured, as on the script engine.
+    "setPointerCapture" 1 |_cx, _, _| Ok(V::Undef);
+    "releasePointerCapture" 1 |_cx, _, _| Ok(V::Undef);
+    "hasPointerCapture" 1 |_cx, _, _| Ok(V::Bool(false));
+    "getAnimations" 0 |cx, _, _| Ok(cx.array(Vec::new()));
     "getAttribute" 1 |cx, this, args| {
         let id = id_of(cx, this)?;
         let n = attr_name(cx, id, arg(args, 0))?;

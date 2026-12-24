@@ -274,3 +274,13 @@ fn what_a_page_logs_reaches_the_host() {
     let logs = shared.logs.borrow();
     assert_eq!(logs.first(), Some(&(1, "auto auto manual null".to_string())));
 }
+
+#[test]
+fn elements_have_their_handler_properties() {
+    check("handlers");
+}
+
+#[test]
+fn what_controls_stand_on() {
+    check("adjacent");
+}
