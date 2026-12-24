@@ -351,3 +351,25 @@ fn lists_of_boxes_name_only_nodes_there_are() {
 fn boxes_of_every_kind_follow_every_change() {
     run(&WIDER, seeds(1..300));
 }
+
+/// A few seeds of both with every change compared with a whole build. The mode
+/// is read once from the environment, so they run in a process of their own.
+#[test]
+fn a_few_runs_come_to_what_a_whole_build_does() {
+    if krate_doc::verifying() {
+        return;
+    }
+    for (test, seeds) in [
+        ("lists_of_boxes_name_only_nodes_there_are", "1..60"),
+        ("boxes_of_every_kind_follow_every_change", "1..40"),
+    ] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("box_lists::{test}")])
+            .env("KRATE_DOC_VERIFY_RESOLVE", "1")
+            .env("KRATE_BOX_SEEDS", seeds)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+}

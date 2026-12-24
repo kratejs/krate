@@ -116,7 +116,12 @@ impl BaseDocument {
         let before = all(self);
         let root = taffy_node_id(self.root_element().id);
         taffy::round_layout(&mut LayoutPassState::new(self), root);
-        let after = all(self);
+        // By node: rounding gives a box that was never laid out a layout of
+        // zeros, which is one more than there were.
+        let after: Vec<(NodeId, Layout)> = before
+            .iter()
+            .map(|(id, _)| (*id, *self.nodes[*id].final_layout()))
+            .collect();
         // Sticky boxes are not left where rounding puts them.
         for (id, layout) in &before {
             *self.nodes[*id].final_layout_mut() = *layout;

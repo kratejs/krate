@@ -1027,6 +1027,22 @@ cover it.
 - Repro: none, the boxes are the same; 3% of the time that 1,000 new items take.
 - Upstreamable: yes.
 
+### 65. What a change leaves behind
+
+- What: `blitz-dom` `layout/{mod,damage,table,round,construct}.rs`,
+  `layout/inline/layout.rs`, `scrolling.rs`, `marks.rs`, `tree.rs`, `node/node.rs`,
+  `resolve.rs`; `blitz-paint` `render/background.rs`.
+- A layout made beside floats is kept with how the floats lie from the box, and
+  dropped when they lie otherwise; a box that places floats keeps none (instead of
+  keeping none for any box near one, which laid out all that followed a float).
+- A measurement of a line places no box.
+- A table in a table and in no cell is laid out in one; the row made for a box that
+  is its own does not write its place over the box's; a column keeps no lists.
+- What is hidden, or in an element drawn as one thing, has no layout. A hidden
+  scroll container keeps its position and reports none, as in Chromium.
+- Repro: `../krate-doc/tests/it/boxes.rs`, `incremental.rs`, `box_lists.rs`.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit
