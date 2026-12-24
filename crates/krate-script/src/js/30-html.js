@@ -70,7 +70,7 @@ function focusableByDefault(el) {
 class HTMLElement extends Element {
   constructor() {
     super();
-    throw new TypeError('Illegal constructor');
+    return constructCustom(new.target);
   }
   get style() {
     const s = stateOf(this);

@@ -11,7 +11,7 @@ macro_rules! iter_children_and_pseudos {
         // Copy before, after, and take children
         let before = node.before();
         let after = node.after();
-        let children = core::mem::take(&mut node.children);
+        let children = node.take_flat_children();
 
         if let Some(before) = before {
             $cb(before)
@@ -24,7 +24,7 @@ macro_rules! iter_children_and_pseudos {
         }
 
         // Reload node and put children back
-        $node_expr.children = children;
+        $node_expr.put_flat_children(children);
     }};
 }
 pub(crate) use iter_children_and_pseudos;
@@ -128,11 +128,12 @@ impl BaseDocument {
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        let children = std::mem::take(&mut self.nodes[node_id].children);
+        // Krate patch: box construction walks the flat tree.
+        let children = self.nodes[node_id].take_flat_children();
         for child_id in children.iter().cloned() {
             cb(child_id, self);
         }
-        self.nodes[node_id].children = children;
+        self.nodes[node_id].put_flat_children(children);
     }
 
     pub fn iter_subtree_mut(

@@ -44,7 +44,7 @@ function make(id, group) {
       proto = Comment.prototype;
       break;
     case 11:
-      proto = DocumentFragment.prototype;
+      proto = k[1] === '#shadow' ? ShadowRoot.prototype : DocumentFragment.prototype;
       break;
     case 9:
       proto = Document.prototype;
@@ -402,9 +402,10 @@ class Node extends EventTarget {
   get baseURI() {
     return documentTarget.baseURI;
   }
-  getRootNode() {
+  getRootNode(options) {
     let node = this;
     for (let p = node.parentNode; p !== null; p = p.parentNode) node = p;
+    if (options && options.composed && shadowCount > 0 && node instanceof ShadowRoot) return node.host.getRootNode(options);
     return node;
   }
   contains(other) {
@@ -429,7 +430,10 @@ class Node extends EventTarget {
   set textContent(v) {
     const text = v === null || v === undefined ? '' : String(v);
     if (moCount > 0) return replaceAll(this, text === '' ? null : documentTarget.createTextNode(text));
+    const left = customCount > 0 ? customsLeaving(this).filter((el) => el !== this) : null;
     regroupRemoved(n.setText(this[kId], text));
+    if (left !== null) customsRemoved(left);
+    if (shadowCount > 0) slotsChanged();
   }
   insertBefore(node, ref) {
     checkNode(node, 'insertBefore');
@@ -517,9 +521,20 @@ function insertNode(parent, node, ref) {
     }
     record = moRecord('childList', parent, { addedNodes: added, nextSibling: ref, previousSibling: ref === null ? parent.lastChild : ref.previousSibling });
   }
+  let moved = null;
+  let left = null;
+  if (reactions > 0) {
+    moved = isFrag ? [...node.childNodes] : [node];
+    left = isFrag || customCount === 0 ? null : customsLeaving(node);
+  }
   const r = isFrag ? n.insertFrag(pid, node[kId], rid) : n.insert(pid, node[kId], rid);
   if (typeof r !== 'number') regroup(r, parent[kGroup]);
   else if (r < 0) throw mutationError(r);
+  if (moved !== null) {
+    if (left !== null) customsRemoved(left);
+    if (customCount > 0) for (const c of moved) if (c.nodeType === 1) customsInserted(c[kId]);
+    if (shadowCount > 0) slotsChanged();
+  }
   if (record !== null && record.addedNodes.length > 0) moQueue(parent, record);
   if (pendingScripts > 0) {
     if (isFrag) for (const c of parent.querySelectorAll('script')) startScript(c);
@@ -540,7 +555,10 @@ function removeNode(node) {
       moQueue(parent, moRecord('childList', parent, { removedNodes: [node], previousSibling: node.previousSibling, nextSibling: node.nextSibling }));
     }
   }
+  const left = customCount > 0 ? customsLeaving(node) : null;
   regroupRemoved(n.remove(node[kId]));
+  if (left !== null) customsRemoved(left);
+  if (shadowCount > 0) slotsChanged();
 }
 
 // Replaces all children of a node with one node (or none).
@@ -549,7 +567,10 @@ function replaceAll(parent, node) {
     const removed = [...parent.childNodes];
     if (removed.length > 0) moQueue(parent, moRecord('childList', parent, { removedNodes: removed }));
   }
+  const left = customCount > 0 ? customsLeaving(parent).filter((el) => el !== parent) : null;
   regroupRemoved(n.removeKids(parent[kId]));
+  if (left !== null) customsRemoved(left);
+  if (shadowCount > 0) slotsChanged();
   if (node !== null) insertNode(parent, node, null);
 }
 
@@ -1247,7 +1268,11 @@ class Element extends Node {
     this._setAttr(name, value);
   }
   _setAttr(name, value) {
+    if (reactions === 0) return n.setAttr(this[kId], name, value);
+    const old = customCount > 0 ? n.attr(this[kId], name) : undefined;
     n.setAttr(this[kId], name, value);
+    if (customCount > 0) customAttribute(this, name, old === undefined ? null : old, String(value));
+    if (name === 'slot' || name === 'name') slotsChanged();
   }
   setAttributeNS(ns, name, value) {
     name = String(name);
@@ -1274,7 +1299,11 @@ class Element extends Node {
     this._delAttr(name);
   }
   _delAttr(name) {
+    if (reactions === 0) return n.delAttr(this[kId], name);
+    const old = n.attr(this[kId], name);
     n.delAttr(this[kId], name);
+    if (old !== undefined && customCount > 0) customAttribute(this, name, old, null);
+    if (name === 'slot' || name === 'name') slotsChanged();
   }
   removeAttributeNS(ns, name) {
     this.removeAttribute(name);
@@ -1328,13 +1357,17 @@ class Element extends Node {
   set innerHTML(html) {
     html = html === null ? '' : String(html);
     if (html.includes(' on')) inlineHandlers = true;
+    const left = customCount > 0 ? customsLeaving(this).filter((el) => el !== this) : null;
     if (moCount > 0) {
       const removed = [...this.childNodes];
       regroupRemoved(n.setInner(this[kId], html));
       moQueue(this, moRecord('childList', this, { removedNodes: removed, addedNodes: [...this.childNodes] }));
-      return;
+    } else regroupRemoved(n.setInner(this[kId], html));
+    if (reactions > 0) {
+      if (left !== null) customsRemoved(left);
+      if (customCount > 0 && this.isConnected) for (const c of this.children) customsInserted(c[kId]);
+      if (shadowCount > 0) slotsChanged();
     }
-    regroupRemoved(n.setInner(this[kId], html));
   }
   get outerHTML() {
     return n.outer(this[kId]);
@@ -2026,7 +2059,8 @@ class Document extends Node {
   get activeElement() {
     if (this !== documentTarget) return null;
     const id = n.active();
-    return id >= 0 ? wrap(id, this) : this.body;
+    if (id < 0) return this.body;
+    return shadowCount > 0 ? retarget(wrap(id, this), this) : wrap(id, this);
   }
   get currentScript() {
     return this === documentTarget ? currentScript : null;
@@ -2073,6 +2107,7 @@ class Document extends Node {
     if (!/^[A-Za-z_:][^\s/>\0]*$/.test(name)) throw domError('InvalidCharacterError', `Failed to execute 'createElement' on 'Document': The tag name provided ('${name}') is not a valid name.`);
     const local = name.toLowerCase();
     const el = wrap(n.createElement(1, local));
+    if (customCount > 0 && local.includes('-')) upgrade(el);
     if (local === 'script') {
       stateOf(el).fresh = true;
       stateOf(el).forceAsync = true;
@@ -2155,7 +2190,8 @@ class Document extends Node {
     return this.querySelectorAll(`[name="${CSS.escape(String(name))}"]`);
   }
   elementFromPoint(x, y) {
-    return wrap(n.fromPoint(Number(x), Number(y)), this);
+    const found = wrap(n.fromPoint(Number(x), Number(y)), this);
+    return found !== null && shadowCount > 0 ? retarget(found, this) : found;
   }
   elementsFromPoint(x, y) {
     const out = [];

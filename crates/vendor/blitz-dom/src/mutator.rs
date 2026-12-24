@@ -1577,21 +1577,24 @@ impl<'doc> DocumentMutator<'doc> {
         };
         // An icon link never holds a stylesheet, and a stylesheet link holds none
         // until its fetch has completed.
-        let stylesheet = match element.special_data.take() {
-            SpecialElementData::Stylesheet(stylesheet) => stylesheet,
+        match element.special_data.take() {
+            SpecialElementData::Stylesheet(_) => {}
             other => {
                 element.special_data = other;
                 return;
             }
-        };
+        }
 
+        // Krate patch: what the stylist has is what is listed here; it never
+        // had the sheets of shadow trees.
+        let Some(stylesheet) = self.doc.nodes_to_stylesheet.remove(&node_id) else {
+            return;
+        };
         let guard = self.doc.guard.read();
         self.doc.stylist.remove_stylesheet(stylesheet, &guard);
         self.doc
             .stylist
             .force_stylesheet_origins_dirty(OriginSet::all());
-
-        self.doc.nodes_to_stylesheet.remove(&node_id);
         self.doc.stylesheet_generation += 1;
     }
 

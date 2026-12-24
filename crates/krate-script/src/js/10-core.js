@@ -138,7 +138,8 @@ class Event {
     this._stopNow = true;
   }
   composedPath() {
-    return this._path ? this._path.slice() : [];
+    if (!this._path) return [];
+    return this._shadow ? visiblePath(this._path, this._current) : this._path.slice();
   }
   initEvent(type, bubbles, cancelable) {
     if (this._dispatching) return;
@@ -522,7 +523,7 @@ class EventTarget {
 }
 
 // Calls the listeners of one target for one phase.
-function invoke(target, ev, phase, checkpoint) {
+function invoke(target, ev, phase, checkpoint, only) {
   const map = target[kL];
   const handler = target[kOn] !== undefined ? target[kOn][ev._type] : undefined;
   if (map === undefined && handler === undefined && !inlineHandlers) return;
@@ -541,7 +542,7 @@ function invoke(target, ev, phase, checkpoint) {
   }
   if (list === undefined || list.length === 0) return;
   const snapshot = list.length === 1 ? list : list.slice();
-  for (let pass = phase === AT_TARGET ? 0 : 1; pass < 2; pass++) {
+  for (let pass = phase === AT_TARGET ? only || 0 : 1; pass < (only === 0 ? 1 : 2); pass++) {
     for (let i = 0; i < snapshot.length; i++) {
       const l = snapshot[i];
       if (l.removed) continue;
@@ -582,7 +583,14 @@ function eventPath(target, ev) {
 }
 
 // Runs the listeners. Returns false when the default action was prevented.
+// Shadow roots made (see 35-shadow.js), custom elements defined, and both
+// together: what mutations and events look at first.
+let shadowCount = 0;
+let customCount = 0;
+let reactions = 0;
+
 function dispatch(target, ev, checkpoint) {
+  if (shadowCount > 0 && target[kId] !== undefined) return shadowDispatch(target, ev, checkpoint);
   const path = eventPath(target, ev);
   ev._dispatching = true;
   ev._target = target;

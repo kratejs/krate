@@ -289,7 +289,11 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
             NonTSPseudoClass::Valid => false,
             NonTSPseudoClass::Invalid => false,
-            NonTSPseudoClass::Defined => false,
+            // Krate patch: all but custom elements that were not upgraded.
+            NonTSPseudoClass::Defined => {
+                !self.data.downcast_element().is_some_and(|e| e.name.local.contains('-'))
+                    || self.element_state().contains(ElementState::DEFINED)
+            }
             NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),

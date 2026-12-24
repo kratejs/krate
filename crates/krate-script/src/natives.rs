@@ -78,7 +78,8 @@ fn kind_of(doc: &Doc, id: NodeId) -> (i32, String, i32) {
         NodeData::Element(el) | NodeData::AnonymousBlock(el) => {
             let local = &*el.name.local;
             if local == FRAGMENT {
-                return (11, String::new(), 0);
+                let name = if node.is_shadow_root() { "#shadow" } else { "" };
+                return (11, name.into(), 0);
             }
             if local == DOCUMENT {
                 return (9, String::new(), 0);
@@ -133,6 +134,21 @@ fn contains(doc: &Doc, ancestor: NodeId, mut id: NodeId) -> bool {
     }
 }
 
+/// `Node.contains`: a shadow tree is not inside its host.
+fn dom_contains(doc: &Doc, ancestor: NodeId, mut id: NodeId) -> bool {
+    loop {
+        if id == ancestor {
+            return true;
+        }
+        match doc.get_node(id) {
+            Some(node) if !node.is_shadow_root() && node.parent.is_some() => {
+                id = node.parent.unwrap()
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn template_contents(doc: &Doc, id: NodeId) -> Option<NodeId> {
     doc.get_node(id)?.element_data()?.template_contents
 }
@@ -146,6 +162,7 @@ pub(crate) fn live_in(doc: &Doc, live: &HashSet<NodeId>, root: NodeId, into: &mu
         }
         if let Some(node) = doc.get_node(id) {
             stack.extend(node.children.iter().copied());
+            stack.extend(node.shadow_root_id());
         }
     }
 }
@@ -160,6 +177,7 @@ fn any_live(doc: &Doc, live: &HashSet<NodeId>, root: NodeId) -> bool {
         }
         if let Some(node) = doc.get_node(id) {
             stack.extend(node.children.iter().copied());
+            stack.extend(node.shadow_root_id());
             if let Some(contents) = node.element_data().and_then(|e| e.template_contents) {
                 stack.push(contents);
             }
@@ -175,6 +193,7 @@ fn drop_tree(s: &Shared, doc: &mut Doc, root: NodeId) {
     while let Some(id) = stack.pop() {
         if let Some(node) = doc.get_node(id) {
             stack.extend(node.children.iter().copied());
+            stack.extend(node.shadow_root_id());
             if let Some(c) = node.element_data().and_then(|e| e.template_contents) {
                 contents.push(c);
             }
@@ -1044,6 +1063,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("parent", |s, id: f64| out(s
         .doc()
         .get_node(nid(id))
+        .filter(|n| !n.is_shadow_root())
         .and_then(|n| n.parent)));
     def!("first", |s, id: f64| out(kids(s.doc(), nid(id))
         .first()
@@ -1191,7 +1211,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("connected", |s, id: f64| connected(s.doc(), nid(id)) as i32);
     def!(
         "contains",
-        |s, a: f64, b: f64| contains(s.doc(), nid(a), nid(b)) as i32
+        |s, a: f64, b: f64| dom_contains(s.doc(), nid(a), nid(b)) as i32
     );
     def!("compare", |s, a: f64, b: f64| {
         let doc = s.doc();
@@ -1239,6 +1259,66 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         .doc()
         .mutate()
         .create_comment_node(&text)));
+    // Shadow trees and custom elements.
+    def!("attachShadow", |s, host: f64, open: i32| {
+        let doc = s.doc();
+        let root = parse::holder(&mut doc.mutate(), FRAGMENT);
+        if doc.attach_shadow(nid(host), root, open != 0) {
+            num(root)
+        } else {
+            doc.mutate().remove_and_drop_node(root);
+            -1.0
+        }
+    });
+    def!("shadowRoot", |s, host: f64| out(s
+        .doc()
+        .get_node(nid(host))
+        .and_then(|n| n.shadow_root_id())));
+    def!("shadowHost", |s, root: f64| out(s
+        .doc()
+        .get_node(nid(root))
+        .filter(|n| n.is_shadow_root())
+        .and_then(|n| n.parent)));
+    def!("shadowOpen", |s, root: f64| {
+        let doc = s.doc();
+        let host = doc.get_node(nid(root)).and_then(|n| n.parent);
+        host.and_then(|h| doc.shadow_root_of(h))
+            .is_some_and(|(_, open)| open) as i32
+    });
+    def!("assignedSlot", |s, id: f64| out(s.doc().assigned_slot(nid(id))));
+    def!("assigned", |s, slot: f64| -> Vec<f64> {
+        s.doc().assigned_nodes(nid(slot)).into_iter().map(num).collect()
+    });
+    def!("customs", |s, id: f64| -> Vec<f64> {
+        let doc = s.doc();
+        let mut found = Vec::new();
+        let mut stack = vec![nid(id)];
+        while let Some(id) = stack.pop() {
+            let Some(node) = doc.get_node(id) else {
+                continue;
+            };
+            if node
+                .element_data()
+                .is_some_and(|e| e.name.ns == ns!(html) && e.name.local.contains('-'))
+                && &*node.element_data().unwrap().name.local != FRAGMENT
+                && &*node.element_data().unwrap().name.local != DOCUMENT
+            {
+                found.push(num(id));
+            }
+            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.shadow_root_id());
+        }
+        found
+    });
+    def!("setDefined", |s, id: f64| {
+        let doc = s.doc();
+        doc.snapshot_node_and(nid(id), ElementState::DEFINED, |node| {
+            if let Some(element) = node.element_data_mut() {
+                element.element_state.insert(ElementState::DEFINED);
+            }
+            node.mark_ancestors_dirty();
+        });
+    });
     def!("createFragment", |s| {
         let id = parse::holder(&mut s.doc().mutate(), FRAGMENT);
         s.fragments.borrow_mut().insert(id);
@@ -1335,7 +1415,11 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         };
         let runs = remove_children(&s, doc, target);
         if !html.is_empty() {
-            let fragment = parse::fragment(doc, Some(id), &html);
+            let context = doc
+                .get_node(id)
+                .filter(|n| n.is_shadow_root())
+                .and_then(|n| n.parent);
+            let fragment = parse::fragment(doc, Some(context.unwrap_or(id)), &html);
             let mut m = doc.mutate();
             m.reparent_children(fragment, target);
             m.remove_and_drop_node(fragment);

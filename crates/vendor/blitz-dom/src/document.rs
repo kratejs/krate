@@ -1584,6 +1584,9 @@ impl BaseDocument {
                 &self.guard.read(),
                 self.abort_signal.as_ref(),
             );
+            if let Some(old) = self.nodes_to_stylesheet.remove(&node_id) {
+                self.stylist.remove_stylesheet(old, &self.guard.read());
+            }
             if let Some(element) = self.nodes[node_id].element_data_mut() {
                 element.special_data = SpecialElementData::Stylesheet(stylesheet);
             }

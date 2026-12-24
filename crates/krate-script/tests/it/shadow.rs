@@ -1,0 +1,154 @@
+//! Shadow trees and custom elements: what Chromium answers for the same page.
+
+use krate_doc::control::Reply;
+use krate_script::{Options, Page, Session};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+fn open(name: &str, body: &str) -> Page {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // The engine has no named access on the window.
+    let body = body.replacen("<script>", "<script>for (const e of document.querySelectorAll('[id]')) window[e.id] = e;\n", 1);
+    let page = format!(
+        "<!doctype html><html><head><style>body {{ margin: 0 }} div {{ height: 10px }}</style></head><body>{body}"
+    );
+    std::fs::write(root.join("index.html"), page).unwrap();
+    let mut doc_options = krate_doc::Options::new(&root, "index.html");
+    doc_options.viewport = (800, 600);
+    let options = Options {
+        virtual_time: Some(1_767_225_600_000.0),
+        ..Options::default()
+    };
+    let session = Rc::new(Session::new(None));
+    Page::open(doc_options, options, session, true, None).expect("page")
+}
+
+#[track_caller]
+fn eval(page: &mut Page, source: &str) -> String {
+    match page.exec(&format!("eval {source}")) {
+        Reply::Ok(json) => json.trim_matches('"').to_string(),
+        Reply::Err(e) => panic!("{source}: {e}"),
+        Reply::Unknown => panic!("eval is not a command"),
+    }
+}
+
+#[test]
+fn styles_stay_inside_and_slots_show_the_children() {
+    let mut page = open(
+        "shadow-style",
+        "<div id=h><span id=a slot=top>a</span><b id=b>b</b><i id=c slot=none>c</i></div><p id=out class=in>out</p>\
+         <script>
+         const root = h.attachShadow({mode: 'open'});
+         root.innerHTML = '<style>:host { display: block; width: 300px; height: auto } .in { width: 100px; height: 30px; display: block }'
+           + ' ::slotted(b) { display: block; height: 7px } p::after { content: \"\" }</style>'
+           + '<slot name=top></slot><div class=in id=inner part=body></div><slot></slot><slot name=empty><em id=fb>fallback</em></slot>';
+         window.root = root;
+         </script><style>#h::part(body) { width: 120px }</style>",
+    );
+    let width = |page: &mut Page, what: &str| eval(page, &format!("{what}.getBoundingClientRect().width"));
+    let height = |page: &mut Page, what: &str| eval(page, &format!("{what}.getBoundingClientRect().height"));
+    assert_eq!(width(&mut page, "h"), "300");
+    assert_eq!(width(&mut page, "root.getElementById('inner')"), "120");
+    assert_eq!(height(&mut page, "root.getElementById('inner')"), "30");
+    assert_eq!(height(&mut page, "b"), "7");
+    // The document's sheet does not reach in, the tree's does not reach out.
+    assert_eq!(eval(&mut page, "getComputedStyle(out).height === '30px'"), "false");
+    // Not assigned: no box.
+    assert_eq!(width(&mut page, "c"), "0");
+    assert_eq!(eval(&mut page, "root.getElementById('fb').getBoundingClientRect().width > 0"), "true");
+    assert_eq!(eval(&mut page, "[a.assignedSlot.name, b.assignedSlot.name, c.assignedSlot].join()"), "top,,");
+    assert_eq!(eval(&mut page, "root.querySelector('slot:not([name])').assignedElements().map(e => e.id).join()"), "b");
+    assert_eq!(eval(&mut page, "h.innerHTML.includes('slot=\"top\"') && !h.innerHTML.includes('<slot')"), "true");
+    assert_eq!(eval(&mut page, "[document.querySelector('.in').id, document.getElementById('inner'), h.children.length].join()"), "out,,3");
+    // A change of slot moves the node, and one removed gives the fallback back.
+    eval(&mut page, "(a.slot = 'empty', 1)");
+    assert_eq!(eval(&mut page, "[a.assignedSlot.name, root.getElementById('fb').getBoundingClientRect().width].join()"), "empty,0");
+    eval(&mut page, "(a.remove(), 1)");
+    assert_eq!(eval(&mut page, "root.getElementById('fb').getBoundingClientRect().width > 0"), "true");
+}
+
+#[test]
+fn events_retarget_and_closed_trees_hide() {
+    let mut page = open(
+        "shadow-events",
+        "<div id=h><span id=light>x</span></div><div id=k></div>\
+         <script>
+         const root = h.attachShadow({mode: 'open'});
+         root.innerHTML = '<section id=s><slot></slot><button id=go>go</button></section>';
+         window.root = root;
+         window.closed = k.attachShadow({mode: 'closed'});
+         closed.innerHTML = '<button id=no>no</button>';
+         window.seen = [];
+         const name = (t) => t === window ? 'window' : t === document ? 'document' : t.nodeType === 11 ? 'root' : (t.id || t.localName);
+         window.watch = (node) => node.addEventListener('ping', (e) => seen.push(name(node) + ':' + name(e.target) + ':' + e.eventPhase));
+         for (const n of [document, h, root, root.getElementById('s'), root.querySelector('slot'), light]) watch(n);
+         window.fire = (node, composed) => { seen.length = 0; node.dispatchEvent(new Event('ping', {bubbles: true, composed})); return seen.join(' '); };
+         </script>",
+    );
+    assert_eq!(
+        eval(&mut page, "fire(root.getElementById('go'), true)"),
+        "s:go:3 root:go:3 h:h:2 document:h:3"
+    );
+    assert_eq!(eval(&mut page, "fire(root.getElementById('go'), false)"), "s:go:3 root:go:3");
+    assert_eq!(
+        eval(&mut page, "fire(light, false)"),
+        "light:light:2 slot:light:3 s:light:3 root:light:3 h:light:3 document:light:3"
+    );
+    assert_eq!(
+        eval(&mut page, "(() => { let p; const b = closed.getElementById('no'); k.addEventListener('q', e => p = e.composedPath().length + ',' + e.target.id); b.dispatchEvent(new Event('q', {composed: true, bubbles: true})); return p })()"),
+        "5,k"
+    );
+    assert_eq!(eval(&mut page, "[k.shadowRoot, h.shadowRoot === root, root.parentNode, root.host === h, root.getElementById('go').getRootNode() === root, typeof go === 'undefined'].join()"), ",true,,true,true,true");
+    assert_eq!(eval(&mut page, "(root.getElementById('go').focus(), [document.activeElement.id, root.activeElement.id].join())"), "h,go");
+}
+
+#[test]
+fn custom_elements_are_upgraded_and_react() {
+    let mut page = open(
+        "shadow-custom",
+        "<x-box id=early name=1><b>light</b></x-box>\
+         <script>
+         window.log = [];
+         const before = document.getElementById('early').matches(':defined');
+         class XBox extends HTMLElement {
+           static observedAttributes = ['name'];
+           count = 5;
+           constructor() { super(); this.attachShadow({mode: 'open'}).innerHTML = '<style>:host { display: block; height: 40px }</style><slot></slot>'; }
+           connectedCallback() { log.push('in ' + this.id); }
+           disconnectedCallback() { log.push('out ' + this.id); }
+           attributeChangedCallback(n, a, b) { log.push(n + ' ' + a + ' ' + b); }
+         }
+         customElements.define('x-box', XBox);
+         window.XBox = XBox;
+         window.first = [before, early.matches(':defined'), early instanceof XBox, early.count, early.getBoundingClientRect().height].join();
+         </script>",
+    );
+    assert_eq!(eval(&mut page, "first"), "false,true,true,5,40");
+    assert_eq!(eval(&mut page, "log.splice(0).join()"), "name null 1,in early");
+    assert_eq!(
+        eval(&mut page, "(() => { const e = new XBox(); e.id = 'n'; e.setAttribute('name', '2'); document.body.append(e); e.remove(); return log.splice(0).join() })()"),
+        "name null 2,in n,out n"
+    );
+    assert_eq!(
+        eval(&mut page, "(() => { document.body.insertAdjacentHTML('beforeend', '<x-box id=p></x-box>'); const d = document.createElement('div'); document.body.append(d); d.innerHTML = '<x-box id=q></x-box>'; d.innerHTML = ''; return log.splice(0).join() })()"),
+        "in p,in q,out q"
+    );
+    assert_eq!(eval(&mut page, "customElements.get('x-box') === XBox && document.createElement('x-box') instanceof XBox"), "true");
+}
+
+#[test]
+fn slotchange_tells_what_was_assigned() {
+    let mut page = open(
+        "shadow-slotchange",
+        "<div id=h></div><script>
+         window.got = [];
+         const root = h.attachShadow({mode: 'open'});
+         root.innerHTML = '<slot></slot>';
+         root.firstChild.addEventListener('slotchange', (e) => got.push(e.target.assignedNodes().length));
+         </script>",
+    );
+    eval(&mut page, "(h.append('a'), h.append(document.createElement('p')), 1)");
+    assert_eq!(eval(&mut page, "got.join()"), "2");
+}

@@ -6,6 +6,7 @@ const PRELUDE: &[&str] = &[
     include_str!("js/10-core.js"),
     include_str!("js/20-dom.js"),
     include_str!("js/30-html.js"),
+    include_str!("js/35-shadow.js"),
     include_str!("js/40-window.js"),
     include_str!("js/50-net.js"),
     include_str!("js/60-boot.js"),
