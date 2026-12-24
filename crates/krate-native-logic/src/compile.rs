@@ -362,6 +362,14 @@ fn writes(e: &Expression<'_>) -> bool {
     w.0
 }
 
+/// The code of a number as it is, else of a value, to bind it to a name.
+fn raw(e: Ex) -> (String, Ty) {
+    match e.t {
+        Ty::Num => (e.s, Ty::Num),
+        _ => (e.v(), Ty::Val),
+    }
+}
+
 /// Whether evaluating it can do nothing but give a value.
 fn quiet(e: &Expression<'_>) -> bool {
     matches!(
@@ -1783,6 +1791,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn assign(&mut self, t: &AssignmentTarget<'a>, v: &str) -> String {
+        if let Some((pre, _, set)) = self.super_target(t) {
+            return format!("{{ {pre}let v = {v}; {set}; }}");
+        }
         match t {
             AssignmentTarget::AssignmentTargetIdentifier(id) => self.assign_id(id, v),
             AssignmentTarget::StaticMemberExpression(m) => {
@@ -2622,6 +2633,38 @@ impl<'c, 'a> Compiler<'c, 'a> {
         ex(self.q(&format!("cx.call({f}, {this}, {a})")), Ty::Val)
     }
 
+    /// The object `super` of this method looks behind, and the receiver.
+    fn super_home(&mut self) -> (String, String) {
+        let class = self.class.last().map_or(0, |c| c.0);
+        let home = if self.statics.contains(&self.receiver()) {
+            self.capture(Cap::Class(class))
+        } else {
+            self.capture(Cap::Proto(class))
+        };
+        (format!("cell({home}).v.get()"), self.this())
+    }
+
+    /// What reads and what writes `v` to `super.name` or `super[key]`, with
+    /// what has to run before either. Only in a class.
+    fn super_target(&mut self, t: &AssignmentTarget<'a>) -> Option<(String, String, String)> {
+        let (pre, a) = match t {
+            AssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) && !self.class.is_empty() => {
+                (String::new(), self.atom(m.property.name.as_str()))
+            }
+            AssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) && !self.class.is_empty() => {
+                let k = self.expr(&m.expression).v();
+                let k = self.q(&format!("cx.to_key({k}).map(|a| cx.atom_value(a))"));
+                let (pre, k) = self.hold("k", &k, false);
+                (pre, self.q(&format!("cx.to_key({k})")))
+            }
+            _ => return None,
+        };
+        let (home, this) = self.super_home();
+        let get = self.q(&format!("cx.super_get({home}, {a}, {this})"));
+        let set = self.q(&format!("cx.super_set({home}, {a}, {this}, v)"));
+        Some((pre, get, set))
+    }
+
     fn super_get(&mut self, name: &str) -> String {
         if self.class.is_empty() {
             return self.todo("super in an object literal", Span::default()).s;
@@ -2741,6 +2784,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let (x, y) = (x.v(), y.v());
                 let n = operator(op).unwrap_or_default();
                 ex(self.q(&format!("cx.arith({x}, {y}, {n})")), Ty::Val)
+            }
+            // The left one becomes a number after the right one was evaluated.
+            op if x.t != Ty::Num && !quiet(&b.right) => {
+                let n = self.id();
+                let (x, tx) = raw(x);
+                let (y, ty) = raw(y);
+                let (a, c) = (self.as_num(ex(format!("l{n}"), tx)), self.as_num(ex(format!("r{n}"), ty)));
+                let e = self.arith(op, &a, &c);
+                ex(format!("{{ let l{n} = {x}; let r{n} = {y}; {} }}", e.s), e.t)
             }
             op => {
                 let (x, y) = (self.as_num(x), self.as_num(y));
@@ -2939,6 +2991,12 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let w = self.assign_id(id, "n");
                 format!("{{ let old = {old}; {new} {w}; {result} }}")
             }
+            t if matches!(t.as_assignment_target(), AssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) && !self.class.is_empty())
+                || matches!(t.as_assignment_target(), AssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) && !self.class.is_empty()) => {
+                let (pre, g, w) = self.super_target(t.as_assignment_target()).unwrap_or_default();
+                let old = self.q(&format!("cx.numeric({g})"));
+                format!("{{ {pre}let old = {old}; {new} {{ let v = n; {w}; }} {result} }}")
+            }
             SimpleAssignmentTarget::StaticMemberExpression(m) => {
                 let o = self.expr(&m.object).v();
                 let (a, i, j) = (self.atom(m.property.name.as_str()), self.ic(), self.ic());
@@ -3051,7 +3109,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
             );
         }
         // Where to read and write, evaluated once.
+        let parts = self.super_target(&a.left);
         let (pre, get, set) = match &a.left {
+            _ if parts.is_some() => parts.unwrap_or_default(),
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let g = self.ident(id).v();
                 let s = self.assign_id(id, "v");
@@ -3121,6 +3181,14 @@ impl<'c, 'a> Compiler<'c, 'a> {
         } else if let (Some(n), false) = (operator(op), r.t == Ty::Num) {
             let r = r.v();
             ex(self.q(&format!("cx.arith({old}, {r}, {n})")), Ty::Val)
+        } else if !quiet(&a.right) {
+            // The old value becomes a number after the right side ran.
+            let n = self.id();
+            let (r, t) = raw(r);
+            let x = self.q(&format!("cx.to_num({old})"));
+            let y = self.as_num(ex(format!("r{n}"), t));
+            let e = self.arith(op, &x, &y);
+            ex(format!("{{ let r{n} = {r}; {} }}", e.s), e.t)
         } else {
             let x = self.q(&format!("cx.to_num({old})"));
             let y = self.as_num(r);
@@ -3608,19 +3676,26 @@ impl<'c, 'a> Compiler<'c, 'a> {
         if y.delegate {
             let k = self.slot();
             let it = if self.f.is_async {
-                format!("cx.async_iter({v})")
+                format!("cx.delegate_iter({v})")
             } else {
                 format!("cx.sync_iter({v})")
             };
             let it = self.q(&it);
+            let (it, sync) = if self.f.is_async {
+                (format!("{{ let (it, s) = {it}; sync = s; it }}"), "let sync; ")
+            } else {
+                (it, "")
+            };
             let given = self.give_back("v");
             let call = self.q(&format!("cx.delegate(co.s({k}), how)"));
             let step = if self.f.is_async {
                 let r = self.q("co.wait(cx, r).await");
                 let answer = self.q("cx.answered(r)");
                 let last = self.q("co.wait(cx, v).await");
+                // What a sync iterable gives is awaited.
+                let value = self.q("co.wait(cx, v).await");
                 format!(
-                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = {r}; let (v, done) = {answer};"
+                    "let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); let v = {last}; {given} }}; let r = {r}; let (mut v, done) = {answer}; if sync {{ v = {value}; }}"
                 )
             } else {
                 // A generator that goes on needs no object for its answer.
@@ -3630,9 +3705,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     "let (v, done) = match how {{ Ok(Ok(x)) => {next}, how => {{ let Some(r) = {call} else {{ let v = ended.unwrap_or(V::Undef); {given} }}; {answer} }} }};"
                 )
             };
+            // An async generator that is to return awaits the value first.
+            let returned = if self.f.is_async {
+                let value = self.q("co.wait(cx, v).await");
+                format!(" if let Err(v) = how {{ how = Err({value}); }}")
+            } else {
+                String::new()
+            };
             return ex(
                 format!(
-                    "{{ {{ let i = {it}; co.set({k}, i); }} let mut how = Ok(Ok(V::Undef)); loop {{ let ended = match how {{ Err(v) => Some(v), _ => None }}; {step} if done {{ if ended.is_some() {{ {given} }} break v; }} how = co.give(cx, v).await; }} }}"
+                    "{{ {sync}{{ let i = {it}; co.set({k}, i); }} let mut how = Ok(Ok(V::Undef)); loop {{ let ended = match how {{ Err(v) => Some(v), _ => None }}; {step} if done {{ if ended.is_some() {{ {given} }} break v; }} how = co.give(cx, v).await;{returned} }} }}"
                 ),
                 Ty::Val,
             );

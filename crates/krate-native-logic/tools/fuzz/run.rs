@@ -43,6 +43,8 @@ fn run(program: &Program, out: &mut impl std::io::Write) {
         return;
     }
     let shown: Option<u32> = std::env::var("ROUND").ok().and_then(|r| r.parse().ok());
+    // Without collections caches and shapes live longer; both ways are run.
+    let collect = std::env::var_os("NOCOLLECT").is_none();
     for round in 0..ROUNDS {
         vm.enter(|cx| {
             let step = cx.get_named(V::Obj(cx.global()), "step").ok().unwrap();
@@ -63,7 +65,9 @@ fn run(program: &Program, out: &mut impl std::io::Write) {
                 Some(_) => {}
             }
         });
-        if round % 4 == 3 { vm.collect() } else { vm.collect_new_checked() }
+        if collect {
+            if round % 4 == 3 { vm.collect() } else { vm.collect_new_checked() }
+        }
     }
 }
 

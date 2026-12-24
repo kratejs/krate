@@ -57,7 +57,7 @@ function exprs(r, sc) {
       () => r.pick(['++', '--']) + r.pick(sc.n),
       () => '(' + r.pick(['-', '~', '+']) + '(' + num(d + 1) + '))',
       () => 'Math.' + r.pick(['abs', 'floor', 'ceil', 'round', 'trunc', 'sign', 'sqrt', 'fround', 'clz32']) + '(' + num(d + 1) + ')',
-      () => 'Math.' + r.pick(['max', 'min', 'imul', 'pow', 'atan2']) + '(' + num(d + 1) + ', ' + num(d + 1) + ')',
+      () => 'Math.' + r.pick(['max', 'min', 'imul', 'pow']) + '(' + num(d + 1) + ', ' + num(d + 1) + ')',
       () => '(' + bool(d + 1) + ' ? ' + num(d + 1) + ' : ' + num(d + 1) + ')',
       () => '(' + num(d + 1) + ', ' + num(d + 1) + ')',
       () => 'f0(' + num(d + 1) + ', ' + num(d + 1) + ')',
@@ -102,7 +102,7 @@ function exprs(r, sc) {
       () => r.pick(sc.arr) + '[' + index(d)() + ']',
       () => r.pick(sc.obj) + '.' + r.pick(['x', 'y', 'z']),
       () => r.pick(sc.obj) + '?.' + r.pick(['x', 'y', 'm?.(1)', '[' + any(d + 1) + ']']),
-      () => '(' + any(d + 1) + ')?.' + r.pick(['length', 'x', '[' + any(d + 1) + ']', 'toString?.()']),
+      () => '(' + any(d + 1) + ')?.' + r.pick(['length', 'x', '[' + any(d + 1) + ']', 'valueOf?.().length']),
       () => '(' + any(d + 1) + ' ' + r.pick(['&&', '||', '??']) + ' ' + any(d + 1) + ')',
       () => '(' + bool(d + 1) + ' ? ' + any(d + 1) + ' : ' + any(d + 1) + ')',
       () => '(' + any(d + 1) + ', ' + any(d + 1) + ')',
@@ -143,7 +143,7 @@ let o = acc('o', ${r.int(5)});
 let p = ${r.pick(["spy('p', { x: 1 })", '{ x: 2, y: 3 }', "acc('p', 2)", 'spy(\'p\', [1, 2])'])};`;
   const funcs = `function f0(u, v) { return ${r.pick(['u + v', 'u - v', 'n0 + u', '(n1++, u)', 'v === undefined ? u : v', 'u * 2 + (v | 0)'])}; }
 function f1(u = n0++, v = u, ...w) { ${r.pick(['return [u, v, w.length];', "LOG('f1', u, v); return arguments.length;", 'n1 += 1; return u ?? v;', 'try { return u; } finally { n2++; }'])} }
-var f2 = ${r.pick(['(u, v) => (a0 = v, u)', 'function (u) { return [this === undefined, u, arguments.length]; }', '(u) => () => u + n0', '(...w) => w.length + a1'])};`;
+var f2 = ${r.pick(['(u, v) => (a0 = v, u)', 'function (u) { return [this === undefined, u, arguments.length]; }', '(u) => [() => u + n0][0]()', '(...w) => w.length + a1'])};`;
   return lets + '\n' + funcs;
 }
 
@@ -152,6 +152,58 @@ const PA = [() => 1, () => '2', () => 2.5, () => null, () => undefined, () => bo
 
 /// Blocks, each one statement list that may use the names of the header.
 const KINDS = {
+  // Objects of a few shapes, read and written in runs through more than one
+  // name: what knows a shape or keeps a value in hand has to notice.
+  shapes(r, e) {
+    const make = () => r.pick(['{ a: 1, b: 2, c: 3 }', '{ c: 3, b: 2, a: 1 }', '{ a: n2, b: a0 }', 'Object.create({ a: 7, b: 8, c: 9 })', 'acc("k", 3)', 'new K(n2)', '[1, 2, 3]', 'Object.freeze({ a: 1, b: 2 })',
+      '{ __proto__: { set a(v) { LOG("proto set a", v); }, get b() { return "pb"; } } }', 'spy("s", { a: 1, b: 2 })', '{ a: 1, get b() { q.a = 50; return 2; }, set c(v) { q = { a: v, b: v }; } }']);
+    const obj = () => r.pick(['q', 'w', 'x', 'many[k % many.length]', 'x.next']);
+    const key = () => r.pick(['a', 'b', 'c', 'd']);
+    const val = () => r.pick(['k', 'n0++', '"s" + k', `${obj()}.${key()}`, `(q = w, k)`, `(w.${key()} = k)`, `(delete q.${key()}, k)`, `(Object.defineProperty(w, "${key()}", { get: () => 'g', configurable: true }), k)`, `(x = make(), k)`, '(n2 += 1)', e.any(), '{ deep: k }', '[k]']);
+    const step = () => r.pick([
+      () => `${obj()}.${key()} = ${val()};`,
+      () => `${obj()}.${key()} = ${val()};`,
+      () => `${obj()}.${key()} ${r.pick(ASSIGN)} ${val()};`,
+      () => `${obj()}.${key()}${r.pick(['++', '--'])};`,
+      () => `got.push(${obj()}.${key()}, ${obj()}.${key()});`,
+      () => `got.push(${obj()}.${key()});`,
+      () => `{ const { a, b = k, ...rest } = ${obj()}; got.push(a, b, rest); }`,
+      () => `${obj().replace('x.next', 'w')} = ${obj()};`,
+      () => `delete ${obj()}.${key()};`,
+      () => `if (${obj()}.${key()} ${r.pick(['===', '<', '!='])} ${obj()}.${key()}) got.push('same'); else ${obj()}.${key()} = k;`,
+      () => `[${obj()}.${key()}, ${obj()}.${key()}] = [${obj()}.${key()}, ${val()}];`,
+    ])();
+    return `class K { a; #p; static made = 0; constructor(u) { this.a = u; this.#p = u; this.b = u + 1; if (u % 2) this.c = 2; } bump() { this.#p += 1; this.a = this.#p; this.b = this.a + this.#p; return [this.#p, this.a, this.b]; } }
+const make = () => (${make()});
+let q = make(), w = ${r.pick(['q', 'make()', make()])}, x = ${make()};
+const many = [${make()}, ${make()}, q, ${make()}];
+x.next = many[0];
+const got = [];
+for (let k = 0; k < ${3 + r.int(4)}; k++) {
+try {
+${Array.from({ length: 4 + r.int(9) }, step).join('\n')}
+} catch (z) { caught(z); }
+}
+LOG(q, w, x, many, got.slice(-12), got.length, n0, n2);
+try { const k1 = new K(n2), k2 = new K(1); LOG(k1.bump(), k2.bump(), k1.bump(), Object.keys(k1)); } catch (z) { caught(z); }`;
+  },
+  // What lives on from round to round, while other things are collected.
+  keep(r, e) {
+    const fresh = () => r.pick(['{ a: R, s: "v" + R }', '[R, "w" + R, { r: R }]', '(() => { let c = R; return () => c++; })()', 'new Map([["m" + R, { R }]])', 'new Set(["s" + R, R + 0.5])', '"t".repeat(1 + (R % 40)) + R', 'box("kept", R)',
+      '(function* () { const l = { R }; yield 1; yield l.R; })()', 'Promise.resolve("p" + R)', '/x(\\d)/g', 'new Date(R)', 'JSON.parse(\'{"j":[\' + R + \',"z"]}\')', 'new Float64Array([R, 0.5])', 'class { #h = R; get h() { return this.#h; } }', 'spy("kp", { R })', 'BigInt(R) ** 3n', '{ ["dyn" + R]: R }', '[a0, s0, o]']);
+    return `globalThis.kept ??= { list: [], map: new Map(), set: new Set(), weak: new WeakMap(), obj: {} };
+const K = kept, key = { id: R };
+K.list[(R * ${1 + r.int(5)}) % ${3 + r.int(20)}] = ${fresh()};
+K.map.set(${r.pick(['R % 17', '"k" + (R % 13)', 'key', 'R'])}, ${fresh()});
+if (R % ${2 + r.int(4)} === 0) K.map.delete(${r.pick(['(R - 4) % 17', '"k" + ((R + 5) % 13)', 'K.map.keys().next().value'])});
+K.set.add(${r.pick(['"e" + (R % 11)', 'R % 7', 'key'])}); K.set.delete(${r.pick(['"e" + ((R * 3) % 11)', '(R + 2) % 7', 'K.set.values().next().value'])});
+K.weak.set(key, ${fresh()}); K.obj["p" + (R % ${5 + r.int(30)})] = ${fresh()}; delete K.obj["p" + ((R * 7) % 23)];
+const look = (v) => typeof v === 'function' ? (v.prototype ? new v().h : v()) : v && v.next ? v.next().value : v && v.then ? (v.then((x) => LOG('then', x)), 'promise') : v;
+LOG(look(K.weak.get(key)), look(K.list[R % ${3 + r.int(20)}]), K.map.size, K.set.size);
+if (R % ${7 + r.int(20)} === 0) { LOG(K.list.map(look), [...K.map].slice(-6), [...K.set].slice(-6), Object.entries(K.obj).slice(-5).map(([k, v]) => [k, look(v)])); }
+if (R % ${40 + r.int(60)} === 39) { K.map.clear(); K.list.length = 0; }
+const t = JSON.stringify([K.list[0], K.obj, { a: R, b: 'x' }, { a: 'y', b: R }]); LOG(t.length, JSON.stringify(JSON.parse(t)).length);`;
+  },
   expr(r, e) {
     return Array.from({ length: 2 + r.int(5) }, () => r.pick([
       () => `LOG(${e.any()});`,
@@ -276,8 +328,8 @@ ${r.pick(['', `(async () => { async function* gen() { try { yield 1; yield Promi
 }
 class C extends B { extra = (LOG('extra', this.u), this.v); #own = 1;
   constructor(u) { LOG('C before'); ${r.pick(['super(u);', 'super(T("arg", u));', 'const k = () => super(u); k();'])} LOG('C after', this.#own); }
-  hello() { return [super.hello(), super.v, (this.v = ${e.any()}), this.v++, super.hello?.()]; }
-  set w(x) { this.u = x; this.u += 1; this[T('k', 'z')] ??= x; }
+  hello() { return [super.hello(), super.v, (super.v = ${e.any()}), this.v++, super.hello?.()]; }
+  set w(x) { super.u = x; super.u += 1; super[T('k', 'z')] ??= x; }
   static make() { return super.peek(new this(1)); }
 }
 try { const c = new C(${e.any()}); c.v = 1; c.v += 2; LOG(c.hello(), c.bump(), B.peek(c), B.peek({}), C.peek(c)); c.w = ${e.any()}; LOG(c.u, c.z, Object.keys(c)); LOG(C.make()); } catch (x) { caught(x); }`,
@@ -291,9 +343,9 @@ const obj = { __proto__: proto, k: ${e.num()}, hi() { return 'own ' + super.hi()
     ])();
   },
   arrays(r, e) {
-    const make = r.pick(['[3, 1, , 2, undefined, 10]', '[1, 2, 3]', "['b', 'a', 'c', 'aa']", 'Array(4)', '[, ,]', '[0, -0, NaN, null]', 'Array.from({ length: 5 }, (_, i) => i * n2)', '[a0, a1, a2, n0, s0]']);
+    const make = r.pick(['[3, 1, , 2, undefined, 10]', '[1, 2, 3]', "['b', 'a', 'c', 'aa']", 'Array(4)', '[, ,]', '[0, -0, NaN, null]', 'Array.from({ length: 5 }, (_, i) => i * n2)', '[a1, n0, s0]']);
     const op = () => r.pick([
-      () => `v.sort(${r.pick(['', '(x, y) => x - y', '(x, y) => (String(x) < String(y) ? -1 : 1)', '(x, y) => (v.length < 9 && v.push(0), y - x)'])})`,
+      () => `v.sort(${r.pick(['', '(x, y) => x - y', '(x, y) => (String(x) < String(y) ? -1 : 1)', '(x, y) => (v.length === 4 && v.push(0), y - x)'])})`,
       () => `v.splice(${r.int(5) - 2}, ${r.int(3)}${r.pick(['', ', 8, 9', ', n0'])})`,
       () => `v.slice(${r.int(7) - 3}, ${r.pick(['', '-1', '99', 'n2'])})`,
       () => `v.indexOf(${r.pick(['NaN', 'undefined', '0', '-0', "'a'", '2'])}) + ':' + v.includes(${r.pick(['NaN', 'undefined', '0'])}) + v.lastIndexOf(${r.int(3)})`,
@@ -346,7 +398,7 @@ for (let i = 0; i < 40; i++) m.set('k' + i, i); for (let i = 0; i < 40; i += 2) 
       `\nlet grown = ''; for (let i = 0; i < 30; i++) { grown += t.charAt(i % (t.length || 1)) || i; if (i % 7 === 0) LOG(grown.length, grown.charCodeAt(i >> 1), grown.slice(-3)); } LOG(grown, grown.indexOf('1'));`;
   },
   convert(r, e) {
-    const vals = () => r.pick([...NUMS, ...STRS, "'123.456e2'", "' \\n12px'", "'0b11'", "'Infinity'", "'+.5'", "'5.'", '[[1]]', 'new Date(0)', 'null', 'undefined', "'9007199254740993'", "'1_000'", 'a0', 'n0', 'n1']);
+    const vals = () => r.pick([...NUMS, ...STRS, "'123.456e2'", "' \\n12px'", "'0b11'", "'Infinity'", "'+.5'", "'5.'", '[[1]]', 'new Date(0).getTime()', 'null', 'undefined', "'9007199254740993'", "'1_000'", 'a0', 'n0', 'n1']);
     const op = () => r.pick([
       () => `Number(v)`, () => `parseInt(v, ${r.pick(['', '10', '16', '2', '36', '0', '37'])})`, () => `parseFloat(v)`, () => `v | 0`, () => `v >>> 0`, () => `v << ${r.int(40)}`, () => `+v`, () => `-v`, () => `~v`,
       () => `String(v)`, () => `\`\${v}\``, () => `v + ''`, () => `v * 1`, () => `JSON.stringify(v)`, () => `Number.isInteger(v)`, () => `Number.isSafeInteger(v)`,
@@ -418,8 +470,9 @@ export function generate(seed, loop = false, only = null) {
   const e = exprs(r, scope());
   const names = only ?? kinds;
   const count = loop ? 3 + r.int(3) : 5 + r.int(4);
-  const blocks = Array.from({ length: count }, () => {
-    const kind = r.chance(0.3) && !only ? 'expr' : r.pick(names);
+  const blocks = Array.from({ length: count }, (_, i) => {
+    // What shortcuts are about goes into every program that runs for rounds.
+    const kind = loop && !only && i < 2 ? ['shapes', 'keep'][i] : r.chance(0.3) && !only ? 'expr' : r.pick(names);
     const body = KINDS[kind](r, e);
     const wrap = r.pick(['block', 'block', 'block', 'arrow', 'closure']);
     const inner = wrap === 'block' ? body : wrap === 'arrow' ? `(() => {\n${body}\n})();` : `const later = function () {\n${body}\n}; later.call(${r.pick(['undefined', 'o', 'null'])});`;

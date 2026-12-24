@@ -552,3 +552,26 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   (async () => { for await (const v of one()) break; out('left'); })();
   for (let i = 0; i < 4; i++) { await 1; out('tick', i); }
 })();
+{
+  // More of the fuzzer's finds.
+  const kind = (f) => { try { return f(); } catch (e) { return e.constructor.name; } };
+  class B { set v(x) { this.got = x; } get v() { return this.got; } }
+  class C extends B { run() { super.v = 2; super.v += 3; super.v++; super.w = 1; super['w'] += 4; return [super.v = super.v + 1, this.got, this.w, Object.keys(this)]; } }
+  out('super writes', new C().run());
+  out('delete nothing', kind(() => delete undefined_.a), kind(() => { let u; delete u.a; }), kind(() => { const n = null; delete n[0]; }), delete 'x'.zz);
+  let i = 0;
+  const box = { valueOf() { out('valueOf', i); return 6; } };
+  out('convert after', box - (i++, 1), box * ++i, box % (i = 4));
+  let a = box; a -= (i++, 1); const o = { k: box }; o.k &= (i++, 7); out('compound', a, o.k, kind(() => { o.k = box; o.k |= (() => { throw new TypeError(); })(); }));
+  out('empty split', ''.split(/$/g, 2), ''.split(/x/), ''.split(''));
+  function* g() { yield 1; }
+  async function* ag() { yield 1; }
+  out('iterables', typeof g()[Symbol.asyncIterator], typeof ag()[Symbol.iterator], kind(() => [...ag()]));
+}
+(async () => {
+  async function* over() { yield* (function* () { yield Promise.resolve('p'); return Promise.resolve('r'); })(); }
+  for await (const v of over()) out('over', v);
+  async function* left() { yield* (async function* () { yield 'x'; })(); }
+  (async () => { const it = left(); await it.next(); out('returned', (await it.return(Promise.resolve(9))).value); })();
+  for (let i = 0; i < 6; i++) { await 1; out('turn', i); }
+})();

@@ -459,6 +459,16 @@ impl<'g> Ctx<'g> {
         self.call(f, v, &[])
     }
 
+    /// `async_iter` for `yield*`, and whether the iterable is a sync one.
+    pub fn delegate_iter(&'g self, v: V<'g>) -> R<'g, (V<'g>, bool)> {
+        let f = self.get_atom(v, self.names.async_iterator)?;
+        if !f.nullish() {
+            return Ok((self.call(f, v, &[])?, false));
+        }
+        let it = self.iter(v)?;
+        Ok((self.iter_object(it), true))
+    }
+
     /// Whether `for await` goes through a sync iterable.
     pub fn is_steps(&'g self, v: V<'g>) -> bool {
         matches!(

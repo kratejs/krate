@@ -16,3 +16,7 @@ cargo run -q -p krate-native-logic --bin fuzz -- "$programs" "$gen" "$repo/crate
 cd "$gen"
 CARGO_TARGET_DIR="$apps" cargo build -q --offline > build.log 2>&1 || { grep -m5 -A12 "^error" build.log; exit 1; }
 node "$repo/crates/krate-native-logic/tools/fuzz/fuzz.mjs" run "$programs" "$apps/debug/fuzzrun" out.txt
+# Programs that run for rounds once more, without a collection.
+if ls "$programs"/l*.js >/dev/null 2>&1; then
+	NOCOLLECT=1 node "$repo/crates/krate-native-logic/tools/fuzz/fuzz.mjs" run "$programs" "$apps/debug/fuzzrun" out-nocollect.txt
+fi

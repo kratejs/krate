@@ -75,7 +75,8 @@ if (command === 'write') {
 } else if (command === 'run') {
   const [exe, to] = rest;
   fs.writeFileSync(to, '');
-  for (const name of programs(dir)) {
+  // With NOCOLLECT only what runs for rounds is worth a second look.
+  for (const name of programs(dir).filter((n) => !process.env.NOCOLLECT || n.startsWith('l'))) {
     // A wrong loop or length must not take the machine with it.
     const r = spawnSync('sh', ['-c', 'ulimit -v 1500000; exec "$0" "$1"', exe, name], { timeout: 30000, maxBuffer: 1 << 26 });
     let text = r.stdout.toString();
@@ -98,7 +99,8 @@ if (command === 'write') {
     const block = clean.slice(0, i).findLast((l) => l.startsWith('#')) ?? '';
     console.log(`${name} ${block} line ${i}\n  node ${String(clean[i]).slice(0, 150)}\n  ours ${String(b[i]).slice(0, 150)}`);
   }
-  console.log(`${same} same, ${differ} differ, ${missing} not run`);
+  const rounds = [...want.keys()].filter((n) => n.startsWith('l') && got.get(n)?.length).length;
+  console.log(`${same} same, ${differ} differ, ${missing} not run (${rounds} of them ran for rounds)`);
 } else if (command === 'narrow') {
   const [out, ...names] = rest;
   fs.mkdirSync(out, { recursive: true });

@@ -1554,6 +1554,34 @@ impl<'g> Ctx<'g> {
     }
 
     /// `super.name` in a method of `home`.
+    /// `super.name = v`: a setter behind `home` gets it, else the receiver
+    /// does, as its own property.
+    pub fn super_set(&'g self, home: V<'g>, a: Atom, this: V<'g>, v: V<'g>) -> R<'g, ()> {
+        let mut at = home.obj().and_then(|h| h.proto());
+        while let Some(o) = at {
+            match self.own(o, a)? {
+                Some(crate::object::Prop::Acc(_, s, _)) if !s.nullish() => {
+                    return self.call(s, this, &[v]).map(|_| ());
+                }
+                Some(crate::object::Prop::Acc(..)) => return self.type_error("Cannot set a property that only has a getter"),
+                Some(p) if p.flags() & crate::object::W == 0 => return self.type_error("Cannot assign to a read only property"),
+                Some(_) => break,
+                None => at = o.proto(),
+            }
+        }
+        let V::Obj(o) = this else {
+            return self.type_error("Cannot set a property of what is no object");
+        };
+        match self.own(o, a)? {
+            Some(crate::object::Prop::Data(_, flags)) if flags & crate::object::W != 0 => self.set_atom(this, a, v),
+            None if !o.fixed() => {
+                self.define(o, a, v, crate::object::DEFAULT);
+                Ok(())
+            }
+            _ => self.type_error("Cannot assign to a read only property"),
+        }
+    }
+
     pub fn super_get(&'g self, home: V<'g>, a: Atom, this: V<'g>) -> R<'g> {
         let mut at = home.obj().and_then(|h| h.proto());
         while let Some(o) = at {

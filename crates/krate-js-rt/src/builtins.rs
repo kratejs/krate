@@ -1143,6 +1143,13 @@ static STRING: List = methods! {
             let Kind::Regex(r) = &re.kind else { return Ok(V::Undef) };
             let mut st = cx.matching.take();
             let (mut from, mut at) = (0, 0);
+            // An empty text has no parts when the pattern matches it.
+            if s.is_empty() && limit > 0 {
+                let none = r.find(s.view(), 0, false, &mut st);
+                cx.matching.replace(st);
+                let part = (!none).then(|| cx.str(""));
+                return Ok(cx.array(part.into_iter().collect()));
+            }
             while at <= s.len() && out.len() < limit && r.find(s.view(), at, false, &mut st) {
                 let m = st.group(0).unwrap_or_default();
                 at = m.end;
@@ -1702,6 +1709,9 @@ static NUMBER: List = methods! {
             let (digits, exp) = e.split_once('e').unwrap_or((&e, "0"));
             let digits = digits.replace('.', "");
             s = format!("{digits:0<width$}", width = exp.parse::<usize>().unwrap_or(0) + 1);
+            if least > 0 {
+                s = format!("{s}.{:0<least$}", "");
+            }
         }
         if s.contains('.') {
             let shortest = s.trim_end_matches('0').len().max(s.find('.').unwrap_or(0) + 1 + least);
@@ -1836,6 +1846,12 @@ pub(crate) static GENERATOR: List = methods! {
     "throw" 1 |cx, this, args| cx.generator_call(this, In::Throw(arg(args, 0)));
     "return" 1 |cx, this, args| cx.generator_call(this, In::Return(arg(args, 0)));
     "@@iterator" 0 |_cx, this, _| Ok(this);
+};
+/// A sync generator is no async iterable, and the other way round.
+static ASYNC_GENERATOR: List = methods! {
+    "next" 1 |cx, this, args| cx.generator_call(this, In::Value(arg(args, 0)));
+    "throw" 1 |cx, this, args| cx.generator_call(this, In::Throw(arg(args, 0)));
+    "return" 1 |cx, this, args| cx.generator_call(this, In::Return(arg(args, 0)));
     "@@asyncIterator" 0 |_cx, this, _| Ok(this);
 };
 static ERROR: List = methods! {
@@ -2076,7 +2092,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     crate::promise_api::install_prototype(cx);
     cx.add_methods(cx.proto(P::Iterator), ITERATOR);
     cx.add_methods(cx.proto(P::Generator), GENERATOR);
-    cx.add_methods(cx.proto(P::AsyncGenerator), GENERATOR);
+    cx.add_methods(cx.proto(P::AsyncGenerator), ASYNC_GENERATOR);
     for p in [P::Map, P::Set] {
         cx.define_acc(
             cx.proto(p),

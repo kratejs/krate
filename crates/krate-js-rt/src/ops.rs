@@ -560,6 +560,7 @@ impl<'g> Ctx<'g> {
                 let a = self.property_key(k)?;
                 self.delete(o, a)
             }
+            v if v.nullish() => self.type_error("Cannot delete a property of undefined or null"),
             _ => Ok(true),
         }
     }
