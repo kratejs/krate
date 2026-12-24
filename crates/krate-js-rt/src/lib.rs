@@ -69,7 +69,7 @@ pub use value::{Atom, R, Thrown, V};
 /// What generated code imports.
 pub mod gen_prelude {
     pub use crate::builtins::json_parse;
-    pub use crate::ops::{is_num, is_text, is_type};
+    pub use crate::ops::{as_b, as_n, cases, is_num, is_text, is_type, whole};
     pub use crate::co::{Co, Fut, fut};
     pub use crate::object::{Func, Ic, IterState, Obj};
     pub use crate::regs::{In, Out, out};
@@ -92,9 +92,27 @@ pub mod gen_prelude {
         ($l:lifetime, $e:expr) => {
             match $e {
                 Ok(v) => v,
-                Err(_) => break $l $crate::gen_prelude::Flow::Throw,
+                Err(_) => {
+                    std::hint::cold_path();
+                    break $l $crate::gen_prelude::Flow::Throw
+                }
             }
         };
     }
     pub use crate::t;
+
+    /// `?`, for what seldom fails.
+    #[macro_export]
+    macro_rules! e {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(e) => {
+                    std::hint::cold_path();
+                    return Err(e);
+                }
+            }
+        };
+    }
+    pub use crate::e;
 }

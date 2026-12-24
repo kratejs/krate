@@ -8,6 +8,7 @@
 
 use crate::analyze::{Analysis, Cap, Store, analyze, fields_span, runtime_key, uses_super};
 use crate::direct::{FUNS, Names, Port, choose};
+use crate::types::{Known, Types, infer};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
@@ -278,6 +279,7 @@ pub struct Compiler<'c, 'a> {
     statics: std::collections::HashSet<usize>,
     /// Functions that have a port in Rust, by number.
     ports: HashMap<usize, Port>,
+    types: Types,
 }
 
 /// Whether running `it` can pause the function around it.
@@ -369,7 +371,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 return format!("t!('t{id}, {s})");
             }
         }
-        format!("{s}?")
+        format!("e!({s})")
     }
 
     // Variables.
@@ -672,7 +674,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
             );
         } else {
             // Without captures it is called directly, past the count of calls.
-            let guard = if self.a.fns[fid].captures.is_empty() {
+            let guard = if self.a.fns[fid].captures.is_empty() || self.a.by_name.contains(&fid) {
                 "cx.check_stack()?;\n"
             } else {
                 ""
@@ -1367,41 +1369,124 @@ impl<'c, 'a> Compiler<'c, 'a> {
         out
     }
 
+    /// The number of the case that `d` selects.
+    fn pick(&mut self, s: &SwitchStatement<'a>, default: usize) -> String {
+        let tests = || {
+            let all = s.cases.iter().enumerate();
+            all.filter_map(|(i, c)| Some((i, c.test.as_ref()?)))
+        };
+        // Texts by their length first, so that few are compared.
+        let texts: Option<Vec<(usize, &str)>> = tests()
+            .map(|(i, t)| match t {
+                Expression::StringLiteral(t) => {
+                    t.value.as_str().filter(|t| t.is_ascii()).map(|t| (i, t))
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(texts) = texts.filter(|t| !t.is_empty()) {
+            let mut by_length: BTreeMap<usize, Vec<(usize, &str)>> = BTreeMap::new();
+            for (i, t) in texts {
+                let same = by_length.entry(t.len()).or_default();
+                // The first of two equal cases counts.
+                if same.iter().all(|x| x.1 != t) {
+                    same.push((i, t));
+                }
+            }
+            let mut out = String::from("{ let s = cases(d); match s.len() { ");
+            for (n, same) in by_length {
+                let _ = write!(out, "{n} => match s {{ ");
+                for (i, t) in same {
+                    let _ = write!(out, "{} => {i}, ", rust_str(t));
+                }
+                let _ = write!(out, "_ => {default} }}, ");
+            }
+            let _ = write!(out, "_ => {default} }} }}");
+            return out;
+        }
+        let numbers: Option<Vec<(usize, i32)>> = tests()
+            .map(|(i, t)| match t {
+                Expression::NumericLiteral(n) => Some((i, n.value)),
+                Expression::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => {
+                    match &u.argument {
+                        Expression::NumericLiteral(n) => Some((i, -n.value)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .map(|t| t.filter(|t| f64::from(t.1 as i32) == t.1 && t.1 as i32 != i32::MIN))
+            .map(|t| t.map(|t| (t.0, t.1 as i32)))
+            .collect();
+        if let Some(numbers) = numbers.filter(|n| !n.is_empty()) {
+            let mut out = String::from("match whole(d) { ");
+            let mut seen = BTreeSet::new();
+            for (i, n) in numbers {
+                if seen.insert(n) {
+                    let _ = write!(out, "{n} => {i}, ");
+                }
+            }
+            let _ = write!(out, "_ => {default} }}");
+            return out;
+        }
+        let mut out = String::new();
+        for (i, t) in tests() {
+            let t = self.expr(t);
+            let same = match t.t {
+                Ty::Num => format!("is_num(d, {})", t.s),
+                _ if literal(&t.s) => self.is_text("d", &t.s),
+                _ => format!("d.strict_eq({})", t.v()),
+            };
+            let _ = write!(out, "if {same} {{ {i} }} else ");
+        }
+        format!("{out}{{ {default} }}")
+    }
+
     fn switch(&mut self, s: &SwitchStatement<'a>, labels: Vec<String>) -> String {
         let d = self.expr(&s.discriminant).v();
         let mut out = format!("{{ let d = {d};\n");
         if let Some(scope) = s.scope_id.get() {
             out.push_str(&self.declare_scope(scope, &[]));
         }
-        let mut pick = String::new();
-        let mut default = s.cases.len();
-        for (i, c) in s.cases.iter().enumerate() {
-            match &c.test {
-                Some(t) => {
-                    let t = self.expr(t).v();
-                    let _ = write!(pick, "if d.strict_eq({t}) {{ {i} }} else ");
-                }
-                None => default = i,
-            }
-        }
-        let _ = writeln!(out, "let at: usize = {pick}{{ {default} }};");
+        let default = s
+            .cases
+            .iter()
+            .position(|c| c.test.is_none())
+            .unwrap_or(s.cases.len());
+        let pick = self.pick(s, default);
+        let _ = writeln!(out, "let at: usize = {pick};");
         let id = self.target(labels, false, true);
         let _ = writeln!(out, "'l{id}: {{");
         for c in &s.cases {
             out.push_str(&self.hoist(&c.consequent));
         }
+        let full = |c: &&SwitchCase<'a>| !c.consequent.is_empty();
+        let last = s.cases.iter().rposition(|c| full(&c));
+        // When no case runs into the next one, each is reached at once.
+        let apart = s.cases.iter().enumerate().all(|(i, c)| {
+            c.consequent.is_empty() || Some(i) == last || c.consequent.last().is_some_and(leaves)
+        });
+        if apart {
+            out.push_str("match at {\n");
+        }
+        let mut from = 0;
         for (i, c) in s.cases.iter().enumerate() {
             if c.consequent.is_empty() {
                 continue;
             }
-            let _ = writeln!(out, "if at <= {i} {{");
+            let _ = if apart {
+                writeln!(out, "{from}..={i} => {{")
+            } else {
+                writeln!(out, "if at <= {i} {{")
+            };
+            from = i + 1;
             for s in &c.consequent {
                 out.push_str(&self.stmt(s));
             }
             out.push_str("}\n");
         }
         self.f.ctl.pop();
-        out.push_str("}\n}\n");
+        out.push_str(if apart { "_ => {}\n}\n}\n}\n" } else { "}\n}\n" });
         out
     }
 
@@ -2163,9 +2248,30 @@ impl<'c, 'a> Compiler<'c, 'a> {
 
     fn ident(&mut self, id: &IdentifierReference<'a>) -> Ex {
         match self.s.get_reference(id.reference_id()).symbol_id() {
-            Some(s) => ex(self.read_sym(s), Ty::Val),
+            Some(s) => {
+                let v = self.read_sym(s);
+                Self::typed(v, self.types.var(s))
+            }
             None => self.global(id.name.as_str()),
         }
+    }
+
+    /// The Rust of a value of which more is known.
+    fn typed(v: String, k: Known) -> Ex {
+        match k {
+            Known::Num => ex(format!("as_n({v})"), Ty::Num),
+            Known::Bool => ex(format!("as_b({v})"), Ty::Bool),
+            Known::Str => ex(v, Ty::Str),
+            _ => ex(v, Ty::Val),
+        }
+    }
+
+    /// What the function returns that a name always has.
+    fn result(&self, id: &IdentifierReference<'a>) -> Known {
+        let sym = self.s.get_reference(id.reference_id()).symbol_id();
+        sym.and_then(|s| self.a.syms.get(&s))
+            .and_then(|s| self.a.at.get(&s.only()?))
+            .map_or(Known::Any, |f| self.types.result(*f))
     }
 
     /// The Rust function behind a name, when it is always the same one.
@@ -2186,6 +2292,14 @@ impl<'c, 'a> Compiler<'c, 'a> {
         // `new.target` is cleared where a value is called.
         let data = &self.a.fns[f];
         (data.captures.is_empty() && !data.target).then(|| format!("f{f}"))
+    }
+
+    /// The number of the only function a name is given.
+    fn only(&self, id: &IdentifierReference<'a>) -> Option<usize> {
+        let sym = self.s.get_reference(id.reference_id()).symbol_id()?;
+        let f = *self.a.at.get(&self.a.syms.get(&sym)?.only()?)?;
+        // `new.target` is cleared where a value is called.
+        (!self.a.fns[f].target).then_some(f)
     }
 
     fn call(&mut self, c: &CallExpression<'a>) -> Ex {
@@ -2223,9 +2337,21 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 if let Some(f) = self.direct(id) {
                     let (pre, a) = self.args(&c.arguments);
                     let q = self.q(&format!("{f}(cx, &[], V::Undef, {a})"));
-                    return Self::with(pre, ex(q, Ty::Val));
+                    return Self::with(pre, Self::typed(q, self.result(id)));
                 }
                 let f = self.ident(id).v();
+                if let Some(n) = self.only(id).filter(|_| !paused) {
+                    let (_, a) = self.args(&c.arguments);
+                    // Before it has its function the call throws.
+                    let env = self.q(&format!("cx.known(f, &F{n})"));
+                    let q = self.q(&format!("f{n}(cx, env, V::Undef, a)"));
+                    return Self::typed(
+                        format!(
+                            "{{ let f = {f}; let a: &[V<'g>] = {a}; let env = {env}; {q} }}"
+                        ),
+                        self.result(id),
+                    );
+                }
                 self.call_value(&f, "V::Undef", &c.arguments, false, paused)
             }
             Expression::Super(e) if self.class.is_empty() => {
@@ -2525,8 +2651,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
         } else if x.t == Ty::Str || y.t == Ty::Str {
             // Chains become one concatenation.
             let first =
-                x.s.strip_prefix("cx.plus(&[")
-                    .and_then(|s| s.strip_suffix("])?"))
+                x.s.strip_prefix("e!(cx.plus(&[")
+                    .and_then(|s| s.strip_suffix("]))"))
                     .map(str::to_string);
             let (x, y) = (x.v(), y.v());
             let x = first.unwrap_or(x);
@@ -2599,9 +2725,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
         } else if strict && x.t == Ty::Val && y.t == Ty::Num {
             format!("({not}is_num({}, {}))", x.s, y.s)
         } else if strict && x.t == Ty::Val && literal(&y.s) {
-            format!("({not}is_text(cx, {}, {}))", x.s, &y.s["cx.lit(".len()..y.s.len() - 1])
+            format!("({not}{})", self.is_text(&x.s, &y.s))
         } else if strict && y.t == Ty::Val && literal(&x.s) {
-            format!("({not}is_text(cx, {}, {}))", y.s, &x.s["cx.lit(".len()..x.s.len() - 1])
+            format!("({not}{})", self.is_text(&y.s, &x.s))
         } else if strict {
             format!("({not}({}).strict_eq({}))", x.v(), y.v())
         } else {
@@ -2609,6 +2735,20 @@ impl<'c, 'a> Compiler<'c, 'a> {
             format!("({not}{q})")
         };
         Self::with(pre, ex(e, Ty::Bool))
+    }
+
+    /// `v === lit`, where `lit` is the Rust of a literal.
+    fn is_text(&self, v: &str, lit: &str) -> String {
+        let name = &lit["cx.lit(".len()..lit.len() - 1];
+        let text = name["&A[".len()..name.len() - 1]
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| self.names.get(i))
+            .filter(|t| t.is_ascii());
+        match text {
+            Some(t) => format!("is_text({v}, {name}, {})", rust_str(t)),
+            None => format!("({v}).strict_eq({lit})"),
+        }
     }
 
     fn type_of(&mut self, e: &Expression<'a>) -> String {
@@ -2643,7 +2783,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
         let new = format!("let n = {};", self.q(&format!("cx.bump(old, {by})")));
         let s = match &u.argument {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-                let v = self.ident(id).v();
+                let v = self.ident(id);
+                if v.t == Ty::Num {
+                    let w = self.assign_id(id, "V::Num(n)");
+                    let s = format!(
+                        "{{ let old = {}; let n = old + {by}.0; {w}; {result} }}",
+                        v.s
+                    );
+                    return ex(s, if value { Ty::Num } else { Ty::Val });
+                }
+                let v = v.v();
                 let old = self.q(&format!("cx.numeric({v})"));
                 let w = self.assign_id(id, "n");
                 format!("{{ let old = {old}; {new} {w}; {result} }}")
@@ -3255,6 +3404,16 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 format!("cx.sync_iter({v})")
             };
             let it = self.q(&it);
+            if !self.f.is_async {
+                let step = self.q(&format!("cx.delegated(co.s({k}), sent)"));
+                let sent = self.q("r");
+                return ex(
+                    format!(
+                        "{{ {{ let i = {it}; co.set({k}, i); }} let mut sent = V::Undef; loop {{ let (v, done) = {step}; if done {{ break v; }} match co.give(cx, v).await {{ Ok(r) => {{ sent = {sent}; }} Err(v) => {{ {back} }} }} }} }}"
+                    ),
+                    Ty::Val,
+                );
+            }
             let r = self.q(&format!("cx.call_named(co.s({k}), \"next\", &[sent])"));
             let r = if self.f.is_async {
                 self.q(&format!("co.wait(cx, {r}).await"))
@@ -3348,6 +3507,21 @@ fn literal(s: &str) -> bool {
     s.strip_prefix("cx.lit(&A[")
         .and_then(|s| s.strip_suffix("])"))
         .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether nothing runs after `s` in its block.
+fn leaves(s: &Statement<'_>) -> bool {
+    match s {
+        Statement::BreakStatement(_)
+        | Statement::ContinueStatement(_)
+        | Statement::ReturnStatement(_)
+        | Statement::ThrowStatement(_) => true,
+        Statement::BlockStatement(b) => b.body.last().is_some_and(leaves),
+        Statement::IfStatement(i) => {
+            leaves(&i.consequent) && i.alternate.as_ref().is_some_and(leaves)
+        }
+        _ => false,
+    }
 }
 
 /// The Rust of a function that does not pause. `d` has the code and takes what
@@ -3516,8 +3690,13 @@ pub fn compile_with<'a>(
         class: Vec::new(),
         statics: Default::default(),
         ports: HashMap::new(),
+        types: Types::default(),
     };
     let direct = names.map(|n| c.choose_ports(program, n));
+    // Ports call and set what no source shows.
+    if c.ports.is_empty() && direct.is_none() {
+        c.types = infer(program, s, &c.a);
+    }
     let slots: BTreeMap<String, usize> = links
         .get(url)
         .map(|e| e.names.iter().map(|(n, e)| (n.clone(), e.slot)).collect())

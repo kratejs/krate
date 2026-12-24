@@ -62,18 +62,71 @@ pub fn is_num(v: V<'_>, n: f64) -> bool {
     matches!(v, V::Num(x) if x == n)
 }
 
-/// `v === "text"`.
+/// `v === "text"`, with a text of ASCII, which is also the name `l`.
 #[inline(always)]
-pub fn is_text(cx: Cx<'_>, v: V<'_>, l: &crate::rt::Lit) -> bool {
-    match v {
-        V::Str(s) => s.atom.get() == l.a().0 || is_text_slow(cx, s, l),
-        _ => false,
+pub fn is_text(v: V<'_>, l: &crate::rt::Lit, text: &str) -> bool {
+    let V::Str(s) = v else { return false };
+    let a = s.atom.get();
+    // Texts that have different names are different.
+    if a != 0 && a & Atom::DYNAMIC == 0 {
+        return a == l.a().0;
     }
+    reads(s, text)
 }
 
 #[inline(never)]
-fn is_text_slow(cx: Cx<'_>, s: &JsStr, l: &crate::rt::Lit) -> bool {
-    matches!(cx.lit(l), V::Str(x) if x.same(s))
+fn reads(s: &JsStr, text: &str) -> bool {
+    s.ascii() == Some(text)
+}
+
+/// The text a `switch` looks at when all its cases are texts of ASCII.
+#[inline(always)]
+pub fn cases<'t>(v: V<'t>) -> &'t str {
+    match v {
+        V::Str(s) => s.ascii().unwrap_or(NO_CASE),
+        _ => NO_CASE,
+    }
+}
+
+/// No case is this text: it is not ASCII.
+const NO_CASE: &str = "\u{80}";
+
+/// The number a `switch` looks at when all its cases are small whole numbers.
+#[inline(always)]
+pub fn whole(v: V<'_>) -> i32 {
+    match v {
+        V::Num(n) => {
+            let i = crate::regs::cut(n);
+            if f64::from(i) == n { i } else { i32::MIN }
+        }
+        _ => i32::MIN,
+    }
+}
+
+/// The number in a variable that always holds one, as the compiler knows.
+#[inline(always)]
+pub fn as_n(v: V<'_>) -> f64 {
+    match v {
+        V::Num(n) => n,
+        _ => {
+            std::hint::cold_path();
+            debug_assert!(false, "a variable that always holds a number");
+            f64::NAN
+        }
+    }
+}
+
+/// The same of a boolean.
+#[inline(always)]
+pub fn as_b(v: V<'_>) -> bool {
+    match v {
+        V::Bool(b) => b,
+        _ => {
+            std::hint::cold_path();
+            debug_assert!(false, "a variable that always holds a boolean");
+            false
+        }
+    }
 }
 
 /// `typeof v === name`, without the name when it is one of the simple ones.
@@ -120,6 +173,26 @@ pub fn to_u32(n: f64) -> u32 {
 }
 
 impl<'g> Ctx<'g> {
+    /// What `f` captured, a variable that only ever has the function `info`.
+    /// Before it does it is `undefined`, and calling that throws.
+    #[inline(always)]
+    pub fn known(&'g self, f: V<'g>, info: &'static crate::rt::FnInfo) -> R<'g, &'g [V<'g>]> {
+        match f {
+            V::Obj(Obj {
+                kind: Kind::Func(f),
+                ..
+            }) if std::ptr::eq(f.info, info) => Ok(&f.env),
+            f => self.not_yet(In::of(f)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn not_yet(&'g self, f: In<'g>) -> R<'g, &'g [V<'g>]> {
+        let what = self.show(f.v());
+        self.type_error(&format!("{what} is not a function"))
+    }
+
     #[inline(always)]
     pub fn to_num(&'g self, v: V<'g>) -> R<'g, f64> {
         match v {

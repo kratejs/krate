@@ -70,6 +70,10 @@ pub struct SymData {
     pub used_in: BTreeSet<usize>,
     /// The function that is always its value.
     pub direct: Option<Span>,
+    /// The one function it is given anywhere.
+    pub given: Option<Span>,
+    /// Is given more than one, or something else.
+    several: bool,
     pub import: Option<(String, String)>,
     /// A function declaration, which is made before the module runs.
     pub hoisted: bool,
@@ -90,6 +94,8 @@ pub struct Analysis {
     pub reexports: Vec<(String, String, String)>,
     /// The functions classes and private names are declared in.
     pub owners: HashMap<u32, usize>,
+    /// Functions with captures that are called by name.
+    pub by_name: HashSet<usize>,
 }
 
 struct Walk<'s, 'a> {
@@ -100,8 +106,12 @@ struct Walk<'s, 'a> {
     blocks: Vec<u32>,
     classes: Vec<(u32, Vec<(String, u32)>)>,
     callee: Option<Span>,
+    /// The name an assignment gives a function to.
+    giving: Option<Span>,
     exported: HashSet<String>,
     var: bool,
+    /// In the head of a loop over something, which gives values.
+    each: bool,
     constant: bool,
     _p: std::marker::PhantomData<&'a ()>,
 }
@@ -130,6 +140,14 @@ pub fn fields_span(c: &Class<'_>) -> Span {
     Span::new(c.body.span.start, c.body.span.start)
 }
 
+impl SymData {
+    /// The function it has whenever it has anything: before that it is
+    /// `undefined`, or reading it throws.
+    pub fn only(&self) -> Option<Span> {
+        self.given.filter(|_| !self.several && self.import.is_none())
+    }
+}
+
 impl<'a> Walk<'_, 'a> {
     fn top(&self) -> usize {
         self.stack.last().copied().unwrap_or(0)
@@ -144,6 +162,13 @@ impl<'a> Walk<'_, 'a> {
         let s = self.sym(id);
         s.owner = top;
         s.declared_until = s.declared_until.max(until);
+    }
+
+    /// Notes that a variable is given the function at `span`.
+    fn gives(&mut self, id: SymbolId, span: Span) {
+        let s = self.sym(id);
+        s.several |= s.given.is_some_and(|l| l != span);
+        s.given = Some(span);
     }
 
     fn enter(&mut self, span: Span, data: FnData) -> usize {
@@ -189,10 +214,12 @@ impl<'a> Walk<'_, 'a> {
         };
         let (read, write) = (r.is_read(), r.is_write());
         let called = self.callee == Some(id.span);
+        let giving = self.giving;
         let top = self.top();
         let s = self.sym(sym);
         s.first_use = Some(s.first_use.map_or(id.span.start, |a| a.min(id.span.start)));
         s.written |= write;
+        s.several |= write && giving != Some(id.span);
         s.as_value |= read && !called;
         s.used_in.insert(top);
         self.a.fns[top].uses.insert(Cap::Sym(sym));
@@ -241,6 +268,9 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             };
             self.declare(id.symbol_id(), at);
             self.sym(id.symbol_id()).hoisted = declared;
+            if f.body.is_some() {
+                self.gives(id.symbol_id(), f.span);
+            }
             if !declared {
                 // Its own name is a variable made before the closure.
                 self.sym(id.symbol_id()).declared_until = u32::MAX;
@@ -483,14 +513,28 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             }
         }
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init)
-            && self.top() == 0
-                && let Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) =
-                    init
-                {
-                    self.sym(id.symbol_id()).direct = Some(init.span());
-                }
+            && let Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) = init
+        {
+            self.gives(id.symbol_id(), init.span());
+            if self.top() == 0 {
+                self.sym(id.symbol_id()).direct = Some(init.span());
+            }
+        } else if d.init.is_some()
+            || self.each
+            || !matches!(d.id, BindingPattern::BindingIdentifier(_))
+        {
+            for id in &ids {
+                self.sym(id.symbol_id()).several = true;
+            }
+        }
         walk::walk_variable_declarator(self, d);
         self.var = var;
+    }
+
+    fn visit_for_statement_left(&mut self, l: &ForStatementLeft<'a>) {
+        let outer = std::mem::replace(&mut self.each, true);
+        walk::walk_for_statement_left(self, l);
+        self.each = outer;
     }
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -502,6 +546,7 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             .is_some_and(|s| s.declared_until > 0)
         {
             self.declare(id.symbol_id(), 0);
+            self.sym(id.symbol_id()).several = true;
         }
     }
 
@@ -510,6 +555,18 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
             self.callee = Some(id.span);
         }
         walk::walk_call_expression(self, e);
+    }
+
+    fn visit_assignment_expression(&mut self, e: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &e.left
+            && let Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_) =
+                &e.right
+            && let Some(sym) = self.s.get_reference(id.reference_id()).symbol_id()
+        {
+            self.gives(sym, e.right.span());
+            self.giving = Some(id.span);
+        }
+        walk::walk_assignment_expression(self, e);
     }
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
@@ -661,13 +718,16 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             default_expr: false,
             reexports: Vec::new(),
             owners: HashMap::new(),
+            by_name: HashSet::new(),
         },
         stack: vec![0],
         blocks: vec![0],
         classes: Vec::new(),
         callee: None,
+        giving: None,
         exported: HashSet::new(),
         var: false,
+        each: false,
         constant: false,
         _p: std::marker::PhantomData,
     };
@@ -720,6 +780,11 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
             a.fns[p].uses.insert(c);
         }
     }
+    a.by_name = a
+        .syms
+        .values()
+        .filter_map(|s| a.at.get(&s.only()?).copied())
+        .collect();
     let quiet = quiet_until(program);
     for (id, s) in &mut a.syms {
         let inner = s.used_in.iter().any(|f| *f != s.owner);

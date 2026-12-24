@@ -9,4 +9,5 @@ pub mod plan;
 pub mod project;
 pub mod site;
 pub mod survey;
+mod types;
 pub mod web;

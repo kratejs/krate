@@ -50,3 +50,21 @@ fn a_module_variable_set_before_anything_runs_needs_no_check() {
     let o = rust("function f() { return a } f(); const a = 1; export const x = a;");
     assert!(o.code.contains("cx.ready("), "{}", o.code);
 }
+
+/// What is always a number is read as one, across calls by name; what may be
+/// something else is not.
+#[test]
+fn kinds_of_variables_are_known() {
+    let typed = |source: &str| {
+        let code = rust(source).code;
+        (code.contains("as_n("), code.contains("cx.add_values"))
+    };
+    let sum = "function add(a, b) { return a + b } export const x = add(1, 2);";
+    assert_eq!(typed(sum), (true, false));
+    // Given to somebody, called with too little, and with something else.
+    for more in ["export const f = add;", "add(1);", "add('a', 1);", "add(...[1]);"] {
+        assert!(typed(&format!("{sum} {more}")).1, "{more}");
+    }
+    assert!(typed("export function f() { let n = 0; for (;;) n++; }").0);
+    assert!(!typed("export function f(g) { g(n); var n = 0; n++; }").0);
+}

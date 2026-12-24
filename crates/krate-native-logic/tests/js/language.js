@@ -317,3 +317,108 @@ function named(a, b) {}
 const desc = Object.getOwnPropertyDescriptor(named, 'name');
 delete named.name; Object.defineProperty(named, 'length', { value: 7 });
 out('function props', desc, named.name, named.length, errors(() => { (() => 0).length = 1; }), Reflect.defineProperty(Object.freeze({}), 'a', { value: 1 }), errors(() => Reflect.construct(function () {}, [], () => 0)), String.fromCodePoint(0xd800).length, errors(() => { [].length = -1; }));
+
+// `switch`: texts of one length, texts made while running, numbers, cases that
+// run on, a default in the middle, and what is no text.
+{
+  const kind = (v) => { switch (v) { case 'ab': return 1; case 'cd': case 'ef': return 2; case '': return 3; case 'abc': return 4; case 'ab': return 5; default: return 0; } };
+  const letters = ['a', 'b', 'c', 'd', 'e', 'f'];
+  out('switch texts', ['ab', letters[0] + letters[1], letters[2] + letters[3], 'ef', '', 'abc', 'a' + 'bc'.slice(0, 2), 'abd', 'x', 'é', 'aé', null, undefined, 1, ['ab'], new String('ab')].map(kind));
+  { let grown = ''; const seen = []; for (const l of letters.slice(0, 4)) { grown += l; seen.push(kind(grown)); } out('switch grown', seen); }
+  const count = (v) => { switch (v) { case 0: return 'zero'; case 1: return 'one'; case -1: return 'less'; case 7: case 8: return 'some'; case 2147483647: return 'most'; } return 'none'; };
+  out('switch numbers', [0, -0, 1, -1, 7, 8, 9, 0.5, NaN, Infinity, 2147483647, 2147483648, -2147483648, '1', true, null].map(count));
+  const runs = (v) => { const l = []; switch (v) { case 'a': l.push('a'); default: l.push('rest'); case 'b': l.push('b'); break; case 'c': { l.push('c'); } case 'd': if (v === 'd') { l.push('d'); break; } else l.push('not d'); case 'e': l.push('e'); } return l; };
+  out('switch runs on', ['a', 'b', 'c', 'd', 'e', 'z'].map(runs));
+  const ends = (v) => { const l = []; for (let i = 0; i < 3; i++) { switch (v) { case 'next': l.push(i); continue; case 'stop': l.push('stop'); break; case 'both': if (i) { l.push('if'); break; } else { l.push('else'); continue; } default: l.push('other'); } l.push('after'); } return l; };
+  out('switch leaves', ['next', 'stop', 'both', '?'].map(ends));
+  { const one = 'one'; const mixed = (v) => { switch (v) { case one: return 1; case 2: return 2; case 'three': return 3; case null: return 4; case (() => 'five')(): return 5; } }; out('switch mixed', ['one', 2, 'three', null, 'five', undefined, 6].map(mixed)); }
+  out('text or not', letters.map((l) => l === 'c'), 'é' === letters[0], letters[0] + 'é' === 'aé', Object.keys({ abc: 1 })[0] === 'abc', Object.keys({ abc: 1 })[0] === 'abd', ['ab', 'cd'].map((k) => ({ [k]: 1 }, k === 'ab')));
+}
+
+// Functions with captures that are called by name: another value tardy, not a
+// function yet, one instance for each round, without end, with `this`.
+{
+  let step = 1;
+  function add(a, b) { return a + (b ?? step); }
+  const twice = (a) => add(add(a));
+  out('by name', add(1), twice(1), add(1, 5), add(...[1, 2]), (step = 3, twice(1)));
+  var tardy; out('not yet', errors(() => tardy(1))); tardy = (x) => x + step; out('late', tardy(1)); tardy = null; out('gone', errors(() => tardy(1)));
+  let changed = (x) => x + step; const use = (x) => changed(x); const before = use(1); changed = (x) => x * 100 + step; out('changed', before, use(1));
+  const rounds = []; for (let i = 0; i < 3; i++) { function at(x) { return x ? at(x - 1) + i : i; } rounds.push(at(2)); } out('rounds', rounds);
+  let depth = 0; function endless(x) { depth++; return endless(x + step) + 1; } out('endless', errors(() => endless(0)), depth > 100);
+  function which() { return this === undefined; } const keep = () => which() && step; out('this by name', keep());
+  function counted() { return arguments.length + step; } const c = () => counted(1, 2, 3); out('arguments by name', c());
+  function made() { return new.target === undefined && step > 0; } const m = () => made(); out('target by name', m());
+  function* some(n) { for (let i = 0; i < n; i++) yield i + step; } const all = () => [...some(3)]; out('generator by name', all());
+  out('early by name', errors(() => soon(1))); const soon = (x) => x + step; const again = () => soon(1); out('soon', again());
+}
+
+// Generators in loops and in each other, with and without the usual `next`.
+{
+  function* inner(n) { const got = yield n; return got ? 'got ' + got : 'end'; }
+  function* outer() { const a = yield* inner(1); const b = yield* inner(2); return [a, b]; }
+  const g = outer(); out('delegate', g.next(), g.next('x'), g.next(), g.next(), g.next());
+  const thrown = outer(); thrown.next(); out('delegate throws', errors(() => thrown.throw(new RangeError('r'))), thrown.next());
+  const log = []; const own = { [Symbol.iterator]() { return { i: 0, next(...a) { log.push(a.length); return { get done() { log.push('done'); return this.i > 1; }, i: this.i, value: this.i++ }; } }; } };
+  function* through() { yield* own; } out('own iterator', [...through()], log.filter((l) => l !== 'done'), (() => { log.length = 0; const l = []; for (const x of own) l.push(x); return l; })(), log);
+  function* patched() { yield 1; yield 2; } const p = patched(); p.next = function () { return { done: true, value: 9 }; }; out('own next', [...p]);
+  function* bad() { yield* { [Symbol.iterator]: () => ({ next: () => 1 }) }; } out('no object', errors(() => [...bad()]));
+  const self = (function* () { yield* self; })(); out('itself', errors(() => self.next()));
+  class Tree { constructor(k, l, r) { this.k = k; this.l = l; this.r = r; } *[Symbol.iterator]() { if (this.l) yield* this.l; yield this.k; if (this.r) yield* this.r; } }
+  out('tree', [...new Tree(2, new Tree(1), new Tree(4, new Tree(3)))]);
+}
+out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 9223372036854775807, 1e19, -1e19, 1e300, NaN, -Infinity].map((n) => [n | 0, n >>> 0, n << 3, ~n]));
+{
+  // Replacements: every form of `$`, functions, what is not ASCII.
+  const s = 'a-b--c 2024-03-07';
+  out('replace', s.replace('-', '+'), s.replaceAll('-', '+'), s.replace(/-/g, ''), s.replace(/x/g, 'y') === s, s.replace(/(\d+)-(\d+)-(\d+)/, '$3.$2.$1 $& $$ $4 $0 $10 $01 [$`|$\']'), s.replace('b', '<$&$1$$>'), s.replaceAll('', '.'), s.replace(/(?:)/g, '.'), 'abc'.replace(/$/, '!'), 'aaa'.replace(/a/y, 'b'), 'x'.replace(/(y)?x/, '[$1]'));
+  out('replace named', s.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>/$<y>$<none>$<'), s.replace(/(\d+)/, '$<y>'), s.replace(/(?<y>\d+)/, (...a) => JSON.stringify(a)));
+  const calls = []; out('replace by', s.replace(/([a-c])(-)?/g, (...a) => { calls.push(a.length, a[2] ?? 'none', a.at(-2)); return a[1].toUpperCase(); }), calls, 'abc'.replace('b', (m, i, all) => m + i + all), 'abc'.replace(/b/, () => undefined), 'abc'.replace(/b/, { toString: () => '$&$&' }));
+  out('replace wide', 'aé-é'.replace(/é/g, 'e'), 'abc'.replace(/b/, 'é$&'), 'abc'.replace('é', 'x'), 'a\u{1f600}b'.replace(/(?:)/gu, '.').length, 'abc'.replace(/b/, () => 'é') + 'x');
+  const r = /a/g; r.lastIndex = 2; out('last index', 'aaa'.replace(r, 'b'), r.lastIndex, /b/.exec('abc').index, Object.keys(/(b)(?<c>c)?/.exec('abc')), /(b)(?<c>c)?/.exec('abd').groups.c === undefined);
+  const short = 'x'.repeat(21), parts = []; for (let i = 0; i < 4; i++) parts.push((short + 'y'.repeat(i)).length, short + 'y'.repeat(i) + i === 'x'.repeat(21) + 'y'.repeat(i) + i); out('short texts', parts, ('' + 1234567890 + 'abcdefghijkl').length, 'abcdefgh'.slice(1, 7) + 12, ('ab' + 'é').length);
+}
+{
+  const n = Array.from({ length: 100 }, (_, i) => (i * 37) % 101), pairs = n.map((x, i) => ({ k: x % 5, i }));
+  out('sort', [...n].sort((a, b) => a - b).join() === Array.from(n).sort((a, b) => (a < b ? -1 : 1)).join(), [...n].sort().slice(0, 12), pairs.sort((a, b) => b.k - a.k).map((p) => p.i).join());
+  out('sort odd', [3, undefined, 1, , 2].sort((a, b) => b - a), [3, undefined, 1, , 'b', null, 'a'].sort().length, [undefined, 2, undefined, 1].sort(), errors(() => [2, 1].sort(() => { throw new RangeError('x'); })), [3, 1, 2].sort(() => NaN), [2, 1].sort((a, b) => a > b), ['é', 'z', 'a', 'Z'].sort());
+}
+
+// Variables that look as if they always held a number, a boolean or a text.
+{
+  const t = (v) => typeof v;
+  function before() { const a = [t(x), t(y)]; var x = 1; for (var y = 0; y < 2; y++); return [...a, t(x), t(y)]; }
+  function perhaps(c) { if (c) { var x = 1; } if (c && (y = 2)); var y; const z = c ? 1 : undefined; return [t(x), t(y), t(z)]; }
+  function rounds() { const l = []; for (let i = 0; i < 2; i++) { let x; if (i) x = i; l.push(t(x)); x = 5; } return l; }
+  function hoisted() { const a = t(get()); var x = 1; function get() { return x; } return [a, t(get())]; }
+  function left(o) { let x = 1; try { o.p.q; x = 2; } catch { x = 'e'; } finally { x += 1; } out: { if (x) break out; var w = 1; } return [x, t(w)]; }
+  function cases(v) { switch (v) { case 1: var x = 1; case 2: return t(x); } }
+  function big(a, b) { let n = a * b; n -= a; n++; return typeof n; }
+  function missing(a, b) { return [t(a), t(b)]; }
+  function sum(n, by) { let s = 0; for (let i = 0; i < n; i++) s += i * by; return s; }
+  function deep(n) { return n > 0 ? deep(n - 1) + 1 : 0; }
+  function falls(n) { if (n > 1) return n; }
+  function sign(n) { if (n < 0) return '-'; else return n ? '+' : ''; }
+  let count = 0, on = false, text = ''; const step = () => { count += 2; on = !on; text += count; return count; };
+  function given(a) { a ||= 3; return a; }
+  function* turns(n) { let x = n; x = yield x; return t(x); }
+  const gen = turns(1); gen.next();
+  let swap = 1, other = 'o'; [swap, other] = [other, swap];
+  let each = 0; for (each of ['e']); let half; const reads = () => t(half); const early = reads(); half = 1;
+  out('kinds', before(), perhaps(true), perhaps(false), rounds(), hoisted(), left({}), cases(1), cases(2), big(2, 3), big(2n, 3n), missing(1), missing(1, 2), sum(4, 2.5), deep(5), t(falls(1)), falls(2), sign(-1), sign(0) === '', sign(3));
+  out('kinds later', step(), step(), count, on, text, given(0), given(''), gen.next('x').value, t(swap), t(other), t(each), early, reads(), true + 1, 1 + 'a', -'3', ~'3', +true);
+  let i = 0; const l = [i++, i++, ++i, i--, i]; i += 'x'; out('kinds changed', l, i, i++, i); let z = -0; out('kinds zero', 1 / z, 1 / (z + 0), z++, 1 / -z);
+  function self(a) { return a; } const other2 = [self][0]; out('kinds as value', t(self(1)), t(other2('s'))); class K { static v = count + 1; f = count; } out('kinds in classes', K.v, new K().f);
+}
+{
+  // A name with one function, and other things it is given.
+  const n = 1; const f0 = (x) => x + n, g0 = (x) => x - n; const l = [];
+  for (const f of [f0, g0]) { const h = () => f(5); l.push(h()); }
+  for (var v = f0; l.length < 3; v = g0) l.push(v(10)); l.push(v(10));
+  const [p] = [g0]; const q = () => p(1); let r = g0; const s = () => r(1); l.push(q(), s()); r = (x) => x * 10 + n; l.push(s());
+  function own(a) { const inner = () => a(3); a = (x) => x + n; return inner(); } l.push(own());
+  function passed(a) { const inner = () => a(3); const first = inner(); a = (x) => x + n; return [first, inner()]; } l.push(passed(g0));
+  try { throw f0; } catch (e) { const c = () => e(7); l.push(c()); }
+  var late1 = function (x) { return x + n; }; const use1 = () => late1(1); l.push(use1());
+  out('one function', l, errors(() => { const u = () => w(1); u(); var w = () => n; }));
+}
