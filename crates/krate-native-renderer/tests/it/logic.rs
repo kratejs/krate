@@ -4,7 +4,7 @@
 // A library of logic is entered through C functions.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -20,6 +20,9 @@ struct Scripted {
     clicks: RefCell<u32>,
     heard: RefCell<String>,
     answer: RefCell<String>,
+    /// Animation callbacks that are left, and whether one set a timer.
+    frames: Cell<u32>,
+    timer: Cell<bool>,
 }
 
 impl Scripted {
@@ -72,6 +75,10 @@ impl Logic for Scripted {
                 self.say("out", &clicks.to_string());
             }
             "soon" => heard_in("early.html", "click".into()),
+            "animate" => {
+                self.frames.set(15);
+                self.host.request_frame();
+            }
             "stop" => return outcome::PREVENTED,
             "sent" => {
                 self.say("out", "sent");
@@ -104,11 +111,23 @@ impl Logic for Scripted {
     }
 
     fn pump(&self) -> f64 {
+        if self.timer.take() {
+            heard_in("frames.html", "due".into());
+        }
         -1.0
     }
 
     fn frame(&self) -> bool {
-        false
+        let Some(left) = self.frames.get().checked_sub(1) else {
+            return false;
+        };
+        self.frames.set(left);
+        self.timer.set(true);
+        heard_in("frames.html", "frame".into());
+        if left > 0 {
+            self.host.request_frame();
+        }
+        true
     }
 
     fn environment_changed(&self, _: bool) {}
@@ -173,6 +192,8 @@ unsafe extern "C" fn entry(version: u32, host: *const Table) -> *const Table {
         clicks: RefCell::new(0),
         heard: RefCell::default(),
         answer: RefCell::default(),
+        frames: Cell::default(),
+        timer: Cell::default(),
     }))
 }
 
@@ -413,6 +434,29 @@ fn compiled_scripts_hear_once_that_the_page_stands_still() {
         pass(500);
         assert_eq!(times(), before + 1);
         text(s, v, "out", "1");
+    });
+}
+
+/// A timer without a delay that an animation callback sets is due right after
+/// the frame, and the next callback comes with the next picture.
+#[test]
+fn a_timer_of_an_animation_callback_does_not_wait() {
+    let pages = r#""frames.html":"compiled""#;
+    let dir = app_of("frames", Some(entry), pages);
+    let page = "<button id=animate>go</button><p id=out></p>";
+    play_in(dir, false, &[("/frames", page)], |s| {
+        let (w, v) = s.open("/frames");
+        text(s, v, "out", "opened frames.html");
+        press(s, w, v, "animate");
+        let waits = || asked("frames.html").iter().filter(|t| *t == "due").count();
+        let start = std::time::Instant::now();
+        while waits() < 15 {
+            assert!(start.elapsed().as_secs() < 10, "{:?}", asked("frames.html"));
+            s.turn();
+            heard_in("frames.html", "turn".into());
+        }
+        let heard = asked("frames.html").join(" ");
+        assert_eq!(heard.matches("frame turn due").count(), 15, "{heard}");
     });
 }
 

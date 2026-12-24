@@ -73,9 +73,6 @@ const EVENTS: &[&str] = &[
     "touchend",
     "touchcancel",
 ];
-/// Between animation frames of compiled pages.
-const FRAME: Duration = Duration::from_millis(16);
-
 /// Logic that is linked into the program instead of loaded, by the name of its
 /// library. For tests.
 static LINKED: Mutex<Vec<(String, Entry)>> = Mutex::new(Vec::new());
@@ -605,11 +602,10 @@ impl Scripts {
             state.enter(doc, || page.logic.scrolled());
         }
         let next = state.enter(doc, || page.logic.pump());
-        let animated = state.enter(doc, || page.logic.frame());
         let mut tick = Tick {
             navigation: state.take_navigation(),
             again: (next >= 0.0).then(|| Duration::from_secs_f64(next / 1000.0)),
-            frame: state.take_frame() || animated,
+            frame: state.take_frame(),
         };
         if let Some(tick) = self.failed() {
             return tick;
@@ -632,9 +628,6 @@ impl Scripts {
         let (Some(page), Some((state, _))) = (&mut self.page, &self.host) else {
             return tick;
         };
-        if animated {
-            tick.again = Some(tick.again.map_or(FRAME, |a| a.min(FRAME)));
-        }
         if let Some(idle) = &mut page.idle {
             for message in state.take_errors() {
                 let mut text = String::new();
@@ -677,14 +670,34 @@ impl Scripts {
         tick
     }
 
-    /// Before a paint. Compiled pages run their animation callbacks from
-    /// [`Self::tick`].
+    /// Before a paint: animation callbacks and layout observers. Returns
+    /// whether a callback ran.
     pub fn frame(&mut self, doc: &mut Doc) -> bool {
-        match &mut self.page {
+        let compiled = self.compiled_frame(doc);
+        let engine = match &mut self.page {
             Some(page) if page.beside => self.engine.frame(doc),
             Some(page) => page.idle.as_mut().is_some_and(|i| i.frame(doc)),
             None => self.engine.frame(doc),
+        };
+        compiled || engine
+    }
+
+    fn compiled_frame(&mut self, doc: &mut Doc) -> bool {
+        let (Some(page), Some((state, _))) = (&self.page, &self.host) else {
+            return false;
+        };
+        if !page.opened {
+            return false;
         }
+        let before = state.ran.get();
+        let ran = state.enter(doc, || page.logic.frame());
+        if ran {
+            // A callback may have set a timer or gone to another page.
+            self.net.wake();
+        } else {
+            state.ran.set(before);
+        }
+        ran
     }
 
     pub fn environment_changed(&mut self, doc: &mut Doc, resized: bool) {

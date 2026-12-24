@@ -283,6 +283,7 @@ pub(super) static WINDOW: &[FnInfo] = methods! {
     "requestAnimationFrame" 1 |cx, _, args| {
         let id = dom(cx).id();
         dom(cx).frames.borrow_mut().push((id, arg(args, 0)));
+        host(cx).request_frame();
         Ok(V::Num(id as f64))
     };
     "requestIdleCallback" 1 |cx, _, args| timer(cx, &[arg(args, 0), V::Num(1.0)], false);

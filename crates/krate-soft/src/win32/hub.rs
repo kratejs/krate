@@ -17,10 +17,13 @@ use std::time::{Duration, Instant};
 use krate_native_platform::backend::win32::{Desk, Hears, wake};
 use krate_native_platform::{Event, WindowRef};
 use krate_native_renderer::window::{App, SurfaceEvent, WindowEvent};
-use windows::Win32::Foundation::{HWND, WAIT_FAILED};
+use windows::Win32::Foundation::{HANDLE, HWND, WAIT_FAILED};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
-use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+    TIMER_ALL_ACCESS,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage, WM_QUIT,
@@ -128,6 +131,22 @@ impl Clock {
     }
 }
 
+/// A timer that is exact to about half a millisecond. The limit of a wait ends
+/// with a tick of the system, which comes 64 times a second. Nothing is there
+/// before Windows 10 1803. It lives as long as the app.
+fn exact_timer() -> Option<HANDLE> {
+    // SAFETY: a timer without a name, for this process alone.
+    let made = unsafe {
+        CreateWaitableTimerExW(
+            None,
+            None,
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            TIMER_ALL_ACCESS.0,
+        )
+    };
+    made.ok()
+}
+
 /// How long a picture of the display lasts.
 fn frame() -> Duration {
     let mut info = DWM_TIMING_INFO {
@@ -167,6 +186,7 @@ pub struct Hub {
     /// The surface that gets the input of all windows.
     pub grab: Cell<Option<isize>>,
     clock: Clock,
+    exact: Option<HANDLE>,
     pub frame: Cell<Duration>,
     /// When to give the app its turn again.
     next: Cell<Option<Instant>>,
@@ -228,6 +248,7 @@ impl Hub {
             surfaces: RefCell::default(),
             grab: Cell::default(),
             clock: Clock::new(),
+            exact: exact_timer(),
             frame: Cell::new(frame()),
             next: Cell::default(),
             ended: Cell::new(false),
@@ -415,16 +436,33 @@ impl Hub {
     }
 
     /// Sleeps until a message comes or the time is over.
-    fn sleep(until: Option<Instant>) {
-        let limit = until.map_or(INFINITE, |at| {
-            let left = at.saturating_duration_since(Instant::now());
-            // Rounded up, or the last part of a millisecond is spent turning.
-            let ms = left.as_micros().div_ceil(1000);
-            u32::try_from(ms).unwrap_or(INFINITE - 1)
+    fn sleep(&self, until: Option<Instant>) {
+        let left = until.map(|at| at.saturating_duration_since(Instant::now()));
+        let timer = self.exact.filter(|timer| {
+            // In steps of 100 nanoseconds; what is negative counts from now.
+            let steps = left.map(|left| left.as_nanos().div_ceil(100).max(1));
+            let due = steps.and_then(|n| i64::try_from(n).ok()).map(|n| -n);
+            // SAFETY: the timer is never closed, and the time is read at once.
+            due.is_some_and(|due| unsafe {
+                SetWaitableTimer(*timer, &raw const due, 0, None, None, false).is_ok()
+            })
         });
-        // SAFETY: waits for the messages of this thread alone.
-        let woke =
-            unsafe { MsgWaitForMultipleObjectsEx(None, limit, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let limit = match (left, timer) {
+            (None, _) | (_, Some(_)) => INFINITE,
+            // Rounded up, or the last part of a millisecond is spent turning.
+            (Some(left), None) => {
+                u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(INFINITE - 1)
+            }
+        };
+        // SAFETY: waits for the messages of this thread and for its timer.
+        let woke = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                timer.as_ref().map(std::slice::from_ref),
+                limit,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
         if woke == WAIT_FAILED {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -436,7 +474,7 @@ impl Hub {
             self.hand_out();
             self.go();
             if !self.ended.get() && !self.has_more() {
-                Self::sleep(self.next.get());
+                self.sleep(self.next.get());
             }
         }
         // Nobody is told of what the end of the windows brings.
@@ -465,7 +503,7 @@ impl Hub {
             if !found.is_empty() || woken || self.ended.get() || Instant::now() >= end {
                 return found;
             }
-            Self::sleep(Some(end));
+            self.sleep(Some(end));
         }
     }
 }
