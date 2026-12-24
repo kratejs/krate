@@ -592,3 +592,8 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   out('string keys', Object.keys('a\ud83d\ude00'), Object.entries('é\ud83d\ude00').length);
   out('ties', (2.5).toExponential(0), (-2.5).toExponential(0), (2.5).toPrecision(1), (1.25).toPrecision(2), (125).toPrecision(2), (0.000125).toExponential(1));
 }
+{
+  // Without `u` a pattern sees the halves of a surrogate pair.
+  const flag = '\ud83c\udde9';
+  out('pairs', [/\ud83c\udde9/, /\ud83c[\udde6-\uddff]/, /^(?:\ud83c[\udde6-\uddff]){1}$/, /^..$/, /[\ud83c\udde9]{2}/, /🇩/, /\\ud83c/].map((re) => re.test(flag)), flag.replace(/\ud83c\udde9/g, 'F'), flag.match(/[\ud800-\udfff]/g).length, /^.$/u.test(flag), /\ud83c\udde9/.test('a\ud83c\udde9'), /\ud83c\udde9/.test('ab'));
+}

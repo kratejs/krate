@@ -995,12 +995,44 @@ pub struct Regex {
     pub flags: String,
 }
 
+/// The pattern as the engine of the standard reads it. Without `u` and `v` the
+/// halves of a surrogate pair are two characters; `regress` joins `\uD83C\uDDE9`
+/// written as escapes, so those are given to it as they are.
+fn compiled(source: &str, flags: &str) -> Result<regress::Regex, regress::Error> {
+    if flags.contains(['u', 'v']) {
+        return regress::Regex::with_flags(source, flags);
+    }
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let half = |at: usize| {
+        let hex = units.get(at + 1..at + 6)?;
+        let text = String::from_utf16(hex).ok()?;
+        let n = u32::from_str_radix(text.strip_prefix('u')?, 16).ok()?;
+        (0xD800..0xE000).contains(&n).then_some(n)
+    };
+    let mut out = Vec::with_capacity(units.len());
+    let mut i = 0;
+    while i < units.len() {
+        if units[i] != u16::from(b'\\') {
+            out.push(u32::from(units[i]));
+            i += 1;
+        } else if let Some(n) = half(i) {
+            out.push(n);
+            i += 6;
+        } else {
+            out.push(u32::from(units[i]));
+            out.extend(units.get(i + 1).map(|u| u32::from(*u)));
+            i += 2;
+        }
+    }
+    regress::Regex::from_unicode(out.into_iter(), flags)
+}
+
 impl Regex {
     pub fn new(source: &str, flags: &str) -> Result<Regex, regress::Error> {
         let other = OnceCell::new();
         let own = Pattern::new(source, flags);
         if own.is_none() {
-            let _ = other.set(regress::Regex::with_flags(source, flags)?);
+            let _ = other.set(compiled(source, flags)?);
         }
         Ok(Regex {
             own,
@@ -1013,7 +1045,7 @@ impl Regex {
 
     fn other(&self) -> &regress::Regex {
         self.other.get_or_init(|| {
-            let made = regress::Regex::with_flags(&self.source, self.flags.as_str());
+            let made = compiled(&self.source, &self.flags);
             match made.or_else(|_| regress::Regex::new("[]")) {
                 Ok(r) => r,
                 Err(_) => unreachable!("a class without characters is a pattern"),

@@ -51,8 +51,8 @@ var acc = (tag, x) => {
 };
 var caught = (e) => LOG('caught', e instanceof Error ? e.constructor.name : show(e));
 // What libraries ask for and neither side has; ASCII is all the drivers pass.
-if (typeof TextEncoder === 'undefined') globalThis.TextEncoder = class { encode(s) { return Uint8Array.from(s, (c) => c.charCodeAt(0)); } };
-if (typeof TextDecoder === 'undefined') globalThis.TextDecoder = class { decode(b) { let s = ''; for (const x of new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, b.byteLength)) s += String.fromCharCode(x); return s; } };
+if (typeof TextEncoder === 'undefined') globalThis.TextEncoder = class { encode(s) { const out = []; for (const c of String(s)) { let n = c.codePointAt(0); if (n >= 0xd800 && n < 0xe000) n = 0xfffd; if (n < 0x80) out.push(n); else if (n < 0x800) out.push(192 | (n >> 6), 128 | (n & 63)); else if (n < 0x10000) out.push(224 | (n >> 12), 128 | ((n >> 6) & 63), 128 | (n & 63)); else out.push(240 | (n >> 18), 128 | ((n >> 12) & 63), 128 | ((n >> 6) & 63), 128 | (n & 63)); } return Uint8Array.from(out); } };
+if (typeof TextDecoder === 'undefined') globalThis.TextDecoder = class { decode(b) { let s = ''; const u = new Uint8Array(b.buffer ?? b, b.byteOffset ?? 0, b.byteLength); for (let i = 0; i < u.length; ) { const x = u[i++]; let n = x < 0x80 ? x : x < 0xe0 ? x & 31 : x < 0xf0 ? x & 15 : x & 7; for (let k = x < 0x80 ? 0 : x < 0xe0 ? 1 : x < 0xf0 ? 2 : 3; k > 0; k--) n = (n << 6) | (u[i++] & 63); s += String.fromCodePoint(n); } return s; } };
 if (typeof atob === 'undefined') globalThis.atob = (s) => { const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'; let out = '', bits = 0, held = 0; for (const c of s.replace(/=+$/, '')) { held = ((held << 6) | abc.indexOf(c)) & 0xffffff; bits += 6; if (bits >= 8) out += String.fromCharCode((held >> (bits -= 8)) & 255); } return out; };
 for (const [k, v] of Object.entries({ LOG, show, T, box, spy, acc, caught })) globalThis[k] = v;
 globalThis.fresh = () => { lines = 0; };
