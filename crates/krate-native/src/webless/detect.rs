@@ -90,10 +90,6 @@ features! {
         "format in host code or by hand, or use the webview";
     SUBTLE: false, "crypto.subtle", ["subtle"],
         "do the cryptography in host code";
-    CUSTOM_ELEMENTS: false, "a custom element", ["customElements"],
-        "use a component of Krate, or use the webview";
-    SHADOW: false, "shadow DOM (attachShadow)", ["attachShadow"],
-        "render into the element itself, or use the webview";
     WEB_NOTIFICATION: false, "the Notification of the web", ["Notification"],
         "use notify of @krate/app";
     FULLSCREEN: false, "element.requestFullscreen", ["requestFullscreen"],
@@ -326,7 +322,6 @@ impl<'a> Scan<'a, '_> {
                     Some("webgpu") => Some(&WEBGPU),
                     _ => None,
                 },
-                "attachShadow" => Some(&SHADOW),
                 "requestFullscreen" => Some(&FULLSCREEN),
                 _ => None,
             };
@@ -358,7 +353,6 @@ impl<'a> Scan<'a, '_> {
             ["WebAssembly", _] => &WASM,
             ["Intl", ..] => &INTL,
             ["crypto", "subtle", _] => &SUBTLE,
-            ["customElements", "define"] => &CUSTOM_ELEMENTS,
             ["Notification", "requestPermission"] => &WEB_NOTIFICATION,
             ["fetch"] if first_text(args).is_some_and(foreign) => &OUTSIDE,
             ["document", "createElement"] => match first_text(args) {

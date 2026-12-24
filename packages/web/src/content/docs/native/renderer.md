@@ -277,7 +277,7 @@ nothing here needs a web engine:
 - Video and audio playback, Web Audio.
 - Frames of pages of the app, and other `<embed>` and `<object>`.
 - In page scripts: `WebSocket`, `EventSource`, workers, service workers,
-  IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM,
+  IndexedDB, WebAssembly, `Intl`, `crypto.subtle`,
   `Notification`, `requestFullscreen`, and `fetch` of another site.
 - `native.window.transparent`, `backdrop`, `vibrancy`, and `native.automation`.
   The first three are drawn on macOS and Windows now, and still reported.
@@ -354,7 +354,10 @@ they work with the webview too. Nothing of the inspector is in a built app.
   system, has neither yet.
 - A box with `position: fixed` and no `z-index` paints over a later sticky or
   relative box where the two overlap, instead of under it.
-- No WebAssembly, no `Intl`, no shadow DOM and no `EventSource` in page scripts.
+- No WebAssembly, no `Intl` and no `EventSource` in page scripts.
+- Shadow DOM and custom elements run on the script engine: pages whose scripts
+  use `attachShadow` or `customElements` are not compiled. `adoptedStyleSheets`,
+  `exportparts`, manual slot assignment and form-associated elements are missing.
   An element with an `id` is no global variable. `fetch` reaches nothing but the
   app itself.
 - A `<select>` with `multiple` or a `size` above one cannot be used as a list box.

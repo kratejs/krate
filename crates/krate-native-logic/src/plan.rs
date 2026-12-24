@@ -64,6 +64,9 @@ const NEEDS_ENGINE: &[&str] = &[
     "BigInt literal",
 ];
 
+/// Shadow trees and custom elements: the compiled DOM has neither yet.
+const NEEDS_ENGINE_NAMES: &[&str] = &["attachShadow", "customElements"];
+
 /// Names a page finds on `globalThis` without any script.
 pub fn platform() -> BTreeSet<&'static str> {
     include_str!("platform.txt").split_whitespace().collect()
@@ -131,6 +134,12 @@ pub fn plan_lacking(
                 continue;
             };
             for n in NEEDS_ENGINE.iter().filter(|n| u.features.contains_key(**n)) {
+                why.insert(format!("{k} uses {n}"));
+            }
+            for n in NEEDS_ENGINE_NAMES
+                .iter()
+                .filter(|n| u.members.contains_key(**n) || u.globals.contains_key(**n))
+            {
                 why.insert(format!("{k} uses {n}"));
             }
             // Without a script of another origin a missing global is the
