@@ -1013,6 +1013,13 @@ cover it.
   `../krate-doc/tests/it`.
 - Upstreamable: no.
 
+### 64. Items of a list share their bullet
+
+- What: `blitz-dom` `node/element.rs` (`ListItemLayoutPosition`), `layout/list.rs`.
+- The shaped bullet of an item was copied twice for the item after it.
+- Repro: none, the boxes are the same; 3% of the time that 1,000 new items take.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

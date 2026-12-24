@@ -1046,7 +1046,8 @@ pub enum Marker {
 #[derive(Clone)]
 pub enum ListItemLayoutPosition {
     Inside,
-    Outside(Box<parley::Layout<TextBrush>>),
+    /// Krate patch: shared by the items of a list that have the same one.
+    Outside(std::sync::Arc<parley::Layout<TextBrush>>),
 }
 
 impl std::fmt::Debug for ListItemLayout {

@@ -171,7 +171,7 @@ fn node_list_item_child(
             let width = layout.calculate_content_widths().max;
             layout.break_all_lines(Some(width));
 
-            ListItemLayoutPosition::Outside(Box::new(layout))
+            ListItemLayoutPosition::Outside(std::sync::Arc::new(layout))
         }
     };
 
