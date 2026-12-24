@@ -510,3 +510,29 @@ fn lines_far_from_the_window_are_not_recorded() {
         "{inks:?}"
     );
 }
+
+#[test]
+fn tiles_of_text_take_a_fraction_of_their_pixels() {
+    let mut doc = doc(1.0);
+    let frame = doc.record();
+    let mut cache = TileCache::new();
+    let picture = |cache: &mut TileCache| {
+        let placed = cache.page(&frame);
+        (compose(&placed, frame.width, frame.height), placed.len())
+    };
+    let (first, shown) = picture(&mut cache);
+    let pixels = shown * 256 * 256 * 4;
+    // Two of them with each picture, once they are there for a while.
+    for _ in 0..3 + shown / 2 {
+        assert!(picture(&mut cache).0 == first);
+    }
+    let bytes = cache.stats().bytes;
+    assert!(bytes * 2 < pixels, "{bytes} of {pixels}");
+    // All of them when the window rests.
+    let mut cache = TileCache::new();
+    picture(&mut cache);
+    cache.rest();
+    assert_eq!(cache.stats().bytes, bytes);
+    assert!(picture(&mut cache).0 == first);
+    assert_eq!(cache.stats().rasterized as usize, shown);
+}

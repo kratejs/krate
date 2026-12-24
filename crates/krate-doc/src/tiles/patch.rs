@@ -178,55 +178,54 @@ impl Patch {
     pub(super) fn make(
         self,
         key: u64,
-        (mut pixels, mut runs): (Vec<u32>, Vec<Run>),
+        from: &Tile,
+        memory: Vec<u32>,
         frame: &Frame,
         commands: &[u32],
         origin: (i32, i32),
         opaque: bool,
     ) -> Tile {
         let [x0, y0, x1, y1] = self.area;
+        let side = TILE as usize;
         let size = (x1 - x0, y1 - y0);
-        if size.0 > 0 && size.1 > 0 {
-            let corner = (origin.0 + x0 as i32, origin.1 + y0 as i32);
-            let at = Point::new(corner.0.into(), corner.1.into());
-            let rect = Rect::from_origin_size(at, (f64::from(size.0), f64::from(size.1)));
-            let commands = within(frame, commands, rect);
-            PIECE.with_borrow_mut(|piece| {
-                let piece = piece.get_or_insert_with(|| Piece::new(size));
-                if piece.size != size {
-                    piece.renderer.resize(size.0, size.1);
-                    piece.size = size;
-                }
-                let rgba = &mut piece.rgba;
-                raster(
-                    &mut piece.renderer,
-                    frame,
-                    &commands,
-                    corner,
-                    size,
-                    0,
-                    opaque,
-                    rgba,
-                );
-                let rgba = rgba.as_chunks::<4>().0;
-                piece.pixels.resize(rgba.len(), 0);
-                dispatch!(Level::new(), simd => window_pixels(simd, &mut piece.pixels, rgba, opaque));
-                let rows = piece.pixels.chunks_exact(size.0 as usize);
-                for (y, row) in (y0..y1).zip(rows) {
-                    let at = (y * TILE + x0) as usize;
-                    pixels[at..at + row.len()].copy_from_slice(row);
-                }
-            });
-            if !opaque {
-                let (top, bottom) = (y0 as usize * TILE as usize, y1 as usize * TILE as usize);
-                let mut new = super::runs(&pixels[top..bottom], TILE as usize);
-                new.iter_mut().for_each(|run| run.row += y0 as u16);
-                let from = runs.partition_point(|run| u32::from(run.row) < y0);
-                let to = runs.partition_point(|run| u32::from(run.row) < y1);
-                runs.splice(from..to, new);
+        let corner = (origin.0 + x0 as i32, origin.1 + y0 as i32);
+        let at = Point::new(corner.0.into(), corner.1.into());
+        let rect = Rect::from_origin_size(at, (f64::from(size.0), f64::from(size.1)));
+        // Nothing is drawn when the same commands come to it.
+        let commands = if size.0 > 0 && size.1 > 0 {
+            within(frame, commands, rect)
+        } else {
+            return self.done(key, from.pixels.borrow().with(side, (0, 0), 0, &[], memory));
+        };
+        let rows = PIECE.with_borrow_mut(|piece| {
+            let piece = piece.get_or_insert_with(|| Piece::new(size));
+            if piece.size != size {
+                piece.renderer.resize(size.0, size.1);
+                piece.size = size;
             }
-        }
-        let mut tile = Tile::with(key, (TILE, TILE), pixels, runs, opaque);
+            let rgba = &mut piece.rgba;
+            raster(
+                &mut piece.renderer,
+                frame,
+                &commands,
+                corner,
+                size,
+                0,
+                opaque,
+                rgba,
+            );
+            let rgba = rgba.as_chunks::<4>().0;
+            piece.pixels.resize(rgba.len(), 0);
+            dispatch!(Level::new(), simd => window_pixels(simd, &mut piece.pixels, rgba, opaque));
+            let at = (x0 as usize, y0 as usize);
+            let from = from.pixels.borrow();
+            from.with(side, at, size.0 as usize, &piece.pixels, memory)
+        });
+        self.done(key, rows)
+    }
+
+    fn done(self, key: u64, pixels: super::Pixels) -> Tile {
+        let mut tile = Tile::with(key, (TILE, TILE), pixels);
         tile.marks = Some(self.marks);
         tile.since = Some(Since {
             key: self.key,

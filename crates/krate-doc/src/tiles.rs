@@ -11,6 +11,7 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use fearless_simd::{dispatch, Level, Simd};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -19,14 +20,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod patch;
+mod rows;
 pub use patch::Since;
 use patch::{Patch, Place};
+use rows::{Pixels, Rows};
 
 /// Side of a tile in device pixels.
 pub const TILE: u32 = 256;
 
-/// How many dropped tiles leave their memory to new ones.
-const SPARE: usize = 16;
+/// The most pixels of tiles that are gone and kept for others.
+const SPARE: usize = 8;
 
 /// One command of a frame with what the tile cache needs to know about it.
 pub struct Item {
@@ -840,22 +843,12 @@ pub struct Tile {
     pub key: u64,
     pub width: u32,
     pub height: u32,
-    pixels: Vec<u32>,
+    pixels: RefCell<Pixels>,
     coverage: Coverage,
-    runs: Vec<Run>,
     /// The commands it was made from, for the tile that comes after it.
     marks: Option<Box<[patch::Mark]>>,
     /// The tile it is a changed copy of.
     since: Option<Since>,
-}
-
-/// Pixels `start..end` of row `row` of a tile, all of one coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Run {
-    pub row: u16,
-    pub start: u16,
-    pub end: u16,
-    pub coverage: Coverage,
 }
 
 /// What a tile with alpha covers of what is under it.
@@ -870,47 +863,36 @@ pub enum Coverage {
 
 impl Tile {
     /// `rgba` is premultiplied. A `whole` tile is opaque: it is put over the white
-    /// canvas a browser shows. `pixels` is the memory of a tile that is gone.
+    /// canvas a browser shows. `memory` is that of a tile that is gone.
     fn new(
         key: u64,
         width: u32,
         height: u32,
         rgba: &[u8],
         whole: bool,
-        mut pixels: Vec<u32>,
+        mut memory: Vec<u32>,
     ) -> Self {
         let rgba = rgba.as_chunks::<4>().0;
-        pixels.resize(rgba.len(), 0);
-        dispatch!(Level::new(), simd => window_pixels(simd, &mut pixels, rgba, whole));
-        let runs = if whole {
-            Vec::new()
-        } else {
-            runs(&pixels, width as usize)
-        };
-        Self::with(key, (width, height), pixels, runs, whole)
+        if whole {
+            memory.resize(rgba.len(), 0);
+            dispatch!(Level::new(), simd => window_pixels(simd, &mut memory, rgba, whole));
+            return Self::with(key, (width, height), Pixels::Fresh(memory));
+        }
+        PIXELS.with_borrow_mut(|pixels| {
+            pixels.resize(rgba.len(), 0);
+            dispatch!(Level::new(), simd => window_pixels(simd, pixels, rgba, whole));
+            let rows = Rows::new(pixels, width as usize);
+            Self::with(key, (width, height), Pixels::Rows(rows))
+        })
     }
 
-    fn with(
-        key: u64,
-        (width, height): (u32, u32),
-        pixels: Vec<u32>,
-        runs: Vec<Run>,
-        whole: bool,
-    ) -> Self {
-        let all = |coverage| runs.iter().all(|run| run.coverage == coverage);
+    fn with(key: u64, (width, height): (u32, u32), pixels: Pixels) -> Self {
         Self {
             key,
             width,
             height,
-            coverage: if whole || all(Coverage::Opaque) {
-                Coverage::Opaque
-            } else if all(Coverage::Clear) {
-                Coverage::Clear
-            } else {
-                Coverage::Mixed
-            },
-            pixels,
-            runs,
+            coverage: pixels.coverage(),
+            pixels: RefCell::new(pixels),
             marks: None,
             since: None,
         }
@@ -919,7 +901,7 @@ impl Tile {
     /// A tile made from parts shows what one raster shows. The rasterizer works
     /// in 32-bit floats, so that an edge may round otherwise from another corner.
     fn verify(&self, whole: &Tile) {
-        for (i, (a, b)) in self.pixels.iter().zip(&whole.pixels).enumerate() {
+        for (i, (a, b)) in self.pixels().iter().zip(&whole.pixels()).enumerate() {
             let mut channels = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
             let near = channels.all(|(a, b)| a.abs_diff(b) <= 2);
             assert!(
@@ -937,21 +919,13 @@ impl Tile {
         self.since.filter(|s| s.key == key).map(|s| s.area)
     }
 
-    /// The rows of a tile that is neither opaque nor clear, as runs of opaque
-    /// and mixed pixels. Clear ones are left out.
-    pub fn runs(&self) -> impl Iterator<Item = &Run> {
-        self.runs
-            .iter()
-            .filter(|run| run.coverage != Coverage::Clear)
-    }
-
     pub fn coverage(&self) -> Coverage {
         self.coverage
     }
 
     /// `0xAARRGGBB`, premultiplied.
-    pub fn pixels(&self) -> &[u32] {
-        &self.pixels
+    pub fn pixels(&self) -> Vec<u32> {
+        self.pixels.borrow().all()
     }
 }
 
@@ -972,39 +946,6 @@ fn window_pixels<S: Simd>(_: S, pixels: &mut [u32], rgba: &[[u8; 4]], whole: boo
             *px = (v & 0xff00_ff00) | (v & 0xff) << 16 | (v >> 16) & 0xff;
         }
     }
-}
-
-fn runs(pixels: &[u32], width: usize) -> Vec<Run> {
-    let kind = |px: u32| match px >> 24 {
-        255 => Coverage::Opaque,
-        0 => Coverage::Clear,
-        _ => Coverage::Mixed,
-    };
-    let mut runs = Vec::new();
-    for (row, line) in pixels.chunks_exact(width.max(1)).enumerate() {
-        // Most rows of a layer are clear, which is quickly seen.
-        if line.iter().fold(0, |all, px| all | px) >> 24 == 0 {
-            runs.push(Run {
-                row: row as u16,
-                start: 0,
-                end: width as u16,
-                coverage: Coverage::Clear,
-            });
-            continue;
-        }
-        let mut start = 0;
-        for part in line.chunk_by(|a, b| kind(*a) == kind(*b)) {
-            let end = start + part.len();
-            runs.push(Run {
-                row: row as u16,
-                start: start as u16,
-                end: end as u16,
-                coverage: kind(part[0]),
-            });
-            start = end;
-        }
-    }
-    runs
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1035,16 +976,19 @@ pub struct Placed {
 
 struct Slot {
     tile: Rc<Tile>,
+    /// The frames that showed it last and first.
     used: u64,
+    made: u64,
 }
 
 pub struct TileCache {
     tiles: HashMap<u64, Slot>,
     generation: u64,
     /// Tiles unused for this many frames are dropped once the cache holds
-    /// more than `budget` bytes.
+    /// more than `budget` bytes, or the pixels of the window, which is
+    /// several windows of text.
     pub keep_frames: u64,
-    pub budget: usize,
+    pub budget: Option<usize>,
     stats: TileStats,
     /// How many threads rasterize the tiles of a frame that are missing.
     pub threads: usize,
@@ -1056,12 +1000,10 @@ pub struct TileCache {
     shown: std::collections::HashSet<(i64, i64)>,
     /// The filtered backdrops of the last frame.
     backdrops: Vec<Rc<Tile>>,
-    /// The memory of one that is gone.
-    strip: Vec<u32>,
     /// The shapes they were cut to, by hash.
     masks: Vec<(u64, Vec<u8>)>,
-    /// The memory of dropped tiles, for new ones: a page that moves makes
-    /// some with every frame.
+    /// The memory of fresh tiles that are gone, for new ones: a page that moves
+    /// makes some with every frame.
     spare: Vec<Vec<u32>>,
     /// What is under a backdrop, as the window has it and as filters want it.
     under: (Vec<u32>, Vec<u8>),
@@ -1082,15 +1024,13 @@ impl TileCache {
             tiles: HashMap::new(),
             generation: 0,
             keep_frames: 2,
-            // About three viewports of 1280 by 800.
-            budget: 12 << 20,
+            budget: None,
             stats: TileStats::default(),
             threads: raster_threads(),
             scratch: Vec::new(),
             evicted: Vec::new(),
             shown: Default::default(),
             backdrops: Vec::new(),
-            strip: Vec::new(),
             masks: Vec::new(),
             spare: Vec::new(),
             under: Default::default(),
@@ -1102,7 +1042,11 @@ impl TileCache {
     pub fn stats(&self) -> TileStats {
         TileStats {
             held: self.tiles.len(),
-            bytes: self.tiles.values().map(|s| s.tile.pixels.len() * 4).sum(),
+            bytes: self
+                .tiles
+                .values()
+                .map(|s| s.tile.pixels.borrow().bytes())
+                .sum(),
             ..self.stats
         }
     }
@@ -1121,28 +1065,42 @@ impl TileCache {
         let now = self.generation;
         let old = self.tiles.extract_if(|_, slot| slot.used < now);
         self.evicted.extend(old.map(|(key, _)| key));
+        self.pack(self.generation, usize::MAX);
         self.spare = Vec::new();
+    }
+
+    /// Finds the runs of at most `most` opaque tiles that show and were made
+    /// before a frame.
+    fn pack(&mut self, before: u64, most: usize) {
+        let now = self.generation;
+        let old = (self.tiles.values()).filter(|slot| slot.used == now && slot.made <= before);
+        let memory = old.filter_map(|slot| {
+            let width = slot.tile.width as usize;
+            slot.tile.pixels.borrow_mut().pack(width)
+        });
+        for memory in memory.take(most) {
+            if self.spare.len() < SPARE {
+                self.spare.push(memory);
+            }
+        }
     }
 
     /// Ends a frame: drops tiles that were not used lately when the cache
     /// is over its budget.
-    pub fn end(&mut self) {
+    fn end(&mut self, budget: usize) {
         let bytes: usize = self
             .tiles
             .values()
-            .map(|s| (s.tile.width * s.tile.height * 4) as usize)
+            .map(|s| s.tile.pixels.borrow().bytes())
             .sum();
-        if bytes <= self.budget {
+        if bytes <= self.budget.unwrap_or(budget) {
             return;
         }
         let limit = self.generation.saturating_sub(self.keep_frames);
         let old = |slot: &mut Slot| slot.used < limit;
         for (key, slot) in self.tiles.extract_if(|_, slot| old(slot)) {
             self.evicted.push(key);
-            if self.spare.len() < SPARE {
-                self.spare
-                    .extend(Rc::try_unwrap(slot.tile).map(|tile| tile.pixels));
-            }
+            keep(&mut self.spare, slot.tile);
         }
     }
 
@@ -1201,11 +1159,12 @@ impl TileCache {
         std::mem::swap(&mut self.places, &mut self.placing);
         self.scratch = commands;
         for tile in backdrops {
-            if let Ok(tile) = Rc::try_unwrap(tile) {
-                self.strip = tile.pixels;
-            }
+            keep(&mut self.spare, tile);
         }
-        self.end();
+        // Those that are still there after a few frames stay, and one frame does
+        // not do it for all.
+        self.pack(self.generation.saturating_sub(self.keep_frames), 2);
+        self.end(4 * frame.width as usize * frame.height as usize);
         out
     }
 
@@ -1342,6 +1301,7 @@ impl TileCache {
                 Slot {
                     tile: Rc::new(tile),
                     used: self.generation,
+                    made: self.generation,
                 },
             );
         }
@@ -1439,17 +1399,6 @@ impl TileCache {
         Patch::new(&before.tile, frame, commands, origin)
     }
 
-    /// The pixels of a tile to draw a part of anew.
-    fn copy_of(&mut self, key: u64) -> (Vec<u32>, Vec<Run>) {
-        let mut pixels = self.spare.pop().unwrap_or_default();
-        pixels.clear();
-        let Some(slot) = self.tiles.get(&key) else {
-            return (pixels, Vec::new());
-        };
-        pixels.extend_from_slice(&slot.tile.pixels);
-        (pixels, slot.tile.runs.clone())
-    }
-
     /// The raster of `commands` in the rectangle at `origin` (region
     /// coordinates) of `size`, at most a tile, from the cache or made now. `opaque` puts it
     /// over white; otherwise it keeps premultiplied alpha.
@@ -1514,8 +1463,9 @@ impl TileCache {
         };
         let mut tile = match patch {
             Some(patch) => {
-                let from = self.copy_of(patch.key);
-                patch.make(key, from, frame, commands, origin, opaque)
+                let from = self.tiles[&patch.key].tile.clone();
+                let memory = self.spare.pop().unwrap_or_default();
+                patch.make(key, &from, memory, frame, commands, origin, opaque)
             }
             None => raster_whole(self.spare.pop().unwrap_or_default()),
         };
@@ -1537,6 +1487,7 @@ impl TileCache {
             Slot {
                 tile: tile.clone(),
                 used: self.generation,
+                made: self.generation,
             },
         );
         tile
@@ -1544,6 +1495,8 @@ impl TileCache {
 }
 
 thread_local! {
+    /// Pixels of a tile on their way to its rows.
+    static PIXELS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The renderer of tiles of this thread, with the images it converted.
     static RENDERER: std::cell::RefCell<Option<(VelloCpuImageRenderer, Vec<u8>)>> =
         const { std::cell::RefCell::new(None) };
@@ -1554,14 +1507,25 @@ fn tile_renderer() -> (VelloCpuImageRenderer, Vec<u8>) {
     (VelloCpuImageRenderer::new(TILE, TILE), Vec::new())
 }
 
+/// Keeps the memory of a fresh tile nobody else has.
+fn keep(spare: &mut Vec<Vec<u32>>, tile: Rc<Tile>) {
+    if spare.len() < SPARE
+        && let Ok(tile) = Rc::try_unwrap(tile)
+        && let Pixels::Fresh(memory) = tile.pixels.into_inner()
+    {
+        spare.push(memory);
+    }
+}
+
 fn lock<T>(of: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+
 /// The threads that help the one that draws, started the first time they are
 /// needed. They sleep in between.
 fn pool(threads: usize) -> Option<&'static rayon::ThreadPool> {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     if threads < 2 {
         return None;
     }
@@ -1841,7 +1805,7 @@ pub(crate) fn raster_scene(scene: Scene, width: u32, height: u32, scale: f64) ->
 /// position, since the rasterizer works in 32-bit floats.)
 pub fn raster_frame(frame: &Frame) -> Vec<u8> {
     let mut cache = TileCache::new();
-    cache.budget = usize::MAX;
+    cache.budget = Some(usize::MAX);
     let placed = cache.page(frame);
     compose(&placed, frame.width, frame.height)
 }
@@ -1870,58 +1834,38 @@ pub struct Target<'a> {
 
 /// Puts placed tiles over what is in `to`, moved by `by`.
 pub fn blit(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
-    blit_with::<false>(to, placed, by);
+    dispatch!(Level::new(), simd => blit_with::<_, false>(simd, to, placed, by));
 }
 
 /// The same into premultiplied `0xAARRGGBB` pixels, for a window that shows what
 /// is behind it.
 pub fn blit_clear(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
-    blit_with::<true>(to, placed, by);
+    dispatch!(Level::new(), simd => blit_with::<_, true>(simd, to, placed, by));
 }
 
-fn blit_with<const ALPHA: bool>(to: &mut Target, placed: &[Placed], by: (i32, i32)) {
+#[inline(always)]
+fn blit_with<S: Simd, const ALPHA: bool>(_: S, to: &mut Target, placed: &[Placed], by: (i32, i32)) {
     let [left, top, right, bottom] = to.clip;
     for p in placed {
         let t = &*p.tile;
         let (px, py) = (p.x + by.0, p.y + by.1);
         let (w, h) = (t.width as i32, t.height as i32);
-        let apart = px >= right || py >= bottom || px + w <= left || py + h <= top;
-        let whole = !p.alpha || t.coverage == Coverage::Opaque;
-        if apart || (!whole && t.coverage == Coverage::Clear) {
+        let (x0, x1) = (px.max(left), (px + w).min(right));
+        let (y0, y1) = (py.max(top), (py + h).min(bottom));
+        if x0 >= x1 || t.coverage == Coverage::Clear {
             continue;
         }
-        // Pixels `x0..x1` of a row of the tile: where they come from and go,
-        // and how many are inside the clip.
-        let span = |row: i32, x0: i32, x1: i32| {
-            let y = py + row;
-            let (x0, x1) = ((px + x0).max(left), (px + x1).min(right));
-            if y < top || y >= bottom || x1 <= x0 {
-                return None;
-            }
-            let from = (row * w + x0 - px) as usize;
-            let dst = y as usize * to.width as usize + x0 as usize;
-            let n = (x1 - x0) as usize;
-            Some((from..from + n, dst..dst + n))
-        };
-        if whole {
-            for row in 0..h {
-                if let Some((from, dst)) = span(row, 0, w) {
-                    to.pixels[dst].copy_from_slice(&t.pixels[from]);
+        let pixels = t.pixels.borrow();
+        for y in y0..y1 {
+            let at = y as usize * to.width as usize;
+            let out = &mut to.pixels[at + x0 as usize..at + x1 as usize];
+            let (row, x) = ((y - py) as usize, (x0 - px) as usize);
+            match &*pixels {
+                Pixels::Fresh(pixels) => {
+                    let from = row * w as usize + x;
+                    out.copy_from_slice(&pixels[from..from + out.len()]);
                 }
-            }
-            continue;
-        }
-        for run in t.runs() {
-            let Some((from, dst)) = span(run.row.into(), run.start.into(), run.end.into()) else {
-                continue;
-            };
-            let (out, src) = (&mut to.pixels[dst], &t.pixels[from]);
-            if run.coverage == Coverage::Opaque {
-                out.copy_from_slice(src);
-            } else {
-                for (out, px) in out.iter_mut().zip(src) {
-                    *out = over::<ALPHA>(*out, *px);
-                }
+                Pixels::Rows(rows) => rows.draw(row, x, out, over::<ALPHA>),
             }
         }
     }
@@ -2050,7 +1994,6 @@ impl TileCache {
         }
         self.under = (pixels, rgba);
         let (width, height) = (shown.width() as u32, shown.height() as u32);
-        let memory = std::mem::take(&mut self.strip);
         let [a, b, c, d, e, f] = layer.transform.as_coeffs();
         let on_pixels = |r: Rect| r == r.round();
         let whole = b == 0.0
@@ -2068,6 +2011,7 @@ impl TileCache {
                 }
             }
         }
+        let memory = self.spare.pop().unwrap_or_default();
         Some(at(Rc::new(Tile::new(
             key, width, height, &cut, whole, memory,
         ))))
