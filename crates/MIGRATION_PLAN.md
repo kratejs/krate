@@ -2819,3 +2819,23 @@ Windows uses WebView2 and macOS WKWebView, both through one tested core. The job
 - **Exit gate:** Full CI green across Ubuntu, macOS, Windows (native GUI +
   compiler + browser conformance + install smoke tests) and benchmark targets
   met (~1.8x–2.5x faster cold builds, ~45%–70% lower Peak RSS).
+
+## Server code in the server's process (2026-12-24)
+
+`ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime` take `"opon"` (old name `"quickjs"`): API routes,
+middleware, request-time pages and server actions then run on the Opon engine in `krate dev`, `serve` and `start`.
+
+- **Build** (`krate-bundler`, `embedded.rs`): such modules get bundles of their own that end in `.opon.mjs`, with
+  packages inside (`Platform::Embedded`). The ending is what the server goes by. `export const runtime = "nodejs"`
+  leaves a file to Node. Imports, globals and decorators the engine cannot run are `KR7160` errors with their place,
+  found from the modules that are in the finished bundle. `embedded::BUILTINS` lists the modules of Node there are.
+- **Server** (`krate-serve`): `js.rs` sends a request to the sidecar or to the engines, in one form. `core.mjs` is what
+  both do with it; `sidecar.mjs` is the host for Node, `embedded/js/host.mjs` the one for an engine.
+- **Engines** (`krate-serve`, `embedded/`): a pool, one thread each. A request goes to one without work, else a new one
+  starts up to the limit, else they share, as waiting for a fetch should not hold up others and a page that asks its
+  own API must not wait for itself. `AsyncLocalStorage` uses the engine's continuation slot, so stores follow
+  promises; it is cleared before each step. A watchdog and a memory limit replace an engine.
+- **Web APIs**: `krate-webapi` has the scripts and natives the shell of native apps and the server share; the server
+  adds streams, crypto, `Buffer` and Node's modules.
+- **JIT**: the crate feature is on for the whole CLI. `main` turns it off for `build`, `check`, `deploy` and
+  `native build`, unless the user set `OPON_JIT`.

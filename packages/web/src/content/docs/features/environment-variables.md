@@ -93,15 +93,15 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 
 `.env` values reach `process.env` in every server-side execution context:
 
-- **API routes** - `src/api/*.ts` (embedded QuickJS), `src/api/*.go` (the
+- **API routes** - `src/api/*.ts` (in Node or on Opon), `src/api/*.go` (the
   Go sidecar subprocess) and `src/api/*.rs` (`std::env::var`).
 - **Plugins** - Go plugin hooks and JS/TS community plugins running in
   QuickJS.
-- **SSR / ISR / streaming pages** - the renderer sidecar subprocess.
+- **SSR / ISR / streaming pages** - the renderer, in Node or on Opon.
 - **`generateStaticParams`** - the embedded or bundled-runtime evaluation that
   computes statically generated params.
 
-In every case, on every runtime (embedded QuickJS, Node, Bun, Deno) and in both
+In every case, on every runtime (Opon, Node, Bun, Deno) and in both
 `krate dev` and `krate serve`, `process.env` holds the shell environment plus the
 `.env` files, with the shell winning, and `NODE_ENV` set to `"development"` or
 `"production"` when the shell does not set it. This also covers middleware and
@@ -175,9 +175,11 @@ limits. All are optional.
 | `KRATE_GIT_TIMEOUT` | `60s` | Timeout for `git` reads used by `lastUpdated`/sitemap. |
 | `KRATE_ICON_CACHE_DIR` | unset | Directory of fetched `<Icon>` SVGs shared by every project on the machine, read before the Iconify API is asked and written beside the project's `.krate/cache/icons`. See [`<Icon>`](/docs/features/built-in-components/). |
 | `KRATE_INSTALL_TIMEOUT` | `30m` | Timeout for `krate plugin add` package installs. |
-| `KRATE_JS_MEMORY_MB` | `32` | Embedded QuickJS heap limit. |
+| `KRATE_JS_ENGINES` | CPUs, at most 8 | The most engines that run server code inside the server (`ssr.apiRuntime: "opon"` and the like). See [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon). |
+| `KRATE_JS_MEMORY_MB` | `256` | Heap limit of each of these engines. |
 | `KRATE_JS_STACK_KB` | `16` | Embedded QuickJS stack limit, at most `32`. The default allows about 16,000 nested calls; past the limit a call throws a catchable error. |
-| `KRATE_JS_TIMEOUT` | `30s` | Embedded QuickJS eval timeout. Build-time evaluations on Node or Bun use the same limit. |
+| `KRATE_JS_TIMEOUT` | `10s` | How long a script may run in one of these engines without a pause. |
+| `OPON_JIT` | on | `0` keeps the Opon engine from compiling hot code to machine code. `krate build`, `check` and `deploy` turn it off by themselves, as their scripts are short. |
 | `KRATE_BUILD_JS` | auto | Engine for build-time JavaScript: `generateMetadata` and `metadata`, `generateStaticParams`, resource-hint renders and island server renders. `node` or `bun` runs it in a few long-lived worker processes, each evaluation in a fresh context; `quickjs` keeps it in the embedded engine. Unset, the build uses the project's `runtime`, `ssr.ssrRuntime` or `ssr.apiRuntime` when that is `node` or `bun`, else `node`, then `bun`, from `PATH`, and QuickJS when neither is installed. A worker that fails to start or dies hands the rest of the build to QuickJS. |
 | `KRATE_BUILD_JS_WORKERS` | `min(4, CPUs/3)` | Number of Node or Bun build workers. Without it, the [memory budget](#build-memory) also allows at most one worker per 2 GiB. |
 | `KRATE_MAX_MEMORY` | 3/4 of available memory | The most memory `krate build` and `krate dev` use, Node or Bun workers included: a size (`6G`, `4096M`, `2.5GiB`) or a percentage of the machine's or container's memory (`50%`). See [Build memory](#build-memory). |

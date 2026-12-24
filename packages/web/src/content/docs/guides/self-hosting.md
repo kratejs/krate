@@ -15,9 +15,9 @@ one; this page covers what a production server needs.
 
 | | `krate deploy --target node` | `krate deploy --target docker` | `krate start` |
 |---|---|---|---|
-| What runs | one Node process (`server.mjs`) | `krate start` in a container | the Go host plus sidecars |
+| What runs | one Node process (`server.mjs`) | `krate start` in a container | the server, plus Node when something needs it |
 | Needs the `krate` binary on the host | no | no (it is in the image) | yes |
-| JS API routes | in the Node process | Node sidecar (or embedded QuickJS) | Node sidecar (or embedded QuickJS) |
+| JS API routes, middleware, pages per request | in the Node process | Node next to the server, or [inside it](#without-node) | Node next to the server, or [inside it](#without-node) |
 | Go API routes and Go components | not supported | yes | yes |
 | [Rust API routes](/docs/features/rust-api-routes/) | not supported | yes | yes |
 | Output | `dist/` with a self-contained `dist/.krate/server/` | `Dockerfile` | `dist/` plus `.krate/` and `node_modules` |
@@ -26,6 +26,30 @@ If you use only TypeScript/JavaScript server code, `--target node` is Krate's
 equivalent of Next's `.next/standalone`: a directory you copy to the server and
 start with `node`. Use `--target docker` when you use Go or Rust API routes, or Go
 components, or want the image built for you.
+
+## Without Node
+
+`krate start` can run the site's JavaScript in its own process, on Krate's engine Opon.
+The machine then needs the `krate` binary and the output of the build, and no Node, Bun or
+Deno, nor `node_modules`:
+
+```typescript
+// krate.config.ts
+export default defineConfig({
+  ssr: { apiRuntime: "opon", middlewareRuntime: "opon", ssrRuntime: "opon" },
+});
+```
+
+The build tells you about code that needs Node. With `export const runtime = "nodejs"` in
+such a file, `krate start` starts Node for it, which then has to be there, with
+`node_modules`. [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon)
+says what the engine has, how it differs from Node, and what its limits are. The process
+uses more memory than the server alone, as each engine has a heap of its own; set
+`KRATE_JS_ENGINES` and `KRATE_JS_MEMORY_MB` in a small container.
+
+This is about `krate start`, `krate serve` and `krate dev`. The portable server of
+`krate deploy` (`server.mjs`, for hosts without the binary) is a Node program and stays one,
+whatever these settings say.
 
 ## The standalone server directory
 
@@ -254,9 +278,8 @@ repository root).
 
 | Process | Started when | Count |
 |---|---|---|
-| Go host (HTTP server, static files, routing, embedded QuickJS API routes and middleware) | always | 1 |
-| Node SSR renderer | a page or region renders at request time with JS | 1, or `ssr.rendererWorkers` (node cluster) |
-| Node API/action sidecar | an API route is Node-only (imports a native addon or a built-in, uses a global such as `Buffer` the embedded runtime lacks, or exports `runtime = "nodejs"`), `ssr.apiRuntime` is `node`/`bun`/`deno`, the project has server actions, or it has an [instrumentation](#instrumentation) file | 1 process; with `ssr.nodeWorkers` above 1 (default `1`), a supervisor and that many workers |
+| the server (HTTP, static files, routing), with the engines of code set to `"opon"` | always | 1 |
+| Node (or Bun, Deno), for pages rendered per request, API routes, middleware and actions | something is built for it: the settings `ssr.ssrRuntime`, `ssr.apiRuntime` and `ssr.middlewareRuntime` leave it to Node, or a file exports `runtime = "nodejs"` | 1, or the largest of `ssr.rendererWorkers`, `ssr.nodeWorkers` and `ssr.apiWorkers` (node cluster) |
 | Go API sidecar | the project has Go API routes | 1, over a Unix socket |
 | Rust API host | the project has Rust API routes | 1, over a Unix socket |
 
