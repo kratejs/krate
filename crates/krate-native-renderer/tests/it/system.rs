@@ -218,6 +218,41 @@ fn an_input_method_knows_the_caret() {
 }
 
 #[test]
+fn an_input_method_reads_and_replaces_the_text_about_the_caret() {
+    let page = "<input id=i value='caf' style='margin:0'><div id=e contenteditable>one two</div>\
+<input id=p type=password value=x>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let told = || s.windows()[0].around.borrow().clone();
+        let replace = |range, text: &str| {
+            s.send(w, WindowEvent::Ime(Ime::Select(range)));
+            s.send(w, WindowEvent::Ime(Ime::Commit(text.into())));
+            s.turn();
+        };
+        s.query(v, "(el('i').focus(), el('i').setSelectionRange(3, 3))")
+            .expect("focus");
+        s.turn();
+        let around = told().expect("a field");
+        assert_eq!((around.text.as_str(), around.selected), ("caf", 3..3));
+        // An accent takes the place of the letter before the caret.
+        replace(2..3, "\u{e9}");
+        assert_eq!(s.query(v, "el('i').value").as_deref(), Ok("\"ca\u{e9}\""));
+        assert_eq!(told().expect("told again").selected, 4..4);
+        s.query(v, "(getSelection().collapse(el('e').firstChild, 7), el('e').focus())")
+            .expect("focus");
+        s.turn();
+        let around = told().expect("editable text");
+        assert_eq!((around.text.trim_end(), around.selected), ("one two", 7..7));
+        replace(4..7, "2");
+        let text = s.query(v, "el('e').textContent");
+        assert_eq!(text.as_deref(), Ok("\"one 2\""));
+        s.query(v, "el('p').focus()").expect("focus");
+        s.turn();
+        assert_eq!(told(), None, "a password is read by nothing");
+    });
+}
+
+#[test]
 fn a_swipe_keeps_its_axis_and_a_pinch_scrolls_nothing() {
     let page = "<div style='width:3000px;height:3000px'></div><script>
         globalThis.told = []; onwheel = e => told.push([e.ctrlKey, e.deltaY < 0])</script>";

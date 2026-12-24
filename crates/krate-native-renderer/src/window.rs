@@ -18,7 +18,7 @@ use accesskit::{ActionRequest, TreeUpdate};
 use bytes::Bytes;
 use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::tiles::Frame;
-use krate_doc::{Button, Contact, CursorIcon, Image, KeyPress, Swipe};
+use krate_doc::{Around, Button, Contact, CursorIcon, Image, KeyPress, Swipe};
 use krate_native_platform::badge::BadgeChange;
 use krate_native_platform::chrome::{
     ActivationPolicy, ChromeChange, ChromeState, Edge, Feature, JumpTask, Look, ShareItems,
@@ -206,6 +206,10 @@ pub enum Ime {
     Preedit(String, Option<(usize, usize)>),
     /// The result, which takes the place of what was composed.
     Commit(String),
+    /// Selects these bytes of the text last told with [`OsWindow::text_around`],
+    /// which what comes next takes the place of: an accent for a letter, or
+    /// words that are converted again.
+    Select(std::ops::Range<usize>),
 }
 
 /// Input for a surface. Positions are those on the screen, because the pointer
@@ -506,6 +510,9 @@ pub trait OsWindow {
     /// input method, may be made ready at the first call; it works only while there
     /// is a caret, and puts its candidates there. Called when it changed.
     fn text_input(&self, caret: Option<[f64; 4]>);
+    /// The text about the caret, for an input method that asks. Told when it
+    /// changed, and not while something is composed.
+    fn text_around(&self, _around: Option<&Around>) {}
     /// The keyboard is in a field for a password of a window that is in front, or
     /// is not any more: a system that can keeps other programs from reading keys.
     fn secure_input(&self, _on: bool) {}

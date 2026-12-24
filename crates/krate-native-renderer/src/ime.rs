@@ -40,6 +40,11 @@ impl Composer {
     pub fn ime(&mut self, doc: &mut Doc, ime: &Ime, tell: Tell<'_>) {
         self.check(doc, tell);
         match ime {
+            Ime::Select(range) => {
+                if self.0.is_none() {
+                    doc.select_around(range.clone());
+                }
+            }
             Ime::Preedit(text, at) if !text.is_empty() => {
                 if self.0.is_none() {
                     let Some(field) = field(doc) else { return };

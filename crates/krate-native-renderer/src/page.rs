@@ -1013,6 +1013,15 @@ impl Page {
         Some(at.map(|v| v * self.zoom))
     }
 
+    /// The text about the caret. `None` while it is being composed: an input
+    /// method keeps what it was told before.
+    pub fn text_around(&mut self) -> Option<Option<krate_doc::Around>> {
+        if self.composer.active() {
+            return None;
+        }
+        Some(self.doc.as_mut()?.text_around())
+    }
+
     pub fn ime(&mut self, ime: &Ime) {
         self.compose(|composer, doc, tell| composer.ime(doc, ime, tell));
         self.after_input();

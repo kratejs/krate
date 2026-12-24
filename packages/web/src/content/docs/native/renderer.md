@@ -187,6 +187,8 @@ of the system covers it. Updates replace it together with the shell.
   with a fling and `touch-action`, the events of a tap in the order of Chromium,
   the context menu, text selection and drag and drop for a finger that rests,
   and drag regions of the page. Not tried on a touch screen yet.
+- The text around the caret for input methods: reconversion on Windows and macOS,
+  and the list of accents of a held key on macOS. Not tried on either system.
 - Tooltips of the `title` attribute: the system's on macOS, drawn by the renderer
   elsewhere.
 - `prefers-color-scheme`, `prefers-reduced-motion` and `prefers-contrast` as the
@@ -230,10 +232,7 @@ web inspector, camera, microphone, screen capture and location.
 **Not built yet:**
 
 - The spelling checker: no underlines, no suggestions in the context menu.
-- On macOS the list of accents of a held key, the bounce at the end of a page,
-  and Control-T.
-- On Windows and macOS, what an input method asks about the text around the caret,
-  so there is no reconversion.
+- On macOS the bounce at the end of a page, and Control-T.
 - Transparent windows on Linux, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay.
 - Wayland: windows go through XWayland.

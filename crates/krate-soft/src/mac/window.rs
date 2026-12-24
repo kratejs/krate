@@ -294,6 +294,10 @@ impl OsWindow for SoftWindow {
         self.secure.set(on);
     }
 
+    fn text_around(&self, around: Option<&krate_doc::Around>) {
+        self.view.set_around(around);
+    }
+
     fn text_input(&self, caret: Option<[f64; 4]>) {
         self.view.set_caret(caret);
     }

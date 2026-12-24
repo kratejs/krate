@@ -62,6 +62,8 @@ pub struct Win {
     pub watched: Cell<bool>,
     pub tip: RefCell<Tip>,
     secret: Cell<bool>,
+    /// What the window was last told of the text about the caret.
+    around: RefCell<Option<krate_doc::Around>>,
     pub(crate) contacts: RefCell<Vec<crate::touch::Down>>,
     /// The finger or pen that moves the window, and where on the window it holds it.
     pub(crate) carried: Cell<Option<(u32, f64, f64)>>,
@@ -102,6 +104,7 @@ impl Win {
             watched: Cell::default(),
             tip: RefCell::default(),
             secret: Cell::default(),
+            around: RefCell::default(),
             contacts: RefCell::default(),
             carried: Cell::default(),
         })
@@ -590,6 +593,8 @@ impl Win {
     /// Makes the input method forget what it composed.
     pub fn recompose(&self) {
         if self.caret.take().is_some() {
+            self.around.take();
+            self.os.text_around(None);
             self.os.text_input(None);
             self.os.redraw();
         }
@@ -598,12 +603,15 @@ impl Win {
     /// Tells the window where the caret is, when that changed.
     fn place_caret(&self) {
         let view = self.focused().filter(|_| !dialog::blocks(self.id));
+        let mut around = None;
         let caret = view.and_then(|view| {
             let (area, scale) = (view.area.get(), self.os.scale());
             // A page that is busy keeps its caret.
-            let Some(at) = view.now(|p| p.caret()) else {
+            let Some((at, told)) = view.now(|p| (p.caret(), p.text_around())) else {
+                around = self.around.borrow().clone();
                 return self.caret.get();
             };
+            around = told.unwrap_or_else(|| self.around.borrow().clone());
             let [x, y, width, height] = at?.map(f64::from);
             Some([
                 f64::from(area.x) + x * scale,
@@ -621,6 +629,10 @@ impl Win {
             && self.secret.replace(secret) != secret
         {
             self.os.secure_input(secret);
+        }
+        if *self.around.borrow() != around {
+            self.os.text_around(around.as_ref());
+            self.around.replace(around);
         }
         if self.caret.replace(caret) != caret {
             self.os.text_input(caret);

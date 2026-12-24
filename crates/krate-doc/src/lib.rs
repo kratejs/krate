@@ -30,6 +30,7 @@ mod shell;
 pub mod tiles;
 mod tip;
 mod contact;
+pub use caret::Around;
 pub use contact::{pointer_code, Contact, ContactPhase, SLOP};
 pub use style::servo::media_features::{preferences, set_preferences};
 

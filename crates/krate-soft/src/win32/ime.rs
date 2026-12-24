@@ -1,12 +1,13 @@
 //! Input methods, through IMM.
 //!
 //! IMM and not TSF: every input method of Windows still works through it, the ones
-//! made for TSF by a layer of the system, and what TSF adds, reading the text around
-//! the caret, is what the renderer cannot give yet.
+//! made for TSF by a layer of the system. The text around the caret is given when
+//! IMM asks for it, to convert words again or to guess from what comes before.
 #![allow(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
+use krate_doc::Around;
 use krate_native_renderer::window::Ime;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::Ime::{
@@ -14,14 +15,14 @@ use windows::Win32::UI::Input::Ime::{
     GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING,
     ISC_SHOWUICOMPOSITIONWINDOW, ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext,
     ImmNotifyIME, ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
-    NI_COMPOSITIONSTR,
+    IMR_CONFIRMRECONVERTSTRING, IMR_DOCUMENTFEED, IMR_RECONVERTSTRING, NI_COMPOSITIONSTR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION,
+    DefWindowProcW, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_REQUEST,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
 };
 
-use super::compose::preedit;
+use super::compose::{chosen, preedit, reconversion};
 
 /// The input context of a window while something is done with it.
 struct Context(HWND, HIMC);
@@ -95,6 +96,7 @@ impl Drop for Context {
 pub struct Composing {
     caret: Cell<Option<[f64; 4]>>,
     composing: Cell<bool>,
+    around: RefCell<Option<Around>>,
 }
 
 impl Composing {
@@ -129,6 +131,42 @@ impl Composing {
         }
     }
 
+    pub fn set_around(&self, around: Option<&Around>) {
+        self.around.replace(around.cloned());
+    }
+
+    /// Answers what an input method asks about the text. `None` for what it is
+    /// not told.
+    fn asked(&self, what: u32, lp: LPARAM, said: &mut Vec<Ime>) -> Option<LRESULT> {
+        let around = self.around.borrow();
+        let around = around.as_ref()?;
+        match what {
+            IMR_RECONVERTSTRING | IMR_DOCUMENTFEED => {
+                let made = reconversion(around, what == IMR_DOCUMENTFEED);
+                // Asked first without a buffer, for the size.
+                if lp.0 != 0 {
+                    // SAFETY: the buffer begins with its size.
+                    let room = unsafe { (lp.0 as *const u32).read_unaligned() } as usize;
+                    if room < made.len() {
+                        return Some(LRESULT(0));
+                    }
+                    // SAFETY: it has the room, as it says.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(made.as_ptr(), lp.0 as *mut u8, made.len());
+                    }
+                }
+                Some(LRESULT(made.len() as isize))
+            }
+            IMR_CONFIRMRECONVERTSTRING if lp.0 != 0 => {
+                // SAFETY: the structure the input method was given, with its choice.
+                let header = unsafe { (lp.0 as *const [u32; 8]).read_unaligned() };
+                said.push(Ime::Select(chosen(&around.text, header[5], header[4])));
+                Some(LRESULT(1))
+            }
+            _ => None,
+        }
+    }
+
     /// Handles a message of an input method. `None` for others.
     pub fn handle(
         &self,
@@ -145,6 +183,10 @@ impl Composing {
                 let shows = lp.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize);
                 // SAFETY: the arguments of the message, with one bit less.
                 let answer = unsafe { DefWindowProcW(w, message, wp, LPARAM(shows)) };
+                return Some((answer, said));
+            }
+            WM_IME_REQUEST => {
+                let answer = self.asked(wp.0 as u32, lp, &mut said)?;
                 return Some((answer, said));
             }
             WM_IME_STARTCOMPOSITION => {

@@ -1,8 +1,30 @@
 //! Text fields and input methods: where the caret is, and the text that is
 //! composed and not entered yet.
 
+use std::ops::Range;
+use std::rc::Rc;
+
 use crate::{editing, Doc};
 use blitz_dom::{local_name, NodeId};
+
+/// How many bytes on each side of the selection an input method is told.
+const AROUND: usize = 200;
+/// A selection larger than this is not told at all.
+const MOST: usize = 4000;
+
+/// The text about the selection of what takes typed text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Around {
+    pub text: String,
+    /// What of it is selected, in bytes.
+    pub selected: Range<usize>,
+}
+
+/// Where the text of an [`Around`] begins.
+enum Origin {
+    Field(NodeId, usize),
+    Page(Rc<editing::flow::Flow>, usize, usize),
+}
 
 impl Doc {
     /// Where the caret of the text field that has the focus is in the viewport: x,
@@ -37,6 +59,72 @@ impl Doc {
             x -= input.scroll_offset;
         }
         Some([x, y, x1 - x0, y1 - y0])
+    }
+
+    /// The text about the caret, for input methods. `None` where there is no
+    /// [`caret`](Self::caret), and so for passwords.
+    pub fn text_around(&mut self) -> Option<Around> {
+        self.around().map(|(_, around)| around)
+    }
+
+    /// Selects bytes of what [`text_around`](Self::text_around) tells now, so
+    /// that what an input method sends next takes their place.
+    pub fn select_around(&mut self, range: Range<usize>) {
+        match self.around() {
+            Some((Origin::Field(field, start), around)) => {
+                let end = around.text.len();
+                let (from, to) = (start + range.start.min(end), start + range.end.min(end));
+                editing::field::select(&mut self.doc, field, from, to, true);
+                self.shell.mark_redraw();
+            }
+            Some((Origin::Page(flow, start, end), _)) => {
+                let index = |byte: usize| {
+                    (start..end)
+                        .find(|&i| flow.text(start, i).len() >= byte)
+                        .unwrap_or(end)
+                };
+                let (from, to) = (index(range.start), index(range.end));
+                let (Some(from), Some(to)) = (
+                    flow.place(&self.doc, from, from == to),
+                    flow.place(&self.doc, to, true),
+                ) else {
+                    return;
+                };
+                self.edit(|ed| ed.select(from, to));
+            }
+            None => {}
+        }
+    }
+
+    fn around(&mut self) -> Option<(Origin, Around)> {
+        self.caret()?;
+        if let Some(host) = editing::sel::typing_host(&self.doc) {
+            let (flow, a, f) = editing::sel::positions(&mut self.doc)?;
+            let (low, high) = (a.min(f), a.max(f));
+            let (first, last) = flow.span(host).unwrap_or((0, flow.len()));
+            if high - low > MOST {
+                return None;
+            }
+            let start = low.saturating_sub(AROUND).max(first.min(low));
+            let end = (high + AROUND).min(last.max(high));
+            let text = flow.text(start, end);
+            let at = |i| editing::words::floor(&text, flow.text(start, i).len());
+            let selected = at(low)..at(high);
+            return Some((Origin::Page(flow, start, end), Around { text, selected }));
+        }
+        let field = self.focused()?;
+        let all = editing::field::text(&self.doc, field);
+        let selected = editing::field::selection(&self.doc, field)?.range();
+        if selected.len() > MOST {
+            return None;
+        }
+        let start = editing::words::floor(all, selected.start.saturating_sub(AROUND));
+        let end = editing::words::floor(all, selected.end + AROUND);
+        let around = Around {
+            text: all[start..end].to_owned(),
+            selected: selected.start - start..selected.end - start,
+        };
+        Some((Origin::Field(field, start), around))
     }
 
     /// Enters the result of a composition in its place, without an `input` event.

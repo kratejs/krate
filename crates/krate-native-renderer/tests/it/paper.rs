@@ -99,6 +99,8 @@ pub struct PaperWindow {
     pub log: RefCell<Vec<String>>,
     /// Where the text field that has the focus has its caret.
     pub caret: Cell<Option<[f64; 4]>>,
+    /// The text about it.
+    pub around: RefCell<Option<krate_doc::Around>>,
     /// The smallest content the user can give it.
     pub least: Cell<(i32, i32)>,
     /// What a screen reader would see.
@@ -139,6 +141,9 @@ impl OsWindow for PaperWindow {
     }
     fn set_cursor(&self, icon: CursorIcon) {
         self.cursor.set(icon);
+    }
+    fn text_around(&self, around: Option<&krate_doc::Around>) {
+        self.around.replace(around.cloned());
     }
     fn text_input(&self, caret: Option<[f64; 4]>) {
         let line = if caret.is_some() {
@@ -293,6 +298,7 @@ impl Toolkit for Kit {
             pictures: Cell::default(),
             rests: Cell::default(),
             last: RefCell::default(),
+            around: RefCell::default(),
             log: RefCell::default(),
             caret: Cell::default(),
             least: Cell::default(),

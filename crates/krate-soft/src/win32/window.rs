@@ -630,7 +630,8 @@ impl WinWindow {
             }
             WM_ENTERMENULOOP | WM_ENTERSIZEMOVE => self.hub.set_modal(true),
             WM_EXITMENULOOP | WM_EXITSIZEMOVE => self.hub.set_modal(false),
-            WM_IME_SETCONTEXT..=WM_IME_COMPOSITIONFULL
+            WM_IME_REQUEST
+            | WM_IME_SETCONTEXT..=WM_IME_COMPOSITIONFULL
             | WM_IME_STARTCOMPOSITION..=WM_IME_COMPOSITION => {
                 let (answer, said) = self.composing.handle(w.0, message, wp, lp)?;
                 self.keys(said.into_iter().map(WindowEvent::Ime));
@@ -922,6 +923,10 @@ impl OsWindow for WinWindow {
             // SAFETY: a shared cursor. Windows asks again when the pointer moves.
             unsafe { SetCursor(Some(cursor)) };
         }
+    }
+
+    fn text_around(&self, around: Option<&krate_doc::Around>) {
+        self.composing.set_around(around);
     }
 
     fn text_input(&self, caret: Option<[f64; 4]>) {

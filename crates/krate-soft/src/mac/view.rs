@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 
-use krate_doc::{Button, CursorIcon, KeyPress};
+use krate_doc::{Around, Button, CursorIcon, KeyPress};
 use krate_native_platform::WindowRef;
 use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_native_platform::backend::mac::{
@@ -31,7 +31,7 @@ use objc2_quartz_core::{CADisplayLink, CALayer};
 
 use super::access::Voice;
 use super::kit;
-use crate::apple::typing::{Act, Told, bytes, told};
+use crate::apple::typing::{self, Act, Told, bytes, told};
 use crate::apple::{cursors, keys, places, scroll};
 
 /// What the view knows between two events.
@@ -49,6 +49,10 @@ pub struct Now {
     caret: Cell<Option<[f64; 4]>>,
     /// The text an input method composes.
     marked: RefCell<String>,
+    /// The selection in what is composed, in bytes.
+    within: Cell<(usize, usize)>,
+    /// The text about the caret.
+    around: RefCell<Option<Around>>,
     /// What AppKit asks for while it handles a key.
     acts: RefCell<Option<Vec<Act>>>,
     /// The key the page heard before the menus did: its time and its code.
@@ -382,8 +386,10 @@ define_class!(
     // SAFETY: the methods have the types of the protocol.
     unsafe impl NSTextInputClient for Canvas {
         #[unsafe(method(insertText:replacementRange:))]
-        fn insert_text(&self, text: &AnyObject, _: NSRange) {
-            self.ivars().marked.take();
+        fn insert_text(&self, text: &AnyObject, over: NSRange) {
+            if self.ivars().marked.take().is_empty() {
+                self.replace(over);
+            }
             self.act(Act::Insert(text_of(text)));
         }
 
@@ -393,9 +399,13 @@ define_class!(
         }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
-        fn set_marked_text(&self, text: &AnyObject, selected: NSRange, _: NSRange) {
+        fn set_marked_text(&self, text: &AnyObject, selected: NSRange, over: NSRange) {
+            if self.ivars().marked.borrow().is_empty() {
+                self.replace(over);
+            }
             let text = text_of(text);
             let selected = bytes(&text, selected.location, selected.length);
+            self.ivars().within.set(selected.unwrap_or_default());
             self.ivars().marked.replace(text.clone());
             self.act(Act::Mark(text, selected));
         }
@@ -411,17 +421,20 @@ define_class!(
 
         #[unsafe(method(selectedRange))]
         fn selected_range(&self) -> NSRange {
-            match self.ivars().caret.get() {
-                Some(_) => NSRange::new(0, 0),
-                None => NSRange::new(NSNotFound as usize, 0),
+            let now = self.ivars();
+            if now.caret.get().is_none() {
+                return NSRange::new(NSNotFound as usize, 0);
             }
+            let (marked, around) = (now.marked.borrow(), now.around.borrow());
+            let (start, length) = typing::selected(around.as_ref(), &marked, now.within.get());
+            NSRange::new(start, length)
         }
 
         #[unsafe(method(markedRange))]
         fn marked_range(&self) -> NSRange {
             match self.ivars().marked.borrow().encode_utf16().count() {
                 0 => NSRange::new(NSNotFound as usize, 0),
-                length => NSRange::new(0, length),
+                length => NSRange::new(typing::origin(self.ivars().around.borrow().as_ref()), length),
             }
         }
 
@@ -431,8 +444,8 @@ define_class!(
         }
 
         #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
-        fn substring(&self, _: NSRange, _: NSRangePointer) -> Option<Retained<NSAttributedString>> {
-            None
+        fn substring(&self, asked: NSRange, actual: NSRangePointer) -> Option<Retained<NSAttributedString>> {
+            self.read(asked, actual)
         }
 
         #[unsafe(method_id(validAttributesForMarkedText))]
@@ -540,6 +553,8 @@ impl Canvas {
             as_right: Cell::new(false),
             caret: Cell::default(),
             marked: RefCell::default(),
+            within: Cell::default(),
+            around: RefCell::default(),
             acts: RefCell::default(),
             heard: Cell::default(),
             voice: OnceCell::new(),
@@ -858,6 +873,7 @@ impl Canvas {
             Act::Insert(text) => Told::Commit(text),
             Act::Mark(text, at) => Told::Preedit(text, at),
             Act::Command(name) => Told::Commands(vec![name]),
+            Act::Select(range) => Told::Select(range),
         });
     }
 
@@ -867,7 +883,40 @@ impl Canvas {
             Told::Commands(names) => WindowEvent::Commands(names),
             Told::Preedit(text, at) => WindowEvent::Ime(Ime::Preedit(text, at)),
             Told::Commit(text) => WindowEvent::Ime(Ime::Commit(text)),
+            Told::Select(range) => WindowEvent::Ime(Ime::Select(range)),
         });
+    }
+
+    /// The part of the text about the caret that an input method asks for.
+    fn read(&self, asked: NSRange, actual: NSRangePointer) -> Option<Retained<NSAttributedString>> {
+        let around = self.ivars().around.borrow();
+        let text = typing::document(around.as_ref()?, &self.ivars().marked.borrow());
+        let (part, start, length) = typing::substring(&text, asked.location, asked.length);
+        if !actual.is_null() {
+            // SAFETY: AppKit gives a place to write the range to, or none.
+            unsafe { actual.write(NSRange::new(start, length)) };
+        }
+        let part = NSString::from_str(&part);
+        Some(NSAttributedString::initWithString(NSAttributedString::alloc(), &part))
+    }
+
+    /// An input method names a range that its next text takes the place of.
+    fn replace(&self, over: NSRange) {
+        if over.location == NSNotFound as usize {
+            return;
+        }
+        let around = self.ivars().around.borrow();
+        let range = around
+            .as_ref()
+            .and_then(|a| typing::replaced(a, over.location, over.length));
+        drop(around);
+        if let Some(range) = range {
+            self.act(Act::Select(range));
+        }
+    }
+
+    pub fn set_around(&self, around: Option<&Around>) {
+        self.ivars().around.replace(around.cloned());
     }
 
     fn key(&self, event: &NSEvent) {

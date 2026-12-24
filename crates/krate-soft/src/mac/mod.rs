@@ -50,7 +50,6 @@ use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, kCFRunLoopCommonModes,
     kCFRunLoopDefaultMode,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSUserDefaults, ns_string};
 
 use self::window::{Buried, SoftWindow};
 use crate::apple::pace::Pace;
@@ -103,16 +102,6 @@ pub fn probe() -> report::Display {
 
 pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
     let desk = Desk::new(options)?;
-    // A key that is held repeats. The list of accents AppKit shows instead asks
-    // for the text around the caret, which it is not told.
-    let hold = NSDictionary::from_slices(
-        &[ns_string!("ApplePressAndHoldEnabled")],
-        &[&*NSNumber::new_bool(false)],
-    );
-    // SAFETY: a dictionary of numbers, as the method takes it.
-    unsafe {
-        NSUserDefaults::standardUserDefaults().registerDefaults(hold.cast_unchecked());
-    }
     let kit = Rc::new(Kit {
         desk,
         app: OnceCell::new(),
