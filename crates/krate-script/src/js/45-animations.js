@@ -807,13 +807,22 @@ class Animation extends EventTarget {
   }
 }
 
-// Those a script or a sheet still has an effect with.
+// Those that show something now or are still to: in their active time, before
+// it and played forwards or filled, or past it and played backwards or filled.
 const relevant = (animation) => {
   const s = animation[kAnimation];
-  if (s.effect === null || s.replaceState === 'removed') return false;
-  const state = playStateOf(animation);
-  if (state === 'idle') return false;
-  return state !== 'finished' || s.pending !== null || fillsForwards(s.effect[kEffect].timing);
+  if (s.effect === null || s.replaceState === 'removed' || playStateOf(animation) === 'idle') return false;
+  const local = currentTimeOf(s);
+  if (local === null) return true;
+  const t = s.effect[kEffect].timing;
+  const end = endTime(t);
+  const from = Math.max(Math.min(t.delay, end), 0);
+  const to = Math.max(Math.min(t.delay + activeDuration(t), end), 0);
+  if (local < from || (s.rate < 0 && local === from)) {
+    return s.rate > 0 || t.fill === 'backwards' || t.fill === 'both';
+  }
+  if (local > to || (s.rate >= 0 && local === to)) return s.rate < 0 || fillsForwards(t);
+  return true;
 };
 
 // CSS animations and transitions, which the document runs.
