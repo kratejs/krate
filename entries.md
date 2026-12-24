@@ -18,6 +18,11 @@ Moving the inert setter initially broke the compiler's extraction boundary.
 The updated boundary passed 287 targeted Rust tests. All three JavaScript
 fixtures retained identical Node output and matched compiled execution.
 
+Restoring the shadowed lodash.clonedeep driver exposed a fourth library
+mismatch. Cloning Object(1) returned a primitive because argument conversion
+cleared new.target. Number and String now retain the target across conversion.
+The added comparison covers plain calls, wrapper clones and subclasses.
+
 ## Rust native renderer on macOS · 24 December 2026
 
 Apple silicon, macOS 27.2.1, Rust 1.100.1, Node 26.0.0, based on `728f51ddb`.

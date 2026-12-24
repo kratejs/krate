@@ -2739,12 +2739,16 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         };
     });
     cx.add_class(ctor!("String" 1 |cx, args| {
+        // Coercion can call user code and clear the pending constructor.
+        let target = cx.new_target.replace(V::Undef);
         let s = match args.first() {
             None => cx.str(""),
             Some(V::Sym(a)) => cx.str(&cx.atom_name(*a)),
             Some(v) => V::Str(cx.to_js(*v)?),
         };
-        if cx.new_target.get().nullish() { Ok(s) } else { Ok(V::Obj(cx.alloc_new(P::String, Kind::Boxed(Slot::of(s)))?)) }
+        if target.nullish() { return Ok(s); }
+        cx.new_target.set(target);
+        Ok(V::Obj(cx.alloc_new(P::String, Kind::Boxed(Slot::of(s)))?))
     }), P::String, statics! {
         "fromCharCode" 1 |cx, _, args| {
             let mut out = Builder::default();
@@ -2781,6 +2785,8 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         };
     });
     let number = cx.add_class(ctor!("Number" 1 |cx, args| {
+        // Coercion can call user code and clear the pending constructor.
+        let target = cx.new_target.replace(V::Undef);
         let n = match args.first() {
             None => 0.0,
             Some(v) => match cx.numeric(*v)? {
@@ -2789,7 +2795,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             },
         };
         let n = V::Num(n);
-        if cx.new_target.get().nullish() { Ok(n) } else { Ok(V::Obj(cx.alloc_new(P::Number, Kind::Boxed(Slot::of(n)))?)) }
+        if target.nullish() { return Ok(n); }
+        cx.new_target.set(target);
+        Ok(V::Obj(cx.alloc_new(P::Number, Kind::Boxed(Slot::of(n)))?))
     }), P::Number, NUMBER_STATIC);
     for (n, v) in [
         ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0),

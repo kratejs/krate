@@ -316,3 +316,11 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   descriptors.item = { value: 7 };
   out('enumerable descriptors', Object.create(null, descriptors).item);
 }
+// Cloning wrappers invokes valueOf or toString before allocating the new object.
+for (const value of [Object(1), Object('x')]) {
+  const Ctor = value.constructor;
+  const clone = new Ctor(value);
+  class Derived extends Ctor {}
+  const derived = new Derived(value);
+  out('boxed clone', typeof clone, clone instanceof Ctor, clone.valueOf(), derived instanceof Derived, derived.valueOf(), typeof Ctor(value));
+}
