@@ -68,3 +68,7 @@ refuses Element attachShadow method
 refuses CustomElementRegistry define method
 refuses CustomElementRegistry upgrade method
 engine ShadowRoot *
+
+# The compiled runtime provides the default numeric US date formatter.
+# QuickJS does not expose an Intl namespace.
+compiled window Intl data

@@ -41,6 +41,10 @@ fn run(suite: &str, path: &str, negative: &str) -> Result<(), String> {
     let lines = Rc::new(RefCell::new(Vec::<String>::new()));
     let out = lines.clone();
     context.with(|ctx| {
+        let host = rquickjs::Object::new(ctx.clone()).map_err(|e| e.to_string())?;
+        host.set("detachArrayBuffer", Func::from(|mut b: rquickjs::ArrayBuffer<'_>| b.detach()))
+            .map_err(|e| e.to_string())?;
+        ctx.globals().set("$262", host).map_err(|e| e.to_string())?;
         let print = Func::from(move |s: Coerced<String>| out.borrow_mut().push(s.0));
         ctx.globals().set("print", print).map_err(|e| e.to_string())?;
         for file in &includes {

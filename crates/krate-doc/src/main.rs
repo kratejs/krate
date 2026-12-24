@@ -388,5 +388,6 @@ mod tests {
         );
         assert!(parse_font_map("generic nope = X").is_err());
         assert!(parse_font_map("what").is_err());
+        assert_eq!(parse_font_map("path = my fonts").unwrap().paths, [std::path::PathBuf::from("my fonts")]);
     }
 }

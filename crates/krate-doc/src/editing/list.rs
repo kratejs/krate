@@ -558,6 +558,8 @@ impl Editor<'_> {
         };
         if changed {
             self.changed(node);
+        } else if matches!(key, "ArrowLeft" | "ArrowRight" | "Tab") {
+            self.state().moved = true;
         }
         true
     }

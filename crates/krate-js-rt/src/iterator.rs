@@ -14,6 +14,8 @@ enum Does {
     Take,
     Drop,
     FlatMap,
+    Chunks,
+    Windows,
     /// `Iterator.from` of something that is no `Iterator`.
     Wrap,
 }
@@ -28,6 +30,7 @@ pub struct Helper<'g> {
     count: f64,
     /// The iterator `flatMap` is inside.
     inner: Option<(&'g Obj<'g>, V<'g>)>,
+    group: Vec<V<'g>>,
     done: bool,
 }
 
@@ -36,6 +39,7 @@ impl<'g> Helper<'g> {
         t.obj(self.source);
         t.value(self.next);
         t.value(self.f);
+        for &x in &self.group { t.value(x); }
         if let Some((o, n)) = self.inner {
             t.obj(o);
             t.value(n);
@@ -105,12 +109,34 @@ impl<'g> Ctx<'g> {
                     return Ok(None);
                 }
             }
+            if matches!(h.does, Does::Chunks | Does::Windows) {
+                while h.group.len() < h.count as usize {
+                    let Some(x) = self.step(&mut from)? else {
+                        if !h.f.truthy() || h.group.is_empty() {
+                            return Ok(None);
+                        }
+                        h.done = true;
+                        break;
+                    };
+                    h.group.push(x);
+                }
+                let group = if h.does == Does::Windows {
+                    h.f = V::Bool(false);
+                    let values = h.group.clone();
+                    h.group.remove(0);
+                    values
+                } else {
+                    std::mem::take(&mut h.group)
+                };
+                return Ok(Some(self.array(group)));
+            }
             let Some(x) = self.step(&mut from)? else {
                 return Ok(None);
             };
             let call = |count: f64| self.call(h.f, V::Undef, &[x, V::Num(count)]);
             match h.does {
                 Does::Take | Does::Drop | Does::Wrap => return Ok(Some(x)),
+                Does::Chunks | Does::Windows => unreachable!(),
                 Does::Map => {
                     let v = guard(self, source, call(h.count))?;
                     h.count += 1.0;
@@ -166,6 +192,7 @@ impl<'g> Ctx<'g> {
             f,
             count,
             inner: None,
+            group: Vec::new(),
             done: false,
         }));
         V::Obj(self.alloc(P::Helper, Kind::Iter(Box::new(RefCell::new(state)))))
@@ -174,6 +201,8 @@ impl<'g> Ctx<'g> {
     pub(crate) fn install_iterator(&'g self) {
         let proto = self.proto(P::Iterator);
         self.add_methods(proto, HELPERS);
+        static ITER: FnInfo = FnInfo::new("[Symbol.iterator]", |_, _, this, _| Ok(this), 0, FnKind::Arrow);
+        self.define(proto, self.names.iterator, self.func(&ITER, &[]), crate::object::HIDDEN);
         self.define(
             proto,
             self.names.to_string_tag,
@@ -191,7 +220,7 @@ impl<'g> Ctx<'g> {
 fn limit<'g>(cx: Cx<'g>, o: &'g Obj<'g>, v: V<'g>) -> R<'g, f64> {
     let n = guard(cx, o, cx.to_num(v))?;
     let whole = if n.is_nan() { f64::NAN } else { n.trunc() };
-    if whole.is_nan() || whole < 0.0 {
+    if whole.is_nan() || whole < 0.0 || (n.is_finite() && n > 9007199254740991.0) {
         let error: R<'g, f64> = cx.range_error(&format!("{} must be positive", cx.show(v)));
         cx.close_thrown(&IterState::Js(o, V::Undef));
         return error;
@@ -204,6 +233,26 @@ fn lazy<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], does: Does) -> R<'g> {
         return cx.type_error("Iterator helper called on a value that is not an object");
     };
     let (f, count) = match does {
+        Does::Chunks | Does::Windows => {
+            let size = match arg(args, 0) {
+                V::Num(n) if n.fract() == 0.0 => n,
+                _ => return guard(cx, o, cx.type_error("Expected an integral group size")),
+            };
+            if !(1.0..=u32::MAX as f64).contains(&size) {
+                return guard(cx, o, cx.range_error("Invalid group size"));
+            }
+            let partial = if does == Does::Windows {
+                match arg(args, 1) {
+                    V::Undef => false,
+                    V::Str(s) if s.utf8() == "only-full" => false,
+                    V::Str(s) if s.utf8() == "allow-partial" => true,
+                    _ => return guard(cx, o, cx.type_error("Invalid undersized option")),
+                }
+            } else {
+                true
+            };
+            (V::Bool(partial), size)
+        }
         Does::Take | Does::Drop => (V::Undef, limit(cx, o, arg(args, 0))?),
         _ => (callback(cx, o, arg(args, 0))?, 0.0),
     };
@@ -245,6 +294,35 @@ fn function_of<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, V<'g>> {
 }
 
 static HELPERS: &[FnInfo] = methods! {
+    "chunks" 1 |cx, this, args| lazy(cx, this, args, Does::Chunks);
+    "windows" 1 |cx, this, args| lazy(cx, this, args, Does::Windows);
+    "includes" 1 |cx, this, args| {
+        let V::Obj(o) = this else { return cx.type_error("Expected an iterator"); };
+        let skip = match arg(args, 1) {
+            V::Undef => 0.0,
+            V::Num(n) if n.is_infinite() || n.fract() == 0.0 => n,
+            _ => return guard(cx, o, cx.type_error("Expected an integral skip count")),
+        };
+        if skip < 0.0 || (skip.is_finite() && skip > 9007199254740991.0) {
+            return guard(cx, o, cx.range_error("Invalid skip count"));
+        }
+        let found = eager(cx, this, |x, i| Ok((i >= skip && x.same_value_zero(arg(args, 0))).then_some(x)))?;
+        Ok(V::Bool(found.is_some()))
+    };
+    "join" 1 |cx, this, args| {
+        let V::Obj(o) = this else { return cx.type_error("Expected an iterator"); };
+        let sep = match arg(args, 0) {
+            V::Undef => String::from(","),
+            x => guard(cx, o, cx.to_string(x))?,
+        };
+        let mut text = String::new();
+        eager(cx, this, |x, i| {
+            if i > 0.0 { text.push_str(&sep); }
+            if !x.nullish() { text.push_str(&cx.to_string(x)?); }
+            Ok(None)
+        })?;
+        Ok(cx.str(&text))
+    };
     "map" 1 |cx, this, args| lazy(cx, this, args, Does::Map);
     "filter" 1 |cx, this, args| lazy(cx, this, args, Does::Filter);
     "take" 1 |cx, this, args| lazy(cx, this, args, Does::Take);

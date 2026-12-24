@@ -541,6 +541,10 @@ impl<'g> Writer<'g> {
             v = p.get();
         }
         match v {
+            V::Obj(o) if matches!(o.kind, Kind::RawJson) => {
+                let source = cx.get_named(v, "rawJSON")?;
+                self.out.push_str(&cx.to_string(source)?);
+            }
             V::Big(_) => return cx.type_error("Do not know how to serialize a BigInt"),
             V::Undef | V::Empty | V::Sym(_) | V::Cell(_) => return Ok(false),
             V::Null => self.out.push_str("null"),

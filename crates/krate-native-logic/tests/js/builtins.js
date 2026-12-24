@@ -230,3 +230,24 @@ out('global constants', ['NaN', 'Infinity', 'undefined'].map(k => {
   Object.defineProperty(arr, 2, { get() { seen.push(2); return 7; } });
   out('live array indices', arr.toReversed(), arr.filter(x => x > 1), arr.reduce((sum, x) => sum + x, 0), seen);
 }
+{
+  const a = Uint8Array.of(3, 5, 7);
+  const b = a.subarray(1);
+  const copied = a.map(x => x + 1).filter(x => x > 4);
+  const moved = a.buffer.transfer(5);
+  out('buffer ownership', a.buffer.detached, a.length, b.byteLength, [...new Uint8Array(moved)], [...copied]);
+  const ctor = function () {}.bind(null);
+  let read = false;
+  Object.defineProperty(ctor, 'prototype', { get() { read = true; return {}; } });
+  try { Reflect.construct(Uint8Array, [Symbol()], ctor); } catch (e) { out('invalid length', e.name, read); }
+}
+{
+  out('native errors', new EvalError().name, Object.getPrototypeOf(URIError) === Error);
+  try { decodeURIComponent('%'); } catch (e) { out('uri error', e instanceof URIError, e.name); }
+  const f = new Intl.DateTimeFormat('en-US', {timeZone: 'UTC'});
+  out('default date', f.format(0), f.resolvedOptions().timeZone);
+  const raw = JSON.rawJSON('9007199254740993');
+  out('raw JSON', JSON.isRawJSON(raw), Object.isFrozen(raw), JSON.stringify({raw}));
+  const it = [1,2,3].values();
+  out('iterator', it[Symbol.iterator]() === it, Object.getPrototypeOf(Object.getPrototypeOf(it)) === Iterator.prototype, it.take(2).toArray());
+}

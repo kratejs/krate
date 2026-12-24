@@ -665,3 +665,10 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   // Callbacks of typed arrays get the typed array, and its elements as they are then.
   const t = new Int16Array([5, 6, 7]), at = []; out('typed callbacks', t.every((x, i, l) => { l[i] = x + 1; return l === t; }), t, t.map((x, i, l) => (l[2] = 1, x + i)), t.reduce((s, x, i, l) => s + x * i + l.length, 0), t.reduceRight((s, x) => s + '-' + x), t.find((x, i, l) => l === t && i === 1), t.filter((x) => x > 1), t.forEach(function (x, i, l) { at.push(this.k, l === t); }, { k: 'own' }), at, t.findLastIndex((x) => x === 6));
 }
+
+{
+  function nested([[a, b], [c, d]]) { return String(a * d + b * c); }
+  const [[head], [, last]] = [[1], [2, 3]];
+  function afterLoop() { for (var [k, v] of [['a', 7]]) {} return k + v; }
+  out('nested bindings', nested([[2n, 3n], [4n, 5n]]), head, last, afterLoop());
+}

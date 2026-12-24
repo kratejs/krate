@@ -187,6 +187,7 @@ pub use crate::matcher::Regex;
 
 /// Where an iteration is.
 pub enum IterState<'g> {
+    Running,
     Array(&'g Obj<'g>, usize, u8),
     Table(&'g Obj<'g>, usize, u64, u8),
     Str(&'g JsStr, usize),
@@ -201,6 +202,7 @@ pub enum IterState<'g> {
 /// What an object is besides its properties.
 pub enum Kind<'g> {
     Plain,
+    RawJson,
     Array(Items<'g>),
     /// `Obj::env` has the captured variables, and behind them for a class what
     /// sets the fields of an instance.
@@ -226,7 +228,7 @@ pub enum Kind<'g> {
     Boxed(Slot<'g>),
     Co(Box<crate::co::Co<'g>>),
     /// The bytes of an `ArrayBuffer`.
-    Buffer(Box<RefCell<Vec<u8>>>),
+    Buffer(Box<crate::buffer::Storage>),
     Typed(Box<crate::buffer::View<'g>>),
     DataView(Box<crate::buffer::View<'g>>),
     /// The namespace of a module: names and where they are.
@@ -296,7 +298,7 @@ impl<'g> Trace<'g> for Obj<'g> {
         t.shape(self.shape.get());
         self.slots.each(|v| t.slot(v));
         match &self.kind {
-            Kind::Plain | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
+            Kind::Plain | Kind::RawJson | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
             Kind::Typed(v) | Kind::DataView(v) => t.obj(v.buffer),
             Kind::Direct(d) => d.trace(t),
             // The module itself is a root.
@@ -319,6 +321,7 @@ impl<'g> Trace<'g> for Obj<'g> {
             Kind::Registry(r) => r.trace(t),
             Kind::Promise(p) => p.trace(t),
             Kind::Iter(i) => match &*i.borrow() {
+                IterState::Running => {}
                 IterState::Array(o, ..) | IterState::Table(o, ..) => t.obj(o),
                 IterState::Str(s, _) => t.str(s),
                 IterState::List(l, _) => l.iter().for_each(|v| t.value(*v)),
@@ -755,6 +758,9 @@ impl<'g> crate::rt::Ctx<'g> {
                     }
                     let key = self.atom_value(a);
                     return self.call(trap, V::Obj(handler), &[V::Obj(target), key, v]);
+                }
+                if let Kind::Typed(view) = &o.kind && let Some(i) = self.typed_index(a) {
+                    return Ok(view.get(self, i).unwrap_or_default());
                 }
                 if let Some(p) = self.exotic_own(o, a)? {
                     return match p {
@@ -1225,6 +1231,9 @@ impl<'g> crate::rt::Ctx<'g> {
     }
 
     pub fn delete(&'g self, o: &'g Obj<'g>, a: Atom) -> R<'g, bool> {
+        if let Kind::Typed(view) = &o.kind && let Some(i) = self.typed_index(a) {
+            return Ok(i >= view.live_len());
+        }
         if let Some((target, handler)) = o.proxied() {
             let trap = self.get_named(V::Obj(handler), "deleteProperty")?;
             if trap.nullish() {
@@ -1310,6 +1319,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 return Ok(self
                     .call(trap, V::Obj(handler), &[V::Obj(target), self.atom_value(a)])?
                     .truthy());
+            }
+            if let Kind::Typed(view) = &o.kind && let Some(i) = self.typed_index(a) {
+                return Ok(i < view.live_len());
             }
             if self.own(o, a)?.is_some() {
                 return Ok(true);
@@ -1465,6 +1477,18 @@ impl<'g> Obj<'g> {
 }
 
 impl<'g> crate::rt::Ctx<'g> {
+    /// CanonicalNumericIndexString. A canonical but unusable number still
+    /// stops prototype lookup, and writes must still convert their value.
+    pub(crate) fn typed_index(&'g self, a: Atom) -> Option<usize> {
+        if a.is_symbol() { return None; }
+        if let Some(i) = self.atom_index(a) { return Some(i); }
+        let key = self.atom_name(a);
+        if key == "-0" { return Some(usize::MAX); }
+        let n = crate::text::parse_number(&key);
+        if crate::text::number(n) != key { return None; }
+        Some(if n >= 0.0 && n.fract() == 0.0 { n as usize } else { usize::MAX })
+    }
+
     /// The place of a name in an array, when it is one.
     fn place(&'g self, a: Atom) -> Option<usize> {
         if a.is_symbol() {
@@ -1491,9 +1515,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 })
             }
             Kind::Typed(v) => self
-                .place(a)
+                .typed_index(a)
                 .and_then(|i| v.get(self, i))
-                .map(|x| Prop::Data(x, W | E)),
+                .map(|x| Prop::Data(x, if v.immutable() { E } else { W | E | C })),
             Kind::Func(f) => {
                 if o.shape.get().find(a).is_some() {
                     return Ok(None);
@@ -1601,7 +1625,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 Ok(true)
             }
             Kind::Typed(v) => {
-                let Some(i) = self.place(a) else {
+                let Some(i) = self.typed_index(a) else {
                     return Ok(false);
                 };
                 v.set(self, i, x)?;
@@ -1685,7 +1709,7 @@ impl<'g> crate::rt::Ctx<'g> {
                 _ = self.exotic_own(o, self.names.prototype);
                 Vec::new()
             }
-            Kind::Typed(v) => (0..v.len as usize).map(|i| self.index_atom(i)).collect(),
+            Kind::Typed(v) => (0..v.live_len()).map(|i| self.index_atom(i)).collect(),
             #[cfg(feature = "dom")]
             Kind::Host(h) => self.host_keys(o, h),
             _ => Vec::new(),

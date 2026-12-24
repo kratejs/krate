@@ -1438,7 +1438,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ForStatementLeft::VariableDeclaration(_) if pair.is_some() => {
                     for (i, sym) in pair.iter().flatten().enumerate() {
                         if let Some(sym) = sym {
-                            inner.push_str(&c.declare(*sym, &format!("x[{i}]")));
+                            let write = c.write_sym(*sym, &format!("x[{i}]"));
+                            let _ = writeln!(inner, "{write};");
                         }
                     }
                 }
@@ -1636,7 +1637,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     let mut out = format!("let all{n} = {all};\n");
                     for (i, sym) in names.iter().enumerate() {
                         if let Some(sym) = sym {
-                            out.push_str(&self.declare(*sym, &format!("all{n}[{i}]")));
+                            // A nested pattern runs inside an iterator-close
+                            // block. Assign the enclosing scope's binding.
+                            let write = self.write_sym(*sym, &format!("all{n}[{i}]"));
+                            let _ = writeln!(out, "{write};");
                         }
                     }
                     return out;
@@ -3888,7 +3892,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     }
                     _ => return ex("true", Ty::Bool),
                 };
-                ex(self.q(&format!("cx.delete_key({o}, {k})")), Ty::Bool)
+                ex(self.q(&format!("cx.delete_strict({o}, {k})")), Ty::Bool)
             }
         }
     }

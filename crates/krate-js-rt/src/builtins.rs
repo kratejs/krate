@@ -180,10 +180,45 @@ impl<'g> Ctx<'g> {
         V::Obj(o)
     }
 
+    fn define_element(&'g self, o: &'g Obj<'g>, i: usize, d: V<'g>) -> R<'g, bool> {
+        let Kind::Typed(view) = &o.kind else { unreachable!() };
+        let V::Obj(desc) = d else { return self.type_error("Property description must be an object"); };
+        let prop = self.read_descriptor(desc)?;
+        if matches!(prop, Prop::Acc(..)) {
+            if self.has(desc, self.names.value)? || self.has(desc, self.atom("writable"))? {
+                return self.type_error("Invalid property descriptor");
+            }
+            return Ok(false);
+        }
+        if i >= view.live_len() { return Ok(false); }
+        if view.immutable() {
+            if prop.flags() & (W | C) != 0 || (prop.flags() & E == 0 && self.has(desc, self.atom("enumerable"))?) {
+                return Ok(false);
+            }
+            if let Prop::Data(value, _) = prop && self.has(desc, self.names.value)? {
+                return Ok(view.get(self, i).is_some_and(|x| x.same_value(value)));
+            }
+            return Ok(true);
+        }
+        for (name, bit) in [("enumerable", E), ("configurable", C), ("writable", W)] {
+            if prop.flags() & bit == 0 && self.has(desc, self.atom(name))? {
+                return Ok(false);
+            }
+        }
+        if let Prop::Data(value, _) = prop && self.has(desc, self.names.value)? {
+            view.set(self, i, value)?;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn define_from(&'g self, o: &'g Obj<'g>, a: Atom, d: V<'g>) -> R<'g, ()> {
         let V::Obj(d) = d else {
             return self.type_error("Property description must be an object");
         };
+        if matches!(o.kind, Kind::Typed(_)) && let Some(i) = self.typed_index(a) {
+            if self.define_element(o, i, V::Obj(d))? { return Ok(()); }
+            return self.type_error("Cannot redefine a typed array element");
+        }
         if let Some((target, trap)) = self.trap(o, "defineProperty")? {
             let Some((handler, trap)) = trap else {
                 return self.define_from(target, a, V::Obj(d));
@@ -1887,7 +1922,6 @@ pub(crate) static ITERATOR: List = methods! {
         let r = cx.step_object(this)?;
         Ok(cx.iter_result(r.unwrap_or_default(), r.is_none()))
     };
-    "@@iterator" 0 |_cx, this, _| Ok(this);
 };
 pub(crate) static GENERATOR: List = methods! {
     "next" 1 |cx, this, args| cx.generator_call(this, In::Value(arg(args, 0)));
@@ -1910,25 +1944,42 @@ static ERROR: List = methods! {
     };
 };
 
+pub(crate) fn constructible(mut v: V<'_>) -> bool {
+    while let V::Obj(o) = v {
+        if matches!(o.kind, Kind::Proxy) {
+            v = o.env()[0];
+        } else if o.func().is_some_and(|f| std::ptr::eq(f, &BOUND)) {
+            v = o.env()[0];
+        } else {
+            return o.func().is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator));
+        }
+    }
+    false
+}
+
+static HAS_INSTANCE: FnInfo = FnInfo::new("[Symbol.hasInstance]", |cx, _, this, args| {
+    boolean(cx.ordinary_instance(arg(args, 0), this)?)
+}, 1, FnKind::Arrow);
+
 static REFLECT: List = methods! {
     "apply" 3 |cx, _, args| {
         let list = cx.array_like(arg(args, 2))?;
         cx.call(arg(args, 0), arg(args, 1), &list)
     };
     "construct" 2 |cx, _, args| {
-        let list = cx.array_like(arg(args, 1))?;
-        let target = *args.get(2).unwrap_or(&args[0]);
-        let constructs = target.obj().and_then(|t| t.func()).is_some_and(|f| {
-            !matches!(f.kind, FnKind::Arrow | FnKind::Generator)
-        });
-        if !constructs && !matches!(target.obj().map(|t| &t.kind), Some(Kind::Proxy)) {
-            return cx.type_error("newTarget is not a constructor");
+        let target = args.get(2).copied().unwrap_or_else(|| arg(args, 0));
+        if !constructible(arg(args, 0)) || !constructible(target) {
+            return cx.type_error("Target is not a constructor");
         }
+        let list = cx.array_like(V::Obj(arg_obj(cx, args, 1)?))?;
         cx.construct_as(arg(args, 0), &list, target)
     };
     "defineProperty" 3 |cx, _, args| {
         let o = arg_obj(cx, args, 0)?;
         let a = cx.to_key(arg(args, 1))?;
+        if matches!(o.kind, Kind::Typed(_)) && let Some(i) = cx.typed_index(a) {
+            return boolean(cx.define_element(o, i, arg(args, 2))?);
+        }
         match cx.define_from(o, a, arg(args, 2)) {
             Ok(()) => boolean(true),
             // Refused is `false` here; a bad description still throws.
@@ -2001,7 +2052,7 @@ fn un_uri<'g>(cx: Cx<'g>, v: V<'g>, keep: &str) -> R<'g> {
                 .get(i + 1..i + 3)
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
             else {
-                return cx.throw(cx.error(P::Error, "URI malformed"));
+                return cx.throw(cx.error(P::URIError, "URI malformed"));
             };
             if keep.contains(n as char) && n < 128 {
                 out.extend_from_slice(&b[i..i + 3]);
@@ -2016,7 +2067,7 @@ fn un_uri<'g>(cx: Cx<'g>, v: V<'g>, keep: &str) -> R<'g> {
     }
     match String::from_utf8(out) {
         Ok(s) => Ok(cx.str(&s)),
-        Err(_) => cx.throw(cx.error(P::Error, "URI malformed")),
+        Err(_) => cx.throw(cx.error(P::URIError, "URI malformed")),
     }
 }
 
@@ -2109,6 +2160,18 @@ pub fn now() -> f64 {
 // JSON.
 
 static JSON: List = methods! {
+    "isRawJSON" 1 |_cx, _, args| boolean(matches!(arg(args, 0), V::Obj(o) if matches!(o.kind, Kind::RawJson)));
+    "rawJSON" 1 |cx, _, args| {
+        let text = cx.to_js(arg(args, 0))?;
+        let v = crate::json::parse(cx, &[V::Str(text)])?;
+        let source = text.utf8();
+        if matches!(v, V::Obj(_)) || source.trim() != source {
+            return cx.throw(cx.error(P::SyntaxError, "Expected a JSON primitive without surrounding whitespace"));
+        }
+        let raw = cx.alloc(None, Kind::RawJson);
+        cx.define(raw, cx.atom("rawJSON"), V::Str(text), DEFAULT);
+        freeze(cx, &[V::Obj(raw)], W | C)
+    };
     "parse" 2 |cx, _, args| crate::json::parse(cx, args);
     "stringify" 3 |cx, _, args| crate::json::json_text(cx, args);
 };
@@ -2173,6 +2236,21 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(cx.proto(P::Object), OBJECT);
     object_api::install(cx);
     cx.add_methods(cx.proto(P::Function), FUNCTION);
+    cx.define(cx.proto(P::Function), cx.names.has_instance, cx.func(&HAS_INSTANCE, &[]), 0);
+    static RESTRICTED: FnInfo = FnInfo::new("", |cx, _, _, _| {
+        cx.type_error("Restricted function property")
+    }, 0, FnKind::Arrow);
+    let restricted = cx.func(&RESTRICTED, &[]);
+    for name in ["caller", "arguments"] {
+        cx.define_acc(cx.proto(P::Function), cx.atom(name), Some(restricted), Some(restricted), C);
+    }
+    // Libraries may take a reference to this intrinsic without evaluating
+    // source. Dynamic source still requires the script engine.
+    static EVAL: FnInfo = FnInfo::new("eval", |cx, _, _, args| match arg(args, 0) {
+        V::Str(_) => cx.type_error("Dynamic evaluation requires the script engine"),
+        other => Ok(other),
+    }, 1, FnKind::Arrow);
+    cx.set_global("eval", cx.func(&EVAL, &[]));
     // What a function shows that has lost its own.
     cx.define(cx.proto(P::Function), cx.names.name, cx.str(""), C);
     cx.define(cx.proto(P::Function), cx.names.length, V::Num(0.0), C);
@@ -2181,13 +2259,25 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.add_methods(cx.proto(P::Number), NUMBER);
     cx.add_methods(cx.proto(P::Boolean), BOOLEAN);
     cx.add_methods(cx.proto(P::Symbol), SYMBOL);
+    static DESCRIPTION: FnInfo = FnInfo::new("get description", |cx, _, this, _| {
+        let V::Sym(a) = this_value(cx, this, "symbol", "Symbol")? else { unreachable!() };
+        Ok(cx.symbol_description(a))
+    }, 0, FnKind::Arrow);
+    static TO_SYMBOL: FnInfo = FnInfo::new("[Symbol.toPrimitive]", |cx, _, this, _| {
+        this_value(cx, this, "symbol", "Symbol")
+    }, 1, FnKind::Arrow);
+    let proto = cx.proto(P::Symbol);
+    cx.define_acc(proto, cx.atom("description"), Some(cx.func(&DESCRIPTION, &[])), None, C);
+    cx.define(proto, cx.names.to_primitive, cx.func(&TO_SYMBOL, &[]), C);
+    cx.define(proto, cx.names.to_string_tag, cx.str("Symbol"), C);
     cx.add_methods(cx.proto(P::Error), ERROR);
     cx.add_methods(cx.proto(P::Map), MAP);
     cx.add_methods(cx.proto(P::Set), SET);
     cx.add_methods(cx.proto(P::WeakMap), WEAK);
     cx.add_methods(cx.proto(P::WeakSet), WEAK_SET);
     crate::promise_api::install_prototype(cx);
-    cx.add_methods(cx.proto(P::Iterator), ITERATOR);
+    cx.set_proto(cx.proto(P::CollectionIterator), Some(cx.proto(P::Iterator)));
+    cx.add_methods(cx.proto(P::CollectionIterator), ITERATOR);
     cx.add_methods(cx.proto(P::Generator), GENERATOR);
     cx.add_methods(cx.proto(P::AsyncGenerator), ASYNC_GENERATOR);
     for p in [P::Map, P::Set] {
@@ -2339,8 +2429,11 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     );
     let symbol = cx.add_class(
         ctor!("Symbol" 0 |cx, args| {
-            let name = if args.is_empty() { String::new() } else { cx.to_string(args[0])? };
-            Ok(V::Sym(cx.symbol(name, false)))
+            let name = match arg(args, 0) {
+                V::Undef => None,
+                v => Some(cx.to_string(v)?),
+            };
+            Ok(V::Sym(cx.make_symbol(name, false)))
         }),
         P::Symbol,
         SYMBOL_STATIC,
@@ -2358,6 +2451,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         ("search", cx.names.search),
         ("split", cx.names.split),
         ("unscopables", cx.names.unscopables),
+        ("isConcatSpreadable", cx.names.spreadable),
     ] {
         cx.define(symbol, cx.atom(n), V::Sym(a), 0);
     }
@@ -2366,42 +2460,28 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         P::Error,
         &[],
     );
-    cx.add_class(
-        ctor!("TypeError" 1 |cx, args| make_error(cx, P::TypeError, args)),
-        P::TypeError,
-        &[],
-    );
-    cx.add_class(
-        ctor!("RangeError" 1 |cx, args| make_error(cx, P::RangeError, args)),
-        P::RangeError,
-        &[],
-    );
-    cx.add_class(
-        ctor!("ReferenceError" 1 |cx, args| make_error(cx, P::ReferenceError, args)),
-        P::ReferenceError,
-        &[],
-    );
-    cx.add_class(
-        ctor!("SyntaxError" 1 |cx, args| make_error(cx, P::SyntaxError, args)),
-        P::SyntaxError,
-        &[],
-    );
     cx.define(cx.proto(P::Error), cx.names.message, cx.str(""), HIDDEN);
-    for (p, name) in [
-        (P::Error, "Error"),
-        (P::TypeError, "TypeError"),
-        (P::RangeError, "RangeError"),
-        (P::ReferenceError, "ReferenceError"),
-        (P::SyntaxError, "SyntaxError"),
-    ] {
-        if p != P::Error {
-            cx.set_proto(cx.proto(p), Some(cx.proto(P::Error)));
-        }
-        cx.define(cx.proto(p), f, cx.str(name), HIDDEN);
+    cx.define(cx.proto(P::Error), f, cx.str("Error"), HIDDEN);
+    macro_rules! native_error {
+        ($kind:ident, $name:literal) => {{
+            let ctor = cx.add_class(
+                ctor!($name 1 |cx, args| make_error(cx, P::$kind, args)),
+                P::$kind,
+                &[],
+            );
+            cx.set_proto(ctor, Some(error));
+            let proto = cx.proto(P::$kind);
+            cx.set_proto(proto, Some(cx.proto(P::Error)));
+            cx.define(proto, f, cx.str($name), HIDDEN);
+            cx.define(proto, cx.names.message, cx.str(""), HIDDEN);
+        }};
     }
-    // Kinds of errors nothing here throws.
-    cx.set_global("EvalError", V::Obj(error));
-    cx.set_global("URIError", V::Obj(error));
+    native_error!(TypeError, "TypeError");
+    native_error!(RangeError, "RangeError");
+    native_error!(ReferenceError, "ReferenceError");
+    native_error!(SyntaxError, "SyntaxError");
+    native_error!(EvalError, "EvalError");
+    native_error!(URIError, "URIError");
     cx.add_class(
         ctor!("Map" 0 |cx, args| make_table(cx, P::Map, args)),
         P::Map,
@@ -2452,6 +2532,9 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         let o = cx.object();
         cx.add_methods(o, list);
         cx.set_global(name, V::Obj(o));
+        if name != "console" {
+            cx.define(o, cx.names.to_string_tag, cx.str(name), C);
+        }
         if name == "Math" {
             use std::f64::consts::{E, FRAC_1_SQRT_2, LN_2, LN_10, LOG2_E, LOG10_E, PI, SQRT_2};
             for (name, value) in [

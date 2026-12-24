@@ -102,8 +102,12 @@ class Chromium {
 class Native {
   constructor(root, file) {
     const args = ['--root', root, '--page', file, '--viewport', `${VIEW.width}x${VIEW.height}`, '--init', RECORDER];
-    if (a.fonts) args.push('--fonts', a.fonts);
-    this.proc = spawn(a.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, TZ: 'UTC' } });
+    // Use the same date field order as the en-US Chromium recording.
+    if (a.compiled && process.platform === 'darwin') args.push('-AppleLocale', 'en_US');
+    const env = { ...process.env, TZ: 'UTC' };
+    if (a.fonts && a.compiled) env.KRATE_RENDER_FONTS = a.fonts;
+    else if (a.fonts) args.push('--fonts', a.fonts);
+    this.proc = spawn(a.bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
     this.err = '';
     this.gone = false;
     this.proc.stderr.on('data', (d) => (this.err += d));
