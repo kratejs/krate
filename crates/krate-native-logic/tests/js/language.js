@@ -575,3 +575,12 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   (async () => { const it = left(); await it.next(); out('returned', (await it.return(Promise.resolve(9))).value); })();
   for (let i = 0; i < 6; i++) { await 1; out('turn', i); }
 })();
+{
+  const named = [];
+  'é1 a2'.replace(/(?<L>[a-zé])(?<D>\d)/g, (...g) => { named.push(g[g.length - 1].L + g[g.length - 1].D); return ''; });
+  out('named groups of wide text', named);
+  out('past the end', 'abc'.indexOf('', 99), 'é'.indexOf('', 99), 'abc'.indexOf('c', 99));
+  out('pow of one', Math.pow(1, NaN), Math.pow(-1, Infinity), 1 ** Infinity, Math.pow(NaN, 0));
+  out('parse int', parseInt('9007199254740993', 36), parseInt('9007199254740993'), parseInt('123456789012345678901234567890', 7), parseInt('-0'));
+}
+out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)].map((n) => 1 / n), Math.hypot(Infinity, NaN), Math.hypot(3, 4), Math.hypot(1e300, 0));

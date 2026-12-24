@@ -222,11 +222,26 @@ pub fn parse_int(s: &str, radix: u32) -> f64 {
     }
     let mut n = 0.0;
     let mut any = false;
+    // Ten is read exactly and rounded once.
+    if radix == 10 {
+        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let n = s[..end].parse::<f64>().unwrap_or(f64::NAN);
+        return if neg { -n } else { n };
+    }
+    // Digits are gathered in whole numbers first, as V8 does, so that long
+    // ones are rounded the same way.
+    let (mut part, mut scale) = (0u32, 1u32);
     for c in s.chars() {
         let Some(d) = c.to_digit(radix) else { break };
-        n = n * radix as f64 + d as f64;
+        if scale > u32::MAX / 36 / radix {
+            n = n * f64::from(scale) + f64::from(part);
+            (part, scale) = (0, 1);
+        }
+        part = part * radix + d;
+        scale *= radix;
         any = true;
     }
+    n = n * f64::from(scale) + f64::from(part);
     match (any, neg) {
         (false, _) => f64::NAN,
         (true, true) => -n,

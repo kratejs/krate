@@ -828,6 +828,9 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
             let mut a = groups;
             a.push(V::Num(at as f64));
             a.push(V::Str(s));
+            if !matches!(named, V::Undef) {
+                a.push(named);
+            }
             let r = cx.call(by, V::Undef, &a)?;
             out.js(cx.to_js(r)?);
         } else if let Some(by) = &by_text {
@@ -1054,7 +1057,9 @@ static STRING: List = methods! {
     };
     "indexOf" 1 |cx, this, args| {
         let from = cx.to_num(arg(args, 1))?.max(0.0) as usize;
-        num(search(units(cx, this)?, cx.to_js(arg(args, 0))?, from).map_or(-1.0, |i| i as f64))
+        let s = units(cx, this)?;
+        // Past the end is the end, where the empty text still is.
+        num(search(s, cx.to_js(arg(args, 0))?, from.min(s.len())).map_or(-1.0, |i| i as f64))
     };
     "lastIndexOf" 1 |cx, this, args| {
         let (s, x) = (units(cx, this)?.units(), cx.to_js(arg(args, 0))?.units());
@@ -1803,19 +1808,21 @@ static MATH: List = methods! {
     "asin" 1 |cx, _, args| math1(cx, args, f64::asin);
     "acos" 1 |cx, _, args| math1(cx, args, f64::acos);
     "atan2" 2 |cx, _, args| num(cx.to_num(arg(args, 0))?.atan2(cx.to_num(arg(args, 1))?));
-    "pow" 2 |cx, _, args| num(cx.to_num(arg(args, 0))?.powf(cx.to_num(arg(args, 1))?));
+    "pow" 2 |cx, _, args| num(crate::bigint::pow(cx.to_num(arg(args, 0))?, cx.to_num(arg(args, 1))?));
     "hypot" 2 |cx, _, args| {
-        let mut sum = 0.0;
+        // Without overflow, and infinity wins over what is no number.
+        let mut m = 0.0f64;
         for a in args {
-            sum += cx.to_num(*a)?.powi(2);
+            m = m.hypot(cx.to_num(*a)?);
         }
-        num(sum.sqrt())
+        num(m)
     };
     "max" 2 |cx, _, args| {
         let mut m = f64::NEG_INFINITY;
         for a in args {
             let n = cx.to_num(*a)?;
-            m = if n.is_nan() || m.is_nan() { f64::NAN } else { m.max(n) };
+            // Minus zero is below zero.
+            m = if n.is_nan() || m.is_nan() { f64::NAN } else if n > m || (n == m && n.is_sign_positive()) { n } else { m };
         }
         num(m)
     };
@@ -1823,7 +1830,7 @@ static MATH: List = methods! {
         let mut m = f64::INFINITY;
         for a in args {
             let n = cx.to_num(*a)?;
-            m = if n.is_nan() || m.is_nan() { f64::NAN } else { m.min(n) };
+            m = if n.is_nan() || m.is_nan() { f64::NAN } else if n < m || (n == m && n.is_sign_negative()) { n } else { m };
         }
         num(m)
     };
