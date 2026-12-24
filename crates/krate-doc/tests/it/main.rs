@@ -9,6 +9,7 @@ mod fonts;
 mod incremental;
 mod input;
 mod layout_parity;
+mod memory;
 mod mutation;
 mod ops;
 mod repro;

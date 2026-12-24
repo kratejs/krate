@@ -43,6 +43,31 @@ impl<B: Brush> fmt::Debug for Layout<B> {
 }
 
 impl<B: Brush> Layout<B> {
+    /// Krate patch: packs the shaped text until somebody reads it.
+    pub fn pack(&mut self) {
+        self.data.shaped_text.pack();
+    }
+
+    /// Krate patch: whether nobody read the text since [`Self::pack`].
+    pub fn is_packed(&self) -> bool {
+        self.data.shaped_text.is_packed()
+    }
+
+    /// Krate patch: whether the layout has more than a little room that nothing is in.
+    #[doc(hidden)]
+    pub fn has_spare_room(&self) -> bool {
+        use parley_engine::spare;
+        let data = &self.data;
+        data.shaped_text.has_spare_room()
+            || spare(&data.styles)
+            || spare(&data.style_metrics)
+            || spare(&data.inline_boxes)
+            || spare(&data.runs)
+            || spare(&data.items)
+            || spare(&data.lines)
+            || spare(&data.line_items)
+    }
+
     /// Creates an empty layout.
     pub fn new() -> Self {
         Self::default()

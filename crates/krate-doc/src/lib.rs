@@ -327,6 +327,12 @@ impl Doc {
         editing::paint(&mut self.doc);
     }
 
+    /// Nobody does anything with the document for a while: it takes less memory
+    /// until then.
+    pub fn rest(&mut self) {
+        self.doc.pack_texts();
+    }
+
     /// Moves the animation clock far ahead so finite animations and
     /// transitions are at their end state.
     pub fn settle(&mut self) {

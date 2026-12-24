@@ -20,11 +20,21 @@ pub struct Character {
     pub whitespace: Whitespace,
     /// Properties of this character.
     pub flags: CharacterFlags,
-    /// Whether this character begins a grapheme cluster.
-    pub grapheme_start: bool,
 }
 
 impl Character {
+    /// Whether this character begins a grapheme cluster.
+    // Krate patch: a flag, so that a character takes 8 bytes and not 12.
+    #[inline(always)]
+    pub fn grapheme_start(&self) -> bool {
+        self.flags.0 & CharacterFlags::GRAPHEME_START != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_grapheme_start(&mut self) {
+        self.flags.0 |= CharacterFlags::GRAPHEME_START;
+    }
+
     /// The byte range of this character in the source text.
     #[inline(always)]
     pub fn text_byte_range(&self) -> Range<usize> {
@@ -42,6 +52,14 @@ impl Character {
 pub(crate) struct ShapedClusterFlags(u32);
 
 impl ShapedClusterFlags {
+    pub(crate) const fn bits(self) -> u32 {
+        self.0
+    }
+
+    pub(crate) const fn from_bits(bits: u32) -> Self {
+        Self(bits)
+    }
+
     const GLYPH_LEN_MASK: u32 = 0x00FF;
     const INLINE_GLYPH: u32 = 1 << 8;
     const GRAPHEME_START: u32 = 1 << 9;
@@ -56,6 +74,22 @@ impl ShapedClusterFlags {
     const SAFE_TO_CONCAT_BEFORE: u32 = 1 << 16;
     /// Whether the cluster's first character is default ignorable.
     const DEFAULT_IGNORABLE: u32 = 1 << 17;
+    /// Krate patch: the number of characters of the cluster, in the bits that are left.
+    const CHAR_LEN_SHIFT: u32 = 18;
+    const MAX_CHAR_LEN: u32 = u32::MAX >> Self::CHAR_LEN_SHIFT;
+
+    #[inline(always)]
+    const fn with_char_len(mut self, len: u32) -> Self {
+        debug_assert!(len <= Self::MAX_CHAR_LEN, "the cluster was to be split");
+        self.0 = self.0 & !(Self::MAX_CHAR_LEN << Self::CHAR_LEN_SHIFT)
+            | (len << Self::CHAR_LEN_SHIFT);
+        self
+    }
+
+    #[inline(always)]
+    const fn char_len(self) -> u32 {
+        self.0 >> Self::CHAR_LEN_SHIFT
+    }
 
     #[inline(always)]
     pub(crate) const fn new(glyph_len: u8) -> Self {
@@ -181,12 +215,9 @@ pub struct ShapedCluster {
     /// The characters of this cluster, as a range into
     /// [`ShapedText::characters`](crate::ShapedText::characters).
     //
-    // TODO: this currently stores the full range, but perhaps we could store only the start index.
-    // See <https://github.com/linebender/parley/pull/715#discussion_r3693794119>.
-    pub(crate) chars_range: (u32, u32),
-
-    /// Style index for this cluster.
-    pub style_index: u16,
+    // Krate patch: the length is in the flags and the style is that of the first character, so
+    // that a cluster takes 16 bytes and not 24.
+    chars_start: u32,
 
     /// The index into the glyph array where this cluster's glyphs start.
     ///
@@ -201,13 +232,36 @@ pub struct ShapedCluster {
 }
 
 impl ShapedCluster {
+    /// The most characters a cluster holds.
+    pub(crate) const MAX_CHAR_LEN: u32 = ShapedClusterFlags::MAX_CHAR_LEN;
+
+    pub(crate) fn new(
+        chars: Range<u32>,
+        glyph_offset: u32,
+        flags: ShapedClusterFlags,
+        advance: f32,
+    ) -> Self {
+        Self {
+            chars_start: chars.start,
+            glyph_offset,
+            flags: flags.with_char_len(chars.end - chars.start),
+            advance,
+        }
+    }
+
+    /// The index of this cluster's first character, whose style is that of the cluster.
+    #[inline(always)]
+    pub fn chars_start(&self) -> u32 {
+        self.chars_start
+    }
+
     /// The characters of this cluster, as a range into [`ShapedText::characters`](crate::ShapedText::characters).
     ///
     /// This is also the range of character positions in the source text (in the Unicode scalar
     /// value sense).
     #[inline(always)]
     pub fn chars_range(&self) -> Range<u32> {
-        self.chars_range.0..self.chars_range.1
+        self.chars_start..self.chars_start + self.flags.char_len()
     }
 
     /// The number of glyphs of this cluster.
@@ -303,7 +357,7 @@ impl ShapedCluster {
     /// The number of characters in this cluster.
     #[inline(always)]
     pub fn char_len(self) -> u32 {
-        self.chars_range.1 - self.chars_range.0
+        self.flags.char_len()
     }
 
     /// The number of graphemes this cluster overlaps.
@@ -312,7 +366,7 @@ impl ShapedCluster {
         let end = self.chars_range().end as usize;
         let mut graphemes = 1;
         for character in &characters[start..end] {
-            graphemes += u32::from(character.grapheme_start);
+            graphemes += u32::from(character.grapheme_start());
         }
         graphemes
     }
@@ -323,6 +377,14 @@ impl ShapedCluster {
 pub struct CharacterFlags(u8);
 
 impl CharacterFlags {
+    pub(crate) const fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
     /// Bits 0..2: the UTF-8 length of the source character minus one.
     ///
     /// (Note the UTF-8 length of any character is between 1 and 4 inclusive.)
@@ -337,6 +399,8 @@ impl CharacterFlags {
     const INLINE_OBJECT: u8 = 1 << 5;
     /// Whether the character has the `Default_Ignorable_Code_Point` unicode property.
     const DEFAULT_IGNORABLE: u8 = 1 << 6;
+    /// Krate patch: whether the character begins a grapheme cluster.
+    const GRAPHEME_START: u8 = 1 << 7;
 
     #[inline(always)]
     pub(crate) fn new(
@@ -418,6 +482,12 @@ impl CharacterFlags {
                     0
                 },
         )
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub(crate) const fn with_grapheme_start(self, is_grapheme_start: bool) -> Self {
+        Self(self.0 & !Self::GRAPHEME_START | ((is_grapheme_start as u8) * Self::GRAPHEME_START))
     }
 
     /// Returns if the character stands in for an inline object.

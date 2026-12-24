@@ -3192,6 +3192,17 @@ impl BaseDocument {
         }
     }
 
+    /// Krate patch: packs the shaped texts. Those that are drawn or laid out again
+    /// are unpacked by that.
+    pub fn pack_texts(&mut self) {
+        for (_, node) in self.nodes.iter_mut() {
+            let element = node.data.downcast_element_mut();
+            if let Some(text) = element.and_then(|el| el.inline_layout_data.as_mut()) {
+                text.layout.pack();
+            }
+        }
+    }
+
     /// Krate patch: lays out the text inputs whose text was set since.
     pub fn settle_text_inputs(&mut self) {
         for node_id in std::mem::take(&mut self.late_inputs) {

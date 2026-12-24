@@ -295,6 +295,61 @@ impl<B: Brush> LayoutData<B> {
         self.alignment = None;
     }
 
+    /// Krate patch: moves the layout into `to`, whose lists get the size they need, and leaves the
+    /// lists of this one empty with their room.
+    pub(crate) fn settle_into(&mut self, to: &mut Self) {
+        use parley_engine::settle;
+        let Self {
+            scale,
+            quantize,
+            base_level,
+            text_len,
+            styles,
+            style_metrics,
+            inline_boxes,
+            shaped_text,
+            runs,
+            items,
+            alignment_setting,
+            alignment_options,
+            indent_amount,
+            indent_options,
+            lines,
+            line_items,
+            aligned_subtree_offsets,
+            layout_max_advance,
+            width,
+            full_width,
+            height,
+            alignment,
+        } = self;
+        to.scale = *scale;
+        to.quantize = *quantize;
+        to.base_level = *base_level;
+        to.text_len = *text_len;
+        settle(styles, &mut to.styles);
+        settle(style_metrics, &mut to.style_metrics);
+        settle(inline_boxes, &mut to.inline_boxes);
+        shaped_text.settle_into(&mut to.shaped_text);
+        settle(runs, &mut to.runs);
+        settle(items, &mut to.items);
+        to.alignment_setting = *alignment_setting;
+        to.alignment_options = *alignment_options;
+        to.indent_amount = *indent_amount;
+        to.indent_options = *indent_options;
+        // Lines are broken in the layout itself, which keeps its room for them.
+        debug_assert!(lines.is_empty() && line_items.is_empty());
+        debug_assert!(aligned_subtree_offsets.is_empty());
+        to.lines.clear();
+        to.line_items.clear();
+        to.aligned_subtree_offsets.clear();
+        to.layout_max_advance = *layout_max_advance;
+        to.width = *width;
+        to.full_width = *full_width;
+        to.height = *height;
+        to.alignment = *alignment;
+    }
+
     /// Place inline box `index`, which must be an inline object: its width becomes the advance of
     /// its object, and its baseline offset is resolved.
     pub(crate) fn place_inline_object(&mut self, index: usize) {
@@ -590,6 +645,8 @@ impl ContentWidthsMeasurer {
         is_rtl: bool,
     ) {
         let clusters = slice.shaped_clusters();
+        let characters = slice.characters_in(slice.char_range());
+        let characters_start = slice.char_range().start;
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
 
@@ -598,7 +655,8 @@ impl ContentWidthsMeasurer {
         let mut skip_atom = false;
         for (i, cluster) in clusters.iter().enumerate() {
             let whitespace = cluster.whitespace();
-            let style = &styles[cluster.style_index as usize];
+            let character = characters[(cluster.chars_start() - characters_start) as usize];
+            let style = &styles[character.style_index as usize];
             let is_atom_start = i == 0 || cluster.is_grapheme_start();
             if is_atom_start {
                 skip_atom = false;

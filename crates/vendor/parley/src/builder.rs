@@ -400,7 +400,7 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
 }
 
 fn build_into_layout<B: Brush>(
-    layout: &mut Layout<B>,
+    target: &mut Layout<B>,
     text: &str,
     lcx: &mut LayoutContext<B>,
     fcx: &mut FontContext,
@@ -470,6 +470,10 @@ fn build_into_layout<B: Brush>(
         &data_sources,
     );
 
+    // Krate patch: built where there is room and then moved, so that `target` allocates each of
+    // its lists once, in the size it needs.
+    let mut built = core::mem::take(&mut lcx.built);
+    let layout = &mut built;
     layout.data.clear();
     layout.data.scale = options.scale;
     layout.data.quantize = options.quantize;
@@ -541,5 +545,11 @@ fn build_into_layout<B: Brush>(
         layout.data.inline_boxes[box_index].inline_object_cluster =
             (cluster < clusters.len()).then_some(cluster as u32);
         layout.data.place_inline_object(box_index);
+    }
+
+    layout.data.settle_into(&mut target.data);
+    // The room for a very long text is not kept.
+    if text.len() <= 1 << 15 {
+        lcx.built = built;
     }
 }

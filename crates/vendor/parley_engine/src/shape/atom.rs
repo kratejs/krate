@@ -73,7 +73,7 @@ impl<'a> ShapedSlice<'a> {
     #[inline]
     pub fn grapheme_continues_before(&self) -> bool {
         let char_range = self.char_range();
-        !char_range.is_empty() && !self.characters[char_range.start as usize].grapheme_start
+        !char_range.is_empty() && !self.characters[char_range.start as usize].grapheme_start()
     }
 
     /// Whether the grapheme containing this slice's last character continues after the slice.
@@ -86,7 +86,7 @@ impl<'a> ShapedSlice<'a> {
             && self
                 .characters
                 .get(char_range.end as usize)
-                .is_some_and(|character| !character.grapheme_start)
+                .is_some_and(|character| !character.grapheme_start())
     }
 
     /// The [`Character`]s within this slice spanned by `chars_range`.
@@ -605,7 +605,7 @@ impl<'a> Atom<'a> {
     /// [`ShapedSlice::grapheme_continues_before`].
     #[inline]
     pub fn grapheme_continues_before(&self) -> bool {
-        !self.slice.characters[self.chars.0 as usize].grapheme_start
+        !self.slice.characters[self.chars.0 as usize].grapheme_start()
     }
 
     /// Whether this atom's grapheme continues after the atom's last character.
@@ -617,7 +617,7 @@ impl<'a> Atom<'a> {
         self.slice
             .characters
             .get(self.chars.1 as usize)
-            .is_some_and(|character| !character.grapheme_start)
+            .is_some_and(|character| !character.grapheme_start())
     }
 
     /// Get a cursor to walk atoms, starting logically before this atom.
@@ -679,7 +679,7 @@ impl<'a> Graphemes<'a> {
                 .chars_range()
                 .end;
         let mut advance = self.partial_advance;
-        while idx > char_start && !self.slice.characters[idx as usize].grapheme_start {
+        while idx > char_start && !self.slice.characters[idx as usize].grapheme_start() {
             idx -= 1;
             if idx
                 < self.slice.shaped_clusters[self.cluster_idx as usize]
@@ -707,11 +707,11 @@ impl<'a> Graphemes<'a> {
                 first_char.whitespace,
                 is_atom_start,
                 is_atom_end,
-                !first_char.grapheme_start,
+                !first_char.grapheme_start(),
                 self.slice
                     .characters
                     .get(grapheme_end as usize)
-                    .is_some_and(|character| !character.grapheme_start),
+                    .is_some_and(|character| !character.grapheme_start()),
             ),
         })
     }
@@ -736,7 +736,7 @@ impl<'a> Iterator for Graphemes<'a> {
 
         let mut advance = self.partial_advance;
         let mut idx = grapheme_start + 1;
-        while idx < char_end && !self.slice.characters[idx as usize].grapheme_start {
+        while idx < char_end && !self.slice.characters[idx as usize].grapheme_start() {
             if idx
                 == self.slice.shaped_clusters[self.cluster_idx as usize]
                     .chars_range()
@@ -775,11 +775,11 @@ impl<'a> Iterator for Graphemes<'a> {
                 first_char.whitespace,
                 is_atom_start,
                 is_atom_end,
-                !first_char.grapheme_start,
+                !first_char.grapheme_start(),
                 self.slice
                     .characters
                     .get(idx as usize)
-                    .is_some_and(|character| !character.grapheme_start),
+                    .is_some_and(|character| !character.grapheme_start()),
             ),
         })
     }

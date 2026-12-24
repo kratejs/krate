@@ -385,6 +385,7 @@ impl Page {
     pub fn collect_garbage(&mut self) {
         if let Some(doc) = &mut self.doc {
             self.script.collect_garbage(doc);
+            doc.rest();
         }
     }
 

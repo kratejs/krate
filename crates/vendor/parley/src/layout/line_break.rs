@@ -926,6 +926,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         lines.lines.clear();
         lines.line_items.clear();
         lines.aligned_subtree_offsets.clear();
+        // Krate patch: most layouts have one line, and an item of it for each of their items.
+        lines.lines.reserve_exact(1);
+        lines.line_items.reserve_exact(layout.data.items.len());
         let mut this = Self {
             layout,
             lines,
@@ -1172,7 +1175,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let is_soft_wrap_opportunity =
                             first_cluster.is_soft_wrap_opportunity_before();
                         let max_height_exceeded = self.state.line.max_height_exceeded;
-                        let style_index = first_cluster.style_index;
+                        let style_index = atom.characters()[0].style_index;
                         let style = &self.layout.data.styles[style_index as usize];
 
                         // Lag text_wrap_mode style by one atom
@@ -1387,7 +1390,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         self.state.append_atom_to_line(
                             &atom,
                             next_x,
-                            first_cluster.style_index,
+                            atom.characters()[0].style_index,
                             &self.layout.data,
                             is_separator,
                         );
@@ -1499,9 +1502,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                 let text = run.range.byte_range.end;
                 // The empty run carries the style of the newline that produced this line, so the
                 // line is sized by that style's span box (and its ancestors), not just the strut.
-                let style_index = self.layout.data.shaped_text.shaped_clusters()
-                    [cluster as usize - 1]
-                    .style_index;
+                let shaped_text = &self.layout.data.shaped_text;
+                let newline = shaped_text.shaped_clusters()[cluster as usize - 1].chars_start();
+                let style_index = shaped_text.characters()[newline as usize].style_index;
                 self.state.line.box_metrics.add_text(
                     index,
                     index,
@@ -1655,6 +1658,14 @@ impl<B: Brush> Drop for BreakLines<'_, B> {
         self.layout.data.full_width = layout_full_width;
         self.layout.data.height = height as f32;
         self.layout.data.layout_max_advance = self.state.layout_max_advance;
+
+        // Krate patch: no room for lines that are not there.
+        if parley_engine::spare(&self.lines.lines) {
+            self.lines.lines.shrink_to_fit();
+        }
+        if parley_engine::spare(&self.lines.line_items) {
+            self.lines.line_items.shrink_to_fit();
+        }
 
         // Save the computed lines to the layout
         self.lines.swap(&mut self.layout.data);
@@ -1912,7 +1923,9 @@ fn hanging_whitespace<B: Brush>(
                         // The atom hangs from its logical end, so use the last cluster's style to
                         // decide whether it hangs conditionally.
                         let last_cluster = atom.shaped_clusters().last().unwrap();
-                        if layout.data.styles[last_cluster.style_index as usize]
+                        let last_start = last_cluster.chars_start() - atom.char_range().start;
+                        let style_index = atom.characters()[last_start as usize].style_index;
+                        if layout.data.styles[style_index as usize]
                             .white_space_collapse
                             == WhiteSpaceCollapse::Preserve
                         {

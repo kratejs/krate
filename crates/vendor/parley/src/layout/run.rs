@@ -448,7 +448,7 @@ fn count_graphemes(slice: ShapedSlice<'_>) -> usize {
     slice
         .characters()
         .iter()
-        .filter(|character| character.grapheme_start)
+        .filter(|character| character.grapheme_start())
         .count()
         + usize::from(slice.grapheme_continues_before())
 }

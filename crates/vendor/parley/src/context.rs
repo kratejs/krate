@@ -45,6 +45,8 @@ pub struct LayoutContext<B: Brush = [u8; 4]> {
     /// Style index for each character, parallel to [`Analysis::char_info`].
     pub(crate) char_style_indices: Vec<u16>,
     pub(crate) scx: Shaper,
+    /// Krate patch: the layout that is being built, for its room.
+    pub(crate) built: crate::Layout<B>,
 }
 
 impl<B: Brush> LayoutContext<B> {
@@ -64,6 +66,7 @@ impl<B: Brush> LayoutContext<B> {
             tree_style_builder: TreeStyleBuilder::default(),
             char_style_indices: vec![],
             scx: Shaper::default(),
+            built: crate::Layout::default(),
         }
     }
 

@@ -1136,3 +1136,38 @@ changelog. Used by `accesskit_unix` in `../krate-soft`.
 0.13.0, https://github.com/linebender/parley, Apache-2.0 OR MIT (licence files in
 each directory), the published contents without `README.md`. Vendored for the
 memory of text layouts: a page keeps one for each of its paragraphs.
+
+### P1. Characters and clusters are smaller
+
+- What: `parley_engine` `shape/data.rs`, `shape/shaped_text.rs`, `shape/atom.rs`;
+  `parley` `layout/data.rs`, `layout/line_break.rs`.
+- A `Character` takes 8 bytes and not 12, a `ShapedCluster` 16 and not 24: the
+  start of a grapheme is a flag, the style of a cluster is that of its first
+  character, and its length is in bits the flags had left. More than 16,383
+  characters in one cluster are several clusters, all but the first without
+  glyphs.
+- Test: `a_cluster_of_very_many_marks_keeps_its_text` in `memory.rs` of
+  `../krate-doc/tests/it`.
+- Upstreamable: yes, in part.
+
+### P2. Layouts have no spare room
+
+- What: `parley` `builder.rs` (`build_into_layout`), `context.rs`,
+  `layout/data.rs` (`settle_into`), `layout/line_break.rs`; `parley_engine`
+  `shape/shaped_text.rs` (`settle`).
+- A layout is built in one of the context and then moved into lists of the size
+  it needs. Before, a glyph was reserved for each character, and runs, items and
+  lines had room for four.
+- Test: `text_layouts_keep_no_spare_room` in `memory.rs` of `../krate-doc/tests/it`.
+- Upstreamable: yes.
+
+### P4. Texts nobody reads are packed
+
+- What: `parley_engine` `shape/packed.rs` (new), `shape/shaped_text.rs`; `parley`
+  `layout/layout.rs` (`pack`); `blitz-dom` `document.rs` (`pack_texts`).
+- Characters and clusters take 24 bytes a character. Packed they take 2 and a
+  table of glyphs and flags. The first who reads them unpacks them, whoever that
+  is. Texts with ligatures or marks stay as they are.
+- Test: `packed_texts_come_back` in `memory.rs` of `../krate-doc/tests/it`.
+- Upstreamable: no.
+
