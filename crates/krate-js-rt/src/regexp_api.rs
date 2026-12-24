@@ -6,7 +6,7 @@
 use crate::builtins::{regex_exec, sub};
 use crate::object::{C, HIDDEN, IterState, Kind, Obj, W};
 use crate::rt::{Cx, FnInfo, FnKind, P, arg};
-use crate::value::{Atom, Builder, JsStr, R, V, View};
+use crate::value::{Atom, Builder, JsStr, R, V};
 
 /// In `IterState::Matches`: what the iteration of `matchAll` does next.
 pub const GLOBAL: u8 = 1;
@@ -41,7 +41,7 @@ pub(crate) fn delegate<'g>(
     if direct
         && name != cx.names.search
         && matches!(&pattern, V::Obj(o) if matches!(o.kind, Kind::Regex(_)))
-        && is(cx.get_named(pattern, "exec")?, &EXEC)
+        && is(cx.get_atom(pattern, cx.names.exec)?, &EXEC)
     {
         return Ok(None);
     }
@@ -55,7 +55,7 @@ pub(crate) fn needs_global<'g>(cx: Cx<'g>, pattern: V<'g>) -> R<'g, ()> {
     if !is_regexp(cx, pattern)? {
         return Ok(());
     }
-    let flags = cx.get_named(pattern, "flags")?;
+    let flags = cx.get_atom(pattern, cx.names.flags)?;
     if flags.nullish() || !cx.to_string(flags)?.contains('g') {
         return cx.type_error("the regular expression needs the g flag");
     }
@@ -82,7 +82,7 @@ fn object<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, V<'g>> {
 
 /// `RegExpExec`: what `exec` of the object says.
 fn exec_any<'g>(cx: Cx<'g>, r: V<'g>, s: &'g JsStr) -> R<'g> {
-    let f = cx.get_named(r, "exec")?;
+    let f = cx.get_atom(r, cx.names.exec)?;
     if f.obj().and_then(Obj::func).is_some() && !is(f, &EXEC) {
         let out = cx.call(f, r, &[V::Str(s)])?;
         return match out {
@@ -111,7 +111,7 @@ fn set_last_index<'g>(cx: Cx<'g>, r: V<'g>, at: usize) -> R<'g, ()> {
 }
 
 /// `AdvanceStringIndex`.
-fn advance(s: &JsStr, at: usize, unicode: bool) -> usize {
+pub(crate) fn advance(s: &JsStr, at: usize, unicode: bool) -> usize {
     let pair = unicode
         && s.unit(at).is_some_and(|u| (0xd800..0xdc00).contains(&u))
         && s.unit(at + 1).is_some_and(|u| (0xdc00..0xe000).contains(&u));
@@ -119,7 +119,7 @@ fn advance(s: &JsStr, at: usize, unicode: bool) -> usize {
 }
 
 /// After a match of nothing the next one starts further on.
-fn advance_empty<'g>(cx: Cx<'g>, r: V<'g>, m: V<'g>, s: &'g JsStr, unicode: bool) -> R<'g, ()> {
+pub(crate) fn advance_empty<'g>(cx: Cx<'g>, r: V<'g>, m: V<'g>, s: &'g JsStr, unicode: bool) -> R<'g, ()> {
     let matched = cx.index(m, V::Num(0.0))?;
     if cx.to_js(matched)?.is_empty() {
         let at = last_index(cx, r)?;
@@ -129,11 +129,11 @@ fn advance_empty<'g>(cx: Cx<'g>, r: V<'g>, m: V<'g>, s: &'g JsStr, unicode: bool
 }
 
 fn flags_of<'g>(cx: Cx<'g>, r: V<'g>) -> R<'g, String> {
-    let flags = cx.get_named(r, "flags")?;
+    let flags = cx.get_atom(r, cx.names.flags)?;
     cx.to_string(flags)
 }
 
-fn unicode(flags: &str) -> bool {
+pub(crate) fn unicode(flags: &str) -> bool {
     flags.contains('u') || flags.contains('v')
 }
 
@@ -267,7 +267,7 @@ fn replace_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R
         let n = length(cx, n)?.saturating_sub(1);
         let matched = cx.index(m, V::Num(0.0))?;
         let matched = cx.to_js(matched)?;
-        let at = cx.get_named(m, "index")?;
+        let at = cx.get_atom(m, cx.names.index)?;
         let at = length(cx, at)?.min(su.len());
         let mut captures = Vec::new();
         for i in 1..=n {
@@ -277,7 +277,7 @@ fn replace_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R
                 c => V::Str(cx.to_js(c)?),
             });
         }
-        let named = cx.get_named(m, "groups")?;
+        let named = cx.get_atom(m, cx.names.groups)?;
         let mut piece = Builder::default();
         if let Some(template) = &template {
             if matches!(named, V::Null) {
@@ -321,7 +321,7 @@ fn search_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<
     if m.nullish() {
         return Ok(V::Num(-1.0));
     }
-    cx.get_named(m, "index")
+    cx.get_atom(m, cx.names.index)
 }
 
 /// The constructor a copy of `r` is made with.
@@ -455,13 +455,10 @@ fn test_method<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g
     if let V::Obj(o) = this
         && let Kind::Regex(r) = &o.kind
         && !r.flags.contains(['g', 'y'])
-        && is(cx.get_named(this, "exec")?, &EXEC)
+        && is(cx.get_atom(this, cx.names.exec)?, &EXEC)
     {
-        let found = match s.view() {
-            View::Ascii(t) => r.re.find_from_ascii(t, 0).next(),
-            View::Wide(t) => r.re.find_from_utf16(t, 0).next(),
-        };
-        return Ok(V::Bool(found.is_some()));
+        let found = r.find(s.view(), 0, false, &mut cx.matching.borrow_mut());
+        return Ok(V::Bool(found));
     }
     Ok(V::Bool(!exec_any(cx, this, s)?.nullish()))
 }
@@ -562,7 +559,7 @@ fn constructor<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
             let (source, mut flags) = if like {
                 let source = cx.get_named(p, "source")?;
                 let given = match flags {
-                    V::Undef => cx.get_named(p, "flags")?,
+                    V::Undef => cx.get_atom(p, cx.names.flags)?,
                     f => f,
                 };
                 (source, given)

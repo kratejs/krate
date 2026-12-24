@@ -460,7 +460,6 @@ built-ins/String/prototype/matchAll/regexp-is-undefined-or-null-invokes-matchAll
 built-ins/String/prototype/padEnd/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
 built-ins/String/prototype/padStart/function-length.js	Test262Error: length descriptor value should be 1; length value should be 1
 built-ins/String/prototype/replaceAll/getSubstitution-0x0024-0x003C.js	Test262Error: Expected SameValue(«"a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a($<$<)a(
-built-ins/String/prototype/replaceAll/replaceValue-tostring-abrupt.js	Test262Error: Expected SameValue(«0», «1») to be true
 built-ins/String/prototype/substring/S15.5.4.15_A2_T7.js	Test262Error: #1: __string = new String("this is a string object"); __string.substring(__string.leng
 built-ins/StringIteratorPrototype/Symbol.toStringTag.js	Test262Error: Expected SameValue(«"Iterator"», «"String Iterator"») to be true
 built-ins/Symbol/auto-boxing-strict.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all

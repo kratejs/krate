@@ -350,11 +350,7 @@ impl<'g> std::ops::Deref for Env<'g> {
     }
 }
 
-pub struct Regex {
-    pub re: regress::Regex,
-    pub source: String,
-    pub flags: String,
-}
+pub use crate::matcher::Regex;
 
 /// Where an iteration is.
 pub enum IterState<'g> {

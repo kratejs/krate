@@ -3,6 +3,8 @@
 use crate::co::In;
 use crate::object_api::{self, to_object};
 use crate::regexp_api;
+use crate::replace::What;
+use crate::slots::Slots;
 use crate::array_api;
 use crate::object::{
     ACC, C, DEFAULT, E, HIDDEN, IterState, Kind, Obj, Prop, Regex, Table, W,
@@ -711,8 +713,29 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
         return Ok(r);
     }
     let s = units(cx, this)?;
-    let by = arg(args, 1);
+    let mut by = arg(args, 1);
     let call = cx.type_of(by) == "function";
+    let regex = is_regex(from).map(|o| (o, regex_flag(o, 'g')));
+    let sticky = regex.is_some_and(|r| regex_flag(r.0, 'y'));
+    if !sticky {
+        let what = match from {
+            V::Obj(Obj {
+                kind: Kind::Regex(r),
+                ..
+            }) => What::Regex(r),
+            x => What::Text(cx.to_js(x)?),
+        };
+        if !call {
+            by = V::Str(cx.to_js(by)?);
+        }
+        if let Some((re, true)) = regex {
+            cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
+        }
+        let all = regex.map_or(all, |r| r.1);
+        if let Some(r) = crate::replace::replace(cx, s, what, by, all) {
+            return r;
+        }
+    }
     let by_text = if call {
         None
     } else {
@@ -748,8 +771,7 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
         }
         Ok(())
     };
-    if let Some(re) = is_regex(arg(args, 0)) {
-        let global = regex_flag(re, 'g');
+    if let Some((re, global)) = regex {
         if global {
             cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
         }
@@ -763,7 +785,8 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
                 break;
             }
             if empty {
-                regex_advance(cx, re)?;
+                let whole = regex_flag(re, 'u') || regex_flag(re, 'v');
+                regexp_api::advance_empty(cx, V::Obj(re), V::Obj(m), s, whole)?;
             }
         }
     } else {
@@ -781,12 +804,6 @@ fn replace<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], all: bool) -> R<'g> {
     Ok(cx.text(out.finish()))
 }
 
-pub fn regex_advance<'g>(cx: Cx<'g>, re: &'g Obj<'g>) -> R<'g, ()> {
-    let at = cx.get_atom(V::Obj(re), cx.names.last_index)?;
-    let at = cx.to_num(at)?;
-    cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(at + 1.0))
-}
-
 pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     let Kind::Regex(r) = &re.kind else {
         return cx.type_error("not a regular expression");
@@ -799,66 +816,63 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     } else {
         0
     };
-    let m = if from > s.len() {
-        None
-    } else {
-        match s.view() {
-            View::Ascii(t) => r.re.find_from_ascii(t, from).next(),
-            View::Wide(t) => r.re.find_from_utf16(t, from).next(),
-        }
-    };
-    let m = m.filter(|m| !sticky || m.start() == from);
-    let Some(m) = m else {
+    let mut st = cx.matching.take();
+    if from > s.len() || !r.find(s.view(), from, sticky, &mut st) {
+        cx.matching.replace(st);
         if keeps {
             cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(0.0))?;
         }
         return Ok(V::Null);
-    };
-    if keeps {
-        cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(m.end() as f64))?;
     }
-    let list = m
-        .groups()
-        .map(|g| g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end)))
-        .collect();
-    let out = cx.array(list);
-    let add = |a, v| {
-        if let V::Obj(out) = out {
-            cx.add(out, a, v, DEFAULT);
-        }
-    };
-    add(cx.names.index, V::Num(m.start() as f64));
-    add(cx.names.input, V::Str(s));
+    let whole = st.group(0).unwrap_or_default();
+    if keeps {
+        cx.set_atom(V::Obj(re), cx.names.last_index, V::Num(whole.end as f64))?;
+    }
+    let part = |i: usize| st.group(i).map_or(V::Undef, |g| sub(cx, s, g.start, g.end));
+    let list = (0..st.groups()).map(part).collect();
     let mut groups = V::Undef;
-    for (name, g) in m.named_groups() {
+    for (name, i) in &r.names {
         if groups.nullish() {
             groups = V::Obj(cx.alloc(None, Kind::Plain));
         }
-        cx.set_named(
-            groups,
-            name,
-            g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end)),
-        )?;
+        named(cx, groups, name, part(*i))?;
     }
-    add(cx.names.groups, groups);
+    let shape = cx.matched.get_or_init(|| {
+        let names = [cx.names.index, cx.names.input, cx.names.groups];
+        let bare = cx.array_object(Vec::new()).shape();
+        names.iter().fold(bare, |s, n| cx.next_shape(s, *n, DEFAULT))
+    });
+    let slots = Slots::from_slice(&[V::Num(whole.start as f64), V::Str(s), groups]);
+    let kind = Kind::Array(RefCell::new(list));
+    let out = V::Obj(cx.pools.objs.object(shape, slots, kind));
     if r.flags.contains('d') {
         let pair = |g: Option<std::ops::Range<usize>>| {
             g.map_or(V::Undef, |g| {
                 cx.array(vec![V::Num(g.start as f64), V::Num(g.end as f64)])
             })
         };
-        let indices = cx.array(m.groups().map(pair).collect());
-        let mut named = V::Undef;
-        for (name, g) in m.named_groups() {
-            if named.nullish() {
-                named = V::Obj(cx.alloc(None, Kind::Plain));
+        let indices = cx.array((0..st.groups()).map(|i| pair(st.group(i))).collect());
+        let mut names = V::Undef;
+        for (name, i) in &r.names {
+            if names.nullish() {
+                names = V::Obj(cx.alloc(None, Kind::Plain));
             }
-            cx.set_named(named, name, pair(g))?;
+            named(cx, names, name, pair(st.group(*i)))?;
         }
-        cx.set_named(indices, "groups", named)?;
+        cx.set_named(indices, "groups", names)?;
         cx.set_named(out, "indices", indices)?;
     }
+    cx.matching.replace(st);
     Ok(out)
+}
+
+/// Notes a named group. Of two with one name, in different alternatives, the
+/// one that took part counts.
+pub(crate) fn named<'g>(cx: Cx<'g>, o: V<'g>, name: &str, v: V<'g>) -> R<'g, ()> {
+    if v.nullish() && !cx.get_named(o, name)?.nullish() {
+        return Ok(());
+    }
+    cx.set_named(o, name, v)
 }
 
 impl<'g> Ctx<'g> {
@@ -870,12 +884,8 @@ impl<'g> Ctx<'g> {
         };
         let made = match known {
             Some(r) => Ok(r),
-            None => regress::Regex::with_flags(source, flags).map(|re| {
-                let r = Rc::new(Regex {
-                    re,
-                    source: source.into(),
-                    flags: flags.into(),
-                });
+            None => Regex::new(source, flags).map(|r| {
+                let r = Rc::new(r);
                 let mut all = self.patterns.borrow_mut();
                 // Patterns that are made from data end here.
                 if all.len() >= 512 {
@@ -1052,19 +1062,23 @@ static STRING: List = methods! {
         let mut out = Vec::new();
         if let Some(re) = is_regex(arg(args, 0)) {
             let Kind::Regex(r) = &re.kind else { return Ok(V::Undef) };
-            let found: Vec<_> = match s.view() {
-                View::Ascii(t) => r.re.find_iter_ascii(t).collect(),
-                View::Wide(t) => r.re.find_from_utf16(t, 0).collect(),
-            };
-            let mut from = 0;
-            for m in found {
-                if m.end() == m.start() && (m.start() == from || m.start() >= s.len()) {
-                    continue;
+            let mut st = cx.matching.take();
+            let (mut from, mut at) = (0, 0);
+            while at <= s.len() && out.len() < limit && r.find(s.view(), at, false, &mut st) {
+                let m = st.group(0).unwrap_or_default();
+                at = m.end;
+                if m.is_empty() {
+                    at = regexp_api::advance(s, at, regexp_api::unicode(&r.flags));
+                    if m.start == from || m.start >= s.len() {
+                        continue;
+                    }
                 }
-                out.push(sub(cx, s, from, m.start()));
-                out.extend(m.groups().skip(1).map(|g| g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end))));
-                from = m.end();
+                out.push(sub(cx, s, from, m.start));
+                let groups = (1..st.groups()).map(|i| st.group(i));
+                out.extend(groups.map(|g| g.map_or(V::Undef, |g| sub(cx, s, g.start, g.end))));
+                from = m.end;
             }
+            cx.matching.replace(st);
             out.push(sub(cx, s, from, s.len()));
         } else if matches!(arg(args, 0), V::Undef) {
             out.push(V::Str(s));

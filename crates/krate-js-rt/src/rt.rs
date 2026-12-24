@@ -201,6 +201,8 @@ pub struct Names {
     pub index: Atom,
     pub input: Atom,
     pub groups: Atom,
+    pub exec: Atom,
+    pub flags: Atom,
 }
 
 struct Interner {
@@ -344,6 +346,10 @@ pub struct Ctx<'g> {
     /// The empty shape of direct objects. Caches know an object by its shape
     /// alone, and these have members that no shape knows.
     direct: OnceCell<&'g Shape<'g>>,
+    /// Of `{ value, done }`.
+    pub(crate) result: OnceCell<&'g Shape<'g>>,
+    /// Of what `exec` gives.
+    pub(crate) matched: OnceCell<&'g Shape<'g>>,
     atoms: RefCell<Vec<(Option<&'g JsStr>, u32)>>,
     /// Names made while running, by number and by text.
     made: RefCell<FastMap<u32, Made<'g>>>,
@@ -356,6 +362,8 @@ pub struct Ctx<'g> {
     known: RefCell<FastMap<&'static str, u32>>,
     /// Compiled patterns by source, one for each set of flags; a literal in a function makes
     /// an object each time it runs.
+    /// What the last search with a regular expression used.
+    pub(crate) matching: RefCell<crate::matcher::State>,
     pub(crate) patterns: RefCell<FastMap<String, Vec<std::rc::Rc<crate::object::Regex>>>>,
     pub exc: Cell<V<'g>>,
     /// Arrays that are being joined.
@@ -414,6 +422,8 @@ impl<'g> Ctx<'g> {
                 index: a("index"),
                 input: a("input"),
                 groups: a("groups"),
+                exec: a("exec"),
+                flags: a("flags"),
             },
             epoch: Cell::new(0),
             shared: vec![Cell::new((0, 0, 0, 0)); 1024].into(),
@@ -424,6 +434,8 @@ impl<'g> Ctx<'g> {
             by_proto: RefCell::default(),
             none: OnceCell::new(),
             direct: OnceCell::new(),
+            result: OnceCell::new(),
+            matched: OnceCell::new(),
             atoms: RefCell::default(),
             made: RefCell::default(),
             dynamic: RefCell::default(),
@@ -449,6 +461,7 @@ impl<'g> Ctx<'g> {
             registry: RefCell::default(),
             units: RefCell::new(vec![None; 128]),
             known: RefCell::default(),
+            matching: RefCell::default(),
             patterns: RefCell::default(),
             exc: Cell::default(),
             joining: RefCell::default(),
@@ -513,7 +526,7 @@ impl<'g> Ctx<'g> {
             .iter()
             .filter_map(Cell::get)
             .for_each(|s| t.shape(s));
-        for s in [&self.none, &self.direct] {
+        for s in [&self.none, &self.direct, &self.result, &self.matched] {
             if let Some(s) = s.get() {
                 t.shape(s);
             }
@@ -960,7 +973,7 @@ impl<'g> Ctx<'g> {
         V::Obj(self.array_object(items))
     }
 
-    fn array_object(&'g self, items: Vec<V<'g>>) -> &'g Obj<'g> {
+    pub(crate) fn array_object(&'g self, items: Vec<V<'g>>) -> &'g Obj<'g> {
         self.alloc(P::Array, Kind::Array(RefCell::new(items)))
     }
 
