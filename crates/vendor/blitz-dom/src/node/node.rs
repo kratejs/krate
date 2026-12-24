@@ -1167,12 +1167,18 @@ impl Node {
         if siblings.get(known) == Some(&self.id) {
             return Some(known);
         }
-        // One that was put in or taken out before it moved it a little.
-        for index in (known.saturating_sub(4)..known + 5).filter(|index| *index != known) {
-            if siblings.get(index) == Some(&self.id) {
-                self.set_place(index);
-                return Some(index);
-            }
+        // Those that were put in or taken out before it moved it a little. Whoever
+        // empties a list takes the first one out each time.
+        const NEAR: usize = 64;
+        let from = known.saturating_sub(NEAR).min(siblings.len());
+        let near = &siblings[from..(known.saturating_add(NEAR)).min(siblings.len()).max(from)];
+        let found = match siblings.first() == Some(&self.id) {
+            true => Some(0),
+            false => near.iter().position(|id| *id == self.id).map(|at| from + at),
+        };
+        if let Some(index) = found {
+            self.set_place(index);
+            return Some(index);
         }
         tree.work.siblings.add(siblings.len() as u64);
         let mut found = None;

@@ -441,6 +441,32 @@ fn appended_children_know_their_place() {
     assert_eq!(krate_doc::dom::children(doc.inner(), main), [all[0]]);
 }
 
+/// Each removal moves all that follow, and used to look at them again.
+#[test]
+fn removed_children_know_their_place() {
+    let items: String = (0..1000).map(|i| format!("<p id=p{i}>x")).collect();
+    let mut doc = load(&format!("<!doctype html><main id=m>{items}</main>"));
+    let main = at(&doc, "#m");
+    let all = krate_doc::dom::children(doc.inner(), main);
+    // Every other one, from the front.
+    let work = costs(&mut doc, "siblings", |doc| {
+        for id in all.iter().step_by(2) {
+            doc.remove(*id);
+        }
+    });
+    assert!(work < 20_000, "{work}");
+    let left: Vec<_> = all.iter().skip(1).step_by(2).copied().collect();
+    assert_eq!(krate_doc::dom::children(doc.inner(), main), left);
+    // All that are left, from the front.
+    let work = costs(&mut doc, "siblings", |doc| {
+        for id in &left {
+            doc.remove(*id);
+        }
+    });
+    assert!(work < 20_000, "{work}");
+    assert!(krate_doc::dom::children(doc.inner(), main).is_empty());
+}
+
 /// A click leaves a place for the caret, and a page keeps its selection while other
 /// parts of it change. Neither makes a change cost the text of the page.
 #[test]
