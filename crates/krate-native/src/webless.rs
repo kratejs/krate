@@ -33,6 +33,7 @@ pub fn check(
     project: &Project<'_>,
     native: &NativeConfig,
     placement: &Placement,
+    os: &str,
 ) -> Vec<Diagnostic> {
     let mut files: BTreeMap<String, SourceFile> = project
         .page_sources()
@@ -57,7 +58,7 @@ pub fn check(
             }
         })
         .collect();
-    let mut out = config(project, native);
+    let mut out = config(project, native, os);
     out.extend(found.into_iter().flatten());
     ignore(&mut out, &native.lean.ignore);
     out.sort_by(|a, b| {
@@ -87,7 +88,7 @@ fn is_test(rel: &str) -> bool {
 }
 
 /// What the config asks of a window or a web engine.
-fn config(project: &Project<'_>, native: &NativeConfig) -> Vec<Diagnostic> {
+fn config(project: &Project<'_>, native: &NativeConfig, os: &str) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     if !native.extensions.is_empty() {
         let message = "native.extensions: browser extensions are loaded by a web engine";
@@ -103,22 +104,25 @@ fn config(project: &Project<'_>, native: &NativeConfig) -> Vec<Diagnostic> {
             out.push(d);
         }
     };
-    let window = &native.window;
-    missing(
-        window.transparent,
-        "native.window.transparent",
-        "transparent windows",
-    );
-    missing(
-        !window.backdrop.is_empty(),
-        "native.window.backdrop",
-        "window backdrops",
-    );
-    missing(
-        !window.vibrancy.is_empty(),
-        "native.window.vibrancy",
-        "vibrancy",
-    );
+    // The native renderer draws these on macOS and Windows.
+    if os == "linux" {
+        let window = &native.window;
+        missing(
+            window.transparent,
+            "native.window.transparent",
+            "transparent windows on Linux",
+        );
+        missing(
+            !window.backdrop.is_empty(),
+            "native.window.backdrop",
+            "window backdrops on Linux",
+        );
+        missing(
+            !window.vibrancy.is_empty(),
+            "native.window.vibrancy",
+            "vibrancy on Linux",
+        );
+    }
     missing(
         native.automation.is_some(),
         "native.automation",

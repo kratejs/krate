@@ -130,7 +130,8 @@ fn engine_uses(project: &Project<'_>, code: &Code) -> Result<Vec<Diagnostic>, Ve
     if !webless::wanted(&native) {
         return Ok(Vec::new());
     }
-    let found = webless::check(project, &native, &code.placement);
+    let os = app::Target::default().os;
+    let found = webless::check(project, &native, &code.placement, &os);
     if found.iter().any(|d| d.severity == Severity::Error) {
         Err(found)
     } else {

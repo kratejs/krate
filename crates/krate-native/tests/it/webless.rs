@@ -16,7 +16,7 @@ fn native() -> NativeConfig {
 
 fn check(f: &Files, native: &NativeConfig) -> Vec<Diagnostic> {
     let project = f.project();
-    webless::check(&project, native, &analyze(&project))
+    webless::check(&project, native, &analyze(&project), "linux")
 }
 
 /// The errors and the warnings of one page.
@@ -147,6 +147,12 @@ fn host_code_tests_and_the_config() {
         ["KR7320 krate.config.ts:1", "KR7321 krate.config.ts:1"]
     );
     assert!(!all[0].is_warning());
+    // The other systems draw a transparent window.
+    for os in ["darwin", "windows"] {
+        let project = f.project();
+        let found = webless::check(&project, &config, &analyze(&project), os);
+        assert_eq!(places(&found), ["KR7320 krate.config.ts:1", "KR7320 src/lib/a.go:3"], "{os}");
+    }
     assert!(webless::wanted(&config) && !webless::wanted(&NativeConfig::default()));
 }
 

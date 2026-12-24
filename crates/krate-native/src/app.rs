@@ -188,7 +188,7 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
     let code = Code::read(&project, &bundler, options.verbose, Before::default())?;
     let mut warnings = code.host.warnings.clone();
     if webless::wanted(&native) {
-        let found = webless::check(&project, &native, &code.placement);
+        let found = webless::check(&project, &native, &code.placement, &options.target.os);
         if found.iter().any(|d| d.severity == Severity::Error) {
             return Err(found);
         }

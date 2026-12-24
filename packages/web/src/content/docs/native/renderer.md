@@ -184,8 +184,9 @@ of the system covers it. Updates replace it together with the shell.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
 - On Windows a pen and fingers: `pointerType` and pressure, scrolling by finger
-  with a fling and `touch-action`, and the context menu for a finger that rests.
-  Not tried on a touch screen yet.
+  with a fling and `touch-action`, the events of a tap in the order of Chromium,
+  the context menu, text selection and drag and drop for a finger that rests,
+  and drag regions of the page. Not tried on a touch screen yet.
 - Tooltips of the `title` attribute: the system's on macOS, drawn by the renderer
   elsewhere.
 - `prefers-color-scheme`, `prefers-reduced-motion` and `prefers-contrast` as the
@@ -233,8 +234,6 @@ web inspector, camera, microphone, screen capture and location.
   and Control-T.
 - On Windows and macOS, what an input method asks about the text around the caret,
   so there is no reconversion.
-- On Windows, what follows a tap in a browser: `mousedown` and `mouseup` events
-  (the `click` comes), and `pointercancel` when a finger starts to scroll.
 - Transparent windows on Linux, and the icon of the old kind of tray.
 - The dock, the panel, the command menu and the inspector of the dev overlay.
 - Wayland: windows go through XWayland.
@@ -279,8 +278,9 @@ nothing here needs a web engine:
 - In page scripts: `WebSocket`, `EventSource`, workers, service workers,
   IndexedDB, WebAssembly, `Intl`, `crypto.subtle`,
   `Notification`, `requestFullscreen`, and `fetch` of another site.
-- `native.window.transparent`, `backdrop`, `vibrancy`, and `native.automation`.
-  The first three are drawn on macOS and Windows now, and still reported.
+- `native.automation`.
+- In a build for Linux: `native.window.transparent`, `backdrop` and `vibrancy`.
+  A build for macOS or Windows draws them and does not report them.
 
 A use that the code checks for first is not reported: `"serviceWorker" in
 navigator`, `typeof RTCPeerConnection`, `supports()`, `?.` or an early return.
@@ -363,8 +363,8 @@ they work with the webview too. Nothing of the inspector is in a built app.
 - A `<select>` with `multiple` or a `size` above one cannot be used as a list box.
   `datalist` and the pickers of color, date and time inputs are missing.
 - Text selection works within one block at a time.
-- On Windows fingers scroll without a bounce, a finger on a text field focuses it
-  at once, and text is smoothed in shades of gray, not with ClearType.
+- On Windows fingers scroll without a bounce, and text is smoothed in shades of
+  gray, not with ClearType.
 - On Windows the cursors for grabbing, zooming, cells and the like are stand-ins,
   and `cursor: none` shows the arrow.
 - Style sheets are read as UTF-8, as UTF-16 with a byte order mark, or as
