@@ -173,3 +173,21 @@ fn declared_roots_tab_order_and_reuse() {
     assert_eq!(order, ["first", "second", "third"]);
     assert_eq!(eval(&mut page, "(() => { const r = h.attachShadow({mode: 'open'}); return r === h.shadowRoot && r.childNodes.length === 0 })()"), "true");
 }
+
+#[test]
+fn a_node_moves_between_slots_and_back() {
+    let mut page = open(
+        "shadow-move",
+        "<div id=h><h3 id=t slot=title>title</h3><p id=p>text</p></div><script>
+         h.attachShadow({mode: 'open'}).innerHTML = '<style>header { display: flex; min-height: 24px } ::slotted(h3) { font-size: 20px; margin: 0 }</style>'
+           + '<header><slot name=title>Untitled</slot><span>x</span></header><slot><em>empty</em></slot>';
+         </script>",
+    );
+    let at = "[t.getBoundingClientRect().height > 0, t.getBoundingClientRect().y < p.getBoundingClientRect().y].join()";
+    assert_eq!(eval(&mut page, at), "true,true");
+    eval(&mut page, "(t.removeAttribute('slot'), 1)");
+    assert_eq!(eval(&mut page, at), "true,true");
+    assert_eq!(eval(&mut page, "t.getBoundingClientRect().y >= 24"), "true");
+    eval(&mut page, "(t.slot = 'title', 1)");
+    assert_eq!(eval(&mut page, "[t.getBoundingClientRect().y < 10, getComputedStyle(t).fontSize].join()"), "true,20px");
+}

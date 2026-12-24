@@ -746,6 +746,12 @@ impl Node {
         let mut current_id = self.flat_parent_id();
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
+            // Krate patch: no traversal visits a shadow root, so a flag on it
+            // would never be cleared and would end later walks there.
+            if parent.is_shadow_root() {
+                current_id = parent.parent;
+                continue;
+            }
             parent.touch();
             // If this ancestor already has dirty_descendants set, we can stop
             // because all further ancestors must also have it set
