@@ -8,6 +8,8 @@
 //! What the trial's pages need is here; the rest of the platform is named in
 //! the report.
 
+use crate::items::Items;
+use crate::slot::Slot;
 use crate::builtins::{methods, now};
 use crate::direct::signals::Cleanup;
 use crate::heap::Tracer;
@@ -101,26 +103,43 @@ impl H {
     pub const COUNT: usize = H::Collection as usize + 1;
 }
 
+/// The attributes whose tokens scripts see as a list. A kind has 8 bytes besides
+/// its number, so not the name itself.
+#[derive(Clone, Copy)]
+pub enum Tokens {
+    Class,
+    Rel,
+}
+
+impl Tokens {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tokens::Class => "class",
+            Tokens::Rel => "rel",
+        }
+    }
+}
+
 pub enum HostKind<'g> {
     Node(NodeId),
     /// The children of a node as they are now; only elements when set.
     Children(NodeId, bool),
-    List(Vec<V<'g>>),
+    List(Items<'g>),
     /// The elements under a node that a selector finds, as they are now.
-    Select(NodeId, Box<str>),
+    Select(Box<(NodeId, Box<str>)>),
     Dataset(NodeId),
     /// The declarations of the `style` attribute.
     Style(NodeId),
     /// What `getComputedStyle` gives.
     Computed(NodeId),
     /// The tokens of an attribute.
-    ClassList(NodeId, &'static str),
+    ClassList(NodeId, Tokens),
     Event(Box<EventData<'g>>),
     /// The parts of an address, as `Host::parse_url` gives them.
-    Url(RefCell<Vec<String>>),
-    Params(RefCell<Vec<(String, String)>>),
+    Url(Box<RefCell<Vec<String>>>),
+    Params(Box<RefCell<Vec<(String, String)>>>),
     /// Aborted, and why.
-    Signal(Cell<bool>, Cell<V<'g>>),
+    Signal(Cell<bool>, Slot<'g>),
 }
 
 pub struct EventData<'g> {
@@ -155,7 +174,7 @@ impl<'g> HostKind<'g> {
 
     pub fn trace(&self, t: &mut Tracer<'g>) {
         match self {
-            HostKind::List(l) => l.iter().for_each(|v| t.value(*v)),
+            HostKind::List(l) => l.borrow().iter().for_each(|v| t.slot(v)),
             HostKind::Event(e) => {
                 t.value(e.target.get());
                 t.value(e.current.get());
@@ -319,7 +338,7 @@ impl<'g> Dom<'g> {
         let ties = self.ties.borrow();
         let mut seen = self.seen.borrow_mut();
         for (id, o) in wrappers.iter() {
-            if !o.mark.get() || self.host.is_connected(*id) {
+            if !o.marked() || self.host.is_connected(*id) {
                 continue;
             }
             let root = self.host.ancestors(*id).last().copied().unwrap_or(*id);
@@ -343,10 +362,10 @@ impl<'g> Dom<'g> {
             }
         }
         for (at, o) in self.targets.borrow().iter() {
-            if o.mark.get() {
+            if o.marked() {
                 for l in listeners.get(&Who::Object(*at)).into_iter().flatten() {
                     if let V::Obj(f) = l.f {
-                        any |= !f.mark.get();
+                        any |= !f.marked();
                     }
                     t.value(l.f);
                 }
@@ -367,8 +386,8 @@ impl<'g> Dom<'g> {
             self.host.drop_tree(*id);
             false
         });
-        self.wrappers.borrow_mut().retain(|_, o| o.mark.get());
-        self.targets.borrow_mut().retain(|_, o| o.mark.get());
+        self.wrappers.borrow_mut().retain(|_, o| o.marked());
+        self.targets.borrow_mut().retain(|_, o| o.marked());
         let targets = self.targets.borrow();
         self.listeners.borrow_mut().retain(|w, _| match w {
             Who::Node(id) => self.host.node_type(*id) != 0,
@@ -501,8 +520,8 @@ fn id_of<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, NodeId> {
 }
 
 fn list<'g>(cx: Cx<'g>, ids: Vec<NodeId>) -> V<'g> {
-    let l = ids.into_iter().map(|id| node(cx, id)).collect();
-    V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::List(l))))
+    let l: Vec<_> = ids.into_iter().map(|id| node(cx, id)).collect();
+    V::Obj(cx.alloc(P::Host(H::List), Kind::Host(HostKind::List(l.into()))))
 }
 
 fn error<'g, T>(cx: Cx<'g>, name: &str, message: &str) -> R<'g, T> {
@@ -709,10 +728,10 @@ pub(crate) fn name_of_child<'g>(cx: Cx<'g>, o: &Obj<'g>, child: &Obj<'g>) -> Str
         slot += 1;
     });
     name.unwrap_or_else(|| match &o.kind {
-        Kind::Array(a) => format!("[item of {}]", a.borrow().len()),
+        Kind::Array(a) => format!("[item of {}]", a.len()),
         Kind::Map(m) | Kind::Set(m) => format!("[entry of {}]", m.borrow().len()),
         Kind::Weak(_) => "[weak entry]".into(),
-        Kind::Func(f) => format!("({} captures)", f.info.name),
+        Kind::Func(f) => format!("({} captures)", f.name),
         Kind::Direct(_) => "(direct code)".into(),
         Kind::Promise(_) => "(promise)".into(),
         Kind::Host(HostKind::Node(id)) => format!("<{}>", host(cx).local_name(*id)),

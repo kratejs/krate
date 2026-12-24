@@ -1,6 +1,7 @@
 //! The parts of `Object` that need more than a few lines: tags, the old
 //! accessor methods of the prototype, `__proto__` and integrity.
 
+use crate::slot::Slot;
 use crate::builtins::{List, methods};
 use crate::object::{ACC, C, E, Kind, Obj, Prop, W};
 use crate::rt::{Cx, FnInfo, FnKind, P, arg};
@@ -13,7 +14,7 @@ pub(crate) fn to_object<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, &'g Obj<'g>> {
         v if v.nullish() => cx.type_error("Cannot convert undefined or null to object"),
         v => {
             let proto = cx.base(v, String::new)?;
-            Ok(cx.alloc_with(proto, Kind::Boxed(v)))
+            Ok(cx.alloc_with(proto, Kind::Boxed(Slot::of(v))))
         }
     }
 }
@@ -24,18 +25,18 @@ pub(crate) fn tag<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
         V::Undef => return Ok(cx.str("[object Undefined]")),
         V::Null => return Ok(cx.str("[object Null]")),
         V::Obj(mut o) => {
-            while let Kind::Proxy(target, _) = &o.kind {
+            while let Some((target, _)) = o.proxied() {
                 o = target;
             }
             match &o.kind {
                 Kind::Array(_) => "Array",
-                Kind::Func(_) => "Function",
+                Kind::Func(..) => "Function",
                 Kind::Error => "Error",
                 Kind::Date(_) => "Date",
                 Kind::Regex(_) => "RegExp",
-                Kind::Boxed(V::Num(_)) => "Number",
-                Kind::Boxed(V::Bool(_)) => "Boolean",
-                Kind::Boxed(V::Str(_)) => "String",
+                Kind::Boxed(v) if matches!(v.get(), V::Num(_)) => "Number",
+                Kind::Boxed(v) if matches!(v.get(), V::Bool(_)) => "Boolean",
+                Kind::Boxed(v) if matches!(v.get(), V::Str(_)) => "String",
                 _ => "Object",
             }
         }
@@ -57,7 +58,7 @@ pub(crate) fn set_prototype<'g>(cx: Cx<'g>, o: &'g Obj<'g>, proto: Option<&'g Ob
     if o.proto().map(std::ptr::from_ref) == proto.map(std::ptr::from_ref) {
         return true;
     }
-    if o.fixed.get() || std::ptr::eq(o, cx.proto(P::Object)) {
+    if o.fixed() || std::ptr::eq(o, cx.proto(P::Object)) {
         return false;
     }
     let mut at = proto;
@@ -93,7 +94,7 @@ pub(crate) fn locked<'g>(cx: Cx<'g>, v: V<'g>, writable: bool) -> R<'g> {
     let V::Obj(o) = v else {
         return Ok(V::Bool(true));
     };
-    if !o.fixed.get() {
+    if !o.fixed() {
         return Ok(V::Bool(false));
     }
     // Elements of arrays are guarded by `fixed` alone.

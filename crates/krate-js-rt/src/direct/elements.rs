@@ -149,7 +149,7 @@ fn style<'g>(c: Core<'g>, id: Node, all: &'g Obj<'g>) -> R<'g, ()> {
     let before = kept.borrow().get(&key).copied();
     if let Some(l) = before.and_then(V::obj).and_then(|o| o.array()) {
         for name in l.borrow().iter() {
-            let name = cx.to_string(*name)?;
+            let name = cx.to_string(name.get())?;
             if !now.contains(&name) {
                 write_style(cx, id, &name, "");
             }
@@ -361,7 +361,7 @@ pub fn build<'g>(cx: Cx<'g>, m: &'g Module<'g>, args: &[V<'g>]) -> Option<R<'g>>
         Core::new(cx, m),
         tag.ascii()?,
         arg(args, 1),
-        &children.borrow().clone(),
+        &children.list(),
     )
 }
 

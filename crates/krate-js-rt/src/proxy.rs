@@ -1,19 +1,23 @@
 //! `Proxy`: making and revoking one, and the traps of what is done to an
 //! object as a whole. Those of one property are where properties are.
 
-use crate::object::{Kind, Obj, Shape, Slots};
+use crate::object::{Kind, Obj, Shape};
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, arg};
 use crate::value::{R, V};
-use std::cell::Cell;
+
+/// A proxy of `target`.
+pub(crate) fn proxy<'g>(cx: Cx<'g>, target: &'g Obj<'g>, handler: &'g Obj<'g>) -> &'g Obj<'g> {
+    // A shape of its own: caches never see another object through it.
+    let shape = cx.pools.shapes.alloc(Shape::root(None));
+    let of = [V::Obj(target), cx.var(V::Obj(handler))];
+    cx.pools.objs.make(shape, Kind::Proxy, &of, &[], 0)
+}
 
 fn make<'g>(cx: Cx<'g>, args: &[V<'g>]) -> R<'g, &'g Obj<'g>> {
     let (V::Obj(t), V::Obj(h)) = (arg(args, 0), arg(args, 1)) else {
         return cx.type_error("Cannot create a proxy with a non-object as target or handler");
     };
-    // A shape of its own: caches never see another object through it.
-    let shape = cx.pools.shapes.alloc(Shape::root(None));
-    let kind = Kind::Proxy(t, Cell::new(h));
-    Ok(cx.pools.objs.object(shape, Slots::default(), kind))
+    Ok(proxy(cx, t, h))
 }
 
 fn constructor<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
@@ -49,14 +53,14 @@ const TRAPS: [&str; 13] = [
 /// trap throws.
 fn revoke<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, _: &[V<'g>]) -> R<'g> {
     if let V::Obj(o) = env[0]
-        && let Kind::Proxy(_, handler) = &o.kind
+        && let (Kind::Proxy, [_, V::Cell(handler)]) = (&o.kind, o.env())
     {
         let revoked = cx.alloc(None, Kind::Plain);
         let refuse = cx.func(&REFUSE, &[]);
         for trap in TRAPS {
             cx.define_acc(revoked, cx.atom(trap), Some(refuse), None, 0);
         }
-        handler.set(revoked);
+        handler.v.set(V::Obj(revoked));
     }
     Ok(V::Undef)
 }
@@ -86,11 +90,11 @@ type Trap<'g> = (&'g Obj<'g>, Option<(V<'g>, V<'g>)>);
 
 impl<'g> Ctx<'g> {
     pub(crate) fn trap(&'g self, o: &'g Obj<'g>, name: &str) -> R<'g, Option<Trap<'g>>> {
-        let Kind::Proxy(target, handler) = &o.kind else {
+        let Some((target, handler)) = o.proxied() else {
             return Ok(None);
         };
         self.check_stack()?;
-        let handler = V::Obj(handler.get());
+        let handler = V::Obj(handler);
         let trap = self.get_named(handler, name)?;
         Ok(Some((target, (!trap.nullish()).then_some((handler, trap)))))
     }
@@ -112,7 +116,7 @@ impl<'g> Ctx<'g> {
 
     pub(crate) fn extensible(&'g self, o: &'g Obj<'g>) -> R<'g, bool> {
         let Some((target, trap)) = self.trap(o, "isExtensible")? else {
-            return Ok(!o.fixed.get());
+            return Ok(!o.fixed());
         };
         let Some((handler, trap)) = trap else {
             return self.extensible(target);
@@ -127,7 +131,7 @@ impl<'g> Ctx<'g> {
     /// `[[PreventExtensions]]` of a proxy: `false` when it is refused.
     pub(crate) fn prevent(&'g self, o: &'g Obj<'g>) -> R<'g, bool> {
         let Some((target, trap)) = self.trap(o, "preventExtensions")? else {
-            o.fixed.set(true);
+            o.fix();
             return Ok(true);
         };
         let Some((handler, trap)) = trap else {
@@ -171,7 +175,7 @@ impl<'g> Ctx<'g> {
         let Some((handler, trap)) = trap else {
             return self.construct_as(V::Obj(target), args, new_target);
         };
-        if target.func().is_none() && !matches!(target.kind, Kind::Proxy(..)) {
+        if target.func().is_none() && !matches!(target.kind, Kind::Proxy) {
             return self.type_error("object is not a constructor");
         }
         let list = self.array(args.to_vec());

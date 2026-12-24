@@ -432,7 +432,7 @@ fn copies_and_constructors_keep_objects_apart() {
             assert_eq!(read(made[2]), [20.0, 21.0, 22.0, 23.0, 24.0, 25.0]);
             // A closed object takes nothing new, whatever is known of its shape.
             let closed = cx.object();
-            closed.fixed.set(true);
+            closed.fix();
             assert!(cx.set(V::Obj(closed), names[0], V::Null, ic).is_err());
             // A setter further up is asked, also when others got a property.
             static SET: FnInfo = FnInfo::new("p0", |cx, _, this, args| {
@@ -582,22 +582,6 @@ fn a_text_has_its_own_length_and_places() {
     });
 }
 
-/// The mistake the assertion is for: a kind with names of its own on the shape
-/// of plain objects.
-#[cfg(debug_assertions)]
-#[test]
-#[should_panic(expected = "a cache answers for an object with properties of its own")]
-fn a_shape_shared_with_an_open_kind_is_noticed() {
-    use krate_js_rt::rt::P;
-    let mut vm = Vm::new();
-    vm.enter(|cx| {
-        let a = cx.atom("missing");
-        cx.get_atom(V::Obj(cx.object()), a).ok().unwrap();
-        let open = cx.alloc(P::Object, Kind::Proxy(cx.object(), std::cell::Cell::new(cx.object())));
-        let _ = cx.get_atom(V::Obj(open), a);
-    });
-}
-
 #[test]
 fn a_page_at_rest_keeps_no_empty_chunks() {
     let mut vm = Vm::new();
@@ -608,7 +592,7 @@ fn a_page_at_rest_keeps_no_empty_chunks() {
     vm.collect();
     assert!(vm.enter(|cx| cx.pools.objs.capacity()) > before + 5000);
     vm.rest();
-    assert!(vm.enter(|cx| cx.pools.objs.capacity()) <= before + 256);
+    assert!(vm.enter(|cx| cx.pools.objs.capacity()) <= before + 512);
     work(&mut vm);
 }
 

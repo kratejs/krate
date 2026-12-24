@@ -316,8 +316,8 @@ impl<'g> Ctx<'g> {
     fn this_big(&'g self, this: V<'g>) -> R<'g, &'g BigInt> {
         match this {
             V::Big(b) => Ok(&b.n),
-            V::Obj(o) => match o.kind {
-                Kind::Boxed(V::Big(b)) => Ok(&b.n),
+            V::Obj(o) => match &o.kind {
+                Kind::Boxed(v) if let V::Big(b) = v.get() => Ok(&b.n),
                 _ => self.type_error("not a BigInt"),
             },
             _ => self.type_error("not a BigInt"),

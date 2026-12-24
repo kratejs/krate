@@ -51,14 +51,8 @@ fn held<'g>(o: &'g Obj<'g>, a: Atom) -> Option<(V<'g>, u8)> {
 }
 
 fn waits(v: V<'_>) -> bool {
-    let V::Obj(Obj {
-        kind: Kind::Accessor(V::Obj(get), _),
-        ..
-    }) = v
-    else {
-        return false;
-    };
-    get.func().is_some_and(|f| std::ptr::eq(f.info, &GET))
+    let get = v.obj().and_then(Obj::accessor).and_then(|(get, _)| get.obj());
+    get.and_then(Obj::func).is_some_and(|f| std::ptr::eq(f, &GET))
 }
 
 /// Names the parts that wait.

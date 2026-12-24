@@ -226,14 +226,14 @@ pub(super) static ELEMENT_PROPS: Props = props! {
             _ => error(cx, "SyntaxError", "contentEditable is 'true', 'false', 'plaintext-only' or 'inherit'"),
         }
     };
-    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?, "class"))))),
+    "classList" |cx, this| Ok(V::Obj(cx.alloc(P::Host(H::ClassList), Kind::Host(HostKind::ClassList(id_of(cx, this)?, Tokens::Class))))),
         set |cx, this, v| set_attr(cx, this, "class", v);
     "relList" |cx, this| {
         let id = id_of(cx, this)?;
         if !matches!(host(cx).local_name(id).as_str(), "a" | "area" | "form" | "link") {
             return Ok(V::Undef);
         }
-        let list = Kind::Host(HostKind::ClassList(id, "rel"));
+        let list = Kind::Host(HostKind::ClassList(id, Tokens::Rel));
         Ok(V::Obj(cx.alloc(P::Host(H::ClassList), list)))
     }, set |cx, this, v| set_attr(cx, this, "rel", v);
     "value" |cx, this| {
@@ -546,7 +546,7 @@ pub(super) fn class_names<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, (List, Vec<Strin
     else {
         return cx.type_error("not a DOMTokenList");
     };
-    Ok(((*id, name), tokens(cx, *id, name)))
+    Ok(((*id, name.name()), tokens(cx, *id, name.name())))
 }
 fn put_class<'g>(cx: Cx<'g>, (id, name): List, names: &[String]) -> R<'g> {
     // Removing from nothing leaves no empty attribute.
@@ -720,7 +720,7 @@ pub(super) static LIST_PROPS: Props = props! {
 
 /// The elements under a node that `selector` finds, as they are now.
 fn live<'g>(cx: Cx<'g>, id: NodeId, selector: &str) -> V<'g> {
-    let kind = HostKind::Select(id, selector.into());
+    let kind = HostKind::Select(Box::new((id, selector.into())));
     V::Obj(cx.alloc(P::Host(H::Collection), Kind::Host(kind)))
 }
 

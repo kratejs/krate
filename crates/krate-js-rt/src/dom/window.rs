@@ -1,3 +1,4 @@
+use crate::slot::Slot;
 use super::*;
 
 /// The parts of the address an object stands for.
@@ -161,7 +162,7 @@ pub(super) static SIGNAL_PROPS: Props = props! {
     "reason" |_cx, this| Ok(match this { V::Obj(Obj { kind: Kind::Host(HostKind::Signal(_, r)), .. }) => r.get(), _ => V::Undef });
 };
 fn signal<'g>(cx: Cx<'g>) -> V<'g> {
-    let kind = Kind::Host(HostKind::Signal(Cell::new(false), Cell::default()));
+    let kind = Kind::Host(HostKind::Signal(Cell::new(false), Slot::default()));
     V::Obj(cx.alloc(P::Host(H::Signal), kind))
 }
 
@@ -503,7 +504,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         if u.is_empty() {
             return cx.type_error("Failed to construct 'URL': Invalid URL");
         }
-        let kind = Kind::Host(HostKind::Url(RefCell::new(u)));
+        let kind = Kind::Host(HostKind::Url(Box::new(RefCell::new(u))));
         Ok(V::Obj(cx.alloc(P::Host(H::Url), kind)))
     });
     class!(cx, "AbortSignal", H::Signal, |cx, _a| no(cx));
@@ -514,7 +515,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         let o = cx.alloc(P::Host(H::Controller), Kind::Plain);
         let s = cx.alloc(
             P::Host(H::Signal),
-            Kind::Host(HostKind::Signal(Cell::new(false), Cell::default())),
+            Kind::Host(HostKind::Signal(Cell::new(false), Slot::default())),
         );
         cx.define(o, cx.atom("@@signal"), V::Obj(s), 0);
         Ok(V::Obj(o))

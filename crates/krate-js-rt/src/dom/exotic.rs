@@ -6,16 +6,16 @@ impl<'g> Ctx<'g> {
     pub(crate) fn host_index(&'g self, h: &HostKind<'g>, n: f64) -> Option<V<'g>> {
         let i = n as usize;
         match h {
-            HostKind::List(l) => l.get(i).copied(),
-            HostKind::Select(id, s) => {
-                let found = host(self).query(*id, s, 0).unwrap_or_default();
+            HostKind::List(l) => l.get(i),
+            HostKind::Select(from) => {
+                let found = host(self).query(from.0, &from.1, 0).unwrap_or_default();
                 found.get(i).map(|c| node(self, *c))
             }
             HostKind::Children(id, elements) => {
                 let c = host(self).child_at(*id, i as u32, *elements);
                 c.map(|c| node(self, c))
             }
-            HostKind::ClassList(id, name) => tokens(self, *id, name).get(i).map(|t| self.str(t)),
+            HostKind::ClassList(id, name) => tokens(self, *id, name.name()).get(i).map(|t| self.str(t)),
             _ => None,
         }
     }
@@ -37,7 +37,7 @@ impl<'g> Ctx<'g> {
                         HostKind::Children(id, elements) => {
                             host(self).child_count(*id, *elements) as usize
                         }
-                        HostKind::Select(id, s) => host(self).query(*id, s, 0).map_or(0, |l| l.len()),
+                        HostKind::Select(from) => host(self).query(from.0, &from.1, 0).map_or(0, |l| l.len()),
                         _ => 0,
                     };
                     return Ok(Some(V::Num(n as f64)));

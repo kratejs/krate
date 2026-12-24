@@ -24,6 +24,7 @@ pub mod doc_host;
 pub mod dom;
 pub mod grown;
 pub mod heap;
+pub mod items;
 pub mod object;
 pub mod ops;
 #[cfg(feature = "dom")]
@@ -34,6 +35,7 @@ mod regexp_api;
 mod replace;
 pub mod regs;
 pub mod rt;
+pub mod slot;
 pub mod slots;
 pub mod text;
 pub mod value;
@@ -71,7 +73,7 @@ pub mod gen_prelude {
     pub use crate::builtins::json_parse;
     pub use crate::ops::{as_b, as_n, cases, is_num, is_text, is_type, whole};
     pub use crate::co::{Co, Fut, fut};
-    pub use crate::object::{Func, Ic, IterState, Obj};
+    pub use crate::object::{Ic, IterState, Obj};
     pub use crate::regs::{In, Out, out};
     pub use crate::rt::{Cx, FnInfo, FnKind, Lit, ModInfo, Module, NameList, arg, cell, rest};
     pub use crate::value::{R, Thrown, V};

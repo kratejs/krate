@@ -1,12 +1,13 @@
 //! The parts of `Array` that make arrays of other classes, and `fromAsync`.
 
+use crate::items::Items;
 use crate::object::{C, DEFAULT, Kind, Obj, W};
 use crate::rt::{Cx, FnInfo, FnKind, P, arg};
 use crate::value::{R, V};
 
 /// `IsArray`: a proxy of an array is one.
 pub(crate) fn is_array<'g>(mut o: &'g Obj<'g>) -> bool {
-    while let Kind::Proxy(target, _) = &o.kind {
+    while let Some((target, _)) = o.proxied() {
         o = target;
     }
     o.array().is_some()
@@ -14,18 +15,18 @@ pub(crate) fn is_array<'g>(mut o: &'g Obj<'g>) -> bool {
 
 /// `ArraySpeciesCreate` with the elements already at hand. An array of the
 /// plain class, which is nearly every one, costs two looks.
-pub(crate) fn made<'g>(cx: Cx<'g>, from: V<'g>, items: Vec<V<'g>>) -> R<'g> {
+pub(crate) fn made<'g>(cx: Cx<'g>, from: V<'g>, items: Items<'g>) -> R<'g> {
     let V::Obj(mut o) = from else {
-        return Ok(cx.array(items));
+        return Ok(V::Obj(cx.items(items)));
     };
-    while let Kind::Proxy(target, _) = &o.kind {
+    while let Some((target, _)) = o.proxied() {
         o = target;
     }
     let plain = o.array().is_none()
         || matches!(&from, V::Obj(f) if f.proto().is_some_and(|p| std::ptr::eq(p, cx.proto(P::Array))))
             && o.shape.get().find(cx.names.constructor).is_none();
     if plain {
-        return Ok(cx.array(items));
+        return Ok(V::Obj(cx.items(items)));
     }
     let mut c = cx.get_atom(from, cx.names.constructor)?;
     if let V::Obj(_) = c {
@@ -35,7 +36,7 @@ pub(crate) fn made<'g>(cx: Cx<'g>, from: V<'g>, items: Vec<V<'g>>) -> R<'g> {
         }
     }
     if matches!(c, V::Undef) || intrinsic(c) {
-        return Ok(cx.array(items));
+        return Ok(V::Obj(cx.items(items)));
     }
     filled(cx, c, &[V::Num(items.len() as f64)], items)
 }
@@ -43,16 +44,16 @@ pub(crate) fn made<'g>(cx: Cx<'g>, from: V<'g>, items: Vec<V<'g>>) -> R<'g> {
 fn intrinsic(c: V<'_>) -> bool {
     c.obj()
         .and_then(Obj::func)
-        .is_some_and(|f| f.info.name == "Array" && matches!(f.info.kind, FnKind::Ctor))
+        .is_some_and(|f| f.name == "Array" && matches!(f.kind, FnKind::Ctor))
 }
 
 /// What `new c(...args)` makes, with `items` defined as its elements.
-fn filled<'g>(cx: Cx<'g>, c: V<'g>, args: &[V<'g>], items: Vec<V<'g>>) -> R<'g> {
+fn filled<'g>(cx: Cx<'g>, c: V<'g>, args: &[V<'g>], items: Items<'g>) -> R<'g> {
     let out = cx.construct(c, args)?;
     let V::Obj(o) = out else {
         return cx.type_error("the constructor gave no object");
     };
-    for (i, x) in items.iter().enumerate() {
+    for (i, x) in items.list().iter().enumerate() {
         if matches!(x, V::Empty) {
             continue;
         }
@@ -73,12 +74,12 @@ pub(crate) fn of_class<'g>(cx: Cx<'g>, this: V<'g>, items: Vec<V<'g>>) -> R<'g> 
     let other = this
         .obj()
         .and_then(Obj::func)
-        .is_some_and(|f| !matches!(f.info.kind, FnKind::Arrow | FnKind::Generator))
+        .is_some_and(|f| !matches!(f.kind, FnKind::Arrow | FnKind::Generator))
         && !intrinsic(this);
     if !other {
         return Ok(cx.array(items));
     }
-    filled(cx, this, &[V::Num(items.len() as f64)], items)
+    filled(cx, this, &[V::Num(items.len() as f64)], items.into())
 }
 
 /// Where `fromAsync` is. The values are kept in an array of this order.

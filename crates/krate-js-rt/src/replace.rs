@@ -123,7 +123,7 @@ pub(crate) fn replace<'g>(
     let text = s.ascii()?;
     let by = match by {
         V::Str(b) => By::Text(b.ascii()?),
-        V::Obj(o) if matches!(o.kind, Kind::Func(_)) => By::Call(by),
+        V::Obj(o) if matches!(o.kind, Kind::Func(..)) => By::Call(by),
         _ => return None,
     };
     let mut st = cx.matching.take();

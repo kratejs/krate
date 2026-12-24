@@ -246,7 +246,7 @@ pub fn apply<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     };
     let before = kept.borrow().get(&HashKey(el)).copied();
     if let Some(l) = before.and_then(V::obj).and_then(|o| o.array()) {
-        for key in l.borrow().clone() {
+        for key in l.list() {
             let a = cx.to_key(key)?;
             if !all.iter().any(|p| p.0 == a) {
                 elements::set(c, s.element, a, V::Undef)?;

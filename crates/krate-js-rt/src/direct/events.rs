@@ -8,7 +8,7 @@ use super::signals::{during_event, flush_now};
 use super::{Core, Fun, Var, own_slot as own};
 use crate::dom::direct::{event_data, host_of, marked, node_id};
 use crate::object::{Kind, Obj};
-use crate::rt::{Cx, FnInfo, FnKind, Module, P, arg};
+use crate::rt::{Cx, FnInfo, FnKind, Module, arg};
 use crate::value::{Atom, R, V};
 use krate_logic_abi::Node;
 use smallvec::SmallVec;
@@ -74,7 +74,7 @@ impl<'g> Synthetic<'g> {
         }
         let made = (
             o,
-            V::Obj(cx.alloc(P::Object, Kind::Proxy(o, Cell::new(traps)))),
+            V::Obj(crate::proxy::proxy(cx, o, traps)),
         );
         self.made.set(Some(made));
         Ok(made)
@@ -93,18 +93,17 @@ impl<'g> Synthetic<'g> {
         let cx = self.c.cx;
         let mut f = f;
         if let V::Obj(o) = f
-            && let Some(h) = o.func()
-            && std::ptr::eq(h.info, &HANDLER)
+            && o.func().is_some_and(|h| std::ptr::eq(h, &HANDLER))
         {
             // What it gets may look at the event, the lookup does not.
-            f = cx.call(h.env[0], V::Undef, &[])?;
+            f = cx.call(o.env()[0], V::Undef, &[])?;
             match f {
                 V::Obj(o) if o.func().is_some() => {}
                 _ => return Ok(V::Undef),
             }
         }
         if let V::Obj(o) = f
-            && o.func().is_some_and(|f| f.info.quiet)
+            && o.func().is_some_and(|f| f.quiet)
         {
             return cx.call(f, V::Undef, &[]);
         }

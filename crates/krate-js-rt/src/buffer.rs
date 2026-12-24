@@ -156,7 +156,7 @@ fn view<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, View<'g>> {
         V::Obj(Obj {
             kind: Kind::Typed(v),
             ..
-        }) => Ok(*v),
+        }) => Ok(**v),
         _ => cx.type_error("this is not a typed array."),
     }
 }
@@ -177,7 +177,7 @@ fn index<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, usize> {
 impl<'g> Ctx<'g> {
     /// An `ArrayBuffer` with these bytes.
     pub fn new_buffer(&'g self, data: Vec<u8>) -> &'g Obj<'g> {
-        self.alloc(P::ArrayBuffer, Kind::Buffer(RefCell::new(data)))
+        self.alloc(P::ArrayBuffer, Kind::Buffer(Box::new(RefCell::new(data))))
     }
 
     /// A `Uint8Array` with these bytes.
@@ -213,7 +213,7 @@ impl<'g> Ctx<'g> {
         let proto = proto
             .or_else(|| self.typed_protos[view.elem as usize].get())
             .unwrap_or_else(|| self.proto(P::Bytes));
-        self.alloc_with(proto, Kind::Typed(view))
+        self.alloc_with(proto, Kind::Typed(Box::new(view)))
     }
 
     /// A typed array of the same type as `like`, with these values.
@@ -513,7 +513,7 @@ static BUFFER_CONSTRUCTOR: FnInfo = FnInfo::new(
         let new_target = cx.new_target.replace(V::Undef);
         let n = index(cx, arg(args, 0))?;
         cx.new_target.set(new_target);
-        let o = cx.alloc_new(P::ArrayBuffer, Kind::Buffer(RefCell::new(vec![0; n])))?;
+        let o = cx.alloc_new(P::ArrayBuffer, Kind::Buffer(Box::new(RefCell::new(vec![0; n]))))?;
         Ok(V::Obj(o))
     },
     1,
@@ -525,7 +525,7 @@ fn data_view<'g>(cx: Cx<'g>, v: V<'g>) -> R<'g, View<'g>> {
         V::Obj(Obj {
             kind: Kind::DataView(v),
             ..
-        }) => Ok(*v),
+        }) => Ok(**v),
         _ => cx.type_error("this is not a DataView"),
     }
 }
@@ -613,7 +613,7 @@ static DATA_CONSTRUCTOR: FnInfo = FnInfo::new(
             at: at as u32,
             len: len as u32,
         };
-        Ok(V::Obj(cx.alloc_new(P::DataView, Kind::DataView(view))?))
+        Ok(V::Obj(cx.alloc_new(P::DataView, Kind::DataView(Box::new(view)))?))
     },
     1,
     FnKind::Ctor,
@@ -700,18 +700,13 @@ impl<'g> Ctx<'g> {
         }
         for (e, info) in constructors!(I8 U8 Clamped I16 U16 I32 U32 F32 F64 I64 U64) {
             let proto = self.alloc_with(typed, Kind::Plain);
-            proto.is_proto.set(true);
+            proto.set_proto_of_some();
             self.typed_protos[e as usize].set(Some(proto));
             let V::Obj(f) = self.func(info, &[]) else {
                 continue;
             };
             let name = self.str(e.name());
-            if let Some(func) = f.func() {
-                func.extra().name.set(match name {
-                    V::Str(s) => Some(s),
-                    _ => None,
-                });
-            }
+            self.name_function(V::Obj(f), name);
             let size = V::Num(e.size() as f64);
             self.add(f, self.names.prototype, V::Obj(proto), 0);
             self.define(proto, self.names.constructor, V::Obj(f), crate::object::HIDDEN);

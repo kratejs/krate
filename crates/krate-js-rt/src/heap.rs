@@ -4,13 +4,14 @@
 //! which no value can leave. Collection needs the `Vm` exclusively, so it runs
 //! when no Rust frame holds a value, and needs no list of the frames' values.
 //! That makes values `Copy` references without counts, barriers or handles.
-//! The `unsafe` of the crate is in this file and, for what travels in
+//! The `unsafe` of the crate is in this file, in those for how values are kept
+//! (`slot`, `slots`, `items`, `grown`, `alloc`) and, for what travels in
 //! registers, in `regs`.
 //!
 //! So nothing is freed during one task, which is one call into the `Vm`: an
 //! event or a timer with all the microtasks it starts. A temporary object costs
-//! about 130 bytes until the task ends, so a loop that makes a million of them
-//! holds about 200 MB for that long; a click of the bench page makes a few
+//! about 64 bytes until the task ends, so a loop that makes a million of them
+//! holds about 100 MB for that long; a click of the bench page makes a few
 //! thousand. Collecting inside a task would need the values in Rust frames:
 //! either compiled code registers each one it holds, which undoes the plain
 //! references, or the stack is searched for pointers, which `unsafe` code
@@ -19,7 +20,10 @@
 //! return from `Vm::enter` between microtasks and collect there.
 #![allow(unsafe_code)]
 
+use crate::items::{BEHIND, Items};
 use crate::object::{Kind, Obj, Shape, Slots};
+use crate::slot::Slot;
+use crate::slots::MANY;
 use crate::rt::Ctx;
 use crate::value::{JsStr, V, VarCell};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -32,44 +36,55 @@ pub trait Trace<'g> {
     fn trace(&self, t: &mut Tracer<'g>);
 }
 
-const CHUNK: usize = 256;
+/// The memory pools take at once. What was not used yet is not touched.
+const CHUNK: usize = 16 * 1024;
 /// Free chunks a pool keeps for the next task.
 const SPARE: usize = 48;
 
-/// Room for one value.
-struct Slot<T>(UnsafeCell<MaybeUninit<T>>);
+/// Chunks begin at a cache line, so that objects of 64 bytes are in one.
+#[repr(C, align(64))]
+struct Line([UnsafeCell<MaybeUninit<u64>>; 8]);
 
-/// Slots next to each other without a value: the first, and the end.
-type Run<T> = (NonNull<Slot<T>>, NonNull<Slot<T>>);
+/// Room next to each other without a value: the first, and the end.
+type Run<T> = (NonNull<T>, NonNull<T>);
 
-/// All objects of one type, in chunks that never move. A slot holds a value
-/// exactly when it is in no run: nothing is noted in the slots, and a new
-/// chunk is not touched before it is used.
+/// All objects of one type and size, in chunks that never move. A place holds
+/// a value exactly when it is in no run: nothing is noted in the places.
 pub struct Pool<T> {
-    chunks: RefCell<Vec<Box<[Slot<T>]>>>,
+    chunks: RefCell<Vec<Box<[Line]>>>,
+    /// From one value to the next, in bytes. Objects have a tail behind them.
+    step: usize,
     /// The run that is being filled.
-    next: Cell<NonNull<Slot<T>>>,
-    end: Cell<NonNull<Slot<T>>>,
-    /// The other runs, in the order of the chunks and the slots in them. They
+    next: Cell<NonNull<T>>,
+    end: Cell<NonNull<T>>,
+    /// The other runs, in the order of the chunks and the places in them. They
     /// are used from the end, so the one being filled comes after all of them.
     runs: RefCell<Vec<Run<T>>>,
-    /// How many slots those have.
+    /// How many places those have.
     rest: Cell<usize>,
 }
 
 impl<T> Default for Pool<T> {
     fn default() -> Self {
+        Self::of(size_of::<T>())
+    }
+}
+
+impl<T> Pool<T> {
+    /// For values with `step` bytes from one to the next.
+    fn of(step: usize) -> Self {
+        assert!(step >= size_of::<T>() && step.is_multiple_of(align_of::<T>()));
+        assert!(step <= CHUNK && align_of::<T>() <= align_of::<Line>());
         Pool {
             chunks: RefCell::default(),
+            step,
             next: Cell::new(NonNull::dangling()),
             end: Cell::new(NonNull::dangling()),
             runs: RefCell::default(),
             rest: Cell::new(0),
         }
     }
-}
 
-impl<T> Pool<T> {
     /// Gives `value` to the heap. `'g` is the lifetime of the `enter` that
     /// runs, which `Ctx<'g>` is only reachable in.
     #[inline(always)]
@@ -77,54 +92,50 @@ impl<T> Pool<T> {
     where
         T: 'g,
     {
-        let p = self.slot();
-        // SAFETY: the slot is in a chunk of this pool, which lives as long as
+        let p = self.place(size_of::<T>());
+        // SAFETY: the place is in a chunk of this pool, which lives as long as
         // it, and held no value, so nothing refers to the inside of it. From
         // now on it is only freed by `sweep` or `drop`, both with the `Vm`
         // borrowed exclusively, when nothing with the lifetime `'g` of an
         // `enter` exists outside the heap.
         unsafe {
             p.write(value);
-            &*p
+            &*p.as_ptr()
         }
     }
 
-    /// A slot of a run, which is out of it now: the caller writes a value
-    /// before anything else runs.
+    /// A place of a run, which is out of it now: the caller writes a value
+    /// before anything else runs. `step` is that of the pool, given again for
+    /// it to be a constant.
     #[inline(always)]
-    fn slot(&self) -> *mut T {
-        let mut slot = self.next.get();
-        if slot == self.end.get() {
-            slot = self.refill();
+    fn place(&self, step: usize) -> NonNull<T> {
+        debug_assert_eq!(step, self.step);
+        let mut at = self.next.get();
+        if at == self.end.get() {
+            at = self.refill();
         }
-        // SAFETY: a run that is not empty begins with a slot, and its end is
-        // at most one past the last slot of the chunk.
-        unsafe {
-            self.next.set(slot.add(1));
-            // Never through a `&mut`: the reference given out would come from
-            // it, and end when a collection writes the mark by its own way.
-            slot.as_ref().0.get().cast()
-        }
+        // SAFETY: a run that is not empty begins with a place, and its end is
+        // at most one past the last place of the chunk.
+        self.next.set(unsafe { at.byte_add(step) });
+        at
     }
 
-    /// Takes the next run, or a new chunk; gives its first slot.
+    /// Takes the next run, or a new chunk; gives its first place.
     #[cold]
     #[inline(never)]
-    fn refill(&self) -> NonNull<Slot<T>> {
+    fn refill(&self) -> NonNull<T> {
         let (start, end) = match self.runs.borrow_mut().pop() {
             Some(run) => {
-                self.rest.set(self.rest.get() - Self::length(run));
+                self.rest.set(self.rest.get() - self.length(run));
                 run
             }
             None => {
-                let chunk = Box::<[Slot<T>]>::new_uninit_slice(CHUNK);
-                // SAFETY: a slot may hold anything, like the `MaybeUninit` it is.
-                let chunk = unsafe { chunk.assume_init() };
+                let chunk = new_chunk(CHUNK);
                 // Put away first: moving a box ends the pointers into it.
                 let mut chunks = self.chunks.borrow_mut();
                 chunks.push(chunk);
                 match chunks.last() {
-                    Some(c) => Self::all(c),
+                    Some(c) => self.all(c),
                     None => unreachable!("a chunk was added"),
                 }
             }
@@ -133,43 +144,48 @@ impl<T> Pool<T> {
         start
     }
 
-    fn all(chunk: &[Slot<T>]) -> Run<T> {
-        let start = NonNull::from(chunk).cast::<Slot<T>>();
-        // SAFETY: one past the last slot.
-        (start, unsafe { start.add(chunk.len()) })
+    /// How many values a chunk has.
+    fn count(&self) -> usize {
+        CHUNK / self.step
     }
 
-    fn length(run: Run<T>) -> usize {
-        (run.1.addr().get() - run.0.addr().get()) / size_of::<Slot<T>>()
+    fn all(&self, chunk: &[Line]) -> Run<T> {
+        let start = start_of(chunk).cast::<T>();
+        // SAFETY: one past the last place, in the chunk or at its end.
+        (start, unsafe { start.byte_add(self.count() * self.step) })
+    }
+
+    fn length(&self, run: Run<T>) -> usize {
+        (run.1.addr().get() - run.0.addr().get()) / self.step
     }
 
     /// How many values there are.
     pub fn len(&self) -> usize {
-        let filling = Self::length((self.next.get(), self.end.get()));
-        self.chunks.borrow().len() * CHUNK - self.rest.get() - filling
+        let filling = self.length((self.next.get(), self.end.get()));
+        self.chunks.borrow().len() * self.count() - self.rest.get() - filling
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Calls `f` with each slot from the first chunk to the last, and whether
+    /// Calls `f` with each place from the first chunk to the last, and whether
     /// it holds a value; `end` after each chunk, to say if it stays.
     fn walk(
-        chunks: &mut Vec<Box<[Slot<T>]>>,
+        &self,
         runs: Vec<Run<T>>,
-        mut f: impl FnMut(NonNull<Slot<T>>, bool),
-        mut end: impl FnMut(&[Slot<T>]) -> bool,
+        mut f: impl FnMut(NonNull<T>, bool),
+        mut end: impl FnMut(Run<T>) -> bool,
     ) {
         let mut runs = runs.into_iter().filter(|r| r.0 != r.1).peekable();
-        chunks.retain(|c| {
+        self.chunks.borrow_mut().retain(|c| {
             let mut free_to = None;
-            let first = Self::all(c).0;
-            for i in 0..c.len() {
-                // From the pointer to the whole chunk, not from a reference to
-                // the slot: a run that begins here goes on into the next ones.
-                // SAFETY: `i` is a slot of the chunk.
-                let at = unsafe { first.add(i) };
+            let all = self.all(c);
+            for i in 0..self.count() {
+                // From the pointer to the whole chunk: a run that begins here
+                // goes on into the next places.
+                // SAFETY: `i` is a place of the chunk.
+                let at = unsafe { all.0.byte_add(i * self.step) };
                 if free_to == Some(at) {
                     free_to = None;
                 }
@@ -178,7 +194,7 @@ impl<T> Pool<T> {
                 }
                 f(at, free_to.is_none());
             }
-            end(c)
+            end(all)
         });
     }
 
@@ -194,19 +210,18 @@ impl<T> Pool<T> {
 
     /// How many values its chunks have room for.
     pub fn capacity(&self) -> usize {
-        self.chunks.borrow().len() * CHUNK
+        self.chunks.borrow().len() * self.count()
     }
 
     pub(crate) fn each(&self, mut f: impl FnMut(&T)) {
         let mut runs = self.runs.borrow().clone();
         runs.push((self.next.get(), self.end.get()));
-        Self::walk(
-            &mut self.chunks.borrow_mut(),
+        self.walk(
             runs,
-            |s, full| {
+            |p, full| {
                 if full {
-                    // SAFETY: a slot in no run holds a value.
-                    f(unsafe { (*s.as_ref().0.get()).assume_init_ref() });
+                    // SAFETY: a place in no run holds a value.
+                    f(unsafe { p.as_ref() });
                 }
             },
             |_| true,
@@ -221,14 +236,13 @@ impl<T> Pool<T> {
     {
         let old = self.take_runs();
         let runs = RefCell::new(Vec::new());
-        let open: Cell<Option<NonNull<Slot<T>>>> = Cell::new(None);
+        let open: Cell<Option<NonNull<T>>> = Cell::new(None);
         let mut spare = 0;
-        Self::walk(
-            &mut self.chunks.borrow_mut(),
+        self.walk(
             old,
             |at, full| {
-                // SAFETY: a slot in no run holds a value.
-                if full && unsafe { (*at.as_ref().0.get()).assume_init_ref() }.mark().replace(false) {
+                // SAFETY: a place in no run holds a value.
+                if full && unsafe { at.as_ref() }.mark().replace(false) {
                     if let Some(start) = open.take() {
                         runs.borrow_mut().push((start, at));
                     }
@@ -241,11 +255,10 @@ impl<T> Pool<T> {
                     // SAFETY: not marked, so no root reaches it, and see
                     // `alloc`. Destructors of heap types never follow their
                     // references to other heap objects, nor reach the pool.
-                    unsafe { (*at.as_ref().0.get()).assume_init_drop() };
+                    unsafe { at.drop_in_place() };
                 }
             },
-            |c| {
-                let all = Self::all(c);
+            |all| {
                 if let Some(start) = open.take() {
                     if start == all.0 {
                         spare += 1;
@@ -259,51 +272,215 @@ impl<T> Pool<T> {
             },
         );
         let runs = runs.into_inner();
-        self.rest.set(runs.iter().map(|r| Self::length(*r)).sum());
+        self.rest.set(runs.iter().map(|r| self.length(*r)).sum());
         self.runs.replace(runs);
-    }
-}
-
-impl<'g> Pool<Obj<'g>> {
-    /// `alloc` of a new object, written field by field: made as a whole it
-    /// would be put together on the stack first.
-    #[inline(always)]
-    pub(crate) fn object(&self, shape: &'g Shape<'g>, slots: Slots<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
-        let p = self.slot();
-        // A new field stops this pattern from compiling, until it is written
-        // below.
-        let _ = |o: Obj<'g>| {
-            let Obj { mark: _, is_proto: _, fixed: _, seen_as: _, shape: _, slots: _, kind: _ } = o;
-        };
-        // SAFETY: as in `alloc`. Every field of the object is written before
-        // there is a reference to it; nothing here can panic.
-        unsafe {
-            (&raw mut (*p).mark).write(Cell::new(false));
-            (&raw mut (*p).is_proto).write(Cell::new(false));
-            (&raw mut (*p).fixed).write(Cell::new(false));
-            (&raw mut (*p).seen_as).write(Cell::new(shape.id.get()));
-            (&raw mut (*p).shape).write(Cell::new(shape));
-            (&raw mut (*p).slots).write(slots);
-            (&raw mut (*p).kind).write(kind);
-            &*p
-        }
     }
 }
 
 impl<T> Drop for Pool<T> {
     fn drop(&mut self) {
         let runs = self.take_runs();
-        Self::walk(
-            self.chunks.get_mut(),
+        self.walk(
             runs,
-            |s, full| {
+            |p, full| {
                 if full {
                     // SAFETY: as in `sweep`.
-                    unsafe { (*s.as_ref().0.get()).assume_init_drop() };
+                    unsafe { p.drop_in_place() };
                 }
             },
             |_| true,
         );
+    }
+}
+
+fn new_chunk(bytes: usize) -> Box<[Line]> {
+    let chunk = Box::<[Line]>::new_uninit_slice(bytes.div_ceil(size_of::<Line>()));
+    // SAFETY: a line may hold anything, like the `MaybeUninit` it is made of.
+    let chunk = unsafe { chunk.assume_init() };
+    // A value is kept in 8 bytes with an address of 48 bits, see `slot`.
+    let end = chunk.as_ptr_range().end.expose_provenance() as u64;
+    assert!(end >> 48 == 0, "memory above 48 bits");
+    chunk
+}
+
+/// Where the first value of a chunk is. Exposed: `Obj::env` finds the tail of
+/// an object by its address.
+fn start_of(chunk: &[Line]) -> NonNull<Line> {
+    let start = NonNull::from(chunk).cast::<Line>();
+    start.as_ptr().expose_provenance();
+    start
+}
+
+/// How many slots the tails have that there is a pool for. The first are
+/// objects of 48 and 64 bytes.
+const ROOMS: [usize; 7] = [1, 3, 5, 7, 11, 19, 35];
+/// By how many slots are needed, the pool.
+const POOL_OF: [u8; ROOMS[ROOMS.len() - 1] + 1] = {
+    let mut of = [0; ROOMS[ROOMS.len() - 1] + 1];
+    let (mut n, mut at) = (0, 0);
+    while n < of.len() {
+        if n > ROOMS[at] {
+            at += 1;
+        }
+        of[n] = at as u8;
+        n += 1;
+    }
+    of
+};
+
+const fn step(room: usize) -> usize {
+    size_of::<Obj<'_>>() + room * size_of::<Slot<'_>>()
+}
+
+/// The objects: a pool for each size, and those that are larger alone.
+pub struct Objs<'g> {
+    pools: [Pool<Obj<'g>>; ROOMS.len()],
+    large: RefCell<Vec<Box<[Line]>>>,
+}
+
+impl Default for Objs<'_> {
+    fn default() -> Self {
+        Objs {
+            pools: ROOMS.map(|n| Pool::of(step(n))),
+            large: RefCell::default(),
+        }
+    }
+}
+
+impl<'g> Objs<'g> {
+    /// A new object. `hidden` are the values that belong to its kind, `values`
+    /// those of its first properties, and `room` is for how many properties it
+    /// is made.
+    #[inline(always)]
+    pub(crate) fn make(
+        &self,
+        shape: &'g Shape<'g>,
+        kind: Kind<'g>,
+        hidden: &[V<'g>],
+        values: &[V<'g>],
+        room: usize,
+    ) -> &'g Obj<'g> {
+        // Many hidden values have their number in front of them.
+        let front = usize::from(hidden.len() >= MANY);
+        // A `V` takes two slots.
+        let before = front + hidden.len() * 2;
+        let need = before + room.max(values.len());
+        let (p, slots) = match POOL_OF.get(need) {
+            Some(&at) => {
+                let at = at as usize;
+                (self.pools[at].place(step(ROOMS[at])), ROOMS[at])
+            }
+            None => (self.larger(need), need),
+        };
+        // A new field stops this pattern from compiling, until it is written
+        // below.
+        let _ = |o: Obj<'g>| {
+            let Obj { slots: _, shape: _, kind: _ } = o;
+        };
+        // SAFETY: the place has room for the object and `slots` slots, held no
+        // value and is out of the free ones, as in `Pool::alloc`. All of it is
+        // written before there is a reference to it, field by field, as it
+        // would be put together on the stack otherwise; nothing here panics.
+        unsafe {
+            let tail = p.byte_add(size_of::<Obj<'g>>()).cast::<Slot<'g>>();
+            if front == 1 {
+                tail.cast::<usize>().write(hidden.len());
+            }
+            let own = tail.add(front).cast::<V<'g>>();
+            for (i, v) in hidden.iter().enumerate() {
+                own.add(i).write(*v);
+            }
+            let first = tail.add(before);
+            let room = slots - before;
+            for (i, v) in values.iter().enumerate() {
+                first.add(i).write(Slot::of(*v));
+            }
+            for i in values.len()..room {
+                first.add(i).write(Slot::UNDEF);
+            }
+            let p = p.as_ptr();
+            (&raw mut (*p).slots).write(Slots::new(shape.id.get(), first, room, hidden.len()));
+            (&raw mut (*p).shape).write(Cell::new(shape));
+            (&raw mut (*p).kind).write(kind);
+            &*p
+        }
+    }
+
+    /// An array with these elements, which are behind it when they are few.
+    #[inline(always)]
+    pub(crate) fn array(&self, shape: &'g Shape<'g>, v: &[V<'g>]) -> &'g Obj<'g> {
+        let Some(&at) = POOL_OF.get(v.len() + BEHIND) else {
+            return self.make(shape, Kind::Array(v.into()), &[], &[], 1);
+        };
+        let at = at as usize;
+        let p = self.pools[at].place(step(ROOMS[at]));
+        // SAFETY: as in `make`. All slots belong to the elements; there is no
+        // room for a property, so the address of the first is not used.
+        unsafe {
+            let tail = p.byte_add(size_of::<Obj<'g>>()).cast::<Slot<'g>>();
+            let items = Items::inside(tail, v, ROOMS[at]);
+            let p = p.as_ptr();
+            (&raw mut (*p).slots).write(Slots::new(shape.id.get(), tail, 0, 0));
+            (&raw mut (*p).shape).write(Cell::new(shape));
+            (&raw mut (*p).kind).write(Kind::Array(items));
+            &*p
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn larger(&self, room: usize) -> NonNull<Obj<'g>> {
+        let mut large = self.large.borrow_mut();
+        large.push(new_chunk(step(room)));
+        match large.last() {
+            Some(c) => start_of(c).cast(),
+            None => unreachable!("a chunk was added"),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.pools.iter().map(Pool::len).sum::<usize>() + self.large.borrow().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How many objects there is room for.
+    pub fn capacity(&self) -> usize {
+        self.pools.iter().map(Pool::capacity).sum::<usize>() + self.large.borrow().len()
+    }
+
+    pub(crate) fn each(&self, mut f: impl FnMut(&Obj<'g>)) {
+        self.pools.iter().for_each(|p| p.each(&mut f));
+        for c in self.large.borrow().iter() {
+            // SAFETY: each has an object at its start.
+            f(unsafe { start_of(c).cast::<Obj<'g>>().as_ref() });
+        }
+    }
+
+    fn sweep(&self, keep: usize) {
+        self.pools.iter().for_each(|p| p.sweep(keep));
+        self.large.borrow_mut().retain(|c| {
+            let p = start_of(c).cast::<Obj<'g>>();
+            // SAFETY: as in `Pool::sweep`; the chunk goes with the object.
+            unsafe {
+                let stays = p.as_ref().mark().replace(false);
+                if !stays {
+                    p.drop_in_place();
+                }
+                stays
+            }
+        });
+    }
+}
+
+impl Drop for Objs<'_> {
+    fn drop(&mut self) {
+        for c in self.large.get_mut() {
+            // SAFETY: as in `sweep`.
+            unsafe { start_of(c).cast::<Obj<'_>>().drop_in_place() };
+        }
     }
 }
 
@@ -316,6 +493,13 @@ pub struct Tracer<'g> {
 }
 
 impl<'g> Tracer<'g> {
+    #[inline]
+    pub fn slot(&mut self, s: &Slot<'g>) {
+        if s.on_heap() {
+            self.value(s.get());
+        }
+    }
+
     pub fn value(&mut self, v: V<'g>) {
         match v {
             V::Obj(o) => self.obj(o),
@@ -338,7 +522,7 @@ impl<'g> Tracer<'g> {
     }
 
     pub fn obj(&mut self, o: &'g Obj<'g>) {
-        if !o.mark.replace(true) {
+        if !o.slots.mark.replace(true) {
             self.gray.push(o);
         }
     }
@@ -726,7 +910,7 @@ pub(crate) fn local_offset_seconds(_: i64) -> i32 {
 
 #[derive(Default)]
 pub struct Pools<'g> {
-    pub objs: Pool<Obj<'g>>,
+    pub objs: Objs<'g>,
     pub strs: Pool<JsStr>,
     pub bigs: Pool<crate::bigint::JsBig>,
     pub cells: Pool<VarCell<'g>>,

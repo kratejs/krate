@@ -1,10 +1,11 @@
 //! The built-ins of the language that the scripts of Krate sites use.
 
+use crate::items::Items;
+use crate::slot::Slot;
 use crate::co::In;
 use crate::object_api::{self, to_object};
 use crate::regexp_api;
 use crate::replace::What;
-use crate::slots::Slots;
 use crate::array_api;
 use crate::object::{
     ACC, C, DEFAULT, E, HIDDEN, IterState, Kind, Obj, Prop, Regex, Table, W,
@@ -79,19 +80,19 @@ impl<'g> Ctx<'g> {
         proto
     }
 
-    fn items(&'g self, v: V<'g>) -> R<'g, &'g RefCell<Vec<V<'g>>>> {
+    fn elements(&'g self, v: V<'g>) -> R<'g, &'g Items<'g>> {
         match v {
             V::Obj(o) => match &o.kind {
                 Kind::Array(a) => Ok(a),
                 _ => {
                     // A method borrowed for something like an array.
                     let list = self.array_like(v)?;
-                    self.items(self.array(list))
+                    self.elements(self.array(list))
                 }
             },
             V::Str(_) => {
                 let list = self.list(v)?;
-                self.items(self.array(list))
+                self.elements(self.array(list))
             }
             _ => self.type_error("Array method called on null or undefined"),
         }
@@ -102,13 +103,13 @@ impl<'g> Ctx<'g> {
     fn writing(
         &'g self,
         this: V<'g>,
-        f: impl FnOnce(&'g RefCell<Vec<V<'g>>>) -> R<'g>,
+        f: impl FnOnce(&'g Items<'g>) -> R<'g>,
     ) -> R<'g> {
         let V::Obj(o) = this else {
-            return f(self.items(this)?);
+            return f(self.elements(this)?);
         };
         if let Kind::Array(a) = &o.kind {
-            if o.fixed.get() {
+            if o.fixed() {
                 return self.type_error("Cannot change a frozen array");
             }
             return f(a);
@@ -122,7 +123,7 @@ impl<'g> Ctx<'g> {
             return Ok(V::Undef);
         };
         let out = f(items)?;
-        let after = items.borrow().clone();
+        let after = items.list();
         for i in 0..after.len().max(before) {
             match after.get(i) {
                 Some(x) if !matches!(x, V::Empty) => {
@@ -144,15 +145,15 @@ impl<'g> Ctx<'g> {
         args: &[V<'g>],
         mut done: impl FnMut(usize, V<'g>, V<'g>) -> bool,
     ) -> R<'g, ()> {
-        let a = self.items(this)?;
+        let a = self.elements(this)?;
         let f = arg(args, 0);
         if self.type_of(f) != "function" {
             let what = self.show(f);
             return self.type_error(&format!("{what} is not a function"));
         }
-        let n = a.borrow().len();
+        let n = a.len();
         for i in 0..n {
-            let Some(x) = a.borrow().get(i).copied() else {
+            let Some(x) = a.get(i) else {
                 break;
             };
             if matches!(x, V::Empty) {
@@ -229,7 +230,7 @@ impl<'g> Ctx<'g> {
         }
         let old = self.own(o, a)?;
         let new = self.read_descriptor(d)?;
-        if old.is_none() && o.fixed.get() {
+        if old.is_none() && o.fixed() {
             return self.type_error(&format!(
                 "Cannot define property {}, object is not extensible",
                 self.atom_name(a)
@@ -271,62 +272,68 @@ fn arg_obj<'g>(cx: Cx<'g>, args: &[V<'g>], i: usize) -> R<'g, &'g Obj<'g>> {
 
 static ARRAY: List = methods! {
     "push" 1 |cx, this, args| cx.writing(this, |a| {
-        let mut a = a.borrow_mut();
-        if a.capacity() == 0 {
-            *a = Vec::with_capacity(args.len().max(4));
+        match args {
+            [one] => a.push(*one),
+            all => a.extend(all),
         }
-        a.extend_from_slice(args);
         num(a.len() as f64)
     });
-    "pop" 0 |cx, this, _| cx.writing(this, |a| Ok(a.borrow_mut().pop().unwrap_or_default().solid()));
+    "pop" 0 |cx, this, _| cx.writing(this, |a| Ok(a.pop().unwrap_or_default().solid()));
     "shift" 0 |cx, this, _| cx.writing(this, |a| {
-        let mut a = a.borrow_mut();
-        Ok(if a.is_empty() { V::Undef } else { a.remove(0).solid() })
+        let first = a.get(0);
+        if first.is_some() {
+            a.splice(0..1, &[]);
+        }
+        Ok(first.unwrap_or_default().solid())
     });
     "unshift" 1 |cx, this, args| cx.writing(this, |a| {
-        a.borrow_mut().splice(0..0, args.iter().copied());
-        num(a.borrow().len() as f64)
+        a.splice(0..0, args);
+        num(a.len() as f64)
     });
     "slice" 2 |cx, this, args| {
-        let a = cx.items(this)?;
-        let n = a.borrow().len();
+        let a = cx.elements(this)?;
+        let n = a.len();
         let (from, to) = (cx.relative(arg(args, 0), n, 0)?, cx.relative(arg(args, 1), n, n)?);
-        let list = a.borrow().get(from..to.max(from)).unwrap_or(&[]).to_vec();
+        let list = a.borrow().get(from..to.max(from)).unwrap_or(&[]).iter().map(Slot::get).collect();
         array_api::made(cx, this, list)
     };
     "splice" 2 |cx, this, args| cx.writing(this, |a| {
-        let n = a.borrow().len();
+        let n = a.len();
         let from = cx.relative(arg(args, 0), n, 0)?;
         let count = match args.len() {
             0 => 0,
             1 => n - from,
             _ => (cx.to_num(args[1])?.max(0.0) as usize).min(n - from),
         };
-        let gone = a.borrow_mut().splice(from..from + count, args.get(2..).unwrap_or(&[]).iter().copied()).collect();
+        let gone = a.borrow()[from..from + count].iter().map(Slot::get).collect();
+        a.splice(from..from + count, args.get(2..).unwrap_or(&[]));
         array_api::made(cx, this, gone)
     });
     "concat" 1 |cx, this, args| {
         // Holes stay holes.
-        let mut out = cx.items(this)?.borrow().clone();
+        let mine = cx.elements(this)?;
+        let more = |v: &V<'_>| v.obj().and_then(|o| o.array()).map_or(1, Items::len);
+        let out = Items::with_room(mine.len() + args.iter().map(more).sum::<usize>());
+        out.extend_from(mine);
         for v in args {
             match v {
-                V::Obj(o) if let Some(a) = o.array() => out.extend_from_slice(&a.borrow()),
+                V::Obj(o) if let Some(a) = o.array() => out.extend_from(a),
                 v => out.push(*v),
             }
         }
         array_api::made(cx, this, out)
     };
     "map" 1 |cx, this, args| {
-        let mut out = Vec::new();
+        let out = Items::with_room(cx.elements(this)?.len());
         cx.each(this, args, |i, _, r| { out.resize(i, V::Empty); out.push(r); false })?;
-        let n = cx.items(this)?.borrow().len();
+        let n = cx.elements(this)?.len();
         if out.len() < n {
             out.resize(n, V::Empty);
         }
         array_api::made(cx, this, out)
     };
     "filter" 1 |cx, this, args| {
-        let mut out = Vec::new();
+        let out = Items::default();
         cx.each(this, args, |_, x, r| { if r.truthy() { out.push(x) } false })?;
         array_api::made(cx, this, out)
     };
@@ -346,19 +353,22 @@ static ARRAY: List = methods! {
     "findLastIndex" 1 |cx, this, args| find_last(cx, this, args).map(|r| V::Num(r.0));
     "findLast" 1 |cx, this, args| find_last(cx, this, args).map(|r| r.1);
     "indexOf" 1 |cx, this, args| {
-        let a = cx.items(this)?.borrow();
+        let a = cx.elements(this)?.borrow();
         let from = cx.relative(arg(args, 1), a.len(), 0)?;
         let x = arg(args, 0);
-        num(a[from..].iter().position(|v| v.strict_eq(x)).map_or(-1.0, |i| (i + from) as f64))
+        num(place_of(&a[from..], x).map_or(-1.0, |i| (i + from) as f64))
     };
     "lastIndexOf" 1 |cx, this, args| {
-        let a = cx.items(this)?.borrow();
+        let a = cx.elements(this)?.borrow();
         let x = arg(args, 0);
-        num(a.iter().rposition(|v| v.strict_eq(x)).map_or(-1.0, |i| i as f64))
+        num(a.iter().rposition(|v| v.get().strict_eq(x)).map_or(-1.0, |i| i as f64))
     };
     "includes" 1 |cx, this, args| {
-        let a = cx.items(this)?.borrow();
-        boolean(a.iter().any(|v| v.solid().same_value_zero(arg(args, 0))))
+        let a = cx.elements(this)?.borrow();
+        boolean(match arg(args, 0) {
+            x @ (V::Undef | V::Num(_)) => a.iter().any(|v| v.get().solid().same_value_zero(x)),
+            x => place_of(&a, x).is_some(),
+        })
     };
     "join" 1 |cx, this, args| {
         let list = cx.array_like(this)?;
@@ -385,12 +395,14 @@ static ARRAY: List = methods! {
         }
     };
     "reverse" 0 |cx, this, _| cx.writing(this, |a| {
-        a.borrow_mut().reverse();
+        let mut list = a.list();
+        list.reverse();
+        list.iter().enumerate().for_each(|(i, v)| _ = a.set(i, *v));
         Ok(this)
     });
     "sort" 1 |cx, this, args| cx.writing(this, |a| {
-        let sorted = sort(cx, a.borrow().clone(), arg(args, 0))?;
-        *a.borrow_mut() = sorted;
+        let sorted = sort(cx, a.list(), arg(args, 0))?;
+        a.take_from(sorted.into());
         Ok(this)
     });
     "toSorted" 1 |cx, this, args| {
@@ -427,14 +439,15 @@ static ARRAY: List = methods! {
         Ok(cx.array(list))
     };
     "copyWithin" 2 |cx, this, args| cx.writing(this, |a| {
-        let n = a.borrow().len();
+        let n = a.len();
         let to = cx.relative(arg(args, 0), n, 0)?;
         let from = cx.relative(arg(args, 1), n, 0)?;
         let end = cx.relative(arg(args, 2), n, n)?;
         let count = end.saturating_sub(from).min(n - to);
-        let mut a = a.borrow_mut();
+        // The length is that of now: what converts the numbers may change it.
         if from + count <= a.len() && to + count <= a.len() {
-            a.copy_within(from..from + count, to);
+            let part: Vec<_> = a.borrow()[from..from + count].iter().map(Slot::get).collect();
+            part.iter().enumerate().for_each(|(i, v)| _ = a.set(to + i, *v));
         }
         Ok(this)
     });
@@ -452,37 +465,50 @@ static ARRAY: List = methods! {
         Ok(cx.text(out.finish()))
     };
     "fill" 1 |cx, this, args| cx.writing(this, |a| {
-        let n = a.borrow().len();
+        let n = a.len();
         let (from, to) = (cx.relative(arg(args, 1), n, 0)?, cx.relative(arg(args, 2), n, n)?);
-        if let Some(s) = a.borrow_mut().get_mut(from..to) {
-            s.fill(arg(args, 0));
+        for s in a.borrow().get(from..to).unwrap_or(&[]) {
+            s.set(arg(args, 0));
         }
         Ok(this)
     });
     "at" 1 |cx, this, args| {
-        let a = cx.items(this)?.borrow();
+        let a = cx.elements(this)?;
+        let len = a.len() as f64;
         let n = cx.to_num(arg(args, 0))?.trunc();
-        let i = if n < 0.0 { a.len() as f64 + n } else { n };
-        Ok(if i < 0.0 { V::Undef } else { a.get(i as usize).copied().unwrap_or_default().solid() })
+        let i = if n < 0.0 { len + n } else { n };
+        Ok(if i < 0.0 { V::Undef } else { a.get(i as usize).unwrap_or_default().solid() })
     };
     "flat" 0 |cx, this, args| {
         let depth = if args.is_empty() { 1.0 } else { cx.to_num(args[0])? };
         let mut out = Vec::new();
         flatten(cx, this, depth, &mut out)?;
-        array_api::made(cx, this, out)
+        array_api::made(cx, this, out.into())
     };
     "flatMap" 1 |cx, this, args| {
         let mut list = Vec::new();
         cx.each(this, args, |_, _, r| { list.push(r); false })?;
         let mut out = Vec::new();
         flatten(cx, cx.array(list), 1.0, &mut out)?;
-        array_api::made(cx, this, out)
+        array_api::made(cx, this, out.into())
     };
     "keys" 0 |cx, this, _| iterate(cx, this, 0);
     "values" 0 |cx, this, _| iterate(cx, this, 1);
     "entries" 0 |cx, this, _| iterate(cx, this, 2);
     "@@iterator" 0 |cx, this, _| iterate(cx, this, 1);
 };
+
+/// Where the first element is that is `===` to `x`.
+fn place_of<'g>(list: &[Slot<'g>], x: V<'g>) -> Option<usize> {
+    match x {
+        V::Num(_) | V::Str(_) | V::Big(_) => list.iter().position(|v| v.get().strict_eq(x)),
+        // Equal to nothing but itself.
+        _ => {
+            let x = Slot::of(x);
+            list.iter().position(|v| v.same(&x))
+        }
+    }
+}
 
 fn join<'g>(cx: Cx<'g>, list: Vec<V<'g>>, sep: V<'g>) -> R<'g> {
     let mut out = Builder::default();
@@ -508,10 +534,10 @@ fn iterate<'g>(cx: Cx<'g>, this: V<'g>, what: u8) -> R<'g> {
 }
 
 fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
-    let a = cx.items(this)?;
-    let n = a.borrow().len();
+    let a = cx.elements(this)?;
+    let n = a.len();
     for i in (0..n).rev() {
-        let x = a.borrow().get(i).copied().unwrap_or_default().solid();
+        let x = a.get(i).unwrap_or_default().solid();
         if cx
             .call(arg(args, 0), arg(args, 1), &[x, V::Num(i as f64), this])?
             .truthy()
@@ -523,10 +549,10 @@ fn find_last<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)>
 }
 
 fn find_first<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)> {
-    let a = cx.items(this)?;
-    let n = a.borrow().len();
+    let a = cx.elements(this)?;
+    let n = a.len();
     for i in 0..n {
-        let x = a.borrow().get(i).copied().unwrap_or_default().solid();
+        let x = a.get(i).unwrap_or_default().solid();
         if cx
             .call(arg(args, 0), arg(args, 1), &[x, V::Num(i as f64), this])?
             .truthy()
@@ -541,20 +567,20 @@ fn find_first<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g, (f64, V<'g>)
 }
 
 fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
-    let a = cx.items(this)?;
+    let a = cx.elements(this)?;
     let f = arg(args, 0);
     if cx.type_of(f) != "function" {
         let what = cx.show(f);
         return cx.type_error(&format!("{what} is not a function"));
     }
-    let n = a.borrow().len();
+    let n = a.len();
     let mut places = (0..n).map(|i| if right { n - 1 - i } else { i });
     // Holes are skipped, and the array may shrink while it is read.
     let next = |places: &mut dyn Iterator<Item = usize>| {
         for i in places {
-            match a.borrow().get(i) {
+            match a.get(i) {
                 None | Some(V::Empty) => {}
-                Some(x) => return Some((i, *x)),
+                Some(x) => return Some((i, x)),
             }
         }
         None
@@ -574,7 +600,7 @@ fn reduce<'g>(cx: Cx<'g>, this: V<'g>, args: &[V<'g>], right: bool) -> R<'g> {
 
 fn flatten<'g>(cx: Cx<'g>, v: V<'g>, depth: f64, out: &mut Vec<V<'g>>) -> R<'g, ()> {
     cx.check_stack()?;
-    let items = cx.items(v)?.borrow().clone();
+    let items = cx.elements(v)?.list();
     for x in items {
         match x {
             V::Empty => {}
@@ -877,12 +903,12 @@ pub fn regex_exec<'g>(cx: Cx<'g>, re: &'g Obj<'g>, s: &'g JsStr) -> R<'g> {
     }
     let shape = cx.matched.get_or_init(|| {
         let names = [cx.names.index, cx.names.input, cx.names.groups];
-        let bare = cx.array_object(Vec::new()).shape();
+        let bare = cx.items(Items::default()).shape();
         names.iter().fold(bare, |s, n| cx.next_shape(s, *n, DEFAULT))
     });
-    let slots = Slots::from_slice(&[V::Num(whole.start as f64), V::Str(s), groups]);
-    let kind = Kind::Array(RefCell::new(list));
-    let out = V::Obj(cx.pools.objs.object(shape, slots, kind));
+    let values = [V::Num(whole.start as f64), V::Str(s), groups];
+    let kind = Kind::Array(list);
+    let out = V::Obj(cx.pools.objs.make(shape, kind, &[], &values, 0));
     if r.flags.contains('d') {
         let pair = |g: Option<std::ops::Range<usize>>| {
             g.map_or(V::Undef, |g| {
@@ -1355,12 +1381,16 @@ fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
         _ if v.nullish() => return cx.type_error("Cannot convert undefined or null to object"),
         _ => return Ok(cx.array(Vec::new())),
     };
-    let mut out = Vec::new();
-    for a in cx.enum_keys(o)? {
-        if what == 0 {
-            out.push(cx.atom_value(a));
-            continue;
-        }
+    let names = match cx.listed(o) {
+        Some(names) => names,
+        None => cx.enum_keys(o)?.into(),
+    };
+    if what == 0 {
+        let names = names.iter().map(|a| cx.atom_value(*a)).collect();
+        return Ok(V::Obj(cx.items(names)));
+    }
+    let out = Items::with_room(names.len());
+    for a in names.iter().copied() {
         // A getter that ran may have taken a later one away or hidden it.
         let x = match cx.own(o, a)? {
             Some(p) if p.flags() & E != 0 => match p {
@@ -1371,10 +1401,10 @@ fn key_values<'g>(cx: Cx<'g>, v: V<'g>, what: u8) -> R<'g> {
         };
         out.push(match what {
             1 => x,
-            _ => cx.array(vec![cx.atom_value(a), x]),
+            _ => cx.array_of(&[cx.atom_value(a), x]),
         });
     }
-    Ok(cx.array(out))
+    Ok(V::Obj(cx.items(out)))
 }
 
 static OBJECT_STATIC: List = methods! {
@@ -1520,12 +1550,12 @@ fn freeze<'g>(cx: Cx<'g>, args: &[V<'g>], without: u8) -> R<'g> {
                 }
             }
         }
-        if matches!(o.kind, Kind::Proxy(..)) {
+        if matches!(o.kind, Kind::Proxy) {
             if !cx.prevent(o)? {
                 return cx.type_error("'preventExtensions' on proxy: trap returned falsish");
             }
         } else {
-            o.fixed.set(true);
+            o.fix();
         }
     }
     Ok(arg(args, 0))
@@ -1540,13 +1570,14 @@ static BOUND: FnInfo = FnInfo::new("bound", bound, 0, FnKind::Arrow);
 
 /// The function a bound one calls and all its arguments.
 pub(crate) fn unbind<'g>(
-    func: &crate::object::Func<'g>,
+    f: &'g Obj<'g>,
     args: &[V<'g>],
 ) -> Option<(V<'g>, Vec<V<'g>>)> {
-    std::ptr::eq(func.info, &BOUND).then(|| {
-        let mut all = func.env[2..].to_vec();
+    f.func().is_some_and(|i| std::ptr::eq(i, &BOUND)).then(|| {
+        let env = f.env();
+        let mut all = env[2..].to_vec();
         all.extend_from_slice(args);
-        (func.env[0], all)
+        (env[0], all)
     })
 }
 
@@ -1563,14 +1594,12 @@ static FUNCTION: List = methods! {
         let mut env = vec![this, arg(args, 0)];
         env.extend_from_slice(args.get(1..).unwrap_or(&[]));
         let f = cx.func(&BOUND, &env);
-        if let V::Obj(o) = f && let Some(func) = o.func() {
+        if let V::Obj(o) = f {
             let name = match cx.get_atom(this, cx.names.name)? {
                 V::Str(s) => s.utf8().into_owned(),
                 _ => String::new(),
             };
-            if let V::Str(s) = cx.str(&format!("bound {name}")) {
-                func.extra().name.set(Some(s));
-            }
+            cx.name_function(f, cx.str(&format!("bound {name}")));
             let len = cx.get_atom(this, cx.names.length)?;
             let len = (cx.to_num(len)? - args.len().saturating_sub(1) as f64).max(0.0);
             cx.define(o, cx.names.length, V::Num(len), C);
@@ -1589,7 +1618,7 @@ fn this_value<'g>(cx: Cx<'g>, this: V<'g>, kind: &str, name: &str) -> R<'g> {
         V::Obj(Obj {
             kind: Kind::Boxed(v),
             ..
-        }) => *v,
+        }) => v.get(),
         // The prototype is a wrapper of its own.
         V::Obj(o) if std::ptr::eq(o, cx.proto(P::String)) && kind == "string" => cx.str(""),
         V::Obj(o) if std::ptr::eq(o, cx.proto(P::Number)) && kind == "number" => V::Num(0.0),
@@ -1779,9 +1808,9 @@ static REFLECT: List = methods! {
         let list = cx.array_like(arg(args, 1))?;
         let target = *args.get(2).unwrap_or(&args[0]);
         let constructs = target.obj().and_then(|t| t.func()).is_some_and(|f| {
-            !matches!(f.info.kind, FnKind::Arrow | FnKind::Generator)
+            !matches!(f.kind, FnKind::Arrow | FnKind::Generator)
         });
-        if !constructs && !matches!(target.obj().map(|t| &t.kind), Some(Kind::Proxy(..))) {
+        if !constructs && !matches!(target.obj().map(|t| &t.kind), Some(Kind::Proxy)) {
             return cx.type_error("newTarget is not a constructor");
         }
         cx.construct_as(arg(args, 0), &list, target)
@@ -1807,7 +1836,7 @@ static REFLECT: List = methods! {
     "isExtensible" 1 |cx, _, args| boolean(cx.extensible(arg_obj(cx, args, 0)?)?);
     "preventExtensions" 1 |cx, _, args| {
         let o = arg_obj(cx, args, 0)?;
-        if matches!(o.kind, Kind::Proxy(..)) {
+        if matches!(o.kind, Kind::Proxy) {
             return boolean(cx.prevent(o)?);
         }
         freeze(cx, args, 0)?;
@@ -2142,7 +2171,7 @@ impl<'g> Writer<'_, 'g> {
             ..
         }) = v
         {
-            v = *p;
+            v = p.get();
         }
         match v {
             V::Big(_) => return cx.type_error("Do not know how to serialize a BigInt"),
@@ -2287,9 +2316,9 @@ fn make_error<'g>(cx: Cx<'g>, p: P, args: &[V<'g>]) -> R<'g> {
 fn make_table<'g>(cx: Cx<'g>, p: P, args: &[V<'g>]) -> R<'g> {
     let map = matches!(p, P::Map | P::WeakMap);
     let kind = match p {
-        P::Map => Kind::Map(RefCell::default()),
-        P::Set => Kind::Set(RefCell::default()),
-        _ => Kind::Weak(RefCell::default()),
+        P::Map => Kind::Map(Box::default()),
+        P::Set => Kind::Set(Box::default()),
+        _ => Kind::Weak(Box::default()),
     };
     let o = cx.alloc_new(p, kind)?;
     if !arg(args, 0).nullish() {
@@ -2346,7 +2375,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         ctor!("Object" 1 |cx, args| match arg(args, 0) {
             v @ V::Obj(_) => Ok(v),
             v if v.nullish() => Ok(V::Obj(cx.alloc_new(P::Object, Kind::Plain)?)),
-            v => { let p = cx.base(v, String::new)?; Ok(V::Obj(cx.alloc_with(p, Kind::Boxed(v)))) }
+            v => { let p = cx.base(v, String::new)?; Ok(V::Obj(cx.alloc_with(p, Kind::Boxed(Slot::of(v))))) }
         }),
         P::Object,
         OBJECT_STATIC,
@@ -2371,7 +2400,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             [V::Num(_)] => return cx.range_error("Invalid array length"),
             a => a.to_vec(),
         };
-        Ok(V::Obj(cx.alloc_new(P::Array, Kind::Array(RefCell::new(items)))?))
+        Ok(V::Obj(cx.alloc_new(P::Array, Kind::Array(items.into()))?))
     }), P::Array, statics! {
         "isArray" 1 |_cx, _, args| boolean(arg(args, 0).obj().is_some_and(array_api::is_array));
         "of" 0 |cx, this, args| array_api::of_class(cx, this, args.to_vec());
@@ -2400,7 +2429,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             Some(V::Sym(a)) => cx.str(&cx.atom_name(*a)),
             Some(v) => V::Str(cx.to_js(*v)?),
         };
-        if cx.new_target.get().nullish() { Ok(s) } else { Ok(V::Obj(cx.alloc_new(P::String, Kind::Boxed(s))?)) }
+        if cx.new_target.get().nullish() { Ok(s) } else { Ok(V::Obj(cx.alloc_new(P::String, Kind::Boxed(Slot::of(s)))?)) }
     }), P::String, statics! {
         "fromCharCode" 1 |cx, _, args| {
             let mut out = Builder::default();
@@ -2445,7 +2474,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             },
         };
         let n = V::Num(n);
-        if cx.new_target.get().nullish() { Ok(n) } else { Ok(V::Obj(cx.alloc_new(P::Number, Kind::Boxed(n))?)) }
+        if cx.new_target.get().nullish() { Ok(n) } else { Ok(V::Obj(cx.alloc_new(P::Number, Kind::Boxed(Slot::of(n)))?)) }
     }), P::Number, NUMBER_STATIC);
     for (n, v) in [
         ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0),
@@ -2465,7 +2494,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
             if cx.new_target.get().nullish() {
                 Ok(b)
             } else {
-                Ok(V::Obj(cx.alloc_new(P::Boolean, Kind::Boxed(b))?))
+                Ok(V::Obj(cx.alloc_new(P::Boolean, Kind::Boxed(Slot::of(b)))?))
             }
         }),
         P::Boolean,

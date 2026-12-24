@@ -9,6 +9,7 @@ use std::cell::Cell;
 
 /// A name of a property: a string or a symbol, as a number.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[repr(transparent)]
 pub struct Atom(pub u32);
 
 impl Atom {
@@ -26,21 +27,23 @@ impl Atom {
     }
 }
 
+/// The layout and the numbers are those `slot.rs` keeps values with.
 #[derive(Clone, Copy, Default)]
+#[repr(C, u8)]
 pub enum V<'g> {
+    Num(f64) = 0,
     #[default]
-    Undef,
+    Undef = 1,
     /// A binding before its declaration ran, and a hole of an array.
-    Empty,
-    Null,
-    Bool(bool),
-    Num(f64),
-    Str(&'g JsStr),
-    Sym(Atom),
-    Big(&'g crate::bigint::JsBig),
-    Obj(&'g Obj<'g>),
+    Empty = 2,
+    Null = 3,
+    Bool(bool) = 4,
+    Sym(Atom) = 5,
+    Str(&'g JsStr) = 6,
+    Big(&'g crate::bigint::JsBig) = 7,
+    Obj(&'g Obj<'g>) = 8,
     /// A captured variable, only in the environment of a function.
-    Cell(&'g VarCell<'g>),
+    Cell(&'g VarCell<'g>) = 9,
 }
 
 /// An exception is on its way; `Ctx::exc` has it.

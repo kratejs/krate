@@ -7,6 +7,7 @@ use super::{Core, Direct, Fun, Var, elements, own_slot, region};
 use crate::dom::direct::{fragment, host_of, node_id};
 use crate::dom::node;
 use crate::heap::Tracer;
+use crate::items::Items;
 use crate::object::{DEFAULT, Kind, Obj, Prop};
 use crate::rt::{Cx, FnInfo, FnKind, Module, P, arg};
 use crate::value::{Atom, FastMap, HashKey, R, Thrown, V};
@@ -115,7 +116,7 @@ pub fn child_owner<'g>(c: Core<'g>, name: Option<V<'g>>) -> V<'g> {
             ..
         }) = get(c, p, CHILDREN)
     {
-        l.borrow_mut().push(owner);
+        l.push(owner);
     }
     owner
 }
@@ -139,7 +140,7 @@ pub fn with_owner<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -
 }
 
 /// The components in one.
-pub fn children<'g>(c: Core<'g>, owner: &'g Obj<'g>) -> Option<&'g RefCell<Vec<V<'g>>>> {
+pub fn children<'g>(c: Core<'g>, owner: &'g Obj<'g>) -> Option<&'g Items<'g>> {
     get(c, owner, CHILDREN).obj().and_then(|o| o.array())
 }
 
@@ -154,7 +155,7 @@ pub fn is_disposed<'g>(c: Core<'g>, owner: &'g Obj<'g>) -> bool {
 /// Gives an owner a hook; false when it has ended.
 pub fn add_hook<'g>(c: Core<'g>, owner: &'g Obj<'g>, hook: V<'g>) -> bool {
     if let Some(l) = get(c, owner, HOOKS).obj().and_then(|o| o.array()) {
-        l.borrow_mut().push(hook);
+        l.push(hook);
     }
     !is_disposed(c, owner)
 }
@@ -189,17 +190,19 @@ pub fn end_owner<'g>(c: Core<'g>, v: V<'g>) -> R<'g, ()> {
             ..
         }) = get(c, parent, CHILDREN)
     {
-        let mut l = l.borrow_mut();
         // The newest go first when a page is left, so look from both ends.
-        let same = |x: &V<'g>| matches!(x, V::Obj(o) if std::ptr::eq(*o, owner));
+        let same = |x: V<'g>| matches!(x, V::Obj(o) if std::ptr::eq(o, owner));
         if l.last().is_some_and(same) {
             l.pop();
-        } else if let Some(i) = l.iter().position(same) {
-            l.remove(i);
+        } else {
+            let at = l.borrow().iter().position(|x| same(x.get()));
+            if let Some(i) = at {
+                l.splice(i..i + 1, &[]);
+            }
         }
     }
     if !passive.is_empty() {
-        c.arr(Var::PassiveCleanups).borrow_mut().extend(passive);
+        c.arr(Var::PassiveCleanups).extend(&passive);
         c.call(Fun::SchedulePassive, &[])?;
     }
     Ok(())
@@ -250,7 +253,7 @@ fn end_tree<'g>(
         }
     }
     let children = match get(c, owner, CHILDREN) {
-        V::Obj(o) => o.array().map(|a| a.borrow().clone()).unwrap_or_default(),
+        V::Obj(o) => o.array().map(|a| a.list()).unwrap_or_default(),
         _ => Vec::new(),
     };
     for child in children.into_iter().filter_map(V::obj) {
@@ -269,7 +272,7 @@ pub fn dispose_tree<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>])
     if let V::Obj(o) = arg(args, 2)
         && let Some(l) = o.array()
     {
-        l.borrow_mut().extend(passive);
+        l.extend(&passive);
     }
     Ok(V::Undef)
 }
@@ -568,7 +571,7 @@ fn fresh<'g>(c: Core<'g>, props: V<'g>) -> R<'g> {
     };
     let nodes = node_id(children).is_some()
         || matches!(children, V::Obj(Obj { kind: Kind::Array(a), .. })
-            if a.borrow().iter().any(|v| node_id(*v).is_some()));
+            if a.borrow().iter().any(|v| node_id(v.get()).is_some()));
     let V::Obj(old) = props else {
         return Ok(props);
     };
@@ -680,7 +683,7 @@ pub fn once<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g
             let V::Obj(_) = of else {
                 return cx.type_error("Invalid value used as weak map key");
             };
-            let m = V::Obj(cx.alloc(P::Map, Kind::Map(RefCell::default())));
+            let m = V::Obj(cx.alloc(P::Map, Kind::Map(Box::default())));
             all.borrow_mut().insert(HashKey(of), m);
             m
         }
@@ -758,7 +761,7 @@ static ITEMS: FnInfo = FnInfo::new(
         let Some(state) = env[0].obj().and_then(|o| o.array()) else {
             return Ok(V::Undef);
         };
-        let at = |i: usize| state.borrow()[i];
+        let at = |i: usize| state.get(i).unwrap_or_default();
         let Some(m) = module_of(at(4)) else {
             return Ok(V::Undef);
         };
@@ -767,7 +770,7 @@ static ITEMS: FnInfo = FnInfo::new(
         }
         match region::value(cx, at(0)) {
             Ok(v) => {
-                state.borrow_mut()[2] = v;
+                state.set(2, v);
                 Ok(v)
             }
             Err(Thrown) => {
@@ -778,7 +781,7 @@ static ITEMS: FnInfo = FnInfo::new(
                 // The rows stay until the read succeeds.
                 let thenable = cx.get_named(e, "thenable")?;
                 let retry = region::wait(c, thenable, at(1), at(3))?;
-                state.borrow_mut()[3] = retry;
+                state.set(3, retry);
                 Ok(at(2))
             }
         }

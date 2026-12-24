@@ -1,7 +1,8 @@
 //! The realm: names, prototypes, calls, errors and modules.
 
 use crate::heap::{Pools, Tracer};
-use crate::object::{C, DEFAULT, Func, HIDDEN, Kind, Obj, Shape, Slots};
+use crate::items::Items;
+use crate::object::{C, DEFAULT, Given, HIDDEN, Kind, Obj, Shape};
 use crate::regs::{In, Out};
 use crate::value::*;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -18,12 +19,12 @@ pub type Cx<'g> = &'g Ctx<'g>;
 pub type Code = for<'g> fn(Cx<'g>, &[V<'g>], V<'g>, &[V<'g>]) -> R<'g>;
 /// The same with everything in registers, as compiled functions and the lists
 /// of built-ins have it.
-pub type Fast = for<'g> fn(Cx<'g>, &Func<'g>, In<'g>, &[V<'g>]) -> Out<'g>;
+pub type Fast = for<'g> fn(Cx<'g>, &'g Obj<'g>, In<'g>, &[V<'g>]) -> Out<'g>;
 
 /// Runs a function of the slower kind.
-fn forward<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
-    match me.info.slow {
-        Some(f) => Out::of(f(cx, &me.env, this.v(), args)),
+fn forward<'g>(cx: Cx<'g>, me: &'g Obj<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+    match me.func().and_then(|f| f.slow) {
+        Some(f) => Out::of(f(cx, me.env(), this.v(), args)),
         None => Out::of(Ok(V::Undef)),
     }
 }
@@ -530,11 +531,8 @@ impl<'g> Ctx<'g> {
     }
 
     pub(crate) fn init(&'g self) {
-        let object = self
-            .pools
-            .objs
-            .object(self.no_proto(), Slots::default(), Kind::Plain);
-        object.is_proto.set(true);
+        let object = self.alloc(None, Kind::Plain);
+        object.set_proto_of_some();
         #[cfg(feature = "dom")]
         let count = BUILTINS + crate::dom::H::COUNT;
         #[cfg(not(feature = "dom"))]
@@ -543,7 +541,7 @@ impl<'g> Ctx<'g> {
         self.protos[0].set(Some(object));
         for slot in &self.protos[1..count] {
             let p = self.alloc_with(object, Kind::Plain);
-            p.is_proto.set(true);
+            p.set_proto_of_some();
             slot.set(Some(p));
         }
         let global = self.object();
@@ -958,7 +956,7 @@ impl<'g> Ctx<'g> {
         self.text(Text::Wide(Box::new([u])))
     }
 
-    fn no_proto(&'g self) -> &'g Shape<'g> {
+    pub(crate) fn no_proto(&'g self) -> &'g Shape<'g> {
         self.none
             .get_or_init(|| self.pools.shapes.alloc(Shape::root(None)))
     }
@@ -968,11 +966,19 @@ impl<'g> Ctx<'g> {
         let Some(p) = proto else {
             return self.no_proto();
         };
-        let key = std::ptr::from_ref(p) as usize;
-        if let Some(s) = self.by_proto.borrow().get(&key) {
+        let own = &p.shape().root;
+        if let Some((of, s)) = own.get()
+            && std::ptr::eq(of, p)
+        {
             return s;
         }
-        if !p.is_proto.replace(true) {
+        let key = std::ptr::from_ref(p) as usize;
+        let known = self.by_proto.borrow().get(&key).copied();
+        if let Some(s) = known {
+            own.set(Some((p, s)));
+            return s;
+        }
+        if !p.set_proto_of_some() {
             self.epoch.set(self.epoch.get().wrapping_add(1));
         }
         let s = self.pools.shapes.alloc(Shape::root(Some(p)));
@@ -993,8 +999,7 @@ impl<'g> Ctx<'g> {
             let proto = self.proto(P::Object);
             self.pools.shapes.alloc(Shape::root(Some(proto)))
         });
-        let kind = Kind::Direct(Box::new(d));
-        self.pools.objs.object(shape, Slots::default(), kind)
+        self.alloc_at(shape, Kind::Direct(Box::new(d)))
     }
 
     /// The empty shape of objects with a built-in prototype.
@@ -1019,13 +1024,25 @@ impl<'g> Ctx<'g> {
             None => self.no_proto(),
             Some(p) => self.root_at(p),
         };
-        self.pools.objs.object(shape, Slots::default(), kind)
+        self.alloc_at(shape, kind)
+    }
+
+    /// An object without properties, of a kind that has nothing in `Obj::env`.
+    #[inline(always)]
+    pub(crate) fn alloc_at(&'g self, shape: &'g Shape<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
+        let room = kind.room();
+        self.pools.objs.make(shape, kind, &[], &[], room)
     }
 
     pub fn alloc_with(&'g self, proto: &'g Obj<'g>, kind: Kind<'g>) -> &'g Obj<'g> {
-        self.pools
-            .objs
-            .object(self.root_of(Some(proto)), Slots::default(), kind)
+        self.alloc_at(self.root_of(Some(proto)), kind)
+    }
+
+    /// An instance: with room for as many properties as those before it got.
+    fn instance(&'g self, proto: &'g Obj<'g>) -> &'g Obj<'g> {
+        let shape = self.root_of(Some(proto));
+        let room = shape.room.get() as usize;
+        self.pools.objs.make(shape, Kind::Plain, &[], &[], room)
     }
 
     /// The object a constructor makes: of `new.target` when a class extends it.
@@ -1043,13 +1060,29 @@ impl<'g> Ctx<'g> {
         self.alloc(P::Object, Kind::Plain)
     }
 
-    #[inline(always)]
-    pub fn array(&'g self, items: Vec<V<'g>>) -> V<'g> {
-        V::Obj(self.array_object(items))
+    /// The same for `n` properties, or for three when none are known.
+    pub(crate) fn plain(&'g self, n: usize) -> &'g Obj<'g> {
+        let room = if n == 0 { 3 } else { n.min(48) };
+        self.pools.objs.make(self.root_at(P::Object), Kind::Plain, &[], &[], room)
     }
 
-    pub(crate) fn array_object(&'g self, items: Vec<V<'g>>) -> &'g Obj<'g> {
-        self.alloc(P::Array, Kind::Array(RefCell::new(items)))
+    #[inline(always)]
+    pub fn array(&'g self, items: Vec<V<'g>>) -> V<'g> {
+        V::Obj(self.items(items.into()))
+    }
+
+    /// An array of what a literal has.
+    #[inline(always)]
+    pub fn array_of(&'g self, items: &[V<'g>]) -> V<'g> {
+        V::Obj(self.array_with(items))
+    }
+
+    fn array_with(&'g self, items: &[V<'g>]) -> &'g Obj<'g> {
+        self.pools.objs.array(self.root_at(P::Array), items)
+    }
+
+    pub(crate) fn items(&'g self, items: Items<'g>) -> &'g Obj<'g> {
+        self.alloc_at(self.root_at(P::Array), Kind::Array(items))
     }
 
     /// An object literal whose names are all known: the shape is found once
@@ -1080,9 +1113,7 @@ impl<'g> Ctx<'g> {
             m.shapes[site].set(Some(s));
             s
         });
-        self.pools
-            .objs
-            .object(shape, Slots::from_slice(values), Kind::Plain)
+        self.pools.objs.make(shape, Kind::Plain, &[], values, 0)
     }
 
     #[inline(always)]
@@ -1103,24 +1134,7 @@ impl<'g> Ctx<'g> {
     }
 
     fn func_object(&'g self, info: &'static FnInfo, env: &[V<'g>]) -> &'g Obj<'g> {
-        self.pools.objs.object(
-            self.root_at(P::Function),
-            Slots::default(),
-            Kind::Func(Func::new(info, env)),
-        )
-    }
-
-    fn func_with(
-        &'g self,
-        info: &'static FnInfo,
-        env: &[V<'g>],
-        proto: &'g Obj<'g>,
-    ) -> &'g Obj<'g> {
-        if std::ptr::eq(proto, self.proto(P::Function)) {
-            self.func_object(info, env)
-        } else {
-            self.alloc_with(proto, Kind::Func(Func::new(info, env)))
-        }
+        self.pools.objs.make(self.root_at(P::Function), Kind::Func(info), env, &[], 0)
     }
 
     /// A class: the constructor and its prototype.
@@ -1139,7 +1153,11 @@ impl<'g> Ctx<'g> {
             }
             Some(_) => return self.type_error("Class extends value is not a constructor or null"),
         };
-        let f = self.func_with(info, env, of_class);
+        // Behind the variables is what `set_fields` sets.
+        let mut own = env.to_vec();
+        own.push(self.var(V::Undef));
+        let shape = self.root_of(Some(of_class));
+        let f = self.pools.objs.make(shape, Kind::Func(info), &own, &[], 3);
         let proto = match of_proto {
             Some(p) => self.alloc_with(p, Kind::Plain),
             None => self.alloc(None, Kind::Plain),
@@ -1151,16 +1169,15 @@ impl<'g> Ctx<'g> {
 
     /// A method of a class or literal.
     pub fn method(&'g self, home: V<'g>, a: Atom, f: V<'g>, kind: u8) {
-        let (V::Obj(home), V::Obj(o)) = (home, f) else {
+        let (V::Obj(home), V::Obj(_)) = (home, f) else {
             return;
         };
-        if let Some(func) = o.func() {
-            if func.info.name.is_empty()
-                && let V::Str(s) = self.atom_value(a)
-            {
-                func.extra().name.set(Some(s));
-            }
-        }
+        let prefix = match kind {
+            1 | 4 => "get ",
+            2 | 5 => "set ",
+            _ => "",
+        };
+        self.name_by_key(f, a, prefix);
         match kind {
             0 => self.define(home, a, f, HIDDEN),
             1 => self.define_acc(home, a, Some(f), None, C),
@@ -1173,8 +1190,8 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn set_fields(&'g self, class: V<'g>, f: V<'g>) {
-        if let (Some(c), Some(f)) = (class.obj().and_then(|c| c.func()), f.obj()) {
-            c.extra().fields.set(Some(f));
+        if let Some(at) = class.obj().and_then(|c| c.fields()) {
+            at.v.set(f);
         }
     }
 
@@ -1186,15 +1203,13 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn call_in(&'g self, f: In<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
-        if let V::Obj(Obj {
-            kind: Kind::Func(func),
-            ..
-        }) = f.v()
-            && !func.info.kind.is_class()
+        if let V::Obj(o) = f.v()
+            && let Some(func) = o.func()
+            && !func.kind.is_class()
         {
             // Not a `new`, whatever one before left behind.
             self.new_target.set(V::Undef);
-            return self.run_in(func, this, args);
+            return self.run_in(func, o, this, args);
         }
         self.call_other(f, this, args)
     }
@@ -1207,15 +1222,14 @@ impl<'g> Ctx<'g> {
     /// Calls what is no plain function.
     fn call_slow(&'g self, f: V<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
         if let V::Obj(o) = f {
-            if let Kind::Func(func) = &o.kind {
+            if let Some(func) = o.func() {
                 return self.type_error(&format!(
                     "Class constructor {} cannot be invoked without 'new'",
-                    func.info.name
+                    func.name
                 ));
             }
-            if let Kind::Proxy(target, handler) = &o.kind {
+            if let Some((target, handler)) = o.proxied() {
                 self.check_stack()?;
-                let handler = handler.get();
                 let trap = self.get_named(V::Obj(handler), "apply")?;
                 if trap.nullish() {
                     return self.call(V::Obj(target), this, args);
@@ -1254,15 +1268,27 @@ impl<'g> Ctx<'g> {
     }
 
     #[inline(always)]
-    fn run_in(&'g self, func: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {
+    fn run_in(
+        &'g self,
+        func: &'static FnInfo,
+        me: &'g Obj<'g>,
+        this: In<'g>,
+        args: &[V<'g>],
+    ) -> Out<'g> {
         if let Err(e) = self.check_stack() {
             return Out::of(Err(e));
         }
-        (func.info.code)(self, func, this, args)
+        (func.code)(self, me, this, args)
     }
 
-    fn run(&'g self, func: &Func<'g>, this: V<'g>, args: &[V<'g>]) -> R<'g> {
-        self.run_in(func, In::of(this), args).r()
+    fn run(
+        &'g self,
+        func: &'static FnInfo,
+        me: &'g Obj<'g>,
+        this: V<'g>,
+        args: &[V<'g>],
+    ) -> R<'g> {
+        self.run_in(func, me, In::of(this), args).r()
     }
 
     /// `v.name(args)`.
@@ -1286,14 +1312,12 @@ impl<'g> Ctx<'g> {
     ) -> Out<'g> {
         // As a rule the cache of the place has a function, and nothing is
         // between finding it and running it.
-        if let Some(V::Obj(Obj {
-            kind: Kind::Func(func),
-            ..
-        })) = self.known_method(v, a, ic)
-            && !func.info.kind.is_class()
+        if let Some(o) = self.known_method(v, a, ic)
+            && let Some(func) = o.func()
+            && !func.kind.is_class()
         {
             self.new_target.set(V::Undef);
-            return self.run_in(func, v, args);
+            return self.run_in(func, o, v, args);
         }
         self.call_method_slow(v, a, ic, args)
     }
@@ -1361,47 +1385,47 @@ impl<'g> Ctx<'g> {
             let what = self.show(f);
             return self.type_error(&format!("{what} is not a constructor"));
         };
-        if matches!(o.kind, Kind::Proxy(..)) {
+        if matches!(o.kind, Kind::Proxy) {
             // Called on itself, `new.target` is the proxy.
             return self.construct_proxy(o, args, target);
         }
         let Some(func) = o.func() else {
             return self.type_error("object is not a constructor");
         };
-        if let Some((bound, args)) = crate::builtins::unbind(func, args) {
+        if let Some((bound, args)) = crate::builtins::unbind(o, args) {
             // `new` of a bound function makes what the function it binds does.
             let target = if target.strict_eq(f) { bound } else { target };
             return self.construct_as(bound, &args, target);
         }
-        match func.info.kind {
+        match func.kind {
             FnKind::Arrow | FnKind::Generator => {
-                self.type_error(&format!("{} is not a constructor", func.info.name))
+                self.type_error(&format!("{} is not a constructor", func.name))
             }
             FnKind::Ctor => {
                 let same = target.strict_eq(f);
                 // Marks a call with `new` for constructors that are functions too.
                 self.new_target
                     .set(if same { V::Bool(true) } else { target });
-                let r = self.run(func, V::Undef, args);
+                let r = self.run(func, o, V::Undef, args);
                 self.new_target.set(V::Undef);
                 r
             }
             FnKind::Function | FnKind::Class => {
                 let proto = self.get_atom(target, self.names.prototype)?;
                 let this = match proto {
-                    V::Obj(p) => self.alloc_with(p, Kind::Plain),
+                    V::Obj(p) => self.instance(p),
                     _ => self.object(),
                 };
                 self.init_fields(o, V::Obj(this))?;
                 self.new_target.set(target);
-                let r = self.run(func, V::Obj(this), args);
+                let r = self.run(func, o, V::Obj(this), args);
                 self.new_target.set(V::Undef);
                 let r = r?;
                 Ok(if r.obj().is_some() { r } else { V::Obj(this) })
             }
             FnKind::Derived => {
                 self.new_target.set(target);
-                let r = self.run(func, V::Empty, args);
+                let r = self.run(func, o, V::Empty, args);
                 self.new_target.set(V::Undef);
                 r
             }
@@ -1409,7 +1433,7 @@ impl<'g> Ctx<'g> {
     }
 
     fn init_fields(&'g self, class: &'g Obj<'g>, this: V<'g>) -> R<'g, ()> {
-        if let Some(f) = class.func().and_then(|c| c.fields()) {
+        if let Some(f) = class.fields().and_then(|f| f.v.get().obj()) {
             self.call(V::Obj(f), this, &[])?;
         }
         Ok(())
@@ -1673,7 +1697,8 @@ impl<'g> Ctx<'g> {
     pub fn namespace(&'g self, info: &'static ModInfo) -> V<'g> {
         let m = self.module(info);
         V::Obj(m.namespace.get().unwrap_or_else(|| {
-            let o = self.alloc(None, Kind::Module(m, info.exports));
+            let names = Given { of: m, list: info.exports };
+            let o = self.alloc(None, Kind::Module(Box::new(names)));
             m.namespace.set(Some(o));
             o
         }))
@@ -1696,7 +1721,7 @@ pub fn arg<'g>(args: &[V<'g>], i: usize) -> V<'g> {
 }
 
 pub fn rest<'g>(cx: Cx<'g>, args: &[V<'g>], from: usize) -> V<'g> {
-    cx.array(args.get(from..).unwrap_or(&[]).to_vec())
+    cx.array_of(args.get(from..).unwrap_or(&[]))
 }
 
 /// The variable a closure captured.

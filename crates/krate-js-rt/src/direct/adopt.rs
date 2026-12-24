@@ -324,7 +324,7 @@ fn is_adoptable<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, bool> {
 /// The components that end with a value, innermost first.
 fn roots<'g>(v: V<'g>) -> Vec<V<'g>> {
     match v {
-        V::Obj(o) => o.array().map(|a| a.borrow().clone()).unwrap_or_default(),
+        V::Obj(o) => o.array().map(|a| a.list()).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -369,7 +369,7 @@ pub fn track_owner<'g>(c: Core<'g>, value: V<'g>, owner: V<'g>) -> R<'g, ()> {
         Some(V::Obj(Obj {
             kind: Kind::Array(l),
             ..
-        })) => l.borrow_mut().push(owner),
+        })) => l.push(owner),
         Some(_) => c.cx.set_atom(value, a, c.cx.array(vec![owner]))?,
         None => c.cx.add(o, a, c.cx.array(vec![owner]), DEFAULT),
     }

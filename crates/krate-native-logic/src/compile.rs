@@ -664,8 +664,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 "fn f{fid}<'g>({sig}) -> R<'g> {{ {call} }}\n\
                  fn f{fid}_body<'g>(cx: Cx<'g>, co: &'g Co<'g>) -> Fut<'g> {{ fut(async move {{\n\
                  let (env, args) = (&co.env, &co.args);\n{}{m}{pre}{body}{end}\n}}) }}\n\
-                 fn c{fid}<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ \
-                 Out::of(f{fid}(cx, &me.env, this.v(), args)) }}\n",
+                 fn c{fid}<'g>(cx: Cx<'g>, me: &'g Obj<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ \
+                 Out::of(f{fid}(cx, me.env(), this.v(), args)) }}\n",
                 if args && !arrow {
                     "co.set(0, krate_js_rt::ops::arguments(cx, args));\n"
                 } else {
@@ -1706,8 +1706,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn object_rest(&mut self, d: &str, seen: &[String]) -> String {
-        let c = self.q(&format!("cx.copy_props(o, {d}, &[{}])", seen.join(", ")));
-        format!("{{ let o = V::Obj(cx.object()); {c}; o }}")
+        self.q(&format!("cx.copied({d}, &[{}], 0)", seen.join(", ")))
     }
 
     fn assign(&mut self, t: &AssignmentTarget<'a>, v: &str) -> String {
@@ -1787,6 +1786,39 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             t => self.todo("an assignment target", t.span()).s,
         }
+    }
+
+    /// `[a, b] = [b, a]` whose value nobody uses: all values, then all targets,
+    /// without the array in between.
+    fn exchange(&mut self, a: &AssignmentExpression<'a>) -> Option<String> {
+        let (AssignmentTarget::ArrayAssignmentTarget(to), Expression::ArrayExpression(from)) =
+            (&a.left, &a.right)
+        else {
+            return None;
+        };
+        let single = |e: &ArrayExpressionElement<'a>| {
+            !matches!(e, ArrayExpressionElement::SpreadElement(_))
+        };
+        if self.f.co || to.rest.is_some() || !from.elements.iter().all(single) {
+            return None;
+        }
+        let n = self.id();
+        let mut out = String::new();
+        for (i, e) in from.elements.iter().enumerate() {
+            let v = e.as_expression().map_or("V::Undef".into(), |e| self.expr(e).v());
+            let _ = write!(out, "let x{n}_{i} = {v}; ");
+        }
+        for (i, e) in to.elements.iter().enumerate() {
+            if let Some(e) = e.as_assignment_target_maybe_default() {
+                let v = match i < from.elements.len() {
+                    true => format!("x{n}_{i}"),
+                    false => "V::Undef".into(),
+                };
+                let s = self.assign_default(e, &v);
+                let _ = write!(out, "{s}; ");
+            }
+        }
+        Some(format!("{{ {out}}}"))
     }
 
     fn assign_default(&mut self, t: &AssignmentTargetMaybeDefault<'a>, v: &str) -> String {
@@ -2089,6 +2121,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     && pauses(&a.right)
                 {
                     return self.expr(e).s;
+                }
+                if let Some(s) = self.exchange(a) {
+                    return s;
                 }
                 let v = self.named(&a.right, &name).v();
                 self.assign(&a.left, &v)
@@ -2595,7 +2630,8 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             B::Instanceof => {
                 let (x, y) = (x.v(), y.v());
-                ex(self.q(&format!("cx.instance_of({x}, {y})")), Ty::Bool)
+                let (own, proto) = (self.ic(), self.ic());
+                ex(self.q(&format!("cx.instance_at({x}, {y}, ({own}, {proto}))")), Ty::Bool)
             }
             // With neither a number, both may be BigInts.
             op if x.t != Ty::Num && y.t != Ty::Num && operator(op).is_some() => {
@@ -3007,14 +3043,20 @@ impl<'c, 'a> Compiler<'c, 'a> {
             );
         }
         let n = self.id();
+        // How many properties are written here, for the object to have room.
+        let own = o.properties.iter().filter(|p| !p.is_spread()).count();
+        let (new, copied) = match o.properties.first() {
+            Some(ObjectPropertyKind::SpreadProperty(e)) if !(self.f.co && pauses(&e.argument)) => {
+                let v = self.expr(&e.argument).v();
+                (self.q(&format!("cx.copied({v}, &[], {own})")), 1)
+            }
+            _ => (format!("cx.object_for({own})"), 0),
+        };
         let (make, obj) = if self.f.co {
             let k = self.slot();
-            (
-                format!("co.set({k}, V::Obj(cx.object())); "),
-                format!("co.s({k})"),
-            )
+            (format!("co.set({k}, {new}); "), format!("co.s({k})"))
         } else {
-            (format!("let o{n} = V::Obj(cx.object()); "), format!("o{n}"))
+            (format!("let o{n} = {new}; "), format!("o{n}"))
         };
         let mut s = format!("{{ {make}");
         for p in &o.properties {
@@ -3028,7 +3070,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 );
             }
         }
-        for p in &o.properties {
+        for p in o.properties.iter().skip(copied) {
             match p {
                 ObjectPropertyKind::SpreadProperty(e) => {
                     let v = self.expr(&e.argument).v();
@@ -3058,9 +3100,15 @@ impl<'c, 'a> Compiler<'c, 'a> {
                             "{{ let v = {v}; if let V::Obj(o) = {obj} {{ cx.define(o, {k}, v, 7); }} }} "
                         )
                     } else {
+                        let nameless = match &p.value {
+                            Expression::ArrowFunctionExpression(_) => true,
+                            Expression::FunctionExpression(f) => f.id.is_none(),
+                            _ => false,
+                        };
+                        let by_key = if nameless { "cx.name_by_key(v, k, \"\"); " } else { "" };
                         write!(
                             s,
-                            "{{ let k = {k}; let v = {v}; if let V::Obj(o) = {obj} {{ cx.define(o, k, v, 7); }} }} "
+                            "{{ let k = {k}; let v = {v}; {by_key}if let V::Obj(o) = {obj} {{ cx.define(o, k, v, 7); }} }} "
                         )
                     };
                 }
@@ -3177,7 +3225,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 let l: Vec<String> = l.into_iter().map(Ex::v).collect();
                 Self::with(
                     pre,
-                    ex(format!("cx.array(vec![{}])", l.join(", ")), Ty::Val),
+                    ex(format!("cx.array_of(&[{}])", l.join(", ")), Ty::Val),
                 )
             }
             Expression::ObjectExpression(o) => self.object(o),
@@ -3569,7 +3617,7 @@ fn forms(fid: usize, body: &str) -> String {
         let _ = write!(called, ", {c}");
     };
     if env {
-        add("env: &[V<'g>]", "env", "&me.env");
+        add("env: &[V<'g>]", "env", "me.env()");
     }
     if this {
         add("this: In<'g>", "In::of(this)", "this");
@@ -3586,7 +3634,7 @@ fn forms(fid: usize, body: &str) -> String {
         "fn d{fid}<'g>({params}) -> Out<'g> {{ out(move || {{\n{own}{code}\n}}) }}\n\
          #[inline(always)]\n\
          fn f{fid}<'g>(cx: Cx<'g>, env: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{ d{fid}({named}).r() }}\n\
-         fn c{fid}<'g>(cx: Cx<'g>, me: &Func<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ d{fid}({called}) }}\n"
+         fn c{fid}<'g>(cx: Cx<'g>, me: &'g Obj<'g>, this: In<'g>, args: &[V<'g>]) -> Out<'g> {{ d{fid}({called}) }}\n"
     )
 }
 

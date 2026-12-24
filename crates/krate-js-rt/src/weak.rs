@@ -1,12 +1,13 @@
 //! `WeakRef` and `FinalizationRegistry`. Both only change when the heap is
 //! collected, which is between tasks.
 
+use crate::slot::Slot;
 use crate::builtins::methods;
 use crate::heap::Tracer;
 use crate::object::Kind;
 use crate::rt::{Ctx, Cx, FnInfo, FnKind, Job, P, arg};
 use crate::value::{R, V};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 pub struct Registry<'g> {
     cleanup: V<'g>,
@@ -39,7 +40,7 @@ impl<'g> Registry<'g> {
 /// Whether the marking reached a value that may be held weakly.
 pub(crate) fn alive(v: V<'_>) -> bool {
     match v {
-        V::Obj(o) => o.mark.get(),
+        V::Obj(o) => o.marked(),
         _ => true,
     }
 }
@@ -108,7 +109,7 @@ static WEAK_REF_CONSTRUCTOR: FnInfo = FnInfo::new(
             cx.new_target.set(V::Undef);
             return cx.type_error("WeakRef: invalid target");
         }
-        let o = cx.alloc_new(P::WeakRef, Kind::WeakRef(Cell::new(target)))?;
+        let o = cx.alloc_new(P::WeakRef, Kind::WeakRef(Slot::of(target)))?;
         Ok(V::Obj(o))
     },
     1,

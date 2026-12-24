@@ -84,7 +84,7 @@ fn rejecter<'g>(cx: Cx<'g>, env: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
 
 impl<'g> Ctx<'g> {
     pub fn promise(&'g self) -> &'g Obj<'g> {
-        self.alloc(P::Promise, Kind::Promise(Promise::new()))
+        self.alloc(P::Promise, Kind::Promise(Box::new(Promise::new())))
     }
 
     pub fn resolvers(&'g self, p: &'g Obj<'g>) -> (V<'g>, V<'g>) {

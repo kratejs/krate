@@ -450,9 +450,9 @@ pub fn render<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     r.prev.set(v);
     if !matches!(r.how, How::Value) || !in_place(c, r, v)? {
         let context = c.arr(Var::Context);
-        context.borrow_mut().push(V::Null);
+        context.push(V::Null);
         let done = under(c, r.owner, false, || build(c, r, v));
-        context.borrow_mut().pop();
+        context.pop();
         done?;
     }
     r.first.set(false);

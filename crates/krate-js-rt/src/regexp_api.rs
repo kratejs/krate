@@ -16,7 +16,7 @@ pub const DONE: u8 = 4;
 fn is(f: V<'_>, info: &'static FnInfo) -> bool {
     f.obj()
         .and_then(Obj::func)
-        .is_some_and(|f| std::ptr::eq(f.info, info))
+        .is_some_and(|f| std::ptr::eq(f, info))
 }
 
 /// What `this` or `pattern[@@..]` of a string method does when it is not the

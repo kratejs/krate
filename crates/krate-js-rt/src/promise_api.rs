@@ -34,7 +34,7 @@ fn constructor<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
         cx.new_target.set(V::Undef);
         return cx.type_error("Promise resolver is not a function");
     }
-    let p = cx.alloc_new(P::Promise, Kind::Promise(Promise::new()))?;
+    let p = cx.alloc_new(P::Promise, Kind::Promise(Box::new(Promise::new())))?;
     let (ok, no) = cx.resolvers(p);
     if cx.call(arg(args, 0), V::Undef, &[ok, no]).is_err() {
         let e = cx.caught();
@@ -46,13 +46,13 @@ static CONSTRUCTOR: FnInfo = FnInfo::new("Promise", constructor, 1, FnKind::Ctor
 
 fn callable(v: V<'_>) -> bool {
     v.obj()
-        .is_some_and(|o| o.func().is_some() || matches!(o.kind, Kind::Proxy(..)))
+        .is_some_and(|o| o.func().is_some() || matches!(o.kind, Kind::Proxy))
 }
 
 fn intrinsic(c: V<'_>) -> bool {
     c.obj()
         .and_then(Obj::func)
-        .is_some_and(|f| std::ptr::eq(f.info, &CONSTRUCTOR))
+        .is_some_and(|f| std::ptr::eq(f, &CONSTRUCTOR))
 }
 
 /// A promise of a constructor and what settles it.

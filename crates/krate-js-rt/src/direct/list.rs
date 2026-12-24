@@ -11,7 +11,6 @@ use crate::object::{Kind, Obj};
 use crate::rt::{Cx, Module, arg};
 use crate::value::{FastMap, HashKey, R, V};
 use krate_logic_abi::Node;
-use std::cell::RefCell;
 
 /// The members of a row, in their order.
 const ROW: [&str; 8] = [
@@ -118,7 +117,7 @@ fn key_of<'g>(c: Core<'g>, f: V<'g>, item: V<'g>, i: usize) -> R<'g, V<'g>> {
 fn object_key<'g>(c: Core<'g>, k: V<'g>) -> R<'g> {
     let cx = c.cx;
     if c.v(Var::ObjectIds).nullish() {
-        let ids = Kind::Weak(RefCell::default());
+        let ids = Kind::Weak(Box::default());
         c.s(Var::ObjectIds, V::Obj(cx.alloc(crate::rt::P::WeakMap, ids)));
     }
     let V::Obj(Obj {
@@ -181,7 +180,7 @@ fn in_root<'g>(
     e.disposed.set(true);
     e.root.set(true);
     let context = c.arr(Var::Context);
-    context.borrow_mut().push(V::Obj(root));
+    context.push(V::Obj(root));
     let r = (|| {
         nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
         // The row is an owner: the components it renders are its children.
@@ -218,7 +217,7 @@ fn in_root<'g>(
         e.cleanups.borrow_mut().push(Cleanup::Unmount(owner));
         body(shown)
     })();
-    context.borrow_mut().pop();
+    context.pop();
     r
 }
 
@@ -539,7 +538,7 @@ pub fn update<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<
         return cx.type_error("the items of a list are an array");
     };
     // The items as they are now: rendering a row may change the array.
-    let items: Vec<V<'g>> = a.borrow().iter().map(|v| v.solid()).collect();
+    let items: Vec<V<'g>> = a.borrow().iter().map(|v| v.get().solid()).collect();
     run(&l, &items).map(|()| V::Undef)
 }
 

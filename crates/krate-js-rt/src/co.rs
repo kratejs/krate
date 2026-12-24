@@ -6,7 +6,6 @@
 
 use crate::heap::Tracer;
 use crate::object::{IterState, Kind, Obj};
-use crate::slots::Slots;
 use crate::promise::{State, Waiter};
 use crate::rt::{Ctx, Cx, P};
 use crate::value::{R, Thrown, V};
@@ -127,10 +126,7 @@ impl<'g> Co<'g> {
 
     pub fn trace(&self, t: &mut Tracer<'g>) {
         self.slots.iter().for_each(|s| t.value(s.get()));
-        self.env
-            .iter()
-            .chain(self.args.iter())
-            .for_each(|v| t.value(*v));
+        self.env.iter().chain(self.args.iter()).for_each(|v| t.value(*v));
         t.value(self.this);
         if let Out::Await(v) | Out::Yield(v) = self.out.get() {
             t.value(v);
@@ -346,8 +342,7 @@ impl<'g> Ctx<'g> {
             let one = self.next_shape(empty, self.names.value, default);
             self.next_shape(one, self.names.done, default)
         });
-        let slots = Slots::from_slice(&[v, V::Bool(done)]);
-        V::Obj(self.pools.objs.object(shape, slots, Kind::Plain))
+        V::Obj(self.pools.objs.make(shape, Kind::Plain, &[], &[v, V::Bool(done)], 0))
     }
 
     /// Asks an iterator for what comes next, with `sent`, if anything,
@@ -357,7 +352,7 @@ impl<'g> Ctx<'g> {
         // the answer.
         if let (V::Obj(o), V::Obj(next)) = (it, next)
             && let (Kind::Co(co), Kind::Func(next)) = (&o.kind, &next.kind)
-            && std::ptr::eq(next.info, &crate::builtins::GENERATOR[0])
+            && std::ptr::eq(*next, &crate::builtins::GENERATOR[0])
             && co.is != Is::AsyncGenerator
         {
             self.check_stack()?;

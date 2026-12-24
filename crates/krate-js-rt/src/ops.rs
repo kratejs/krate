@@ -1,8 +1,9 @@
 //! Operators, conversions and iteration.
 
+use crate::slot::Slot;
 use crate::co::Answer;
-use crate::object::{Func, IterState, Kind, Obj, Prop};
-use crate::rt::{Ctx, Cx, P};
+use crate::object::{IterState, Kind, Obj, Prop};
+use crate::rt::{FnKind, Ctx, Cx, P};
 use crate::regs::{In, Out, cut};
 use crate::grown::Short;
 use crate::text::Digits;
@@ -141,8 +142,8 @@ pub fn is_type(cx: Cx<'_>, v: V<'_>, name: &str) -> bool {
         "bigint" => matches!(v, V::Big(_)),
         "function" => match v {
             V::Obj(o) => match &o.kind {
-                Kind::Func(_) => true,
-                Kind::Proxy(..) => is_type_slow(cx, v, name),
+                Kind::Func(..) => true,
+                Kind::Proxy => is_type_slow(cx, v, name),
                 _ => false,
             },
             _ => false,
@@ -156,8 +157,8 @@ fn is_type_slow(_: Cx<'_>, v: V<'_>, name: &str) -> bool {
     fn of(v: V<'_>) -> &'static str {
         match v {
             V::Obj(o) => match &o.kind {
-                Kind::Func(_) => "function",
-                Kind::Proxy(t, _) => of(V::Obj(t)),
+                Kind::Func(..) => "function",
+                Kind::Proxy => of(o.env()[0]),
                 _ => "object",
             },
             V::Null => "object",
@@ -178,10 +179,7 @@ impl<'g> Ctx<'g> {
     #[inline(always)]
     pub fn known(&'g self, f: V<'g>, info: &'static crate::rt::FnInfo) -> R<'g, &'g [V<'g>]> {
         match f {
-            V::Obj(Obj {
-                kind: Kind::Func(f),
-                ..
-            }) if std::ptr::eq(f.info, info) => Ok(&f.env),
+            V::Obj(o) if o.func().is_some_and(|f| std::ptr::eq(f, info)) => Ok(o.env()),
             f => self.not_yet(In::of(f)),
         }
     }
@@ -221,8 +219,8 @@ impl<'g> Ctx<'g> {
 
     pub fn to_prim(&'g self, v: V<'g>, hint: &str) -> R<'g> {
         let V::Obj(o) = v else { return Ok(v) };
-        if let Kind::Boxed(p) = o.kind {
-            return Ok(p);
+        if let Kind::Boxed(p) = &o.kind {
+            return Ok(p.get());
         }
         let own = self.get_atom(v, self.names.to_primitive)?;
         if !own.nullish() {
@@ -483,11 +481,44 @@ impl<'g> Ctx<'g> {
             V::Sym(_) => "symbol",
             V::Big(_) => "bigint",
             V::Obj(o) => match &o.kind {
-                Kind::Func(_) => "function",
-                Kind::Proxy(t, _) => self.type_of(V::Obj(t)),
+                Kind::Func(..) => "function",
+                Kind::Proxy => self.type_of(o.env()[0]),
                 _ => "object",
             },
         }
+    }
+
+    /// `v instanceof class` from a place with caches for the two things it asks
+    /// the class.
+    pub fn instance_at(
+        &'g self,
+        v: V<'g>,
+        class: V<'g>,
+        (own, proto): (&crate::object::Ic, &crate::object::Ic),
+    ) -> R<'g, bool> {
+        // An arrow function may be a bound one, which asks what it binds.
+        if let (V::Obj(o), V::Obj(c)) = (v, class)
+            && c.func().is_some_and(|f| f.kind != FnKind::Arrow)
+            && !matches!(o.kind, Kind::Proxy)
+            && self.get(class, self.names.has_instance, own)?.nullish()
+            && let V::Obj(proto) = self.get(class, self.names.prototype, proto)?
+        {
+            return Ok(Self::above(o.proto(), proto));
+        }
+        self.instance_of(v, class)
+    }
+
+    /// Whether `proto` is `at` or one of its prototypes.
+    #[inline(always)]
+    fn above(at: Option<&'g Obj<'g>>, proto: &'g Obj<'g>) -> bool {
+        let mut at = at;
+        while let Some(p) = at {
+            if std::ptr::eq(p, proto) {
+                return true;
+            }
+            at = p.proto();
+        }
+        false
     }
 
     pub fn instance_of(&'g self, v: V<'g>, class: V<'g>) -> R<'g, bool> {
@@ -498,26 +529,20 @@ impl<'g> Ctx<'g> {
         if !own.nullish() {
             return Ok(self.call(own, class, &[v])?.truthy());
         }
-        let Some(func) = c.func() else {
+        if c.func().is_none() {
             return self.type_error("Right-hand side of 'instanceof' is not callable");
-        };
-        if let Some((bound, _)) = crate::builtins::unbind(func, &[]) {
+        }
+        if let Some((bound, _)) = crate::builtins::unbind(c, &[]) {
             return self.instance_of(v, bound);
         }
         let (V::Obj(o), V::Obj(proto)) = (v, self.get_atom(class, self.names.prototype)?) else {
             return Ok(false);
         };
-        let mut at = match o.kind {
-            Kind::Proxy(..) => self.prototype_of(o)?,
+        let at = match o.kind {
+            Kind::Proxy => self.prototype_of(o)?,
             _ => o.proto(),
         };
-        while let Some(p) = at {
-            if std::ptr::eq(p, proto) {
-                return Ok(true);
-            }
-            at = p.proto();
-        }
-        Ok(false)
+        Ok(Self::above(at, proto))
     }
 
     /// `k in v`.
@@ -612,7 +637,7 @@ impl<'g> Ctx<'g> {
         {
             let at = *i;
             *i += 1;
-            return Out::of(Ok(match a.borrow().get(at) {
+            return Out::of(Ok(match a.get(at) {
                 Some(x) => x.solid(),
                 None => V::Empty,
             }));
@@ -649,7 +674,7 @@ impl<'g> Ctx<'g> {
         Ok(match it {
             IterState::Array(o, i, what) => {
                 let x = match &o.kind {
-                    Kind::Array(a) => a.borrow().get(*i).copied(),
+                    Kind::Array(a) => a.get(*i),
                     Kind::Typed(v) => v.get(self, *i),
                     #[cfg(feature = "dom")]
                     Kind::Host(h) => self.host_index(h, *i as f64),
@@ -776,12 +801,12 @@ impl<'g> Ctx<'g> {
     }
 
     pub fn iter_object(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::Iterator, Kind::Iter(RefCell::new(s))))
+        V::Obj(self.alloc(P::Iterator, Kind::Iter(Box::new(RefCell::new(s)))))
     }
 
     /// The iterator of `matchAll`.
     pub fn match_iterator(&'g self, s: IterState<'g>) -> V<'g> {
-        V::Obj(self.alloc(P::MatchIterator, Kind::Iter(RefCell::new(s))))
+        V::Obj(self.alloc(P::MatchIterator, Kind::Iter(Box::new(RefCell::new(s)))))
     }
 
     /// Steps an iteration that an async function keeps in the heap.
@@ -809,7 +834,7 @@ impl<'g> Ctx<'g> {
         if let V::Obj(o) = v
             && let Some(a) = o.array()
         {
-            return Ok(a.borrow().iter().map(|v| v.solid()).collect());
+            return Ok(a.borrow().iter().map(|v| v.get().solid()).collect());
         }
         if let V::Obj(Obj {
             kind: Kind::Set(t), ..
@@ -875,6 +900,19 @@ impl<'g> Ctx<'g> {
         Ok(out.into_iter().map(|a| self.atom_value(a)).collect())
     }
 
+    /// An object literal for `n` properties.
+    pub fn object_for(&'g self, n: usize) -> V<'g> {
+        V::Obj(self.plain(n))
+    }
+
+    /// `{ ...v }` without the names of `except`, for `more` properties.
+    pub fn copied(&'g self, v: V<'g>, except: &[Atom], more: usize) -> R<'g> {
+        let n = v.obj().filter(|o| matches!(o.kind, Kind::Plain)).map_or(0, |o| o.named());
+        let to = V::Obj(self.plain(n.saturating_sub(except.len()) + more));
+        self.copy_props(to, v, except)?;
+        Ok(to)
+    }
+
     /// `{ ...v }` into `to`, without the names in `except`.
     pub fn copy_props(&'g self, to: V<'g>, v: V<'g>, except: &[Atom]) -> R<'g, ()> {
         let V::Obj(to) = to else { return Ok(()) };
@@ -893,7 +931,7 @@ impl<'g> Ctx<'g> {
                     }
                     let x = match self.own(o, a)? {
                         Some(p) if p.flags() & crate::object::E == 0 => continue,
-                        Some(Prop::Data(x, _)) if !matches!(o.kind, Kind::Proxy(..)) => x,
+                        Some(Prop::Data(x, _)) if !matches!(o.kind, Kind::Proxy) => x,
                         Some(_) => self.get_atom(v, a)?,
                         None => continue,
                     };
@@ -929,10 +967,10 @@ impl<'g> Ctx<'g> {
             V::Sym(a) => self.atom_name(a),
             V::Big(b) => b.n.to_string(),
             V::Obj(o) => match &o.kind {
-                Kind::Func(Func { info, .. }) => format!("function {}", info.name),
+                Kind::Func(f) => format!("function {}", f.name),
                 Kind::Array(_) if depth > 2 => "...".into(),
                 Kind::Array(a) => {
-                    let items: Vec<V<'g>> = a.borrow().iter().take(20).copied().collect();
+                    let items: Vec<V<'g>> = a.borrow().iter().take(20).map(Slot::get).collect();
                     items
                         .into_iter()
                         .map(|v| self.show_in(v, depth + 1))
@@ -948,5 +986,5 @@ impl<'g> Ctx<'g> {
 
 /// `arguments`.
 pub fn arguments<'g>(cx: Cx<'g>, args: &[V<'g>]) -> V<'g> {
-    cx.array(args.to_vec())
+    cx.array_of(args)
 }

@@ -67,7 +67,7 @@ impl<'g> SetLike<'g> {
 
 /// A new set with the values of `from`.
 fn copy<'g>(cx: Cx<'g>, from: Entries<'g>) -> (V<'g>, Entries<'g>) {
-    let o = cx.alloc(P::Set, Kind::Set(RefCell::default()));
+    let o = cx.alloc(P::Set, Kind::Set(Box::default()));
     let Kind::Set(t) = &o.kind else {
         unreachable!("just made as a set")
     };
@@ -97,7 +97,7 @@ static SET: &[FnInfo] = methods! {
     "intersection" 1 |cx, this, args| {
         let mine = set_of(cx, this)?;
         let other = SetLike::new(cx, arg(args, 0))?;
-        let out = cx.alloc(P::Set, Kind::Set(RefCell::default()));
+        let out = cx.alloc(P::Set, Kind::Set(Box::default()));
         let Kind::Set(t) = &out.kind else { return Ok(V::Undef) };
         if mine.borrow().len() as f64 <= other.size {
             let (mut pos, mut last) = (0, 0);
@@ -260,7 +260,7 @@ static OBJECT_STATIC: &[FnInfo] = methods! {
 
 static MAP_STATIC: &[FnInfo] = methods! {
     "groupBy" 2 |cx, _, args| {
-        let out = cx.alloc(P::Map, Kind::Map(RefCell::default()));
+        let out = cx.alloc(P::Map, Kind::Map(Box::default()));
         let groups = groups(cx, args, false)?;
         if let Kind::Map(t) = &out.kind {
             for (key, values) in groups {
@@ -306,9 +306,9 @@ fn number<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g, f64> {
     match this {
         V::Num(n) => Ok(n),
         V::Obj(Obj {
-            kind: Kind::Boxed(V::Num(n)),
+            kind: Kind::Boxed(v),
             ..
-        }) => Ok(*n),
+        }) if let V::Num(n) = v.get() => Ok(n),
         _ => cx.type_error("this is not a Number"),
     }
 }
@@ -465,9 +465,9 @@ fn description<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, _: &[V<'g>]) -> R<'g> {
     let a = match this {
         V::Sym(a) => a,
         V::Obj(Obj {
-            kind: Kind::Boxed(V::Sym(a)),
+            kind: Kind::Boxed(v),
             ..
-        }) => *a,
+        }) if let V::Sym(a) = v.get() => a,
         _ => return cx.type_error("this is not a Symbol"),
     };
     // The name as `Symbol(name)` shows it.

@@ -5,6 +5,7 @@ use super::render::{self, owner_of};
 use super::signals::{self, Body, module_of, start_effect};
 use super::{Core, Fun, Var};
 use crate::object::{Kind, Obj};
+use crate::slot::Slot;
 use crate::rt::{Cx, FnInfo, FnKind, Job, Module, arg};
 use crate::value::{FastMap, R, V};
 
@@ -118,7 +119,7 @@ fn same<'g>(a: V<'g>, b: V<'g>) -> bool {
         return false;
     };
     let (a, b) = (a.borrow(), b.borrow());
-    let one = |v: &V<'g>| if matches!(v, V::Empty) { V::Undef } else { *v };
+    let one = |v: &Slot<'g>| v.get().solid();
     a.len() == b.len()
         && a.iter()
             .zip(b.iter())
@@ -357,8 +358,8 @@ fn flush<'g>(c: Core<'g>) -> R<'g, ()> {
     };
     // One of them may unmount components, which gives more.
     loop {
-        let cleanups = std::mem::take(&mut *c.arr(Var::PassiveCleanups).borrow_mut());
-        let setups = std::mem::take(&mut *c.arr(Var::PassiveSetups).borrow_mut());
+        let cleanups = c.arr(Var::PassiveCleanups).take().list();
+        let setups = c.arr(Var::PassiveSetups).take().list();
         if cleanups.is_empty() && setups.is_empty() {
             break;
         }
@@ -370,7 +371,7 @@ fn flush<'g>(c: Core<'g>) -> R<'g, ()> {
             let pair = pair
                 .obj()
                 .and_then(|o| o.array())
-                .map(|a| a.borrow().clone());
+                .map(|a| a.list());
             let Some([V::Obj(hook), at]) = pair.as_deref() else {
                 continue;
             };
@@ -456,16 +457,16 @@ static MEMO: FnInfo = FnInfo::new(
         else {
             return Ok(V::Undef);
         };
-        let at = |i: usize| state.borrow()[i];
+        let at = |i: usize| state.get(i).unwrap_or_default();
         let next = match list(cx, cx.call(at(1), V::Undef, &[])?)? {
             V::Undef => cx.array(Vec::new()),
             v => v,
         };
         if !at(3).truthy() || !same(at(2), next) {
-            state.borrow_mut()[2] = next;
-            state.borrow_mut()[3] = V::Bool(true);
+            state.set(2, next);
+            state.set(3, V::Bool(true));
             let v = signals::untracked(Core::new(cx, m), || cx.call(at(0), V::Undef, &[]))?;
-            state.borrow_mut()[4] = v;
+            state.set(4, v);
         }
         Ok(at(4))
     },

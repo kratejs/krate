@@ -422,3 +422,35 @@ out('low bits', [2147483648, 4294967301.5, -4294967301, 9007199254740993, 922337
   var late1 = function (x) { return x + n; }; const use1 = () => late1(1); l.push(use1());
   out('one function', l, errors(() => { const u = () => w(1); u(); var w = () => n; }));
 }
+{
+  // Objects whose properties outgrow the room they were made with.
+  class Grows { constructor(n) { for (let i = 0; i < n; i++) this['p' + i] = i; } }
+  const all = (o) => Object.entries(o).map(([k, v]) => k + v).join();
+  const some = [1, 3, 4, 9, 2, 30, 60, 5].map((n) => new Grows(n)); out('objects that grow', some.map(all));
+  class Child extends Grows { a = 'a'; constructor() { super(5); this.z = this.a + this.p4; } } out('and their children', all(new Child()), all(new Child()));
+  const f = function named(a, b) { return n; }; const n = 7; for (let i = 0; i < 12; i++) f['k' + i] = i; f.k3 = -0;
+  out('functions with properties', f(), Object.keys(f).length, 1 / f.k3, f.name, f.length, Object.getOwnPropertyNames(f).slice(0, 3));
+  const key = 'computed'; const m = { [key]() { return 1; }, [key + 2]: function () {}, get [key + 3]() { return 3; }, [Symbol('s')]: () => 1 };
+  out('names known late', m.computed.name, m.computed2.name, m.computed3, Object.getOwnPropertyNames(m.computed), Object.getOwnPropertySymbols(m).map((s) => m[s].name));
+  const many = []; for (let i = 0; i < 40; i++) many.push(i); const spread = Math.max.bind(null, ...many); out('many bound', spread(3), spread(99), spread.name, spread.length);
+  const [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9] = many; const v = many.map((x) => x * 2);
+  const wide = () => [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v, n, f(), all].length + v9 + v[39]; out('many captured', wide());
+  // Copies are made with room for what is written behind them.
+  const base = { a: 1, b: { c: 2 }, 3: 'three', [Symbol.iterator]: undefined, get g() { return this.a; } };
+  const copy = { ...base, d: 4, a: 0, e: 5, f: 6, h: 7 }; copy.b.c = 9; out('copies with more', all(copy), copy.g, base.b.c, Symbol.iterator in copy);
+  const { a, d, ...others } = copy; others.x = 1; others.y = 2; others.w = 3; out('what is left', a, d, all(others), Object.keys(copy).length);
+  out('copies of others', { ...'hey', z: 1 }, { ...null, z: 1 }, { ...[1, 2], z: 1 }, { ...undefined }, { ...5, y: 2 }, errors(() => ({ ...{ get x() { throw new Error('read'); } } })));
+}
+{
+  // Arrays: those of a literal are kept in the object until they grow.
+  const l = [1, 'b']; for (let i = 0; i < 9; i++) l.push(i); l[1] = l; l[1] = -0; out('arrays that grow', l, l.length, 1 / l[1]);
+  const s = [1, 2, 3]; s.length = 1; s.push('x'); s[5] = 5; out('longer and shorter', s, 3 in s, s.indexOf(undefined), s.includes(undefined), s.pop(), s.pop(), s.length);
+  const t2 = [3, 1, 2]; const same = t2; t2.sort(); t2.reverse(); t2.splice(1, 1, 'a', 'b', 'c', 'd', 'e', 'f'); out('changed in place', same, same === t2, t2.shift(), t2.unshift(8, 9), t2);
+  const o = { x: 1 }, y = Symbol('y'); const mixed = [NaN, 0, '1', 1, null, undefined, true, o, y, 10n, 'text' + 1, -Infinity];
+  out('searches', mixed.indexOf(NaN), mixed.includes(NaN), mixed.indexOf(-0), mixed.includes(-0), mixed.indexOf('1'), mixed.indexOf(1), mixed.indexOf(null), mixed.lastIndexOf(undefined), mixed.indexOf(true), mixed.indexOf(o), mixed.indexOf({ x: 1 }), mixed.includes(y), mixed.indexOf(10n), mixed.indexOf('text1'), mixed.indexOf(-Infinity), [, 1].includes(null), [1, 2, 1].indexOf(1, 1), [1].indexOf(1, 5));
+  const at = [1, 2, 3]; out('places', at[-0], at[1.5], at[-1], at['1'], at[4294967296], at[2 ** 31], at[NaN], ((at[-1] = 'm'), at.length), at[-1], ((at[3.0] = 4), at.length), errors(() => { 'use strict'; Object.freeze(at)[0] = 9; }), at[0]);
+  let p = 1, q = 2, r = 3; [p, q] = [q, p]; [p, q, r] = [r, p]; [r = 'd', q] = [, q]; out('exchanged', p, q, r);
+  const h = [5, 6, 7]; let i = 0; [h[i++], h[i++]] = [h[i], h[i + 1], i++]; out('in order', h, i); let whole = [h[0], h[1]] = [h[1], h[0], 3]; out('used as a value', whole, h);
+  const nan = new Float64Array(1); new Uint32Array(nan.buffer)[1] = 0xfff90000; const kept = [nan[0], -nan[0]]; out('every NaN', kept, { n: nan[0] }.n, typeof kept[0], kept[0] === kept[0], [0 / 0, -(0 / 0), Math.sqrt(-1)]);
+  out('extremes', [Number.MAX_VALUE, -Number.MAX_VALUE, 5e-324, -5e-324, -0].map((x) => [x, 1 / x]), [2 ** 53, -(2 ** 63), 1e308 * 10, -1e308 * 10]);
+}

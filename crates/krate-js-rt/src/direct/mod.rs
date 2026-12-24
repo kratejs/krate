@@ -28,6 +28,7 @@ pub mod signals;
 #[cfg(feature = "dom")]
 pub mod spread;
 
+use crate::items::Items;
 use crate::heap::Tracer;
 use crate::object::{Kind, Obj, Prop, Table};
 use crate::rt::{Code, Cx, Module, P};
@@ -230,9 +231,9 @@ impl Tables {
             }
             let v = match *first {
                 "array" => cx.array(Vec::new()),
-                "set" => V::Obj(cx.alloc(P::Set, Kind::Set(RefCell::default()))),
-                "map" => V::Obj(cx.alloc(P::Map, Kind::Map(RefCell::default()))),
-                "weak" => V::Obj(cx.alloc(P::WeakMap, Kind::Weak(RefCell::default()))),
+                "set" => V::Obj(cx.alloc(P::Set, Kind::Set(Box::default()))),
+                "map" => V::Obj(cx.alloc(P::Map, Kind::Map(Box::default()))),
+                "weak" => V::Obj(cx.alloc(P::WeakMap, Kind::Weak(Box::default()))),
                 "zero" => V::Num(0.0),
                 "null" => V::Null,
                 "no" => V::Bool(false),
@@ -318,7 +319,7 @@ impl<'g> Core<'g> {
     }
 
     /// An array of the runtime.
-    pub fn arr(self, x: Var) -> &'g RefCell<Vec<V<'g>>> {
+    pub fn arr(self, x: Var) -> &'g Items<'g> {
         if let V::Obj(o) = self.v(x)
             && let Kind::Array(a) = &o.kind
         {
@@ -349,8 +350,7 @@ impl<'g> Core<'g> {
             kept.set(Some(s));
             s
         });
-        let slots = crate::object::Slots::from_slice(values);
-        cx.pools.objs.object(shape, slots, Kind::Plain)
+        cx.pools.objs.make(shape, Kind::Plain, &[], values, 0)
     }
 
     pub fn is_record(self, kind: usize, o: &'g Obj<'g>) -> bool {
@@ -431,8 +431,8 @@ impl<'g> Direct<'g> {
 }
 
 /// An item of a list that code may change between two looks.
-fn at<'g>(list: &RefCell<Vec<V<'g>>>, i: usize) -> Option<V<'g>> {
-    list.borrow().get(i).copied()
+fn at<'g>(list: &Items<'g>, i: usize) -> Option<V<'g>> {
+    list.get(i)
 }
 
 /// An own property of an object that was given it, without a prototype walk.

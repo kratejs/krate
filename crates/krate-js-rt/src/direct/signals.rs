@@ -255,10 +255,9 @@ static SET: FnInfo = FnInfo::new(
 #[inline]
 pub fn getter_of<'g>(f: V<'g>) -> Option<V<'g>> {
     match f {
-        V::Obj(Obj {
-            kind: Kind::Func(f),
-            ..
-        }) if std::ptr::eq(f.info, &GET) => f.env.first().copied(),
+        V::Obj(o) if o.func().is_some_and(|f| std::ptr::eq(f, &GET)) => {
+            o.env().first().copied()
+        }
         _ => None,
     }
 }
@@ -343,7 +342,7 @@ static PRUNE: FnInfo = FnInfo::new(
 /// Subscribes the running effect to a source.
 fn track<'g>(c: Core<'g>, of: &'g Obj<'g>, subs: &Subs<'g>) {
     subs.tidy(of);
-    let Some(V::Obj(top)) = c.arr(Var::Context).borrow().last().copied() else {
+    let Some(V::Obj(top)) = c.arr(Var::Context).last() else {
         return;
     };
     let Some(e) = effect_of(top) else { return };
@@ -431,7 +430,7 @@ fn notify<'g>(c: Core<'g>, of: &'g Obj<'g>, react: bool) {
             // One more run after this one, and no further.
             e.rerun.set(true);
         } else if !e.queued.replace(true) {
-            pending.borrow_mut().push(V::Obj(x));
+            pending.push(V::Obj(x));
         }
     }
     schedule(c, react);
@@ -585,7 +584,7 @@ pub(super) fn member<'g>(cx: Cx<'g>, o: &'g Obj<'g>, e: &Effect<'g>, name: &str)
 // Owners and scopes.
 
 pub(super) fn current_scope<'g>(c: Core<'g>) -> V<'g> {
-    if let Some(e) = c.arr(Var::Context).borrow().last().and_then(|t| effect(*t)) {
+    if let Some(e) = c.arr(Var::Context).last().and_then(effect) {
         return e.scope;
     }
     let scope = c.v(Var::RouteScope);
@@ -653,7 +652,7 @@ pub fn new_effect<'g>(c: Core<'g>, body: Body<'g>) -> R<'g, &'g Obj<'g>> {
         tag_owner(c, owner, scope);
         let known = c.table(Var::OwnerEffects).borrow().get(owner);
         let set = known.unwrap_or_else(|| {
-            let set = V::Obj(cx.alloc(P::Set, Kind::Set(RefCell::default())));
+            let set = V::Obj(cx.alloc(P::Set, Kind::Set(Box::default())));
             c.table(Var::OwnerEffects).borrow_mut().set(owner, set);
             set
         });
@@ -810,7 +809,7 @@ pub fn start_effect<'g>(c: Core<'g>, body: Body<'g>) -> R<'g, &'g Obj<'g>> {
     c.table(Var::AllEffects)
         .borrow_mut()
         .set(V::Obj(o), V::Obj(o));
-    let owner = c.arr(Var::Context).borrow().last().copied();
+    let owner = c.arr(Var::Context).last();
     if let Some(e) = effect_of(o)
         && !e.boundary.nullish()
     {
@@ -852,7 +851,7 @@ pub fn add_owner_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<
 
 pub fn on_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     let (c, f) = (core(cx, m), arg(args, 0));
-    let top = c.arr(Var::Context).borrow().last().copied();
+    let top = c.arr(Var::Context).last();
     if let Some(e) = top.and_then(effect) {
         add_cleanup(c, e, Cleanup::Call(f))?;
         return Ok(V::Undef);
@@ -868,7 +867,7 @@ pub fn on_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -
         let entry = cx.object();
         cx.define(entry, cx.atom("fn"), f, 7);
         cx.define(entry, cx.atom("scope"), scope, 7);
-        c.arr(Var::RootCleanups).borrow_mut().push(V::Obj(entry));
+        c.arr(Var::RootCleanups).push(V::Obj(entry));
         return Ok(V::Undef);
     }
     tag_owner(c, owner, scope);
@@ -878,7 +877,7 @@ pub fn on_cleanup<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -
         ..
     })) = known
     {
-        a.borrow_mut().push(f);
+        a.push(f);
     } else {
         let list = cx.array(vec![f]);
         c.table(Var::OwnerCleanups).borrow_mut().set(owner, list);
@@ -985,7 +984,7 @@ pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     let mut pushed = false;
     let r = run_cleanups(c, e).and_then(|()| {
         unsubscribe(o, e);
-        c.arr(Var::Context).borrow_mut().push(V::Obj(o));
+        c.arr(Var::Context).push(V::Obj(o));
         pushed = true;
         let after = body(c, e)?;
         if let V::Obj(f) = after
@@ -1008,7 +1007,7 @@ pub fn run_effect<'g>(c: Core<'g>, o: &'g Obj<'g>) -> R<'g, ()> {
     c.s(Var::CurrentOwner, owner);
     c.s(Var::Host, host);
     if pushed {
-        c.arr(Var::Context).borrow_mut().pop();
+        c.arr(Var::Context).pop();
     }
     e.running.set(false);
     r
@@ -1050,9 +1049,9 @@ pub fn create_root<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) 
         e.root.set(true);
     }
     let end = cx.func(&END_ROOT, &[V::Obj(o)]);
-    c.arr(Var::Context).borrow_mut().push(V::Obj(o));
+    c.arr(Var::Context).push(V::Obj(o));
     let r = cx.call(arg(args, 0), V::Undef, &[end]);
-    c.arr(Var::Context).borrow_mut().pop();
+    c.arr(Var::Context).pop();
     r
 }
 
@@ -1063,9 +1062,9 @@ static HOSTED: FnInfo = FnInfo::new(
             cx,
             match env[1] {
                 V::Obj(Obj {
-                    kind: Kind::Module(m, _),
+                    kind: Kind::Module(m),
                     ..
-                }) => m,
+                }) => m.of,
                 _ => return Ok(V::Undef),
             },
         );
@@ -1084,7 +1083,7 @@ pub fn on_mount<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> 
     let module = cx.namespace(m.info);
     let hosted = cx.func(&HOSTED, &[arg(args, 0), module, c.v(Var::Host)]);
     let entry = cx.object();
-    let owner = c.arr(Var::Context).borrow().last().copied();
+    let owner = c.arr(Var::Context).last();
     for (name, v) in [
         ("fn", hosted),
         ("owner", owner.unwrap_or_default()),
@@ -1094,7 +1093,7 @@ pub fn on_mount<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> 
     ] {
         cx.define(entry, cx.atom(name), v, 7);
     }
-    c.arr(Var::MountQueue).borrow_mut().push(V::Obj(entry));
+    c.arr(Var::MountQueue).push(V::Obj(entry));
     if !c.on(Var::MountScheduled) {
         c.s(Var::MountScheduled, V::Bool(true));
         let f = cx.func(&FLUSH_MOUNTS, &[module]);
@@ -1106,9 +1105,9 @@ pub fn on_mount<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> 
 pub(super) fn module_of<'g>(v: V<'g>) -> Option<&'g Module<'g>> {
     match v {
         V::Obj(Obj {
-            kind: Kind::Module(m, _),
+            kind: Kind::Module(m),
             ..
-        }) => Some(m),
+        }) => Some(m.of),
         _ => None,
     }
 }
@@ -1126,7 +1125,7 @@ static FLUSH_MOUNTS: FnInfo = FnInfo::new(
 pub fn flush_mounts<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'g>]) -> R<'g> {
     let c = core(cx, m);
     c.s(Var::MountScheduled, V::Bool(false));
-    let queue = std::mem::take(&mut *c.arr(Var::MountQueue).borrow_mut());
+    let queue = c.arr(Var::MountQueue).take().list();
     for entry in queue {
         let module = cx.namespace(m.info);
         let run = cx.func(&MOUNT, &[module, entry]);
@@ -1181,9 +1180,9 @@ static MOUNT: FnInfo = FnInfo::new(
             return Ok(V::Undef);
         };
         e.disposed.set(true);
-        c.arr(Var::Context).borrow_mut().push(V::Obj(o));
+        c.arr(Var::Context).push(V::Obj(o));
         let r = cx.call(f, V::Undef, &[]);
-        c.arr(Var::Context).borrow_mut().pop();
+        c.arr(Var::Context).pop();
         r?;
         for f in std::mem::take(&mut *e.cleanups.borrow_mut()) {
             add_cleanup(c, owner, f)?;
@@ -1391,7 +1390,7 @@ pub fn flush(c: Core<'_>) -> R<'_, ()> {
 fn call_all<'g>(c: Core<'g>, list: Var, errors: &mut Option<&mut Errors<'g>>) -> R<'g, ()> {
     let mut i = 0;
     while let Some(f) = {
-        let f = c.arr(list).borrow().get(i).copied();
+        let f = c.arr(list).get(i);
         f
     } {
         i += 1;
@@ -1415,30 +1414,30 @@ fn flush_inner<'g>(c: Core<'g>) -> R<'g, ()> {
     let mut errors = Errors(None);
     call_all(c, Var::BeforeFlushHooks, &mut None)?;
     let mut pass = 0;
-    while !pending.borrow().is_empty() && pass < 100 {
+    while !pending.is_empty() && pass < 100 {
         pass += 1;
-        let effects = std::mem::take(&mut *pending.borrow_mut());
+        let effects = pending.take();
         // The queue keeps its room for the next writes.
         c.add(Var::RenderDepth, 1.0);
         let epoch = c.swap(Var::SnapshotEpoch, V::Null);
-        for e in &effects {
-            if let V::Obj(o) = e {
+        for e in effects.borrow().iter() {
+            if let Some(o) = e.obj() {
                 run_queued(c, o, &mut errors);
             }
         }
         c.s(Var::SnapshotEpoch, epoch);
         c.add(Var::RenderDepth, -1.0);
         let last = c.arr(Var::LastPassEffects);
-        *last.borrow_mut() = effects;
+        last.take_from(effects);
     }
-    if !pending.borrow().is_empty() {
+    if !pending.is_empty() {
         let r = abort_loop(c);
         errors.keep(c, r);
     }
-    if pending.borrow().is_empty() {
+    if pending.is_empty() {
         settled();
         call_all(c, Var::SettleHooks, &mut Some(&mut errors))?;
-        if !pending.borrow().is_empty() {
+        if !pending.is_empty() {
             if c.num(Var::SettleDepth) >= 50.0 && abort_loop(c).is_err() {
                 errors.add(c);
                 return errors.end(c);
@@ -1457,13 +1456,13 @@ fn flush_inner<'g>(c: Core<'g>) -> R<'g, ()> {
 
 fn abort_loop<'g>(c: Core<'g>) -> R<'g, ()> {
     let cx = c.cx;
-    let looping = std::mem::take(&mut *c.arr(Var::Pending).borrow_mut());
+    let looping = c.arr(Var::Pending).take().list();
     for e in looping.iter().filter_map(|e| effect(*e)) {
         e.queued.set(false);
     }
     c.s(Var::FlushMode, V::Num(0.0));
     c.add(Var::FlushToken, 1.0);
-    let last = std::mem::take(&mut *c.arr(Var::LastPassEffects).borrow_mut());
+    let last = c.arr(Var::LastPassEffects).take().list();
     let culprits = if looping.is_empty() { last } else { looping };
     let mut names: Vec<String> = Vec::new();
     for e in culprits.iter().filter_map(|e| effect(*e)) {
@@ -1511,7 +1510,7 @@ fn after_flush<'g>(c: Core<'g>) -> R<'g, ()> {
     // The source reads `document.activeElement` here for its effect on the
     // focus in Firefox. The document of the native renderer has none.
     call_all(c, Var::AfterFlushHooks, &mut None)?;
-    let after = std::mem::take(&mut *c.arr(Var::AfterQueue).borrow_mut());
+    let after = c.arr(Var::AfterQueue).take().list();
     for f in after {
         c.cx.call(f, V::Undef, &[])?;
     }
@@ -1532,11 +1531,11 @@ pub fn flush_effects_inner<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, _: &[V<'
 
 pub fn flush_now(c: Core<'_>) -> R<'_, ()> {
     let pending = c.arr(Var::Pending);
-    if pending.borrow().is_empty() {
+    if pending.is_empty() {
         return after_flush(c);
     }
     let mut guard = 0;
-    while !pending.borrow().is_empty() {
+    while !pending.is_empty() {
         if guard >= 100 {
             abort_loop(c)?;
         }
@@ -1594,7 +1593,7 @@ fn mark<'g>(c: Core<'g>, e: &Effect<'g>, memo: &'g Obj<'g>, react: bool) {
                 && !k.disposed.get()
                 && !k.queued.replace(true)
             {
-                c.arr(Var::Pending).borrow_mut().push(V::Obj(o));
+                c.arr(Var::Pending).push(V::Obj(o));
             }
         }
         // Those that read a derived value hear of it at once.
@@ -1629,13 +1628,13 @@ fn settle_sources<'g>(c: Core<'g>, e: &Effect<'g>) -> R<'g, ()> {
 fn compute<'g>(c: Core<'g>, m: &Memo<'g>, o: &'g Obj<'g>, e: &Effect<'g>) -> R<'g> {
     e.queued.set(false);
     let host = c.swap(Var::Host, V::Obj(o));
-    c.arr(Var::Context).borrow_mut().push(V::Obj(o));
+    c.arr(Var::Context).push(V::Obj(o));
     let r = match m.triggers {
         t if t.truthy() => c.cx.call(t, V::Undef, &[]),
         _ => Ok(V::Undef),
     };
     let r = r.and_then(|_| c.cx.call(m.fun, V::Undef, &[]));
-    c.arr(Var::Context).borrow_mut().pop();
+    c.arr(Var::Context).pop();
     c.s(Var::Host, host);
     if r.is_err() {
         e.queued.set(true);
@@ -1762,7 +1761,7 @@ pub fn create_memo<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) 
     if let Some(o) = checker {
         run_effect(c, o)?;
     }
-    let parent = c.arr(Var::Context).borrow().last().copied();
+    let parent = c.arr(Var::Context).last();
     if let Some(p) = parent.and_then(effect) {
         p.cleanups.borrow_mut().push(Cleanup::Memo(of));
     } else if let Some(e) = checker.and_then(effect_of)
@@ -1791,7 +1790,7 @@ static END_MEMO: FnInfo = FnInfo::new(
 pub fn derived<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) -> R<'g> {
     let c = core(cx, m);
     let (_, node, read) = new_memo(c, args, false)?;
-    let parent = c.arr(Var::Context).borrow().last().copied();
+    let parent = c.arr(Var::Context).last();
     if let Some(p) = parent.and_then(effect) {
         p.cleanups.borrow_mut().push(Cleanup::Effect(node));
     }
@@ -1815,9 +1814,9 @@ fn remember<'g>(c: Core<'g>, list: Var, getter: V<'g>) {
 
 pub(super) fn untracked<'g>(c: Core<'g>, f: impl FnOnce() -> R<'g>) -> R<'g> {
     let context = c.arr(Var::Context);
-    context.borrow_mut().push(V::Null);
+    context.push(V::Null);
     let r = f();
-    context.borrow_mut().pop();
+    context.pop();
     r
 }
 
@@ -1862,7 +1861,7 @@ pub(super) fn end_owned<'g>(c: Core<'g>, owner: V<'g>) -> R<'g, ()> {
     {
         let mut i = 0;
         while let Some(f) = {
-            let f = a.borrow().get(i).copied();
+            let f = a.get(i);
             f
         } {
             i += 1;
