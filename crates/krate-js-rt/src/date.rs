@@ -149,11 +149,11 @@ fn text(t: f64, form: Form) -> String {
         let a = off.abs() as u32;
         format!("GMT{sign}{:02}{:02}", a / 60, a % 60)
     };
-    let us_date = || format!("{:02}/{d:02}/{}", m + 1.0, year(y));
+    let us_date = || format!("{}/{d}/{}", m + 1.0, year(y));
     let us_time = || {
         let half = if h < 12.0 { "AM" } else { "PM" };
         let h = (h as u32 + 11) % 12 + 1;
-        format!("{h:02}:{min:02}:{s:02} {half}")
+        format!("{h}:{min:02}:{s:02} {half}")
     };
     match form {
         Form::All => format!("{} {h:02}:{min:02}:{s:02} {}", date(), zone()),

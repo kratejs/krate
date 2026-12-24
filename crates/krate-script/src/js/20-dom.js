@@ -1268,6 +1268,7 @@ class Element extends Node {
     this._setAttr(name, value);
   }
   _setAttr(name, value) {
+    if (name === 'id' && typeof nameId === 'function') nameId(String(value));
     if (reactions === 0) return n.setAttr(this[kId], name, value);
     const old = customCount > 0 ? n.attr(this[kId], name) : undefined;
     n.setAttr(this[kId], name, value);

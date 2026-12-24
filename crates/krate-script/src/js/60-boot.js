@@ -121,6 +121,7 @@ function startScript(el) {
 function boot() {
   // The parser set the selectedness of the options it made.
   for (const select of documentTarget.querySelectorAll('select')) selectedOptions(select);
+  for (const el of documentTarget.querySelectorAll('[id]')) nameId(el.id);
   const deferred = [];
   const asyncs = [];
   // An engine attached to a page whose logic is compiled runs the shared
@@ -265,17 +266,34 @@ defineHandlers(
 );
 defineHandlers(Document.prototype, HANDLER_NAMES.concat(['readystatechange', 'visibilitychange', 'selectionchange', 'DOMContentLoaded']));
 
-// Elements are names of the window by their ids, behind everything it has.
-const byName = (name) => (typeof name === 'string' && name !== '' ? documentTarget.getElementById(name) : null);
-Object.setPrototypeOf(
-  Window.prototype,
-  new Proxy(Object.create(EventTarget.prototype), {
-    get: (held, name, receiver) => (name in held ? Reflect.get(held, name, receiver) : (byName(name) ?? undefined)),
-    has: (held, name) => name in held || byName(name) !== null,
+// As browsers write a date in en-US, without the zeros the engine pads with.
+for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+  const padded = Date.prototype[name];
+  Object.defineProperty(Date.prototype, name, {
+    value() {
+      return padded.call(this).replace(/(^|, )0?(\d+)([/:])/g, '$1$2$3').replace(/^(\d+)\/0/, '$1/');
+    },
+    writable: true,
+    configurable: true,
+  });
+}
+
+// Elements are names of the window by their ids, behind everything it has. A
+// proxy here would answer for every unknown global, and reading one has to
+// throw, so each id is a getter of its own.
+const named = Object.create(EventTarget.prototype);
+Object.setPrototypeOf(Window.prototype, named);
+function nameId(name) {
+  if (name === '' || name in windowTarget) return;
+  Object.defineProperty(named, name, {
+    get: () => documentTarget.getElementById(name) ?? undefined,
     // A new global is the window's own.
-    set: (held, name, value, receiver) => Reflect.defineProperty(receiver, name, { value, writable: true, enumerable: true, configurable: true }),
-  })
-);
+    set(value) {
+      Reflect.defineProperty(this, name, { value, writable: true, enumerable: true, configurable: true });
+    },
+    configurable: true,
+  });
+}
 Object.setPrototypeOf(globalThis, Window.prototype);
 windowTarget = globalThis;
 mainDocId = n.docId();
