@@ -34,9 +34,14 @@ file is the list of work.
 - On Apple silicon 4,739 of 4,817 selected strict-script test262 tests
   passed compiled and 4,786 passed on QuickJS. The 78 compiled failures
   remain in `crates/krate-native-logic/tools/test262/expected.tsv`.
+  [Dynamic code cases](crates/krate-native-logic/tools/test262/dynamic-code.md)
+  lists 21 cases affected by the restriction. The other 57 remain open.
 - With Mac shortcuts, US date order and Liberation Sans, both engines matched
   247 of 252 Chromium editing traces. Link drag entry, whitespace and selection
   after two editor drops, Tab focus transfer and raw undo keys still differ.
+  Preserve native Mac focus traversal and Undo shortcuts. The optional
+  `--mac-shortcuts` mapping affects comparison input only. Other platforms
+  retain their own shortcuts. Three drag differences still need work.
   QuickJS also delivered a duplicate select event once under load.
 - Speed: the collection between operations costs about what it saves. A
   collector that looks at new objects only was tried and left out: better on some
