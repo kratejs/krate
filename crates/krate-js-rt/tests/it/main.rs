@@ -283,7 +283,7 @@ mod page {
     }
 }
 
-#[cfg(feature = "web-parts")]
+#[cfg(all(feature = "doc", feature = "web-parts"))]
 mod web;
 
 /// Compiled code calls its own functions directly, so nothing counts them.
