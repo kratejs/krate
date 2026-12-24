@@ -1,6 +1,5 @@
 //! Resolve style and layout
 
-use style::values::specified::box_::DisplayInside;
 use blitz_traits::node_id::NodeId;
 use thin_vec::ThinVec;
 use std::cell::RefCell;
@@ -463,13 +462,6 @@ impl BaseDocument {
             {
                 continue;
             }
-            // What is in a hidden box keeps the layout it last had, unless layout
-            // itself went there. A whole layout does not go there either.
-            if self.is_in_hidden_box(id) {
-                let name = node.data.downcast_element().map(|e| e.name.local.to_string());
-                out.push((Some(id), format!("{name:?} hidden"), None));
-                continue;
-            }
             out.push((
                 Some(id),
                 format!(
@@ -489,18 +481,6 @@ impl BaseDocument {
             None,
         ));
         out
-    }
-
-    fn is_in_hidden_box(&self, id: NodeId) -> bool {
-        let mut at = Some(id);
-        while let Some(node) = at.and_then(|id| self.nodes.get(id)) {
-            let display = node.display_style();
-            if display.is_some_and(|display| display.inside() == DisplayInside::None) {
-                return true;
-            }
-            at = node.parent;
-        }
-        false
     }
 
     fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> Rect {

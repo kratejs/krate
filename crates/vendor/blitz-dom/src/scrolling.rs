@@ -187,10 +187,32 @@ fn ease_in_out_cubic(t: f64) -> f64 {
 }
 
 impl BaseDocument {
+    /// Krate patch: gives boxes that are shown again the positions they had.
+    /// How far they reach is known only at the end of a resolve.
+    pub(crate) fn restore_hidden_scrolls(&mut self) {
+        let shown: Vec<NodeId> = self
+            .nodes
+            .hidden_scrolls
+            .keys()
+            .copied()
+            .filter(|id| self.nodes[*id].final_layout().size != taffy::Size::ZERO)
+            .collect();
+        for id in shown {
+            if let Some(offset) = self.nodes.hidden_scrolls.remove(&id) {
+                *self.nodes[id].scroll_offset_mut() = offset;
+                self.clamp_node_scroll_offset(id);
+                self.nodes.bump_geometry_generation();
+            }
+        }
+    }
+
     pub(crate) fn clamp_node_scroll_offset(&mut self, node_id: NodeId) {
         let node = &self.nodes[node_id];
         if !node.is_element()
             || *node.scroll_offset() == Point::ZERO
+            // Krate patch: a box with no size is, or may be, in a hidden one,
+            // which keeps its position (see `hide_boxes`).
+            || node.final_layout().size == taffy::Size::ZERO
             || self
                 .try_root_element()
                 .is_some_and(|root| root.id == node_id)
@@ -210,6 +232,7 @@ impl BaseDocument {
     }
 
     pub(crate) fn reset_node_scroll_state(&mut self, node_id: NodeId) {
+        self.nodes.hidden_scrolls.remove(&node_id);
         if let Some(layout) = self.nodes[node_id].try_layout_data_mut()
             && layout.scroll_offset != Point::ZERO
         {

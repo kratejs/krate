@@ -210,3 +210,39 @@ fn a_box_with_a_row_of_its_own_keeps_its_column() {
     let width = doc.rect(at(&doc, "#a")).unwrap()[2];
     assert!(width < 50.0, "{width}");
 }
+
+/// Nothing answers with the layout a box had before it was hidden.
+#[test]
+fn what_is_hidden_has_no_place() {
+    let body = "<div id=a><div id=b style='width:50px;height:20px'><span id=c>x</span>\
+        <table id=t><tr><td id=d>y</table></div></div>";
+    check(body, |doc| doc.set_attribute(at(doc, "#a"), "style", "display:none"));
+    check(body, |doc| doc.set_attribute(at(doc, "#b"), "style", "display:none"));
+}
+
+/// As in Chromium: a scroll container keeps its position while it or what it is
+/// in is hidden, and loses it when it is taken out of the document.
+#[test]
+fn a_hidden_scroll_container_keeps_its_position() {
+    let mut doc = load(
+        "<div id=p><div id=a style='overflow:auto;height:50px;width:100px'>\
+         <div style='height:500px'>a</div></div></div><div id=q></div>",
+    );
+    let (p, a, q) = (at(&doc, "#p"), at(&doc, "#a"), at(&doc, "#q"));
+    doc.scroll_to(a, 0.0, 120.0);
+    let own = "overflow:auto;height:50px;width:100px";
+    for (node, shown) in [(a, own), (p, "")] {
+        doc.set_attribute(node, "style", "display:none");
+        doc.resolve();
+        assert_eq!(doc.scroll_offset(a), (0.0, 0.0), "hidden");
+        doc.scroll_to(a, 0.0, 30.0);
+        doc.set_attribute(node, "style", shown);
+        doc.resolve();
+        assert_eq!(doc.scroll_offset(a), (0.0, 120.0), "shown again {node:?} {a:?}");
+    }
+    doc.inner_mut().mutate().remove_node(a);
+    doc.resolve();
+    doc.inner_mut().mutate().append_children(q, &[a]);
+    doc.resolve();
+    assert_eq!(doc.scroll_offset(a), (0.0, 0.0), "put back");
+}

@@ -355,6 +355,54 @@ impl BaseDocument {
         damage_for_parent
     }
 
+    /// Krate patch: the boxes of an element in a hidden box, and of all in it,
+    /// are no more. What has not changed and has none is not looked into.
+    fn hide_boxes(&mut self, node_id: NodeId) {
+        let parent = self.nodes[node_id].layout_parent.get();
+        let listed = parent
+            .and_then(|parent| self.nodes.get(parent))
+            .is_some_and(|parent| {
+                let children = parent.layout_children.borrow();
+                children.as_ref().is_some_and(|c| c.contains(&node_id))
+            });
+        if !listed {
+            self.nodes[node_id].layout_parent.set(None);
+        }
+        let (mut stack, mut hidden) = (vec![node_id], Vec::new());
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            if id != node_id && !node.may_have_boxes() && self.nodes.marks.is_clean(id) {
+                continue;
+            }
+            stack.extend(node.children.iter().copied());
+            stack.extend(node.anonymous_blocks.iter().copied());
+            stack.extend(node.before());
+            stack.extend(node.after());
+            hidden.push(id);
+            let node = &mut self.nodes[id];
+            // As in browsers: nothing while it is hidden, the same after.
+            if node.try_layout_data().is_some() && *node.scroll_offset() != crate::Point::ZERO {
+                let offset = std::mem::replace(node.scroll_offset_mut(), crate::Point::ZERO);
+                self.nodes.hidden_scrolls.insert(id, offset);
+            }
+            let node = &mut self.nodes[id];
+            node.forget_own_box();
+            node.forget_place();
+        }
+        // A list that is still kept goes on to name what is in it.
+        for id in hidden {
+            let parent = self.nodes[id].layout_parent.get();
+            let listed = parent
+                .and_then(|parent| self.nodes.get(parent))
+                .is_some_and(|parent| parent.layout_children.borrow().is_some());
+            if id != node_id && !listed {
+                self.nodes[id].layout_parent.set(None);
+            }
+        }
+    }
+
     /// Mark every node in the document with `ALL_DAMAGE` (non-incremental
     /// mode). Iterates the node slotmap directly rather than walking the tree,
     /// which is cheaper and also reaches pseudo-elements and anonymous boxes
@@ -376,6 +424,13 @@ impl BaseDocument {
     /// box's `children` are DOM nodes already reached through its owner, so
     /// they are not recursed into.
     pub(crate) fn clear_damage_and_dirty_flags(&mut self, node_id: NodeId) {
+        self.clear_damage_below(node_id, false);
+        if !self.nodes.hidden_scrolls.is_empty() {
+            self.restore_hidden_scrolls();
+        }
+    }
+
+    fn clear_damage_below(&mut self, node_id: NodeId, in_hidden: bool) {
         // Anonymous boxes can be freed during construction while still
         // listed in their owner's `anonymous_blocks`.
         let Some(node) = self.nodes.get_mut(node_id) else {
@@ -393,6 +448,27 @@ impl BaseDocument {
         if node.damage().is_some_and(|d| d.intersects(CONSTRUCT_BOX | CONSTRUCT_FC)) {
             node.forget_own_box();
         }
+        // Krate patch: nothing builds or places what is in a hidden box, and
+        // what it had would be what a script is answered with.
+        // Nor what is in an element that is drawn as one thing.
+        let node_holds_no_boxes = node.holds_no_boxes();
+        let hidden = in_hidden
+            || node
+                .display_style()
+                .is_some_and(|display| display.inside() == DisplayInside::None);
+        if hidden && !is_anonymous {
+            self.hide_boxes(node_id);
+        }
+        // What moved into one has not changed itself.
+        if node_holds_no_boxes && !hidden {
+            for child in self.nodes[node_id].children.clone() {
+                if self.nodes.get(child).is_some_and(crate::node::Node::may_have_boxes) {
+                    self.hide_boxes(child);
+                }
+            }
+        }
+        let hidden = hidden || node_holds_no_boxes;
+        let node = &mut self.nodes[node_id];
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
         let children = std::mem::take(&mut node.children);
         if has_damage && !is_anonymous {
@@ -402,20 +478,20 @@ impl BaseDocument {
         let (before, after) = (node.before(), node.after());
 
         for anon_id in anonymous_blocks.iter() {
-            self.clear_damage_and_dirty_flags(*anon_id);
+            self.clear_damage_below(*anon_id, hidden);
         }
         if !is_anonymous {
             for child in children.iter() {
                 if !self.nodes.marks.is_clean(*child) {
-                    self.clear_damage_and_dirty_flags(*child);
+                    self.clear_damage_below(*child, hidden);
                 }
             }
         }
         if let Some(before_id) = before {
-            self.clear_damage_and_dirty_flags(before_id);
+            self.clear_damage_below(before_id, hidden);
         }
         if let Some(after_id) = after {
-            self.clear_damage_and_dirty_flags(after_id);
+            self.clear_damage_below(after_id, hidden);
         }
 
         let node = &mut self.nodes[node_id];

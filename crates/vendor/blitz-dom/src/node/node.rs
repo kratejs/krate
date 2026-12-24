@@ -547,6 +547,43 @@ impl Node {
         }
     }
 
+    /// Krate patch: a node with no box has no place and no size.
+    pub(crate) fn forget_place(&mut self) {
+        if self.try_layout_data().is_some() {
+            self.clear_layout_cache();
+        }
+        if let Some(data) = self.try_layout_data_mut() {
+            data.unrounded_layout = taffy::Layout::new();
+            data.final_layout = taffy::Layout::new();
+        }
+    }
+
+    /// Krate patch: whether this node, or one in it that it does not list, may
+    /// still be listed or placed.
+    pub(crate) fn may_have_boxes(&self) -> bool {
+        let contents = self.display_style();
+        self.layout_parent.get().is_some()
+            || self.layout_children.borrow().is_some()
+            || self.paint_children.borrow().is_some()
+            || contents.is_some_and(|display| display.inside() == DisplayInside::Contents)
+            || self
+                .try_layout_data()
+                .is_some_and(|data| data.final_layout != taffy::Layout::new())
+    }
+
+    /// Krate patch: what is in this element gets no box: it is drawn as one
+    /// thing.
+    pub(crate) fn holds_no_boxes(&self) -> bool {
+        self.element_data().is_some_and(|element| {
+            matches!(element.name.local.as_ref(), "img" | "svg" | "textarea" | "canvas")
+                || matches!(
+                    element.special_data,
+                    crate::node::SpecialElementData::TextInput(_)
+                        | crate::node::SpecialElementData::CheckboxInput(_)
+                )
+        })
+    }
+
     /// Krate patch: the node has no box of its own (it is part of a line, of a
     /// table's grid, hoisted by `display: contents`, or nothing lists it). What it
     /// listed when it had one would be taken for its contents if it got one again.

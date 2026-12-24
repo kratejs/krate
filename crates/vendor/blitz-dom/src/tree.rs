@@ -57,6 +57,8 @@ pub struct NodeTree {
     /// some, and how many boxes that lift layout has come to.
     pub(crate) float_keys: std::collections::HashMap<NodeId, u64>,
     pub(crate) lifted: u64,
+    /// Krate patch: the scroll positions of boxes that are hidden.
+    pub(crate) hidden_scrolls: std::collections::HashMap<NodeId, crate::Point<f64>>,
     /// Krate patch: see `Work`.
     pub work: Work,
     /// Krate patch: see `crate::scrollbars`.
@@ -75,6 +77,7 @@ impl NodeTree {
             block_runs: Default::default(),
             float_keys: Default::default(),
             lifted: 0,
+            hidden_scrolls: Default::default(),
             work: Work::default(),
             scrollbars: Default::default(),
         }
@@ -149,6 +152,9 @@ impl NodeTree {
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        if !self.hidden_scrolls.is_empty() {
+            self.hidden_scrolls.remove(&id);
+        }
         if !self.float_keys.is_empty() {
             self.float_keys.remove(&id);
         }
