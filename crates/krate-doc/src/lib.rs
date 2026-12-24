@@ -16,6 +16,7 @@ mod filter;
 mod find;
 mod fonts;
 mod glyphs;
+pub mod ids;
 mod input;
 mod markers;
 mod net;

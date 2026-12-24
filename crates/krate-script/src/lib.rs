@@ -162,10 +162,10 @@ pub(crate) struct Shared {
     /// Animation clock of the document, in seconds.
     pub doc_time: Cell<f64>,
     /// Nodes that have a live wrapper.
-    pub live: RefCell<HashSet<blitz_dom::NodeId>>,
+    pub live: RefCell<krate_doc::ids::NodeSet>,
     /// Detached fragments and parsed documents that scripts made; template
     /// contents are not here, they die with their template.
-    pub fragments: RefCell<HashSet<blitz_dom::NodeId>>,
+    pub fragments: RefCell<krate_doc::ids::NodeSet>,
     /// Detached roots to look at when the engine is idle: dropped when no
     /// wrapper is left in their tree.
     pub candidates: RefCell<Vec<blitz_dom::NodeId>>,

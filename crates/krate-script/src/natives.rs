@@ -22,6 +22,7 @@ use krate_doc::dom::{image_size, undisplayed};
 use krate_doc::observe;
 use rquickjs::function::Opt;
 use rquickjs::{Array, Ctx, Function, IntoJs, Object, Value};
+use krate_doc::ids::NodeSet;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -154,7 +155,7 @@ fn template_contents(doc: &Doc, id: NodeId) -> Option<NodeId> {
 }
 
 /// The ids in the subtree of `root` that have a live wrapper.
-pub(crate) fn live_in(doc: &Doc, live: &HashSet<NodeId>, root: NodeId, into: &mut Vec<f64>) {
+pub(crate) fn live_in(doc: &Doc, live: &NodeSet, root: NodeId, into: &mut Vec<f64>) {
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         if live.contains(&id) {
@@ -169,7 +170,7 @@ pub(crate) fn live_in(doc: &Doc, live: &HashSet<NodeId>, root: NodeId, into: &mu
 
 /// Whether anything under `root`, template contents included, has a live
 /// wrapper.
-fn any_live(doc: &Doc, live: &HashSet<NodeId>, root: NodeId) -> bool {
+fn any_live(doc: &Doc, live: &NodeSet, root: NodeId) -> bool {
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
         if live.contains(&id) {
