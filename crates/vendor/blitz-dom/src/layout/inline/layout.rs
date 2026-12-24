@@ -1329,7 +1329,13 @@ impl LayoutPassState<'_> {
                         });
                     } else if is_floated {
                         let bars = self.nodes[NodeId::from_u64(ibox.id)].scrollbar_size();
-                        let layout = self.nodes[NodeId::from_u64(ibox.id)].unrounded_layout_mut();
+                        // Krate patch: only a layout places boxes (see below).
+                        let mut measured = taffy::Layout::new();
+                        let layout = if inputs.run_mode == RunMode::PerformLayout {
+                            self.nodes[NodeId::from_u64(ibox.id)].unrounded_layout_mut()
+                        } else {
+                            &mut measured
+                        };
                         layout.scrollbar_size = bars;
                         layout.padding = padding; //.map(|p| p / scale);
                         layout.border = border; //.map(|p| p / scale);
@@ -1360,7 +1366,15 @@ impl LayoutPassState<'_> {
 
                         // Krate patch: as the other layouts do for their items.
                         let bars = node.scrollbar_size();
-                        let layout = node.unrounded_layout_mut();
+                        // Krate patch: a measurement places nothing. A layout
+                        // after it that is still kept would not run again, and
+                        // the boxes would stay as they were measured.
+                        let mut measured = taffy::Layout::new();
+                        let layout = if inputs.run_mode == RunMode::PerformLayout {
+                            node.unrounded_layout_mut()
+                        } else {
+                            &mut measured
+                        };
                         layout.scrollbar_size = bars;
                         layout.size = size;
                         layout.scrollable_overflow_rect = output.scrollable_overflow_rect;

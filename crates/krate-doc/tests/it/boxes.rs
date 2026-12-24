@@ -138,3 +138,19 @@ fn a_cell_without_a_row_is_built_again() {
     doc.resolve();
     assert!(doc.rect(at(&doc, "#n")).unwrap()[3] > 0.0);
 }
+
+/// A line measured again after it was laid out places nothing: the layout that
+/// is kept does not run again to put the boxes right.
+#[test]
+fn a_measurement_places_no_box() {
+    let body = "<ul><li>x<li id=r>y</ul>\
+        <div style='position:fixed'>a <button id=b>b <div>in</div></button></div>";
+    let overflow = |doc: &Doc| {
+        let button = doc.inner().get_node(at(doc, "#b")).unwrap();
+        format!("{:?}", button.unrounded_layout().scrollable_overflow_rect)
+    };
+    let mut doc = load(body);
+    doc.remove(at(&doc, "#r"));
+    doc.resolve();
+    assert_eq!(overflow(&doc), overflow(&load(&body.replace("<li id=r>y", ""))));
+}
