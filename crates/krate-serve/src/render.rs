@@ -280,9 +280,8 @@ async fn start(
     req: &PageRequest,
     holes: &[String],
 ) -> Result<Pending, SidecarError> {
-    let sidecar = app
-        .sidecar
-        .get()
+    let js = app
+        .js(&page.bundle)
         .ok_or_else(|| SidecarError::Unavailable("no sidecar runs".into()))?;
     let search: serde_json::Map<String, serde_json::Value> = crate::url::query_pairs(&req.query)
         .into_iter()
@@ -305,7 +304,7 @@ async fn start(
     if let Some(e) = &req.error {
         body["error"] = e.clone();
     }
-    let res = sidecar.post_json("/render", &body).await?;
+    let res = js.post_json("/render", &body).await?;
     if res.status() != StatusCode::OK {
         return Err(SidecarError::Unavailable(format!(
             "the sidecar answered {}",

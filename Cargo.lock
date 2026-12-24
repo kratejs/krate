@@ -1727,6 +1727,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyper-rustls"
+version = "0.27.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c0534eaceb2efbacd90cfc1e9263d6b58a94340cafa4f0c3f093181ff5826a1"
+dependencies = [
+ "http",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
+ "tower-service",
+]
+
+[[package]]
 name = "hyper-util"
 version = "0.1.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2594,22 +2609,27 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "krate-build",
  "krate-bundler",
  "krate-config",
  "krate-dev",
  "krate-diag",
+ "krate-webapi",
  "ml-dsa",
  "ml-kem",
+ "opon",
  "regex",
  "ring",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+ "webpki-roots",
  "x-wing",
  "zeroize",
 ]
@@ -2631,6 +2651,7 @@ dependencies = [
  "krate-native-platform",
  "krate-native-proto",
  "krate-native-update",
+ "krate-webapi",
  "opon",
  "ring",
  "rusqlite",
@@ -2686,6 +2707,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "krate-webapi"
+version = "0.6.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "ring",
+ "serde",
+ "serde_json",
+ "url",
 ]
 
 [[package]]

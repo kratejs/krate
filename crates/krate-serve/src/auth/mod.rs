@@ -26,8 +26,8 @@ use std::sync::Arc;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::body::Response;
+use crate::js::Js;
 use crate::server::App;
-use crate::sidecar::Sidecar;
 use describe::Descriptor;
 use gate::Gate;
 use limit::Limiter;
@@ -116,10 +116,11 @@ impl Auth {
     /// The limits come from the instance that serves the endpoints: the
     /// middleware's may be another one, without the providers.
     async fn descriptor(&self, app: &App, path: &str) -> Option<Arc<Descriptor>> {
-        let asked = match (app.sidecar.get(), app.site.server().api_route(path)) {
-            (Some(sc), Some((_, bundle, _))) => self
+        let route = app.site.server().api_route(path);
+        let asked = match route.and_then(|(_, bundle, _)| Some((app.js(bundle)?, bundle))) {
+            Some((js, bundle)) => self
                 .handler
-                .get_or_try_init(|| async { ask(sc, bundle).await.ok_or(()) })
+                .get_or_try_init(|| async { ask(&js, bundle).await.ok_or(()) })
                 .await
                 // Not reached: asked again by the next request.
                 .ok()
@@ -169,9 +170,9 @@ impl Auth {
     }
 }
 
-/// Asks the sidecar for the descriptor of a bundle's auth handler. None when
+/// Asks what runs a bundle for the descriptor of a bundle's auth handler. None when
 /// it could not be asked, `Some(None)` when the bundle has none.
-async fn ask(sc: &Sidecar, bundle: &std::path::Path) -> Option<Option<Arc<Descriptor>>> {
+async fn ask(sc: &Js, bundle: &std::path::Path) -> Option<Option<Arc<Descriptor>>> {
     let res = sc
         .post_json("/auth-info", &serde_json::json!({ "bundle": bundle }))
         .await

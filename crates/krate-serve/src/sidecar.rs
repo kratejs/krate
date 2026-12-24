@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hyper::Request;
-use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -27,9 +26,12 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
 
-use crate::body::Body;
+use crate::body::{Body, Response};
 
 const SCRIPT: &str = include_str!("sidecar.mjs");
+/// What the sidecar does with a request, shared with the engines
+/// ([`crate::embedded`]).
+pub(crate) const CORE: &str = include_str!("core.mjs");
 /// How long a renderer may take to start: Node on a busy Windows machine
 /// needs more than half a minute at times.
 pub const START_LIMIT: Duration = Duration::from_secs(60);
@@ -49,11 +51,13 @@ pub enum Runtime {
 impl Runtime {
     pub fn parse(s: &str) -> Result<Runtime, String> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "" | "node" => Ok(Runtime::Node),
+            // The engines in the server run what they can; a module that needs
+            // Node says so, and gets this.
+            "" | "node" | "opon" | "quickjs" => Ok(Runtime::Node),
             "bun" => Ok(Runtime::Bun),
             "deno" => Ok(Runtime::Deno),
             other => Err(format!(
-                "unsupported ssrRuntime {other:?} (want node, bun, or deno)"
+                "unsupported ssrRuntime {other:?} (want opon, node, bun, or deno)"
             )),
         }
     }
@@ -103,6 +107,8 @@ pub struct SidecarConfig {
     pub hot: bool,
     /// How long a request waits for a starting sidecar.
     pub ready_timeout: Duration,
+    /// What every request must carry, and session headers are signed with.
+    pub secret: String,
     /// Receives each console line of the sidecar (`stderr` set for its
     /// standard error). Without one the lines go to this process's console.
     pub log: Option<LogSink>,
@@ -125,7 +131,6 @@ impl std::fmt::Debug for SidecarConfig {
 
 struct Inner {
     cfg: SidecarConfig,
-    secret: String,
     state: watch::Sender<State>,
     stopping: AtomicBool,
     /// Set to the grace period when the sidecar must stop.
@@ -200,6 +205,7 @@ impl Sidecar {
         };
         let script = krate_diag::paths::strip_verbatim(dir.path().join("sidecar.mjs"));
         std::fs::write(&script, SCRIPT)?;
+        std::fs::write(dir.path().join("core.mjs"), CORE)?;
         let mut http = HttpConnector::new();
         http.set_nodelay(true);
         let client = Client::builder(TokioExecutor::new())
@@ -210,7 +216,6 @@ impl Sidecar {
         let (restart, _) = watch::channel(0);
         Ok(Sidecar(Arc::new(Inner {
             cfg,
-            secret: random_secret(),
             state,
             stopping: AtomicBool::new(false),
             stop,
@@ -302,7 +307,7 @@ impl Sidecar {
         let mut cmd = cfg.runtime.command(&self.0.script);
         cmd.current_dir(&cfg.cwd)
             .envs(cfg.env.iter().map(|(k, v)| (k, v)))
-            .env("KRATE_SIDECAR_SECRET", &self.0.secret)
+            .env("KRATE_SIDECAR_SECRET", &self.0.cfg.secret)
             .env("KRATE_SIDECAR_HOT", if cfg.hot { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -410,11 +415,7 @@ impl Sidecar {
     }
 
     /// Sends a request to `path` on the sidecar, adding the secret.
-    pub async fn send(
-        &self,
-        path: &str,
-        mut req: Request<Body>,
-    ) -> Result<hyper::Response<Incoming>, SidecarError> {
+    pub async fn send(&self, path: &str, mut req: Request<Body>) -> Result<Response, SidecarError> {
         // Smooth cold bursts before opening hundreds of loopback connections.
         // Release at response headers, never hold a permit for a stream. A
         // nested fetch can depend on a request already holding a permit, so
@@ -430,12 +431,17 @@ impl Sidecar {
         *req.uri_mut() = uri;
         req.headers_mut().insert(
             "x-krate-sidecar",
-            self.0.secret.parse().expect("hex secret is a header value"),
+            self.0
+                .cfg
+                .secret
+                .parse()
+                .expect("hex secret is a header value"),
         );
         self.0
             .client
             .request(req)
             .await
+            .map(|r| r.map(Body::incoming))
             .map_err(|e| SidecarError::Unavailable(format!("the sidecar is unreachable: {e}")))
     }
 
@@ -444,7 +450,7 @@ impl Sidecar {
         &self,
         path: &str,
         v: &serde_json::Value,
-    ) -> Result<hyper::Response<Incoming>, SidecarError> {
+    ) -> Result<Response, SidecarError> {
         let req = Request::post("/")
             .header(hyper::header::CONTENT_TYPE, "application/json")
             .body(Body::full(v.to_string()))
@@ -462,7 +468,7 @@ impl Sidecar {
     }
 
     pub fn secret(&self) -> &str {
-        &self.0.secret
+        &self.0.cfg.secret
     }
 }
 
@@ -501,7 +507,7 @@ fn kill_group(_child: &Child) {}
 
 /// Reads newline-delimited JSON frames from a sidecar body as they arrive.
 pub struct Frames {
-    body: Incoming,
+    body: Body,
     buf: Vec<u8>,
     done: bool,
 }
@@ -510,7 +516,7 @@ pub struct Frames {
 const MAX_FRAME: usize = 64 << 20;
 
 impl Frames {
-    pub fn new(body: Incoming) -> Frames {
+    pub fn new(body: Body) -> Frames {
         Frames {
             body,
             buf: Vec::new(),
@@ -564,6 +570,7 @@ mod tests {
             env: Vec::new(),
             hot: false,
             ready_timeout: START_LIMIT,
+            secret: random_secret(),
             log: None,
         })
         .unwrap();
