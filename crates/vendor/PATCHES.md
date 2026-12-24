@@ -1100,6 +1100,12 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Still different in verify mode: seeds wide 1185 and first 2304 of `box_lists`.
 - Upstreamable: the column boxes and widths.
 
+### 72. The glyphs of a run are counted before they are recorded
+
+- What: `blitz-paint` `text.rs` (`draw_glyph_run`).
+- A recording collects them into a list, which grew step by step.
+- Upstreamable: yes.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

@@ -597,24 +597,35 @@ pub(crate) fn draw_glyph_run(
     }
 
     let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
-    scene.draw_glyphs(
-        run.font(),
-        font_size,
-        !FONT_EMBOLDEN_ENABLED,
-        normalized_coords,
-        embolden,
-        Fill::NonZero,
-        &anyrender::Paint::from(color),
-        1.0,
-        transform,
-        glyph_xform,
-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+    // Krate patch: a recording keeps the glyphs in a list, which grows step by step from
+    // an iterator that cannot say how many there are.
+    GLYPHS.with_borrow_mut(|glyphs| {
+        glyphs.clear();
+        glyphs.extend(glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
             id: glyph.id as _,
             x: glyph.x,
             y: glyph.y,
-        }),
-        AntiAliasing::Enabled,
-    );
+        }));
+        scene.draw_glyphs(
+            run.font(),
+            font_size,
+            !FONT_EMBOLDEN_ENABLED,
+            normalized_coords,
+            embolden,
+            Fill::NonZero,
+            &anyrender::Paint::from(color),
+            1.0,
+            transform,
+            glyph_xform,
+            glyphs.iter().copied(),
+            AntiAliasing::Enabled,
+        );
+    });
+}
+
+thread_local! {
+    static GLYPHS: std::cell::RefCell<Vec<anyrender::Glyph>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The layout-space box covered by a glyph run: its advance horizontally and the font's
