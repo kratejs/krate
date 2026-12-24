@@ -11,6 +11,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 - `krate dev` writes source locations again (`devServer.sourceLocations`, `KRATE_DEV_SOURCE_LOCATIONS=1`): the 0.7
   alphas read the option and marked nothing. Pages rendered per request now have them too, except `data-krate-comp`.
+- A build stages its output in `.krate/` instead of `.dist.next-*` in the project directory, so the git work tree
+  stays clean while it runs.
+- `krate dev`: an open tab still hears of build errors after a page was added or removed, and an event stream without
+  a page (a tool that shows several) hears of those of every page.
 
 ## 0.7.0-alpha.5 (2026-12-23)
 

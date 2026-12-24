@@ -356,7 +356,8 @@ pub struct Event {
     pub data: serde_json::Value,
 }
 
-/// An open event stream, as a tab showing `page` holds it.
+/// An open event stream, as a tab showing `page` holds it, or with "" as a
+/// tool that follows every page does.
 pub struct Stream {
     lines: tokio::io::Lines<BufReader<TcpStream>>,
     /// The part of the next event that is here.
@@ -373,12 +374,11 @@ impl Stream {
         } else {
             format!("/__krate/hotreload?since={since}")
         };
-        let s = request(
-            addr,
-            &path,
-            &[("accept", "text/event-stream"), ("referer", &referer)],
-        )
-        .await;
+        let mut headers = vec![("accept", "text/event-stream")];
+        if !page.is_empty() {
+            headers.push(("referer", &referer));
+        }
+        let s = request(addr, &path, &headers).await;
         let mut lines = BufReader::new(s).lines();
         while let Some(l) = lines.next_line().await.unwrap() {
             if l.is_empty() {
