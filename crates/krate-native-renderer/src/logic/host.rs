@@ -183,6 +183,8 @@ pub struct State {
     scripted: RefCell<Rc<Scripted>>,
     /// Tells the events of an edit a script asks for.
     dispatcher: RefCell<Dispatcher>,
+    /// The logic ran since it was last told that the page stands still.
+    pub ran: Cell<bool>,
 }
 
 impl State {
@@ -211,6 +213,7 @@ impl State {
             errors: RefCell::default(),
             scripted: RefCell::default(),
             dispatcher: RefCell::default(),
+            ran: Cell::default(),
         }
     }
 
@@ -265,6 +268,7 @@ impl State {
 
     /// The same from inside a listener, where only the engine's document is.
     pub fn enter_base<R>(&self, doc: &mut BaseDocument, f: impl FnOnce() -> R) -> R {
+        self.ran.set(true);
         let before = self.doc.replace(std::ptr::from_mut(doc));
         let result = f();
         self.doc.set(before);

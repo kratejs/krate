@@ -737,11 +737,23 @@ impl<'g> Ctx<'g> {
     /// One of what is new pays by how much of it died, and costs little beside
     /// what survived. What died later adds up, until everything is looked at.
     pub fn due(&self) -> Due {
-        const NEW: usize = 4 << 20;
+        self.due_beyond(self.live.get() * 2 + (16 << 20), 4 << 20)
+    }
+
+    /// The same when nobody waits for the page: a quarter of what makes an
+    /// interaction collect in its middle. Less than that is not worth the time
+    /// it takes to look through what lives.
+    pub fn due_when_still(&self) -> Due {
+        self.due_beyond(self.live.get() / 2 * 3 + (1 << 20), 1 << 20)
+    }
+
+    fn due_beyond(&self, all: usize, new: usize) -> Due {
         let (now, texts) = (self.pools.bytes(), self.texts.get());
-        if now > self.live.get() * 2 + 4 * NEW {
+        // What was left the last time, and not what is there now: most of what
+        // is new since then is dead, and does not need a look at the rest.
+        if self.kept.get() > all {
             Due::All
-        } else if now.saturating_sub(self.kept.get()) + texts > NEW {
+        } else if now.saturating_sub(self.kept.get()) + texts > new {
             Due::New
         } else {
             Due::Nothing

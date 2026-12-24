@@ -226,6 +226,12 @@ impl Logic for Page {
         }
     }
 
+    fn still(&self) {
+        if let Some(vm) = &mut *self.vm.borrow_mut() {
+            vm.still();
+        }
+    }
+
     fn heap(&self) -> Vec<f64> {
         self.with(|cx| {
             let (wrappers, detached, _) = cx.node_count();

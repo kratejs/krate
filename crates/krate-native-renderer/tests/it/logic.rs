@@ -139,6 +139,11 @@ impl Logic for Scripted {
     fn discard(&self) {
         heard_in("discarded", "once".into());
     }
+
+    fn still(&self) {
+        let url = self.host.url();
+        heard_in(url.rsplit('/').next().unwrap_or_default(), "still".into());
+    }
 }
 
 /// What the logic was asked, by page.
@@ -180,7 +185,7 @@ fn app(name: &str, linked: Option<Entry>) -> PathBuf {
     app_of(
         name,
         linked,
-        r#""index.html":"compiled","broken.html":"compiled","order.html":"compiled","engine.html":{"engine":["x"]}"#,
+        r#""index.html":"compiled","broken.html":"compiled","order.html":"compiled","pause.html":"compiled","engine.html":{"engine":["x"]}"#,
     )
 }
 
@@ -383,6 +388,31 @@ fn only_the_blocking_scripts_run_before_the_first_picture() {
         text(s, v, "out", "opened order.html");
         // The test's own helper is a blocking script before the page's.
         assert_eq!(asked("order.html"), ["first 2", "open"]);
+    });
+}
+
+#[test]
+fn compiled_scripts_hear_once_that_the_page_stands_still() {
+    let dir = app("pause", Some(entry));
+    play_in(dir, false, &[("/pause", PAGE)], |s| {
+        let (w, v) = s.open("/pause");
+        text(s, v, "out", "opened pause.html");
+        let times = || asked("pause").len();
+        let pass = |ms: u128| {
+            let start = std::time::Instant::now();
+            s.until("some time", || start.elapsed().as_millis() > ms);
+        };
+        s.until("the first pause", || times() > 0);
+        pass(500);
+        let before = times();
+        let at = s.middle(v, "#count");
+        pass(500);
+        assert_eq!(times(), before, "nothing ran and nothing was shown");
+        s.click(w, at, Button::Main);
+        s.until("the pause after the click", || times() > before);
+        pass(500);
+        assert_eq!(times(), before + 1);
+        text(s, v, "out", "1");
     });
 }
 

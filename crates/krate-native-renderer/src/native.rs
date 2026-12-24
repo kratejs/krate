@@ -52,6 +52,8 @@ const STEP: Duration = Duration::from_millis(2);
 const REST: Duration = Duration::from_secs(2);
 /// How long a window shows the same before it counts as at rest.
 const STILL: Duration = Duration::from_secs(3);
+/// How long it does before its scripts clear up.
+const PAUSE: Duration = Duration::from_millis(200);
 
 thread_local! {
     static CORE: RefCell<Option<Rc<Core<Renderer>>>> = const { RefCell::new(None) };
@@ -267,6 +269,35 @@ pub fn rest_soon(window: &Win) {
                 view.with(|page| page.collect_garbage());
             }
             runtime.spawn_blocking(krate_native_platform::memstat::trim);
+        });
+    });
+}
+
+/// Tells compiled scripts that ran for it once a window has shown nothing new for
+/// a moment: they clear up then, and not in the next interaction.
+pub fn still_soon(window: &Win) {
+    let views = || window.views.borrow().clone();
+    let ran = |v: &Rc<View>| v.now(|p| p.wants_still()).unwrap_or(true);
+    if window.paused.get() || !views().iter().any(ran) {
+        return;
+    }
+    let shown = window.drawn.get().map_or(PAUSE, |at| at.elapsed());
+    let Some(core) = core() else { return };
+    window.paused.set(true);
+    let (handle, id) = (core.handle.clone(), window.id);
+    core.native.runtime.spawn(async move {
+        tokio::time::sleep(PAUSE.saturating_sub(shown)).await;
+        handle.post(move |_| {
+            let Some(window) = crate::native::core().and_then(|c| c.native.window(id)) else {
+                return;
+            };
+            window.paused.set(false);
+            if window.drawn.get().is_some_and(|at| at.elapsed() < PAUSE) {
+                return still_soon(&window);
+            }
+            for view in window.views.borrow().clone() {
+                view.with(|page| page.still());
+            }
         });
     });
 }

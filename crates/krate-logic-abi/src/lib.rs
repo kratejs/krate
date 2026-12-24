@@ -392,5 +392,9 @@ interface! {
         /// as `krate_js_rt` reads them; true when a listener prevented what comes
         /// next.
         fn user_event(name: &str, numbers: &[f64], strings: &[u8]) -> bool;
+        /// The page has shown nothing new for a moment and nobody waits for it:
+        /// time to clear up what an interaction left. It takes milliseconds at
+        /// most, and nothing when there is little to do.
+        fn still() -> ();
     }
 }

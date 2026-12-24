@@ -60,6 +60,8 @@ pub struct Win {
     pub drawn: Cell<Option<Instant>>,
     pub pictures: Cell<u32>,
     pub watched: Cell<bool>,
+    /// Somebody waits for it to stand still (`native::still_soon`).
+    pub paused: Cell<bool>,
     pub tip: RefCell<Tip>,
     secret: Cell<bool>,
     /// What the window was last told of the text about the caret.
@@ -102,6 +104,7 @@ impl Win {
             drawn: Cell::default(),
             pictures: Cell::default(),
             watched: Cell::default(),
+            paused: Cell::default(),
             tip: RefCell::default(),
             secret: Cell::default(),
             around: RefCell::default(),
@@ -690,6 +693,7 @@ impl Win {
         self.drawn.set(Some(Instant::now()));
         self.pictures.set(self.pictures.get().saturating_add(1));
         native::rest_soon(self);
+        native::still_soon(self);
         self.place_caret();
     }
 }

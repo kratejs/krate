@@ -927,7 +927,18 @@ impl Vm {
     /// it. Called between tasks, so it is mostly a short one.
     pub fn tidy(&mut self) {
         // SAFETY: as in `collect_all`.
-        match unsafe { self.ctx.as_ref() }.due() {
+        self.do_due(unsafe { self.ctx.as_ref() }.due());
+    }
+
+    /// `tidy` in a moment when nobody waits, so for less: the next interaction
+    /// then starts with room and does not have to collect in its middle.
+    pub fn still(&mut self) {
+        // SAFETY: as in `collect_all`.
+        self.do_due(unsafe { self.ctx.as_ref() }.due_when_still());
+    }
+
+    fn do_due(&mut self, due: Due) {
+        match due {
             Due::Nothing => {}
             Due::New => self.collect_new(),
             Due::All => self.collect(),

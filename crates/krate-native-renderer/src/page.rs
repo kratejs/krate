@@ -394,6 +394,17 @@ impl Page {
         }
     }
 
+    pub fn wants_still(&self) -> bool {
+        self.script.wants_still()
+    }
+
+    /// Nothing new was shown for a moment, so nobody waits for the scripts.
+    pub fn still(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            self.script.still(doc);
+        }
+    }
+
     fn answer_queries(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         for (value, asked) in std::mem::take(&mut self.queries) {

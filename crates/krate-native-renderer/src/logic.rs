@@ -704,6 +704,22 @@ impl Scripts {
         }
     }
 
+    /// Whether compiled scripts may have left something to clear up.
+    pub fn wants_still(&self) -> bool {
+        let opened = self.page.as_ref().is_some_and(|p| p.opened);
+        opened && self.host.as_ref().is_some_and(|(state, _)| state.ran.get())
+    }
+
+    /// The page has shown nothing new for a moment.
+    pub fn still(&mut self, doc: &mut Doc) {
+        if self.wants_still()
+            && let (Some(page), Some((state, _))) = (&mut self.page, &self.host)
+        {
+            state.enter(doc, || page.logic.still());
+            state.ran.set(false);
+        }
+    }
+
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         match (&mut self.page, &self.host) {
             (Some(page), Some((state, _))) => {

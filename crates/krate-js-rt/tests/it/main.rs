@@ -722,6 +722,24 @@ fn a_write_that_is_not_noted_is_found() {
     vm.collect_new_checked();
 }
 
+/// What is too little to collect between two tasks goes when nobody waits.
+#[test]
+fn a_moment_of_rest_is_used_for_less() {
+    let mut vm = Vm::new();
+    vm.collect();
+    let count = |vm: &mut Vm| vm.enter(|cx| cx.pools.objs.len());
+    let before = count(&mut vm);
+    let make = |vm: &mut Vm, n: usize| vm.enter(|cx| (0..n).for_each(|_| _ = cx.object()));
+    make(&mut vm, 100);
+    vm.still();
+    assert_eq!(count(&mut vm), before + 100, "not worth it");
+    make(&mut vm, 25_000);
+    vm.tidy();
+    assert_eq!(count(&mut vm), before + 25_100, "not while the page works");
+    vm.still();
+    assert_eq!(count(&mut vm), before);
+}
+
 #[test]
 fn a_page_at_rest_keeps_no_empty_chunks() {
     let mut vm = Vm::new();
