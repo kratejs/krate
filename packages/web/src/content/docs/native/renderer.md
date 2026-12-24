@@ -81,8 +81,8 @@ what the build rendered shows first, and then the page hydrates.
 
 The renderer can also run page scripts as a library of the app, compiled from
 Rust that `krate native build` writes. It is off unless the config asks for it
-and is not ready for apps: compiled pages cannot make requests or call host code
-yet, and many parts of the DOM are missing.
+and is not ready for apps: it has seen little use, and parts of the DOM are
+missing.
 
 ```ts
 native: {
@@ -183,6 +183,19 @@ of the system covers it. Updates replace it together with the shell.
   fcitx offer.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
+- Tooltips of the `title` attribute: the system's on macOS, drawn by the renderer
+  elsewhere.
+- `prefers-color-scheme`, `prefers-reduced-motion` and `prefers-contrast` as the
+  system has them, in style sheets and `matchMedia`. On Linux reduced motion is
+  GTK's `gtk-enable-animations=false`. A change is taken up when a window of the
+  app comes to the front.
+- A picture of what is dragged out of a window goes with the pointer.
+- On macOS undo and redo of the Edit menu, and secure keyboard entry while a
+  password field has the keyboard. On Windows the caret of the system follows
+  the text field, for magnifiers.
+- [Transparent windows, backdrops and vibrancy](/docs/native/window-chrome/),
+  on macOS and Windows: what the page paints no background over shows what is
+  behind it. Not tried on either system yet.
 - On Windows also the badge and progress in the taskbar, thumbnail buttons, the
   jump list, and a title bar overlay with the snap layouts of Windows 11.
   Installers of such an app do not install the WebView2 runtime.
@@ -212,14 +225,15 @@ web inspector, camera, microphone, screen capture and location.
 
 **Not built yet:**
 
-- Undo and redo in text fields, and the spelling items of the context menu. On
-  macOS also vibrancy, the list of accents of a held key, and the bounce at the
-  end of a page.
-- Transparent windows, backdrops of Windows, and the icon of the old kind of tray.
-- The dock, the panel, the command menu and the inspector of the dev overlay,
-  which need a shadow DOM.
+- The spelling checker: no underlines, no suggestions in the context menu.
+- On macOS the list of accents of a held key, the bounce at the end of a page,
+  and Control-T.
+- On Windows and macOS, what an input method asks about the text around the caret,
+  so there is no reconversion.
+- A pen and fingers as such: they act as a mouse.
+- Transparent windows on Linux, and the icon of the old kind of tray.
+- The dock, the panel, the command menu and the inspector of the dev overlay.
 - Wayland: windows go through XWayland.
-- Typing in an element with `contenteditable`.
 
 **Downloads** work for links with `download`, to a file of the app or to a
 `blob:` or `data:` URL, with `@krate/app/downloads` as with a web view.
@@ -262,6 +276,7 @@ nothing here needs a web engine:
   IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM,
   `Notification`, `requestFullscreen`, and `fetch` of another site.
 - `native.window.transparent`, `backdrop`, `vibrancy`, and `native.automation`.
+  The first three are drawn on macOS and Windows now, and still reported.
 
 A use that the code checks for first is not reported: `"serviceWorker" in
 navigator`, `typeof RTCPeerConnection`, `supports()`, `?.` or an early return.
@@ -333,7 +348,6 @@ they work with the webview too. Nothing of the inspector is in a built app.
 - Screen readers on Linux read a line with a link in it in pieces, and have no
   commands for the cells of a table. AccessKit, which brings the tree to the
   system, has neither yet.
-- The page gets no HTML drop event, and there is no drag and drop inside a page.
 - A box with `position: fixed` and no `z-index` paints over a later sticky or
   relative box where the two overlap, instead of under it.
 - No WebAssembly, no `Intl`, no shadow DOM and no `EventSource` in page scripts.
@@ -344,6 +358,8 @@ they work with the webview too. Nothing of the inspector is in a built app.
 - Text selection works within one block at a time.
 - On Windows a pen and fingers act as the mouse, fingers scroll without a bounce,
   and text is smoothed in shades of gray, not with ClearType.
+- On Windows the cursors for grabbing, zooming, cells and the like are stand-ins,
+  and `cursor: none` shows the arrow.
 - Style sheets are read as UTF-8, as UTF-16 with a byte order mark, or as
   windows-1252. `@charset` is ignored.
 - Pages see `https://app.localhost` as their origin, as they do on Windows, and
