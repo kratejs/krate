@@ -1014,7 +1014,10 @@ fn listen(
                     let toggled = name == "click"
                         && !event.trusted
                         && matches!(control(doc, target), Some(Control::Toggle));
-                    if send(doc, name, event.cancelable, &data) & outcome::PREVENTED != 0 {
+                    // What the logic did itself, such as submitting a form, the
+                    // document does not do again.
+                    let done = outcome::PREVENTED | outcome::HANDLED;
+                    if send(doc, name, event.cancelable, &data) & done != 0 {
                         event.prevent_default();
                     }
                     if toggled && !event.default_prevented() {

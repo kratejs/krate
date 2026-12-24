@@ -73,6 +73,10 @@ impl Logic for Scripted {
             }
             "soon" => heard_in("early.html", "click".into()),
             "stop" => return outcome::PREVENTED,
+            "sent" => {
+                self.say("out", "sent");
+                return outcome::HANDLED;
+            }
             "get" => self.host.fetch(
                 7,
                 "POST",
@@ -196,7 +200,7 @@ pub fn app_of(name: &str, linked: Option<Entry>, pages: &str) -> PathBuf {
 /// A page whose own script says that an engine ran it.
 const PAGE: &str = r#"<button id=count>count</button> <button id=get>get</button>
 <button id=go>go</button> <button id=boom>boom</button> <button id=keep>keep</button> <button id=push>push</button>
-<input type=checkbox id=box> <input id=text> <p id=out></p><p id=heard></p><p id=kept></p>
+<input type=checkbox id=box> <input id=text> <form action=/engine><button id=sent>sent</button></form><p id=out></p><p id=heard></p><p id=kept></p>
 <script type=module>el("out").textContent = "engine"</script>"#;
 const ENGINE: &str =
     r#"<p id=out></p><script>el("out").textContent = localStorage.getItem("k") || "none"</script>"#;
@@ -260,6 +264,9 @@ fn a_compiled_page_takes_real_input() {
             "input:box;change:box;input:box;change:box;input:text;change:text;",
         );
 
+        // What the logic did itself the renderer does not do again.
+        press(s, w, v, "sent");
+        text(s, v, "out", "sent");
         press(s, w, v, "get");
         text(s, v, "out", "7 200 back");
         assert!(s.ever("POST /echo v1 back"));
