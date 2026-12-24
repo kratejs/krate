@@ -5,6 +5,16 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Changed
+
+- [Opon](https://github.com/kratejs/opon), a JavaScript engine in Rust, takes the place of QuickJS: for config files,
+  plugins, custom checks and `generateStaticParams`, and for the TypeScript host code of native apps, where it compiles
+  hot code to machine code. JavaScript runs faster in both. `native.host.runtime` calls it `"opon"`; `"quickjs"`
+  stays valid.
+- A standard (TC39) decorator in a config file or a plugin is an error that names its line and the option to set.
+
 ## 0.7.0-alpha.6 (2026-12-24)
 
 Faster rebuilds in `krate dev`, and fixes for visual editors and other tools that work on a site while it runs. This is

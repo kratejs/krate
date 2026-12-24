@@ -194,7 +194,7 @@ runtime being present and on the message box above. The package targets Windows
 `--target windows/arm64` (and `linux/arm64`, `darwin/arm64`) builds and packages
 for ARM: the `.deb`/`.rpm` architecture, the MSIX `ProcessorArchitecture`, the
 AppImage `ARCH` and the shell inside follow the target. Bun and Deno publish no Windows on ARM builds, so a
-Windows on ARM machine can use Node (or QuickJS) host code only.
+Windows on ARM machine can use Node (or Opon) host code only.
 
 ### Icon and version resources
 

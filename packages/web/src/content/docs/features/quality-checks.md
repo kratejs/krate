@@ -163,7 +163,7 @@ slow machine does not fail `krate build`.
 ## Custom rules
 
 Author rules in TypeScript and point `checks.custom` at the module. Custom
-rules run in the embedded QuickJS runtime (`@krate/plugin` provides the types) -
+rules run in the embedded Opon runtime (`@krate/plugin` provides the types) -
 no Node and no subprocess.
 
 ```ts

@@ -80,7 +80,7 @@ the shell's stdin (`reload-hostjs`, `restart-gohost`, `restart-rusthost`, `quit`
 | --- | --- |
 | a `.go` file or `go.mod` | the glue is regenerated, the Go host binary is rebuilt, the shell restarts only that child. The window, scroll position and UI state stay; host signals resend their current values on reconnect. |
 | a `.rs` file of host code, `Cargo.toml` or `Cargo.lock` | the same for the program of the [Rust host code](/docs/native/rust-host/). |
-| TypeScript host code (`*.host.ts`, `@host` functions, files the host bundle imports) | the host bundle is rebuilt and re-evaluated in place in QuickJS. |
+| TypeScript host code (`*.host.ts`, `@host` functions, files the host bundle imports) | the host bundle is rebuilt and re-evaluated in place in Opon. |
 | a page, component or stylesheet | the dev server builds the pages that are open again and they reload. An edit of text is patched in place and an edit of CSS swaps the stylesheet, without a reload. |
 | `krate.config.*`, `tsconfig.json`, `.env*` | everything is rebuilt and the shell is restarted (the window closes and reopens). |
 
@@ -233,8 +233,8 @@ host, so `--target` should be this machine.
 
 ### TypeScript host code
 
-With the default `quickjs` runtime the host code runs in the shell's embedded
-QuickJS engine, which has no debugger protocol, so there is nothing to attach an
+With the default `opon` runtime the host code runs in the shell's embedded
+Opon engine, which has no debugger protocol, so there is nothing to attach an
 editor to. What helps there:
 
 - `console.log` and friends from host code appear in the terminal tagged
