@@ -113,8 +113,12 @@ impl Queue {
     }
 }
 
+/// The page of a stream that names none: a tool that follows every page.
+pub const EVERY_PAGE: &str = "*";
+
 struct Sub {
-    /// The URL path of the tab's document (below the base path).
+    /// The URL path of the tab's document (below the base path), or
+    /// [`EVERY_PAGE`].
     page: String,
     queue: Arc<Queue>,
 }

@@ -29,7 +29,7 @@ use krate_serve::site::{
 use tokio::sync::watch;
 
 use crate::feed::{Event, Mark};
-use crate::hub::{Hub, Kind};
+use crate::hub::{EVERY_PAGE, Hub, Kind};
 use crate::sched::{HIGH, LOW, MID, Scheduler};
 use crate::text_patch;
 
@@ -152,6 +152,9 @@ pub struct Inner {
     entries: Mutex<Entries>,
     /// URL path to the entry key that answers it.
     resolved: Mutex<HashMap<String, Option<String>>>,
+    /// The entry keys of the tabs that were open when `resolved` was
+    /// cleared, by URL path.
+    shown: Mutex<HashMap<String, String>>,
     server: ServerParts,
     proxy: Option<crate::proxy::Proxy>,
     pub server_inputs: Mutex<BTreeSet<PathBuf>>,
@@ -213,6 +216,7 @@ impl DevSite {
             sched: Scheduler::new(opts.slots),
             entries: Mutex::default(),
             resolved: Mutex::default(),
+            shown: Mutex::default(),
             server: opts.server,
             proxy: opts.proxy,
             server_inputs: Mutex::new(opts.server_inputs),
@@ -315,6 +319,27 @@ impl Inner {
             return k.clone();
         }
         None
+    }
+
+    /// Forgets what URL paths resolve to (the routes may have changed). The
+    /// next request for one resolves it again; what the open tabs show is
+    /// kept for their streams (see [`Inner::tab_key`]).
+    fn forget_resolved(&self) {
+        let open = self.hub.open_pages();
+        let shown: HashMap<String, String> = open
+            .into_iter()
+            .filter_map(|p| Some((p.clone(), self.tab_key(&p)?)))
+            .collect();
+        *self.shown.lock().expect("shown") = shown;
+        self.resolved.lock().expect("resolved").clear();
+    }
+
+    /// The entry key of the page an open tab shows. A stream without
+    /// `?page=` is known by its URL path alone, which nothing resolves
+    /// between a change of the routes and the tab's next request.
+    fn tab_key(&self, page: &str) -> Option<String> {
+        self.key_for(page)
+            .or_else(|| self.shown.lock().expect("shown").get(page).cloned())
     }
 
     fn remember(&self, path: &str, key: Option<String>) {
@@ -611,7 +636,7 @@ impl Inner {
             .hub
             .open_pages()
             .iter()
-            .filter_map(|p| self.key_for(p))
+            .filter_map(|p| self.tab_key(p))
             .collect();
         let mut e = self.entries.lock().expect("entries");
         loop {
@@ -747,13 +772,18 @@ impl Inner {
         Handling(self.clone(), files.collect())
     }
 
-    /// The keys of the entries the open tabs show.
+    /// The keys of the entries the open tabs show. For a stream that follows
+    /// every page these are the pages used last.
     fn open_keys(&self) -> BTreeSet<String> {
-        self.hub
-            .open_pages()
-            .iter()
-            .filter_map(|p| self.key_for(p))
-            .collect()
+        let pages = self.hub.open_pages();
+        let mut keys: BTreeSet<String> = pages.iter().filter_map(|p| self.tab_key(p)).collect();
+        if pages.iter().any(|p| p == EVERY_PAGE) {
+            let e = self.entries.lock().expect("entries");
+            let mut used: Vec<(u64, &String)> = e.map.iter().map(|(k, x)| (x.used, k)).collect();
+            used.sort_unstable_by(|a, b| b.cmp(a));
+            keys.extend(used.iter().take(FOLLOWED_MAX).map(|(_, k)| (*k).clone()));
+        }
+        keys
     }
 
     /// Files changed: the entries that read them are stale.
@@ -864,7 +894,7 @@ impl Inner {
                 self.session.reload_shared();
             }
             self.session.rescan();
-            self.resolved.lock().expect("resolved").clear();
+            self.forget_resolved();
             // A client may fetch a new page as soon as its action answers.
             // Install the route table before exposing the new action bundle.
             if actions_changed {
@@ -945,7 +975,7 @@ impl Inner {
             }
         }
         self.session.reload_shared();
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         let session = self.session.clone();
         let content = tokio::task::spawn_blocking(move || session.content())
             .await
@@ -1010,7 +1040,7 @@ impl Inner {
         if before != after {
             return false;
         }
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         self.site_files_stale();
         *self.pagefind.lock().expect("pagefind") = false;
         let ready: Vec<(String, Arc<Ready>)> = self
@@ -1308,7 +1338,7 @@ impl Inner {
                 self.hub.send(
                     Kind::BuildError,
                     serde_json::json!({ "diagnostics": diag_json(&f.diagnostics, &self.session) }),
-                    move |p| me.key_for(p).as_deref() == Some(key.as_str()),
+                    move |p| p == EVERY_PAGE || me.tab_key(p).as_deref() == Some(key.as_str()),
                 );
             }
             let failed_patterns: BTreeSet<String> = failed_paths
@@ -1368,7 +1398,7 @@ impl Inner {
     /// Drops every entry (a lockfile or the runtime changed).
     pub async fn drop_all(self: &Arc<Self>) {
         self.session.forget_all();
-        self.resolved.lock().expect("resolved").clear();
+        self.forget_resolved();
         let keys: Vec<String> = self
             .entries
             .lock()
@@ -1816,7 +1846,15 @@ impl Inner {
 
     /// The failure of the page a tab shows, if it failed.
     fn failure_for(&self, page: &str) -> Option<Arc<Failed>> {
-        let key = self.key_for(page)?;
+        if page == EVERY_PAGE {
+            let e = self.entries.lock().expect("entries");
+            let failed = e.map.values().filter_map(|x| match &x.state {
+                State::Failed(f) => Some((x.used, f)),
+                _ => None,
+            });
+            return failed.max_by_key(|(used, _)| *used).map(|(_, f)| f.clone());
+        }
+        let key = self.tab_key(page)?;
         match &self.entries.lock().expect("entries").map.get(&key)?.state {
             State::Failed(f) => Some(f.clone()),
             _ => None,
@@ -2061,7 +2099,7 @@ impl Inner {
                     .get()
                     .and_then(std::sync::Weak::upgrade)
                     .is_some_and(|a| a.sidecar.get().is_some()),
-            "openPages": self.hub.open_pages(),
+            "openPages": self.hub.open_pages().into_iter().filter(|p| p != EVERY_PAGE).collect::<Vec<_>>(),
             "clientErrors": self.hub.client_errors(),
             "serverErrors": self.hub.server_errors(),
         });
@@ -2092,6 +2130,8 @@ struct Edited {
 
 /// Stale pages rebuilt in the background at most per edit.
 const REFRESH_MAX: usize = 256;
+/// How many pages an edit builds at once for a stream that follows every page.
+const FOLLOWED_MAX: usize = 32;
 
 /// Starts the background rebuilds when it goes out of scope, that is
 /// after the open pages built and the reload went out.
@@ -2443,7 +2483,8 @@ impl Site for DevSite {
 
 impl Inner {
     /// What page a tab's stream is for: the page key its document names
-    /// (`?page=`), else the URL path of its Referer.
+    /// (`?page=`), else the URL path of its Referer. A stream with neither is
+    /// no tab: it follows every page.
     pub(crate) fn tab_of(&self, query: &str, h: &hyper::HeaderMap) -> String {
         let named = query
             .split('&')
@@ -2454,6 +2495,7 @@ impl Inner {
             .filter(|k| !k.is_empty());
         match named {
             Some(k) => format!("key:{k}"),
+            None if !h.contains_key(header::REFERER) => EVERY_PAGE.to_owned(),
             None => self.page_of_referer(h),
         }
     }

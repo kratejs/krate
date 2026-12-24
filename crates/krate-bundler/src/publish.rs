@@ -1,7 +1,8 @@
 //! Publishing a build as one generation.
 //!
-//! A build writes into a staging directory next to the output directory
-//! (same filesystem), checks it, and only then swaps it in place of the
+//! A build writes into a staging directory in the project's `.krate`, or next
+//! to the output directory where there is none (same filesystem either way),
+//! checks it, and only then swaps it in place of the
 //! previous output. Until the swap the previous output is untouched, so a
 //! failed build leaves it intact, and a reader never sees HTML from one
 //! build next to assets of another.
@@ -125,12 +126,26 @@ impl Siblings {
         }
     }
 
-    /// `<parent>/.<name>.<kind>-<pid>-<nanos>`: unique, on one filesystem.
+    /// Where the staging directories go: the project's `.krate`, which its
+    /// .gitignore names, so that a build leaves the work tree clean while it
+    /// runs. Beside the output where there is none, or it is on another
+    /// filesystem (nothing can be renamed from there).
+    fn staging_dir(&self) -> PathBuf {
+        let state = self.parent.join(".krate");
+        if state.is_dir() && same_filesystem(&state, &self.parent) {
+            state
+        } else {
+            self.parent.clone()
+        }
+    }
+
+    /// `<staging dir>/.<name>.<kind>-<pid>-<nanos>`: unique, on the output's
+    /// filesystem.
     fn unique(&self, kind: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        self.parent.join(format!(
+        self.staging_dir().join(format!(
             ".{}.{kind}-{}-{nanos}",
             self.name,
             std::process::id()
@@ -143,8 +158,9 @@ impl Siblings {
             format!(".{}.next-", self.name),
             format!(".{}.prev-", self.name),
         ];
-        std::fs::read_dir(&self.parent)
-            .into_iter()
+        [self.parent.clone(), self.parent.join(".krate")]
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
             .flatten()
             .flatten()
             .filter(|e| {
@@ -155,6 +171,22 @@ impl Siblings {
             .map(|e| e.path())
             .collect()
     }
+}
+
+/// Whether a rename between two directories can work.
+#[cfg(unix)]
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    dev(a).is_some_and(|d| Some(d) == dev(b))
+}
+
+/// Whether a rename between two directories can work: `a`, inside `b`, is no
+/// link to somewhere else.
+#[cfg(not(unix))]
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| krate_diag::paths::canonicalize(p).ok();
+    real(a).zip(real(b)).is_some_and(|(a, b)| a.starts_with(b))
 }
 
 fn err(msg: impl Into<String>) -> Vec<Diagnostic> {
@@ -1151,6 +1183,42 @@ mod tests {
         );
         let sib = Siblings::of(&out).unwrap();
         assert!(sib.stale().is_empty());
+    }
+
+    #[test]
+    fn a_project_is_staged_in_its_state_directory() {
+        let t = project();
+        let (out, o) = (t.path().join("dist"), opts(t.path()));
+        write(&t.path().join(".krate/build.lock"), "");
+        let left = [".dist.next-1-2", ".krate/.dist.next-1-2"].map(|d| t.path().join(d));
+        for dir in &left {
+            write(&dir.join("x"), "x");
+        }
+        let names = || -> BTreeSet<String> {
+            let entries = std::fs::read_dir(t.path()).unwrap();
+            entries
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let before: BTreeSet<String> = names()
+            .into_iter()
+            .filter(|n| !n.starts_with(".dist"))
+            .collect();
+        for text in ["1", "2"] {
+            let g = Generation::begin(&out, &o).unwrap();
+            assert!(left.iter().all(|d| !d.exists()));
+            assert!(g.dir().starts_with(t.path().join(".krate")));
+            write(&g.dir().join("index.html"), text);
+            let mut now = names();
+            now.remove("dist");
+            assert_eq!(now, before, "the project directory shows no trace");
+            g.publish().unwrap();
+            assert_eq!(
+                std::fs::read_to_string(out.join("index.html")).unwrap(),
+                text
+            );
+        }
+        assert!(Siblings::of(&out).unwrap().stale().is_empty());
     }
 
     #[test]

@@ -308,6 +308,57 @@ async fn a_failed_page_without_a_tab_recovers_with_the_edit() {
     dev.stop().await;
 }
 
+/// A stream hears of a failed build after a page was added (the routes were
+/// read again), whether a tab opened it or a tool that shows several pages
+/// and names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_hear_of_failed_pages_after_the_routes_changed() {
+    if !prerequisites() {
+        return;
+    }
+    let page =
+        |body: &str| format!("export default function P() {{ return <main>{body}</main>; }}\n");
+    let dir = project(&[
+        ("src/pages/index.tsx", &page("<h1>home</h1>")),
+        ("src/pages/about.tsx", &page("<h1>about</h1>")),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    dev.settle().await;
+    for path in ["/", "/about/"] {
+        assert_eq!(dev.get(path).await.status, 200);
+    }
+    let mut home = Stream::open(dev.addr, "/", "").await;
+    let mut every = Stream::open(dev.addr, "", "").await;
+    write(&dev.root, "src/pages/new.tsx", &page("<h1>new</h1>"));
+    dev.settle().await;
+    dev.events(&mut home).await;
+    dev.events(&mut every).await;
+
+    let names = |events: &[Event]| events.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    let built = ["build-start", "build-end", "build-error"];
+    write(&dev.root, "src/pages/index.tsx", &page("<h1>home"));
+    dev.settle().await;
+    assert_eq!(names(&dev.events(&mut home).await), built);
+    assert_eq!(names(&dev.events(&mut every).await), built);
+
+    write(&dev.root, "src/pages/index.tsx", &page("<h1>home</h1>"));
+    dev.settle().await;
+    dev.events(&mut home).await;
+    dev.events(&mut every).await;
+    // The error of a page is for its own tabs, and for who follows them all.
+    write(&dev.root, "src/pages/about.tsx", &page("<h1>about"));
+    dev.settle().await;
+    assert!(!names(&dev.events(&mut home).await).contains(&"build-error".to_owned()));
+    assert_eq!(names(&dev.events(&mut every).await), built);
+    // One that connects now is told at once.
+    let mut late = Stream::open(dev.addr, "", "").await;
+    assert_eq!(
+        names(&dev.events(&mut late).await),
+        ["connected", "build-error"]
+    );
+    dev.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_time_pages_and_api_routes_run_in_dev() {
     if !prerequisites() {
