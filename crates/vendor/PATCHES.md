@@ -1090,6 +1090,16 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Repro: `../krate-script/tests/it/shadow.rs`, `../krate-script/tools/scriptdiff` (dates).
 - Upstreamable: the label fix.
 
+### Columns have boxes, `display: contents` keeps the scroll position
+
+- What: `layout/table.rs`, `layout/construct.rs`, `layout/damage.rs`, `node/node.rs`.
+- `<col>` and `<colgroup>` have the box of their columns, a `<col>` width counts in
+  the automatic table layout, and an element made `display: contents` and back is
+  scrolled as before. A `br` with children and a `select` made a table row forget
+  and keep their boxes as a whole layout would (verify mode).
+- Still different in verify mode: seeds wide 1185 and first 2304 of `box_lists`.
+- Upstreamable: the column boxes and widths.
+
 ## winit
 
 `winit` 0.30.13, https://github.com/rust-windowing/winit, commit

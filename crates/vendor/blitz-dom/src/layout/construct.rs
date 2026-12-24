@@ -440,7 +440,7 @@ fn collect_layout_children_with_wrap(
     if let Some(display) = doc.nodes[container_node_id].display_style() {
         // Krate patch: a hidden box keeps its scroll position (see `hide_boxes`).
         if matches!(display.inside(), DisplayInside::Contents) {
-            doc.reset_node_scroll_state(container_node_id);
+            doc.keep_contents_scroll(container_node_id);
         }
         *doc.nodes[container_node_id].display_constructed_as_mut() = display;
     }
@@ -1157,6 +1157,8 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         if is_inline_box_element(tag_name) {
                             layout_children.push(node_id);
                         } else if *tag_name == local_name!("br") {
+                            // Krate patch: a script can give one children.
+                            node.forget_own_box();
                             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         } else {
                             node.forget_own_box();

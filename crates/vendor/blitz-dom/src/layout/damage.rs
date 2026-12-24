@@ -430,6 +430,16 @@ impl BaseDocument {
         }
     }
 
+    /// An element that hands its box to its parent keeps its scroll position,
+    /// as a hidden one does.
+    pub(crate) fn keep_contents_scroll(&mut self, node_id: NodeId) {
+        let node = &mut self.nodes[node_id];
+        if node.try_layout_data().is_some() && *node.scroll_offset() != crate::Point::ZERO {
+            let offset = std::mem::replace(node.scroll_offset_mut(), crate::Point::ZERO);
+            self.nodes.hidden_scrolls.insert(node_id, offset);
+        }
+    }
+
     fn clear_damage_below(&mut self, node_id: NodeId, in_hidden: bool) {
         // Anonymous boxes can be freed during construction while still
         // listed in their owner's `anonymous_blocks`.

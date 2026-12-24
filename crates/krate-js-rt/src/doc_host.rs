@@ -940,9 +940,15 @@ impl Host for DocHost {
                 && Some(node) != root
                 && doc.resolved_style_value(node, "position") != "fixed"
             {
+                // What is not positioned stops at a table or a cell too.
+                let in_tables = doc.resolved_style_value(node, "position") == "static";
                 let mut parent = d::parent(doc, node);
                 while let Some(p) = parent.filter(|p| d::is_element(doc, *p)) {
-                    if Some(p) == body || doc.resolved_style_value(p, "position") != "static" {
+                    let table = matches!(d::tag(doc, p).to_ascii_lowercase().as_str(), "td" | "th" | "table");
+                    if Some(p) == body
+                        || (in_tables && table)
+                        || doc.resolved_style_value(p, "position") != "static"
+                    {
                         offset_parent = Some(p);
                         break;
                     }

@@ -362,6 +362,9 @@ fn a_few_runs_come_to_what_a_whole_build_does() {
     for (test, seeds) in [
         ("lists_of_boxes_name_only_nodes_there_are", "1..60"),
         ("boxes_of_every_kind_follow_every_change", "1..40"),
+        // A select that becomes a table row, and a `br` a script filled.
+        ("boxes_of_every_kind_follow_every_change", "1079..1080"),
+        ("boxes_of_every_kind_follow_every_change", "3272..3273"),
     ] {
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("box_lists::{test}")])
@@ -372,4 +375,25 @@ fn a_few_runs_come_to_what_a_whole_build_does() {
         let said = String::from_utf8_lossy(&run.stdout);
         assert!(run.status.success() && said.contains("1 passed"), "{said}");
     }
+}
+
+#[test]
+fn columns_have_boxes_and_contents_keeps_the_scroll_position() {
+    let mut doc = load(
+        "<!doctype html><style>body{margin:8px}table{border-spacing:2px}td{padding:0;width:30px;height:20px}\
+         #s{height:40px;overflow:auto}#s div{height:200px}</style><body><table><colgroup id=g>\
+         <col id=a style=width:80px><col id=b span=2></colgroup><tr><td>1<td>2<td>3</tr><tr><td>4<td>5<td>6</tr></table>\
+         <div id=s><div></div></div>",
+    );
+    for (selector, expected) in [("#g", [10, 10, 144, 42]), ("#a", [10, 10, 80, 42]), ("#b", [92, 10, 62, 42])] {
+        let rect = doc.rect(at(&doc, selector)).expect("a box").map(|v| v.round() as i32);
+        assert_eq!(rect, expected, "{selector}");
+    }
+    let scroller = at(&doc, "#s");
+    doc.inner_mut().scroll_node_by(scroller, 0.0, -50.0);
+    for display in ["display:contents", ""] {
+        doc.set_attribute(scroller, "style", display);
+        doc.resolve();
+    }
+    assert_eq!(doc.inner().get_node(scroller).unwrap().scroll_offset().y, 50.0);
 }

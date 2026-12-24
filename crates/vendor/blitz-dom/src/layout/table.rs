@@ -509,6 +509,13 @@ pub(crate) fn build_table_context(
         }
     }
 
+    // Krate patch: so are columns and column groups.
+    for column in &columns {
+        for id in [Some(column.node_id), column.group].into_iter().flatten() {
+            doc.nodes[id].layout_parent.set(Some(table_root_node_id));
+        }
+    }
+
     // Krate patch: captions. Each has a grid row of its own, before the rows
     // of the table or after them (`caption-side`), and spans the columns. Its
     // margins take it out to the table's border edge on the sides and on the
@@ -1408,6 +1415,20 @@ impl TableContext {
                 _ => {}
             }
         }
+        // A width that a `<col>` gives counts like one of a cell.
+        for (c, track) in self.style.grid_template_columns.iter().enumerate() {
+            let taffy::GridTemplateComponent::Single(track) = track else {
+                continue;
+            };
+            let width = track.max.into_raw();
+            if width.tag() == taffy::CompactLength::LENGTH_TAG && c < n {
+                min[c] = min[c].max(width.value());
+                max[c] = max[c].max(width.value());
+                if matches!(kind[c], ColumnKind::Auto) {
+                    kind[c] = ColumnKind::Fixed;
+                }
+            }
+        }
         // A cell that spans columns widens them when it does not fit, in
         // proportion to what they already need.
         for (cell, &(cell_min, cell_max)) in self.cells.iter().zip(&sizes) {
@@ -1632,6 +1653,36 @@ impl TableContext {
             layout.location = taffy::Point { x: x.0, y: top };
             layout.size = taffy::Size {
                 width: x.1 - x.0,
+                height: (bottom - top).max(0.0),
+            };
+        }
+        // Columns have a box too, over all the rows: scripts measure them.
+        let rows = row_y.iter().filter(|y| y.0.is_finite() && y.1.is_finite());
+        let (top, bottom) = rows.fold((f32::INFINITY, f32::NEG_INFINITY), |all, y| {
+            (all.0.min(y.0), all.1.max(y.1))
+        });
+        let info = self.computed_grid_info.borrow();
+        let Some(tracks) = info.as_ref().map(|i| &i.columns) else {
+            return;
+        };
+        if !top.is_finite() || !bottom.is_finite() {
+            return;
+        }
+        let mut boxes: Vec<(NodeId, f32, f32)> = Vec::new();
+        for (column, track) in self.columns.iter().zip(&tracks.positions) {
+            for id in [Some(column.node_id), column.group].into_iter().flatten() {
+                match boxes.iter_mut().find(|b| b.0 == id) {
+                    Some(found) => found.2 = track.end,
+                    None => boxes.push((id, track.start, track.end)),
+                }
+            }
+        }
+        for (id, left, right) in boxes {
+            doc.mark_unrounded(id);
+            let layout = doc.nodes[id].unrounded_layout_mut();
+            layout.location = taffy::Point { x: left, y: top };
+            layout.size = taffy::Size {
+                width: (right - left).max(0.0),
                 height: (bottom - top).max(0.0),
             };
         }

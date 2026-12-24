@@ -560,7 +560,20 @@ impl Node {
         if contents.is_some_and(|display| display.inside() == DisplayInside::Contents) {
             return false;
         }
+        // Nor does a select that a table takes apart: its options are cells.
+        let taken_apart = contents.is_some_and(|display| {
+            matches!(
+                display.inside(),
+                DisplayInside::TableRow
+                    | DisplayInside::TableRowGroup
+                    | DisplayInside::TableHeaderGroup
+                    | DisplayInside::TableFooterGroup
+            )
+        });
         self.element_data().is_some_and(|element| {
+            if taken_apart && &*element.name.local == "select" {
+                return false;
+            }
             matches!(element.name.local.as_ref(), "img" | "svg" | "textarea" | "canvas")
                 || matches!(
                     element.special_data,

@@ -1733,11 +1733,15 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         let body = doc.find_body_node().map(|n| n.id);
         if Some(id) != body && !is_root_element(doc, id) && !has_position(doc, id, Position::Fixed)
         {
+            // What is not positioned stops at a table or a cell too.
+            let in_tables = has_position(doc, id, Position::Static);
             while let Some(p) = parent {
                 if !is_element(doc, p) {
                     break;
                 }
-                if Some(p) == body || !has_position(doc, p, Position::Static) {
+                let table = doc.get_node(p).and_then(|n| n.element_data());
+                let table = table.is_some_and(|e| matches!(&*e.name.local, "td" | "th" | "table"));
+                if Some(p) == body || (in_tables && table) || !has_position(doc, p, Position::Static) {
                     offset_parent = Some(p);
                     break;
                 }
