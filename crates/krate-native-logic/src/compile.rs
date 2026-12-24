@@ -1103,7 +1103,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
             }
             Statement::ThrowStatement(t) => {
                 let e = self.expr(&t.argument).v();
-                let q = self.q(&format!("cx.throw::<V<'g>>({e})"));
+                let before = &self.source[..t.span.start as usize];
+                let line = before.matches('\n').count() + 1;
+                let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+                let script = format!("/{}", self.url);
+                let q = self.q(&format!(
+                    "cx.throw_at::<V<'g>>({e}, {script:?}, {line}, {column})"
+                ));
                 format!("{q};\n")
             }
             Statement::TryStatement(t) => self.try_stmt(t),

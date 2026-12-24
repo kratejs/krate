@@ -2615,8 +2615,19 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
         cx.add_methods(o, list);
         cx.set_global(name, V::Obj(o));
         if name == "Math" {
-            cx.define(o, cx.atom("PI"), V::Num(std::f64::consts::PI), 0);
-            cx.define(o, cx.atom("E"), V::Num(std::f64::consts::E), 0);
+            use std::f64::consts::{E, FRAC_1_SQRT_2, LN_2, LN_10, LOG2_E, LOG10_E, PI, SQRT_2};
+            for (name, value) in [
+                ("PI", PI),
+                ("E", E),
+                ("LN2", LN_2),
+                ("LN10", LN_10),
+                ("LOG2E", LOG2_E),
+                ("LOG10E", LOG10_E),
+                ("SQRT1_2", FRAC_1_SQRT_2),
+                ("SQRT2", SQRT_2),
+            ] {
+                cx.define(o, cx.atom(name), V::Num(value), 0);
+            }
         }
     }
     cx.add_methods(cx.global(), GLOBALS);

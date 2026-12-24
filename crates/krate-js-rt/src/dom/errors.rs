@@ -92,13 +92,28 @@ fn init<'g>(cx: Cx<'g>, fields: &[(&str, V<'g>)]) -> V<'g> {
 }
 
 /// The `error` event of an exception nobody caught.
-pub(crate) fn uncaught<'g>(cx: Cx<'g>, e: V<'g>, message: &str) {
+pub(crate) fn uncaught<'g>(
+    cx: Cx<'g>,
+    e: V<'g>,
+    message: &str,
+    at: Option<(&str, u32, u32)>,
+) {
     // What a listener of this event throws is only logged.
     if cx.dom.get().is_none() || cx.reporting.replace(true) {
         return;
     }
     let message = cx.str(&format!("Uncaught {message}"));
-    let fields = init(cx, &[("message", message), ("error", e)]);
+    let mut fields = vec![("message", message), ("error", e)];
+    if let Some((script, line, column)) = at {
+        let here = host(cx).url();
+        let url = host(cx).parse_url(script, Some(&here));
+        if let Some(url) = url.first() {
+            fields.push(("filename", cx.str(url)));
+        }
+        fields.push(("lineno", V::Num(line.into())));
+        fields.push(("colno", V::Num(column.into())));
+    }
+    let fields = init(cx, &fields);
     let sent = error_event(cx, cx.atom("error"), fields)
         .and_then(|ev| dispatch(cx, V::Obj(cx.global()), ev));
     if sent.is_err() {

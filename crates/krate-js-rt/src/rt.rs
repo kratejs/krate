@@ -415,6 +415,8 @@ pub struct Ctx<'g> {
     pub(crate) matching: RefCell<crate::matcher::State>,
     pub(crate) patterns: RefCell<FastMap<String, Vec<std::rc::Rc<crate::object::Regex>>>>,
     pub exc: Cell<V<'g>>,
+    /// Where the `throw` of the exception on its way is: script, line, column.
+    thrown_at: Cell<Option<(&'static str, u32, u32)>>,
     /// Arrays that are being joined.
     pub(crate) joining: RefCell<Vec<&'g Obj<'g>>>,
     global: Cell<Option<&'g Obj<'g>>>,
@@ -523,6 +525,7 @@ impl<'g> Ctx<'g> {
             matching: RefCell::default(),
             patterns: RefCell::default(),
             exc: Cell::default(),
+            thrown_at: Cell::default(),
             joining: RefCell::default(),
             global: Cell::new(None),
             modules: RefCell::default(),
@@ -1518,6 +1521,18 @@ impl<'g> Ctx<'g> {
         Err(Thrown)
     }
 
+    /// A `throw` statement, which error events say the place of.
+    pub fn throw_at<T>(
+        &'g self,
+        v: V<'g>,
+        script: &'static str,
+        line: u32,
+        column: u32,
+    ) -> R<'g, T> {
+        self.thrown_at.set(Some((script, line, column)));
+        self.throw(v)
+    }
+
     pub fn error(&'g self, p: P, message: &str) -> V<'g> {
         let o = self.alloc(p, Kind::Error);
         self.define(o, self.names.message, self.str(message), HIDDEN);
@@ -1558,6 +1573,7 @@ impl<'g> Ctx<'g> {
 
     /// The exception on its way, which ends here.
     pub fn caught(&'g self) -> V<'g> {
+        self.thrown_at.set(None);
         self.exc.replace(V::Undef)
     }
 
@@ -1567,11 +1583,13 @@ impl<'g> Ctx<'g> {
 
     /// Reports an exception nobody caught.
     pub fn report(&'g self) {
+        #[cfg(feature = "dom")]
+        let at = self.thrown_at.get();
         let e = self.caught();
         let text = self.describe(e);
         self.log(format!("Uncaught {text}"));
         #[cfg(feature = "dom")]
-        crate::dom::uncaught(self, e, &text);
+        crate::dom::uncaught(self, e, &text, at);
     }
 
     pub fn describe(&'g self, v: V<'g>) -> String {

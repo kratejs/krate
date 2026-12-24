@@ -354,6 +354,11 @@ pub(super) fn begin<'g>(cx: Cx<'g>) {
     if let Ok(V::Obj(performance)) = cx.get_named(V::Obj(cx.global()), "performance") {
         cx.define(performance, cx.atom("timeOrigin"), V::Num(now()), 7);
     }
+    // As the engine says it: scripts look for systems and browsers in it.
+    if let Ok(V::Obj(navigator)) = cx.get_named(V::Obj(cx.global()), "navigator") {
+        let agent = host(cx).user_agent();
+        cx.define(navigator, cx.atom("userAgent"), cx.str(&agent), 7);
+    }
 }
 
 pub(crate) fn install<'g>(cx: Cx<'g>) {
@@ -581,7 +586,7 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     cx.set_global("performance", V::Obj(performance));
     let navigator = cx.object();
     for (n, v) in [
-        ("userAgent", "KrateNative"),
+        ("userAgent", ""),
         ("language", "en-US"),
         ("platform", "Linux x86_64"),
     ] {
