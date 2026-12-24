@@ -26,7 +26,7 @@ fn constructor<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, args: &[V<'g>]) -> R<'g> {
     }
     make(cx, args).map(V::Obj)
 }
-static CONSTRUCTOR: FnInfo = FnInfo::new("Proxy", constructor, 2, FnKind::Ctor);
+pub(crate) static CONSTRUCTOR: FnInfo = FnInfo::new("Proxy", constructor, 2, FnKind::Ctor);
 
 fn refuse<'g>(cx: Cx<'g>, _: &[V<'g>], _: V<'g>, _: &[V<'g>]) -> R<'g> {
     cx.type_error("Cannot perform an operation on a proxy that has been revoked")

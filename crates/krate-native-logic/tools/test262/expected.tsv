@@ -13,10 +13,8 @@ built-ins/Function/internals/Construct/base-ctor-revoked-proxy.js	Test262Error: 
 built-ins/Function/prototype/call/S15.3.4.4_A2_T2.js	TypeError: compiled pages have no Function constructor
 built-ins/Function/prototype/toString/AsyncFunction.js	TypeError: compiled pages have no Function constructor
 built-ins/Object/defineProperties/15.2.3.7-6-a-113.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
-built-ins/Object/prototype/toString/Object.prototype.toString.call-arguments.js	Test262Error: Object.prototype.toString.call(function() { return arguments; }()) returns [object Arg
 built-ins/Object/seal/seal-arrowfunction.js	TypeError: compiled pages have no Function constructor
 built-ins/Object/seal/seal-generatorfunction.js	TypeError: compiled pages have no Function constructor
-built-ins/Proxy/deleteProperty/trap-is-missing-target-is-proxy.js	TypeError: Cannot delete property 'bar'
 built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
 built-ins/RegExp/buffer-boundaries/slash-lower-case-z-matches-end-of-buffer-v-mode.js	Test262Error: Expected \z to match end-of-buffer outside of multiline mode (literal)
 built-ins/RegExp/buffer-boundaries/slash-upper-case-a-matches-start-of-buffer-u-mode.js	SyntaxError: Invalid regular expression: Invalid character escape
@@ -37,10 +35,6 @@ language/computed-property-names/class/static/method-prototype.js	Test262Error: 
 language/expressions/arrow-function/lexical-super-call-from-within-constructor.js	Test262Error: Expected a ReferenceError to be thrown but no exception was thrown at all
 language/expressions/assignment/destructuring/keyed-destructuring-property-reference-target-evaluation-order.js	Test262Error: Actual [source, target, target-key, source-key, source-key-tostring, get, target-key-t
 language/expressions/assignment/fn-name-lhs-cover.js	Test262Error: name descriptor value should be ; name value should be 
-language/expressions/delete/11.4.1-2-2.js	Test262Error: bIsFooCalled Expected SameValue(«false», «true») to be true
-language/expressions/generators/default-proto.js	Test262Error: Expected SameValue(«[object Iterator]», «undefined») to be true
-language/expressions/grouping/S11.1.6_A2_T1.js	ReferenceError: x is not defined
-language/expressions/grouping/S11.1.6_A3_T7.js	ReferenceError: x is not defined
 language/expressions/import.meta/syntax/goal-async-function-params-or-body.js	Test262Error: import.meta in AsyncFunctionBody Expected a SyntaxError but got a TypeError
 language/expressions/import.meta/syntax/goal-async-generator-params-or-body.js	Test262Error: import.meta in AsyncGeneratorBody Expected a SyntaxError but got a TypeError
 language/expressions/import.meta/syntax/goal-generator-params-or-body.js	Test262Error: import.meta in GeneratorBody Expected a SyntaxError but got a TypeError
@@ -58,7 +52,6 @@ language/statements/class/elements/get-access-of-missing-private-getter.js	Test2
 language/statements/class/name-binding/const.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/name-binding/in-extends-expression-assigned.js	Test262Error: Expected a ReferenceError but got a TypeError
 language/statements/class/name-binding/in-extends-expression-grouped.js	Test262Error: Expected a ReferenceError but got a TypeError
-language/statements/class/strict-mode/arguments-callee.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/subclass/builtin-objects/Function/instance-length.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/Function/instance-name.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/Function/regular-subclassing.js	TypeError: compiled pages have no Function constructor
@@ -68,7 +61,6 @@ language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-na
 language/statements/class/subclass/builtin-objects/GeneratorFunction/instance-prototype.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/GeneratorFunction/regular-subclassing.js	TypeError: compiled pages have no Function constructor
 language/statements/class/subclass/builtin-objects/GeneratorFunction/super-must-be-called.js	TypeError: compiled pages have no Function constructor
-language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js	Test262Error: Expected a TypeError to be thrown but no exception was thrown at all
 language/statements/class/subclass/builtin-objects/String/length.js	Test262Error: length should be an own property
 language/statements/class/super/in-constructor-superproperty-evaluation.js	not compiled: an expression at 342
 language/statements/for-await-of/async-from-sync-iterator-continuation-abrupt-completion-get-constructor.js	Test262:AsyncTestFailure:Test262Error: Test262Error: Actual [start, tick 1, tick 2] and expected [st

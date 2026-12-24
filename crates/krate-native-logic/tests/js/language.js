@@ -687,3 +687,14 @@ out('zeros', [Math.min(0, -0), Math.max(-0, 0), Math.min(-0, 0), Math.max(0, -0)
   const generator = function* () { yield 1; };
   out('generator prototype', Object.getPrototypeOf(generator()) === generator.prototype);
 }
+
+{
+  const order = [];
+  const target = { total: 4 };
+  const index = { toString() { order.push('convert'); return 'total'; } };
+  const key = () => { order.push('key'); return index; };
+  const previous = target[key()]++;
+  const absent = null;
+  try { --absent[key()]; } catch (e) { order.push(e.name); }
+  out('computed update', previous, target.total, order);
+}

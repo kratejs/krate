@@ -30,6 +30,7 @@ pub(crate) fn tag<'g>(cx: Cx<'g>, this: V<'g>) -> R<'g> {
             }
             match &o.kind {
                 Kind::Array(_) => "Array",
+                Kind::Arguments => "Arguments",
                 Kind::Func(..) => "Function",
                 Kind::Error => "Error",
                 Kind::Date(_) => "Date",

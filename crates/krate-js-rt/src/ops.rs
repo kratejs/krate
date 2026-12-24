@@ -1079,5 +1079,15 @@ impl<'g> Ctx<'g> {
 
 /// `arguments`.
 pub fn arguments<'g>(cx: Cx<'g>, args: &[V<'g>]) -> V<'g> {
-    cx.array_of(args)
+    use crate::object::{DEFAULT, HIDDEN};
+    let o = cx.alloc(P::Object, Kind::Arguments);
+    for (i, v) in args.iter().enumerate() {
+        cx.define(o, cx.index_atom(i), *v, DEFAULT);
+    }
+    cx.define(o, cx.names.length, V::Num(args.len() as f64), HIDDEN);
+    let restricted = cx.func(&crate::builtins::RESTRICTED, &[]);
+    cx.define_acc(o, cx.atom("callee"), Some(restricted), Some(restricted), 0);
+    let iterator = cx.func(&crate::builtins::ARG_VALUES, &[]);
+    cx.define(o, cx.names.iterator, iterator, HIDDEN);
+    V::Obj(o)
 }

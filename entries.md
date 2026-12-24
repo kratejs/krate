@@ -38,11 +38,17 @@ input, the live date picker and the complete CI matrix remain unverified.
   the original primitive token while the value is unchanged. Borrowed array
   methods read properties as callbacks run. Function.prototype is callable,
   and async functions have their own prototype chain.
-- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,739
-  compiled and from 4,665 to 4,786 on QuickJS. The 520 compiled gains
+- Strict-script test262 on the same 4,817 IDs went from 4,219 to 4,747
+  compiled and from 4,665 to 4,786 on QuickJS. The 528 compiled gains
   include three negative syntax tests whose metadata used extra spaces.
-  These count only when the parser rejects the source. The retained 78
-  IDs were already failing before this follow-up.
+  These count only when the parser rejects the source. The retained 70
+  IDs were already failing before this follow-up. The compiler now preserves
+  side effects in delete expressions and handles grouped typeof references.
+  Strict arguments objects have their own brand and restricted callee.
+- Converting computed update keys once instead of twice improved three
+  Test262 cases but reduced the Node comparison from 500 to 448 matches.
+  Reverting that change restored the Node behavior. The three cases remain
+  in the expected failures. A new fixture also checks nullish receivers.
 - Compiled and QuickJS editing went from 240 to 247 matches in 252 recorded
   Chromium cases with `--mac-shortcuts`, Liberation Sans and US date order.
   Literal input matched 169. The 12 macOS CI cases passed. The original

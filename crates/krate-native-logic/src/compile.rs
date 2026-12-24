@@ -3055,6 +3055,9 @@ impl<'c, 'a> Compiler<'c, 'a> {
     }
 
     fn type_of(&mut self, e: &Expression<'a>) -> String {
+        if let Expression::ParenthesizedExpression(p) = e {
+            return self.type_of(&p.expression);
+        }
         if let Expression::Identifier(id) = e
             && self
                 .s
@@ -3885,10 +3888,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                 ex(self.q(&format!("cx.bit_not({a})")), Ty::Val)
             }
             UnaryOperator::Delete => {
-                let arg = match &u.argument {
-                    Expression::ParenthesizedExpression(p) => &p.expression,
-                    e => e,
-                };
+                let mut arg = &u.argument;
+                while let Expression::ParenthesizedExpression(p) = arg {
+                    arg = &p.expression;
+                }
                 let (o, k) = match arg {
                     Expression::StaticMemberExpression(m) => {
                         let o = self.expr(&m.object).v();
@@ -3900,7 +3903,10 @@ impl<'c, 'a> Compiler<'c, 'a> {
                     Expression::ComputedMemberExpression(m) => {
                         (self.expr(&m.object).v(), self.expr(&m.expression).v())
                     }
-                    _ => return ex("true", Ty::Bool),
+                    _ => {
+                        let value = self.expr(arg).v();
+                        return ex(format!("{{ let _ = {value}; true }}"), Ty::Bool);
+                    }
                 };
                 ex(self.q(&format!("cx.delete_strict({o}, {k})")), Ty::Bool)
             }

@@ -5,9 +5,9 @@ A reference to `eval` can be passed around, but evaluating new source requires
 the script engine. The existing constant global-object shortcut does not parse
 or run arbitrary source.
 
-At Test262 revision `3bdf15a6e251c469fea90cc613486b84272785a7`, 21 of
-the 78 remaining failures in the 4,817-case sample exercise this boundary.
-The other 57 remain open independently. All 78 are still in
+At Test262 revision `3bdf15a6e251c469fea90cc613486b84272785a7`, 22 of
+the 70 remaining failures in the 4,817-case sample exercise this boundary.
+The other 48 remain open independently. All 70 are still in
 [expected.tsv](expected.tsv). This document has no effect on test selection
 or scoring.
 
@@ -45,3 +45,11 @@ with a TypeError before parsing the supplied text.
 - `language/expressions/import.meta/syntax/goal-async-function-params-or-body.js`
 - `language/expressions/import.meta/syntax/goal-async-generator-params-or-body.js`
 - `language/expressions/import.meta/syntax/goal-generator-params-or-body.js`
+
+## Indirect evaluation
+
+The following case aliases `eval` and expects a SyntaxError when parsing a
+strict variable declaration. The compiled runtime returns a TypeError before
+parsing the supplied string.
+
+- `language/statements/variable/12.2.1-22-s.js`

@@ -204,6 +204,7 @@ pub enum IterState<'g> {
 /// What an object is besides its properties.
 pub enum Kind<'g> {
     Plain,
+    Arguments,
     RawJson,
     Array(Items<'g>),
     /// `Obj::env` has the captured variables, and behind them for a class what
@@ -300,7 +301,7 @@ impl<'g> Trace<'g> for Obj<'g> {
         t.shape(self.shape.get());
         self.slots.each(|v| t.slot(v));
         match &self.kind {
-            Kind::Plain | Kind::RawJson | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
+            Kind::Plain | Kind::Arguments | Kind::RawJson | Kind::Error | Kind::Regex(_) | Kind::Date(_) | Kind::Buffer(_) => {}
             Kind::Typed(v) | Kind::DataView(v) => t.obj(v.buffer),
             Kind::Direct(d) => d.trace(t),
             // The module itself is a root.
@@ -1591,7 +1592,9 @@ impl<'g> crate::rt::Ctx<'g> {
                 if o.shape.get().find(a).is_some() {
                     return Ok(None);
                 }
-                if a == self.names.prototype && f.kind.has_prototype() {
+                if a == self.names.prototype && f.kind.has_prototype()
+                    && !std::ptr::eq(*f, &crate::proxy::CONSTRUCTOR)
+                {
                     let p = match f.kind {
                         crate::rt::FnKind::Generator => self.alloc(crate::rt::P::Generator, Kind::Plain),
                         crate::rt::FnKind::AsyncGenerator => self.alloc(crate::rt::P::AsyncGenerator, Kind::Plain),
@@ -1675,6 +1678,12 @@ impl<'g> crate::rt::Ctx<'g> {
     fn exotic_set(&'g self, o: &'g Obj<'g>, a: Atom, x: V<'g>) -> R<'g, bool> {
         match &o.kind {
             Kind::Direct(_) => Ok(crate::direct::put(self, o, a, x)),
+            Kind::Func(_) if a == self.names.prototype => {
+                // Materialize a lazy own prototype before checking inherited
+                // descriptors such as GeneratorFunction.prototype.prototype.
+                self.exotic_own(o, a)?;
+                Ok(false)
+            }
             Kind::Array(items) => {
                 if a == self.names.length {
                     let n = self.to_num(x)?;
@@ -1744,6 +1753,8 @@ impl<'g> crate::rt::Ctx<'g> {
             Kind::Func(f) => {
                 if a == self.names.name || a == self.names.length {
                     self.settle_function(o, f);
+                } else if a == self.names.prototype {
+                    self.exotic_own(o, a)?;
                 }
                 Ok(None)
             }

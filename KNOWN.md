@@ -31,11 +31,14 @@ file is the list of work.
   only on the engine; a page that uses them runs there.
 - Some properties differ in detail; `crates/krate-native-logic/src/lacks.txt`
   lists them (`engine`, `lacks`, `refuses`).
-- On Apple silicon 4,739 of 4,817 selected strict-script test262 tests
-  passed compiled and 4,786 passed on QuickJS. The 78 compiled failures
+- On Apple silicon 4,747 of 4,817 selected strict-script test262 tests
+  passed compiled and 4,786 passed on QuickJS. The 70 compiled failures
   remain in `crates/krate-native-logic/tools/test262/expected.tsv`.
   [Dynamic code cases](crates/krate-native-logic/tools/test262/dynamic-code.md)
-  lists 21 cases affected by the restriction. The other 57 remain open.
+  lists 22 cases affected by the restriction. The other 48 remain open.
+  Three of those expect one conversion of a computed key in an update.
+  Node 26 converts twice. The compiled runtime retains Node behavior because
+  switching to one conversion changed the output of 52 seeded programs.
 - With Mac shortcuts, US date order and Liberation Sans, both engines matched
   247 of 252 Chromium editing traces. Link drag entry, whitespace and selection
   after two editor drops, Tab focus transfer and raw undo keys still differ.

@@ -343,6 +343,14 @@ macro_rules! called {
     }};
 }
 
+pub(crate) static RESTRICTED: FnInfo = FnInfo::new("", |cx, _, _, _| {
+    cx.type_error("Restricted function property")
+}, 0, FnKind::Arrow);
+
+pub(crate) static ARG_VALUES: FnInfo = FnInfo::new("values", |cx, _, this, _| {
+    iterate(cx, this, 1)
+}, 0, FnKind::Arrow);
+
 static ARRAY: List = methods! {
     "push" 1 |cx, this, args| {
         let o = to_object(cx, this)?;
@@ -2550,9 +2558,6 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     object_api::install(cx);
     cx.add_methods(cx.proto(P::Function), FUNCTION);
     cx.define(cx.proto(P::Function), cx.names.has_instance, cx.func(&HAS_INSTANCE, &[]), 0);
-    static RESTRICTED: FnInfo = FnInfo::new("", |cx, _, _, _| {
-        cx.type_error("Restricted function property")
-    }, 0, FnKind::Arrow);
     let restricted = cx.func(&RESTRICTED, &[]);
     for name in ["caller", "arguments"] {
         cx.define_acc(cx.proto(P::Function), cx.atom(name), Some(restricted), Some(restricted), C);
