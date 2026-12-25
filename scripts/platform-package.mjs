@@ -88,3 +88,10 @@ a Derivative Work, including a fork, must retain this NOTICE file, or the
 attribution notices it contains.
 `;
 }
+
+/** The part of the root's NOTICE about data inside the krate program. */
+export function dataNotice(notice) {
+  const at = notice.indexOf('The krate program contains data of');
+  if (at < 0) throw new Error('NOTICE does not name the data in the krate program');
+  return '\n' + notice.slice(at);
+}
