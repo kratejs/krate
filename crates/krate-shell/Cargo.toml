@@ -14,7 +14,7 @@ default = ["sqlite", "typescript"]
 # The areas db and kv.
 sqlite = ["dep:rusqlite"]
 # Opon, for TypeScript host code in the process of the shell.
-typescript = ["dep:opon"]
+typescript = ["dep:krate-webapi", "dep:opon"]
 
 [dependencies]
 bytes = { version = "1", features = ["serde"] }
@@ -29,7 +29,7 @@ krate-native-embed.workspace = true
 krate-native-platform.workspace = true
 krate-native-proto.workspace = true
 krate-native-update.workspace = true
-krate-webapi.workspace = true
+krate-webapi = { workspace = true, optional = true }
 ring = "0.17"
 opon = { workspace = true, features = ["jit"], optional = true }
 rusqlite = { version = "0.37", features = ["bundled", "limits"], optional = true }
