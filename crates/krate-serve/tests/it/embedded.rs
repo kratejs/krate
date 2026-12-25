@@ -65,7 +65,7 @@ export async function GET() {
   out.hkdf = Buffer.from(hkdfSync('sha256', 'k', 's', 'i', 20)).toString('hex');
   out.equal = [timingSafeEqual(Buffer.from('a'), Buffer.from('a')), timingSafeEqual(Buffer.from('a'), Buffer.from('b'))];
   out.random = [randomBytes(8).length, randomInt(5) < 5];
-  out.path = [path.join('/a', '..', 'b/c.txt'), path.basename('/x/y.ts', '.ts'), path.extname('a.b.c'), path.posix.relative('/a/b', '/a/c/d')];
+  out.path = [path.posix.join('/a', '..', 'b/c.txt'), path.basename('/x/y.ts', '.ts'), path.extname('a.b.c'), path.posix.relative('/a/b', '/a/c/d')];
   out.url = fileURLToPath(process.platform === 'win32' ? 'file:///C:/a%20b/c' : 'file:///a%20b/c').replace(/\\/g, '/').replace(/^[A-Z]:/, '');
   out.promisify = await promisify((a: number, done: (e: unknown, v: number) => void) => done(null, a + 1))(1);
   out.format = format('%s is %d%% of %j', 'a', 5, { b: 1 });
@@ -284,9 +284,11 @@ async fn both_ways_answer_alike() {
         return;
     }
     let (node, opon) = (answers(Way::Node).await, answers(Way::Opon).await);
-    for (node, opon) in node.iter().zip(&opon) {
-        assert_eq!(node, opon);
-    }
+    let pairs = node.iter().zip(&opon).filter(|(node, opon)| node != opon);
+    let differ: Vec<String> = pairs
+        .map(|(node, opon)| format!("Node: {node}\nOpon: {opon}"))
+        .collect();
+    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
     assert!(node[0].contains("\"opened\":\"secret\""), "{}", node[0]);
     assert!(node[1].contains("\"jws\":[true,false]"), "{}", node[1]);
     let locale = node.last().unwrap();
