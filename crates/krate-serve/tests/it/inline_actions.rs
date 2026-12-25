@@ -304,9 +304,7 @@ export function Card({ id }: { id: string }) {
     );
     link_runtime(&root);
     krate_diag::paths::link_dir(
-        krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
         root.join("node_modules/preact"),
     )
     .unwrap();

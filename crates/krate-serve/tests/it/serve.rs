@@ -288,7 +288,7 @@ async fn streaming_flushes_the_shell_before_slow_holes(way: Way) {
     assert!(manifest.contains("\"mode\": \"streaming\""), "{manifest}");
     let s = Running::start(root).await;
     // The slow part waits until what comes before it is here.
-    gate().close("Gated");
+    way.gate().close("Gated");
     let mut res = read(&s.url("/gated/")).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.headers["cache-control"], "no-store");
@@ -298,7 +298,7 @@ async fn streaming_flushes_the_shell_before_slow_holes(way: Way) {
     assert!(early.contains("<p id=\"fast\">fast at"), "{early}");
     assert!(early.contains("<p id=\"fallback\">loading</p>"), "{early}");
     assert!(!early.contains("slow done"), "{early}");
-    gate().open("Gated");
+    way.gate().open("Gated");
     // Then the slow hole swaps in, and only then the page's scripts.
     let body = res.rest().await;
     let tpl = body.find("<template data-krate-hole=").unwrap();
@@ -352,11 +352,11 @@ async fn api_routes_and_middleware(way: Way) {
     assert!(r.text().contains("API Route Not Found"));
 
     // A streamed API body arrives as it is produced.
-    gate().close("api-stream");
+    way.gate().close("api-stream");
     let mut res = read(&s.url("/api/stream")).await;
     res.until("first\n").await;
     assert_eq!(res.text, "first\n");
-    gate().open("api-stream");
+    way.gate().open("api-stream");
     assert_eq!(res.rest().await, "first\nsecond\n");
 
     // Middleware: matched paths only.
@@ -429,13 +429,13 @@ async fn ppr_caches_runtime_holes(way: Way) {
         let at = b.find("<p id=\"fast\">").unwrap();
         b[at..at + b[at..].find("</p>").unwrap()].to_owned()
     };
-    let before = gate().asked("Cached");
+    let before = way.gate().asked("Cached");
     let first = get(&s.url("/cached/"), &[]).await.text();
     assert!(first.contains("slow done"));
     let second = get(&s.url("/cached/"), &[]).await.text();
     // Both holes come from the cache: the same render, without the wait.
     assert_eq!(fast(&first), fast(&second));
-    assert_eq!(gate().asked("Cached"), before + 1);
+    assert_eq!(way.gate().asked("Cached"), before + 1);
     assert!(second.contains("<p id=\"slow\">slow done</p>"));
     s.stop().await;
 }

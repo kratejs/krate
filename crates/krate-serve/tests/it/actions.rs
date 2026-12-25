@@ -163,9 +163,7 @@ fn fixture(way: Way) -> &'static Path {
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
         krate_diag::paths::link_dir(
-            krate_diag::paths::canonicalize(repo()
-                .join("examples/node_modules/preact"))
-                .unwrap(),
+            krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
             root.join("node_modules/preact"),
         )
         .unwrap();

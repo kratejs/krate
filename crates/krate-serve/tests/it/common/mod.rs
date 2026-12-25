@@ -66,6 +66,10 @@ impl Way {
         roots[self as usize].get_or_init(make)
     }
 
+    pub fn gate(self) -> &'static Gate {
+        gate_of(self)
+    }
+
     pub fn configure(self, cfg: &mut krate_config::Config) {
         if self == Way::Opon {
             for r in [
@@ -168,10 +172,15 @@ struct GateState {
     asked: std::collections::BTreeMap<String, usize>,
 }
 
-/// The gate of this test binary.
+/// The gate of fixtures that run in the sidecar.
 pub fn gate() -> &'static Gate {
-    static GATE: OnceLock<Gate> = OnceLock::new();
-    GATE.get_or_init(|| {
+    Way::Node.gate()
+}
+
+/// Each way has a gate: its tests run at the same time and use the same names.
+fn gate_of(way: Way) -> &'static Gate {
+    static GATES: [OnceLock<Gate>; 2] = [const { OnceLock::new() }; 2];
+    GATES[way as usize].get_or_init(|| {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let gate = Gate {
             addr: listener.local_addr().unwrap(),
@@ -286,7 +295,7 @@ pub async fn node_server(server: &Path, env: &[(&str, &str)]) -> NodeServer {
 
 /// The fixture: static pages, SSR, ISR, a dynamic route, a streaming page
 /// with runtime components, API routes, middleware and a 404 page.
-fn write_project(root: &Path) {
+fn write_project(root: &Path, way: Way) {
     write(
         root,
         "package.json",
@@ -391,7 +400,7 @@ export default function Stream() {
             &format!("src/components/{name}.runtime.tsx"),
             &format!(
                 "export default async function Slow({{ label }}: {{ label: string }}) {{\n  await fetch('{}', {{ cache: 'no-store' }});\n  return <p id=\"slow\">{{label}} done</p>;\n}}\n",
-                gate().url(name)
+                way.gate().url(name)
             ),
         );
         stream.replace("Slow.runtime", &format!("{name}.runtime"))
@@ -480,7 +489,7 @@ export function POST() {
   return new Response(body, { headers: { 'content-type': 'text/plain' } });
 }
 "#
-        .replace("GATE", &gate().url("api-stream")),
+        .replace("GATE", &way.gate().url("api-stream")),
     );
     write(
         root,
@@ -507,7 +516,7 @@ export const config = { matcher: ['/about/:path*', '/mw-block/:path*'] };
 pub fn fixture_copy(name: &str) -> PathBuf {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&root);
-    write_project(&root);
+    write_project(&root, Way::Node);
     link_runtime(&root);
     let report = krate_build::Builder::for_project(&root, config(&root))
         .build(&krate_build::BuildOptions::default())
@@ -526,7 +535,7 @@ pub fn fixture_for(way: Way) -> &'static Path {
     way.once(&ROOTS, || {
         let root = way.dir("krate-serve-fixture");
         let _ = std::fs::remove_dir_all(&root);
-        write_project(&root);
+        write_project(&root, way);
         link_runtime(&root);
         let report = krate_build::Builder::for_project(&root, way.config(&root))
             .build(&krate_build::BuildOptions::default())

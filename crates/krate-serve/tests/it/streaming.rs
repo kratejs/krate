@@ -67,7 +67,7 @@ fn fixture(way: Way) -> &'static Path {
             r#"{"name":"suspense-fixture","private":true,"type":"module"}"#,
         );
         for name in ["s", "parts", "shown"] {
-            let text = PAGE.replace("GATE", &gate().url(name));
+            let text = PAGE.replace("GATE", &way.gate().url(name));
             write(&root, &format!("src/pages/{name}.tsx"), &text);
         }
         let dst = root.join("node_modules/@krate/runtime");
@@ -107,8 +107,8 @@ async fn fallbacks_first_then_boundaries_as_they_finish(way: Way) {
     // fallbacks, the boundary that resolved at once) goes out before the
     // boundaries; then the fast one, though it is second, then the slow one.
     let (fast, slow) = ("parts-fast", "parts-slow");
-    gate().close(fast);
-    gate().close(slow);
+    way.gate().close(fast);
+    way.gate().close(slow);
     let mut res = read(&srv.url("/parts/")).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.headers["cache-control"], "no-store");
@@ -126,10 +126,10 @@ async fn fallbacks_first_then_boundaries_as_they_finish(way: Way) {
             res.text
         );
     }
-    gate().open(fast);
+    way.gate().open(fast);
     res.until("id=\"fast\"").await;
     assert!(!res.text.contains("id=\"slow\""), "{}", res.text);
-    gate().open(slow);
+    way.gate().open(slow);
     let body = res.rest().await;
     assert!(body.contains("id=\"slow\""), "{body}");
     assert!(
