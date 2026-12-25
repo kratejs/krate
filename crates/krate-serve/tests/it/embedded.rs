@@ -66,7 +66,7 @@ export async function GET() {
   out.equal = [timingSafeEqual(Buffer.from('a'), Buffer.from('a')), timingSafeEqual(Buffer.from('a'), Buffer.from('b'))];
   out.random = [randomBytes(8).length, randomInt(5) < 5];
   out.path = [path.join('/a', '..', 'b/c.txt'), path.basename('/x/y.ts', '.ts'), path.extname('a.b.c'), path.posix.relative('/a/b', '/a/c/d')];
-  out.url = fileURLToPath('file:///a%20b/c').replace(/\\/g, '/').replace(/^[A-Z]:/, '');
+  out.url = fileURLToPath(process.platform === 'win32' ? 'file:///C:/a%20b/c' : 'file:///a%20b/c').replace(/\\/g, '/').replace(/^[A-Z]:/, '');
   out.promisify = await promisify((a: number, done: (e: unknown, v: number) => void) => done(null, a + 1))(1);
   out.format = format('%s is %d%% of %j', 'a', 5, { b: 1 });
   const e = new EventEmitter();
@@ -389,6 +389,7 @@ fn the_build_refuses_what_needs_node() {
         build(&root, Way::Opon.config(&root))
             .err()
             .unwrap_or_default()
+            .replace('\\', "/")
     };
     let get = "export const GET = () => new Response('x');\n";
     let package = |code: &'static str| {
