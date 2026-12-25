@@ -181,7 +181,13 @@ pub fn gate() -> &'static Gate {
 fn gate_of(way: Way) -> &'static Gate {
     static GATES: [OnceLock<Gate>; 2] = [const { OnceLock::new() }; 2];
     GATES[way as usize].get_or_init(|| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // Pages in a browser ask it too.
+        let listener = loop {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            if !krate_serve::server::browsers_refuse(l.local_addr().unwrap().port()) {
+                break l;
+            }
+        };
         let gate = Gate {
             addr: listener.local_addr().unwrap(),
             state: Arc::default(),
@@ -257,8 +263,19 @@ impl Drop for NodeServer {
     }
 }
 
-/// Starts a deployed `server.mjs` on a port of its own choice.
+/// Starts a deployed `server.mjs` on a port of its own choice that browsers open.
 pub async fn node_server(server: &Path, env: &[(&str, &str)]) -> NodeServer {
+    loop {
+        let s = start_node_server(server, env).await;
+        let port = s.base.trim_end_matches('/').rsplit(':').next();
+        let port = port.and_then(|p| p.parse().ok()).expect("a port");
+        if !krate_serve::server::browsers_refuse(port) {
+            return s;
+        }
+    }
+}
+
+async fn start_node_server(server: &Path, env: &[(&str, &str)]) -> NodeServer {
     let mut child = std::process::Command::new("node")
         .arg(server)
         .current_dir(server.parent().unwrap())

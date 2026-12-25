@@ -54,7 +54,7 @@ pub struct ServeOptions {
     /// The project root (the sidecar's working directory).
     pub root: PathBuf,
     pub config: Config,
-    /// Listen address; port 0 picks a free one.
+    /// Listen address; port 0 picks a free one that browsers open.
     pub host: String,
     pub port: u16,
     /// Print one line per request.
@@ -307,7 +307,7 @@ impl Server {
             },
             opts.port
         );
-        let listener = TcpListener::bind(&addr)
+        let listener = listen(&addr, opts.port == 0)
             .await
             .map_err(|e| format!("listening on {addr}: {e}"))?;
         // On-demand revalidation reaches the host on a loopback-only port.
@@ -2006,8 +2006,38 @@ fn internal_output_path(raw: &str) -> bool {
     shell || segs.as_slice() == ["server-manifest.json"] || segs.first() == Some(&"api-node")
 }
 
+/// Whether browsers refuse to open a port, as other protocols have it. These are
+/// the "bad ports" of the Fetch standard that a system may give out.
+pub fn browsers_refuse(port: u16) -> bool {
+    matches!(
+        port,
+        1719 | 1720 | 1723 | 2049 | 3659 | 4045 | 4190 | 5060 | 5061 | 6000 | 6566 | 6665
+            ..=6669 | 6679 | 6697 | 10080
+    )
+}
+
+/// Listens; with `any`, on a port that browsers open.
+async fn listen(addr: &str, any: bool) -> std::io::Result<TcpListener> {
+    // Those that are no good are kept until the end, or they come again.
+    let mut refused = Vec::new();
+    loop {
+        let listener = TcpListener::bind(addr).await?;
+        if !any || !browsers_refuse(listener.local_addr()?.port()) {
+            return Ok(listener);
+        }
+        refused.push(listener);
+    }
+}
+
 #[cfg(test)]
 mod internal_tests {
+    #[test]
+    fn ports_that_browsers_refuse() {
+        let some = [80, 3000, 5062, 6000, 6668, 8080, 10080, 49152];
+        let refused = some.into_iter().filter(|p| super::browsers_refuse(*p));
+        assert_eq!(refused.collect::<Vec<_>>(), [6000, 6668, 10080]);
+    }
+
     #[test]
     fn an_unreadable_matcher_guards_every_path() {
         let c = |v| super::compile_matcher(&v).map(|m| m.len());

@@ -34,6 +34,7 @@ prerelease: install it with `npm install @krate/core@alpha`.
 
 - An MDX expression without its closing brace is reported at its own line and column again, not at the start of the
   document.
+- `--port 0` no longer gives a port that browsers refuse to open, such as 10080.
 
 ## 0.7.0-alpha.6 (2026-12-24)
 

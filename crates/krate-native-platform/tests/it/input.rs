@@ -156,12 +156,13 @@ mod linux {
     }
 
     /// Waits until a menu is open and takes the keys.
-    pub async fn menu_opens(_: &AppHandle) {
+    pub async fn menu_opens(_: &AppHandle) -> bool {
         let end = std::time::Instant::now() + crate::PATIENCE;
         while !menu_is_open().await {
             assert!(std::time::Instant::now() < end, "no menu opens");
             sleep(Duration::from_millis(30)).await;
         }
+        true
     }
 
     /// A menu is a window with a class right on the screen. The window manager
@@ -436,12 +437,13 @@ mod windows_input {
 
     /// Waits until a menu is open and takes the keys. The menu of WebView2 is
     /// in another process, so nobody insists on it.
-    pub async fn menu_opens(_: &AppHandle) {
+    pub async fn menu_opens(_: &AppHandle) -> bool {
         let end = Instant::now() + Duration::from_secs(3);
         while !state().flags.contains(GUI_INMENUMODE) && Instant::now() < end {
             sleep(Duration::from_millis(30)).await;
         }
         sleep(Duration::from_millis(400)).await;
+        true
     }
 
     pub async fn describe(_: &AppHandle) -> String {
@@ -668,9 +670,10 @@ mod mac {
         post_mouse(CGEventType::LeftMouseUp, CGMouseButton::Left, x, y);
     }
 
-    /// Waits until a menu is open and takes the keys.
-    pub async fn menu_opens(_: &AppHandle) {
-        menus_open(1).await;
+    /// Waits until a menu is open and takes the keys. Says whether there is one:
+    /// macOS closes it when the window loses the keyboard for a moment.
+    pub async fn menu_opens(_: &AppHandle) -> bool {
+        menus_open(1).await
     }
 
     /// Waits until the submenu of an open menu is there too.
@@ -708,17 +711,18 @@ mod mac {
 
     /// Nothing tells when a menu has opened, so its window is looked for. The
     /// limit is no error: the keys that come next find out.
-    async fn menus_open(wanted: usize) {
+    async fn menus_open(wanted: usize) -> bool {
         let end = Instant::now() + Duration::from_secs(30);
         while open_menus() < wanted {
             if Instant::now() > end {
                 println!("  {} menus are open, not {wanted}", open_menus());
-                break;
+                return false;
             }
             sleep(Duration::from_millis(50)).await;
         }
         // It is on the screen a moment before it takes keys.
         sleep(Duration::from_millis(500)).await;
+        open_menus() >= wanted
     }
 
     /// How many constraints hold the views of all windows.
