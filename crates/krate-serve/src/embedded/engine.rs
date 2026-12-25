@@ -725,7 +725,8 @@ impl Drop for Engine {
     }
 }
 
-fn calls(queue: &Receiver<Job>) -> Vec<Call> {
+/// The requests that wait in a queue.
+pub(super) fn calls(queue: &Receiver<Job>) -> Vec<Call> {
     let jobs = std::iter::from_fn(|| queue.try_recv().ok());
     jobs.filter_map(|j| match j {
         Job::Call(c) => Some(c),

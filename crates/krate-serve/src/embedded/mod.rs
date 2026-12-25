@@ -177,8 +177,10 @@ impl Pool {
                         End::Closed
                     }
                 };
-                if let (End::Broken(calls), Some(pool)) = (ended, pool.upgrade()) {
+                if let (End::Broken(mut calls), Some(pool)) = (ended, pool.upgrade()) {
                     pool.forget(id);
+                    // Those that came until it was forgotten.
+                    calls.extend(engine::calls(&queue));
                     // A body that still comes in goes to this one only.
                     for call in calls {
                         if !matches!(call.body, Incoming::Parts(_)) {
