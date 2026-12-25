@@ -101,6 +101,7 @@ pub fn request_key(req: &BundleRequest) -> String {
         crate::bundler::Platform::Browser => 0,
         crate::bundler::Platform::Node => 1,
         crate::bundler::Platform::Worker => 2,
+        crate::bundler::Platform::Embedded => 3,
     }]);
     h.update([
         u8::from(req.minify),

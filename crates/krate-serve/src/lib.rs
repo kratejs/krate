@@ -4,8 +4,9 @@
 //! request-time page (a shell with holes the JavaScript sidecar renders),
 //! an API route. [`site::BuiltSite`] reads a finished build; the dev server
 //! provides pages it compiles on demand and reuses the rest: the request
-//! pipeline ([`server`]), rendering and ISR ([`render`], [`isr`]), the
-//! sidecar ([`sidecar`]) and revalidation ([`revalidate`]).
+//! pipeline ([`server`]), rendering and ISR ([`render`], [`isr`]), what runs
+//! the site's JavaScript (a sidecar process, [`sidecar`], or engines in this
+//! one, [`embedded`]) and revalidation ([`revalidate`]).
 
 pub mod actions;
 mod apihost;
@@ -13,9 +14,11 @@ pub mod auth;
 pub mod body;
 pub mod compress;
 pub mod cors;
+pub mod embedded;
 pub mod files;
 pub mod goapi;
 pub mod isr;
+pub mod js;
 pub mod rediscache;
 pub mod render;
 pub mod revalidate;

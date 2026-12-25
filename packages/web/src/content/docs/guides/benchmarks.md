@@ -70,8 +70,8 @@ same shape, so read the notes under the table before comparing two of them.
 | Node http (baseline) | 18,020 | 1 ms | 11 ms | 0 |
 | Go net/http (baseline) | 54,896 | 0 ms | 3 ms | 0 |
 
-Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
-Docker builds and worker-tuned configs print warning KR7161 to suggest it.
+API routes run in Node unless `ssr.apiRuntime` says otherwise, in one process unless
+`ssr.nodeWorkers` does.
 
 - **Krate - Go API route (sidecar, direct)** is the compiled Go sidecar,
   load-tested directly. It bypasses `krate serve`, so it is closer to a bare Go
@@ -85,9 +85,11 @@ Docker builds and worker-tuned configs print warning KR7161 to suggest it.
 - **Krate - TS API route (node, 8 workers)** sets `ssr.nodeWorkers: 8`: eight Node
   API workers behind `krate serve`. It shows how the route scales with processes;
   it is not comparable with a single-process server.
-- **Krate - TS API route (QuickJS, embedded default)** runs on the embedded
-  QuickJS runtime behind `krate serve` (the default, no Node needed). Its VMs
-  share one allocator lock, so it does not scale with connections.
+- **Krate - TS API route (QuickJS, embedded default)** ran on the embedded engine
+  that Krate had up to 0.6. Its VMs shared one allocator lock, so it did not scale
+  with connections. Krate 0.7 has
+  [Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon) in its
+  place, which is not in these numbers yet.
 - **Next.js - route handler (1 next start process)** is one `next start` process.
   Next.js was not clustered or put behind a load balancer here, so it is a single
   process, like the 1-worker Krate rows.

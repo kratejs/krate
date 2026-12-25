@@ -31,6 +31,7 @@ mod client_icons;
 mod context_keys;
 mod decorators;
 pub mod defines;
+pub mod embedded;
 pub mod entry_exports;
 pub mod events;
 mod hook_calls;

@@ -34,6 +34,8 @@ pub(crate) fn build_app(
     };
     let mut config = app.clone();
     if middleware.is_some() {
+        let own = config.server_routes.middleware.as_deref();
+        config.embedded.middleware &= !own.is_some_and(krate_bundler::embedded::wants_node);
         config.server_routes.middleware = Some("krate:metadata-middleware".into());
     }
     krate_bundler::build_app(
@@ -92,7 +94,7 @@ impl Bundler for IslandResolver<'_> {
                 request.transform.take(),
             )));
         }
-        if req.platform == Platform::Node {
+        if req.platform.is_server() {
             for (id, source) in &mut request.virtual_modules {
                 if id.starts_with("krate:server/") {
                     *source = layout_params(source);
@@ -108,12 +110,15 @@ impl Bundler for IslandResolver<'_> {
                 .insert("krate:server-only".into(), "export {};".into());
             // Keep private workspace dependencies external, including native
             // addons. The resolver maps their Node entries to file URLs.
-            request.served.push((
-                self.root.join(".krate/private-node"),
-                "file://localhost".into(),
-            ));
+            let external = req.platform == Platform::Node;
+            if external {
+                request.served.push((
+                    self.root.join(".krate/private-node"),
+                    "file://localhost".into(),
+                ));
+            }
             request.resolve_hook = Some(Arc::new(ServerPackages {
-                node: node_resolver(),
+                node: external.then(node_resolver),
                 inner: req.resolve_hook.clone(),
                 root: self.root.clone(),
                 entries: self.entries.clone(),
@@ -189,7 +194,8 @@ fn node_resolver() -> oxc_resolver::Resolver {
 }
 
 struct ServerPackages {
-    node: oxc_resolver::Resolver,
+    /// Finds what stays external; None when packages are bundled.
+    node: Option<oxc_resolver::Resolver>,
     root: std::path::PathBuf,
     entries: Vec<Entry>,
     inner: Option<Arc<dyn krate_bundler::bundler::ResolveHook>>,
@@ -213,7 +219,8 @@ impl krate_bundler::bundler::ResolveHook for ServerPackages {
         }
         // An external import must resolve from the emitted server bundle.
         // Workspace sources may depend on packages private to their package.
-        if !krate_frontend::resolve::is_node_builtin(spec)
+        if let Some(node) = &self.node
+            && !krate_frontend::resolve::is_node_builtin(spec)
             && !krate_frontend::resolve::in_node_modules(importer)
             && !std::path::Path::new(importer).starts_with(&self.root)
             && self
@@ -221,8 +228,7 @@ impl krate_bundler::bundler::ResolveHook for ServerPackages {
                 .try_resolve(&self.root.join("package.json").to_string_lossy(), spec)
                 .is_none()
         {
-            let resolved = self
-                .node
+            let resolved = node
                 .resolve(std::path::Path::new(importer).parent()?, spec)
                 .ok()?
                 .full_path()
@@ -333,7 +339,7 @@ fn w5a_workspace_private_server_dependency() {
     std::fs::write(pkg.join("index.js"), "export const test = true").unwrap();
     std::fs::write(pkg.join("esm.js"), "export const test = false").unwrap();
     let resolver = ServerPackages {
-        node: node_resolver(),
+        node: Some(node_resolver()),
         root: dir.path().join("app"),
         entries: vec![],
         inner: None,

@@ -364,8 +364,8 @@ const NATIVE_NEVER_ASSOCIATE: &[&str] = &[
 ];
 pub const NATIVE_MEDIA_POLICIES: &[&str] = &["prompt", "allow", "deny"];
 pub const NATIVE_PLATFORMS: &[&str] = &["windows", "macos", "linux"];
-pub const NATIVE_HOST_RUNTIMES: &[&str] = &["quickjs", "node", "bun", "deno", "scriptc"];
-pub const NATIVE_ISLAND_RUNTIMES: &[&str] = &["node", "bun", "deno", "quickjs"];
+pub const NATIVE_HOST_RUNTIMES: &[&str] = &["opon", "quickjs", "node", "bun", "deno", "scriptc"];
+pub const NATIVE_ISLAND_RUNTIMES: &[&str] = &["node", "bun", "deno", "opon", "quickjs"];
 const NATIVE_TITLE_BARS: &[&str] = &["native", "hidden", "none"];
 const NATIVE_CONTEXT_MENUS: &[&str] = &["default", "none", "custom"];
 const NATIVE_COMPILE_MODES: &[&str] = &["auto", "always", "never"];
@@ -598,8 +598,14 @@ impl Config {
         if n.window.title_bar.is_empty() {
             n.window.title_bar = "native".into();
         }
-        if n.host.runtime.is_empty() {
-            n.host.runtime = "quickjs".into();
+        // "quickjs" is the old name of the embedded engine.
+        if n.host.runtime.is_empty() || n.host.runtime == "quickjs" {
+            n.host.runtime = "opon".into();
+        }
+        for runtime in n.host.islands.0.iter_mut().flat_map(|m| m.values_mut()) {
+            if runtime == "quickjs" {
+                *runtime = "opon".into();
+            }
         }
         if n.host.bundle.is_none() {
             n.host.bundle = Some(true);
@@ -757,14 +763,14 @@ impl Config {
                     NATIVE_HOST_RUNTIMES.join(", "),
                     go_quote(&n.host.runtime)
                 ),
-                "\"quickjs\" is embedded and needs no install; node, bun and deno run as a bundled sidecar",
+                "\"opon\" is embedded and needs no install; node, bun and deno run as a bundled sidecar",
             ));
         }
         if n.host.runtime == "scriptc" && !n.experimental.scriptc {
             return Err(native_err(
                 "host.runtime",
                 "\"scriptc\" is experimental",
-                "set native.experimental.scriptc to true to opt in, or use \"quickjs\"",
+                "set native.experimental.scriptc to true to opt in, or use \"opon\"",
             ));
         }
         for (pkg, rt) in n.host.islands.iter() {
@@ -772,7 +778,7 @@ impl Config {
                 return Err(native_err(
                     "host.islands",
                     &format!(
-                        "runtime for {} must be node, bun, deno or quickjs, got {}",
+                        "runtime for {} must be node, bun, deno or opon, got {}",
                         go_quote(pkg),
                         go_quote(rt)
                     ),

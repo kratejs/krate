@@ -26,6 +26,12 @@ enum Inner {
     /// A channel, and whether it streams a render (files do not).
     Chan(mpsc::Receiver<std::io::Result<Bytes>>, bool),
     Incoming(hyper::body::Incoming),
+    /// What a script sends ([`crate::embedded`]), and the notice that it is
+    /// not read any more.
+    Script(
+        mpsc::Receiver<std::io::Result<Bytes>>,
+        #[allow(dead_code)] crate::embedded::Waiting,
+    ),
     Limited(http_body_util::Limited<hyper::body::Incoming>),
 }
 
@@ -53,13 +59,20 @@ impl Body {
     pub fn is_streamed(&self) -> bool {
         match &self.0 {
             Inner::Chan(_, streamed) => *streamed,
-            Inner::Incoming(_) | Inner::Limited(_) => true,
+            Inner::Incoming(_) | Inner::Limited(_) | Inner::Script(..) => true,
             Inner::Empty | Inner::Full(_) => false,
         }
     }
 
     pub fn incoming(b: hyper::body::Incoming) -> Self {
         Body(Inner::Incoming(b))
+    }
+
+    pub(crate) fn script(
+        parts: mpsc::Receiver<std::io::Result<Bytes>>,
+        waiting: crate::embedded::Waiting,
+    ) -> Self {
+        Body(Inner::Script(parts, waiting))
     }
 
     /// A request body that fails once it exceeds `limit` bytes.
@@ -145,7 +158,9 @@ impl HttpBody for Body {
         match &mut self.0 {
             Inner::Empty => Poll::Ready(None),
             Inner::Full(b) => Poll::Ready(b.take().map(|b| Ok(Frame::data(b)))),
-            Inner::Chan(rx, _) => rx.poll_recv(cx).map(|o| o.map(|r| r.map(Frame::data))),
+            Inner::Chan(rx, _) | Inner::Script(rx, _) => {
+                rx.poll_recv(cx).map(|o| o.map(|r| r.map(Frame::data)))
+            }
             Inner::Incoming(b) => Pin::new(b)
                 .poll_frame(cx)
                 .map(|o| o.map(|r| r.map_err(std::io::Error::other))),
@@ -159,7 +174,7 @@ impl HttpBody for Body {
         match &self.0 {
             Inner::Empty => true,
             Inner::Full(b) => b.is_none(),
-            Inner::Chan(..) => false,
+            Inner::Chan(..) | Inner::Script(..) => false,
             Inner::Incoming(b) => b.is_end_stream(),
             Inner::Limited(b) => b.is_end_stream(),
         }
@@ -169,7 +184,7 @@ impl HttpBody for Body {
         match &self.0 {
             Inner::Empty => SizeHint::with_exact(0),
             Inner::Full(b) => SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
-            Inner::Chan(..) => SizeHint::default(),
+            Inner::Chan(..) | Inner::Script(..) => SizeHint::default(),
             Inner::Incoming(b) => b.size_hint(),
             Inner::Limited(b) => b.size_hint(),
         }

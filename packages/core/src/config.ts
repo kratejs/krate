@@ -175,7 +175,8 @@ export interface HighlightConfig {
   languages?: string[];
 }
 
-export type RuntimeName = "quickjs" | "node" | "bun" | "deno";
+/** "opon" runs code inside the server; "quickjs" is its old name. */
+export type RuntimeName = "opon" | "quickjs" | "node" | "bun" | "deno";
 
 /** Shared cache store (`cache`). */
 export interface CacheConfig {
@@ -215,18 +216,29 @@ export interface SSRConfig {
    * --max-old-space-size in NODE_OPTIONS wins.
    */
   nodeHeapLimit?: number;
+  /**
+   * What runs the middleware: "node" (default), "bun" or "deno" in a process
+   * of their own, or "opon" inside the server, which then needs no Node.
+   */
   middlewareRuntime?: RuntimeName;
   /**
-   * Runtime for API routes. "scriptc" is experimental and production only:
-   * routes scriptc accepts run in one native executable, the rest in QuickJS.
+   * What runs JavaScript API routes: "node" (default), "bun" or "deno" in a
+   * process of their own, or "opon" inside the server, which then needs no
+   * Node. A route with `export const runtime = "nodejs"` still runs in Node.
    */
   apiRuntime?: RuntimeName | "scriptc";
   /** With `apiRuntime: "scriptc"`, fail the build when a route cannot be compiled. */
   scriptcStrict?: boolean;
-  ssrRuntime?: "quickjs" | "node" | "bun" | "deno";
   /**
-   * Size of the embedded QuickJS API worker pool; module state persists
-   * across requests. Default 1. Ignored with `apiIsolation`.
+   * What renders pages per request and runs server actions: "node" (default),
+   * "bun" or "deno" in a process of their own, or "opon" inside the server.
+   */
+  ssrRuntime?: RuntimeName;
+  /**
+   * How many processes a Node, Bun or Deno server runs, or the most engines
+   * of "opon"; the largest of this, `nodeWorkers` and `rendererWorkers` counts.
+   * Module state is kept in each. Default: one process, or one engine per
+   * processor, at most 8.
    */
   apiWorkers?: number;
   /** Dedicated embedded pools keyed by compiled route file, e.g. { "stream.js": 5 }. */
@@ -491,16 +503,16 @@ export interface NativeWindowConfig {
 
 /** Runtime for TypeScript host code in the native target. */
 export interface NativeHostConfig {
-  /** Default "quickjs". "scriptc" needs `experimental.scriptc`. */
-  runtime?: "quickjs" | "node" | "bun" | "deno" | "scriptc";
+  /** Default "opon"; "quickjs" is its old name. "scriptc" needs `experimental.scriptc`. */
+  runtime?: "opon" | "quickjs" | "node" | "bun" | "deno" | "scriptc";
   /** Pinned runtime version for node, bun and deno. */
   version?: string;
   /** Ship the runtime inside the app. Default true. */
   bundle?: boolean;
-  /** QuickJS heap limit in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
+  /** Heap limit of the embedded engine in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
   memoryMB?: number;
   /** Packages that run in a different runtime than the main host runtime. */
-  islands?: Record<string, "node" | "bun" | "deno" | "quickjs">;
+  islands?: Record<string, "node" | "bun" | "deno" | "opon" | "quickjs">;
 }
 
 /** The `native` block: desktop target settings (`krate native`). Experimental. */
@@ -1526,7 +1538,7 @@ export interface ChecksConfig {
   failOn?: "error" | "warning";
   /**
    * Paths (relative to the project root) to JS/TS modules that export a custom
-   * `check(page, krate)` rule. Runs in the embedded QuickJS runtime.
+   * `check(page, krate)` rule. Runs in the embedded runtime.
    */
   custom?: string[];
 }

@@ -6,7 +6,7 @@ custom quality-check rules and docs themes. It is for plugin and theme authors;
 an app that only uses plugins does not need it.
 
 The `define*` helpers are identity functions that exist for type checking. They
-are erased when Krate bundles a plugin for its embedded QuickJS runtime, so a
+are erased when Krate bundles a plugin for its embedded engine Opon, so a
 plugin works without this package present at run time.
 
 ## Install

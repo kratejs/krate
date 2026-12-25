@@ -15,6 +15,7 @@ members = [
   "crates/krate-bundler",
   "crates/krate-build",
   "crates/krate-serve",
+  "crates/krate-webapi",
   "crates/krate-dev",
   "crates/krate-tools",
   "crates/krate-native",
@@ -62,8 +63,12 @@ krate-native-proto = { path = "crates/krate-native-proto" }
 krate-native-platform = { path = "crates/krate-native-platform" }
 krate-native-update = { path = "crates/krate-native-update" }
 krate-shell = { path = "crates/krate-shell" }
+krate-webapi = { path = "crates/krate-webapi" }
 
 # oxc crates move together; keep every oxc_* on the same version.
+# The JavaScript engine. Its feature `intl` adds 7 MB: the command has it, the
+# shell of native apps does not.
+opon = { git = "https://github.com/kratejs/opon", rev = "1e22b32401118ba9ef68d6cbaf7d1bc877020131", default-features = false }
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
 oxc_ast_visit = "0.163"
@@ -91,12 +96,22 @@ lto = "fat"
 opt-level = "s"
 [profile.shell.package.libsqlite3-sys]
 opt-level = 2
-[profile.shell.package.rquickjs-sys]
+[profile.shell.package.opon-vm]
+opt-level = 3
+[profile.shell.package.opon-regexp]
 opt-level = 3
 [profile.shell.package.ring]
 opt-level = 3
 [profile.shell.package.zlib-rs]
 opt-level = 3
+
+# The engine is slow without optimizations, also in tests.
+[profile.dev.package.opon-vm]
+opt-level = 2
+[profile.dev.package.opon-jit]
+opt-level = 2
+[profile.dev.package.opon-regexp]
+opt-level = 2
 
 # Image codecs run in tests and debug builds: unoptimized, an AVIF encode
 # takes minutes.

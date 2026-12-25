@@ -91,7 +91,7 @@ function request(api: string, payload: RevalidatePayload): void {
   }
   const go = (globalThis as GoRevalidateBridge)._go_revalidate;
   if (typeof go === 'function') {
-    // Embedded QuickJS API route: the Go host applies it synchronously.
+    // A host with this function applies it synchronously.
     const out = JSON.parse(go(JSON.stringify(payload))) as RevalidateResult & { error?: string };
     if (out.error) throw new Error(`${api}() failed: ${out.error}`);
     reportSkippedRevalidations(out);

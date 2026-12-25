@@ -14,7 +14,7 @@ description: Memory profiles, feature detection, Linux levers, shared web proces
 
 ## Profiles and config
 
-A native app is several processes: the shell (the window and the QuickJS
+A native app is several processes: the shell (the window and the Opon
 host), the system webview's web process and network process, and a Go host
 child when the app has Go host code. The profile decides how hard Krate trims
 them.
@@ -25,7 +25,7 @@ export default {
   native: {
     memory: "balanced", // "balanced" (default) | "minimal" | "performance"
     features: { media: true }, // optional overrides, see below
-    host: { memoryMB: 64 }, // optional QuickJS heap limit override
+    host: { memoryMB: 64 }, // optional Opon heap limit override
     window: { keepAlive: false }, // tray apps: see Windows and background mode
   },
 };
@@ -88,7 +88,7 @@ version does not have is skipped.
 | Throwaway HTTP disk cache directory, favicons off, intelligent tracking prevention off | balanced, minimal | Nothing is written to a cache that the app origin never fills. `localStorage` and IndexedDB stay in the app's data directory and persist. |
 | `JSC_useJIT=false` for the web and network processes | minimal | The JIT code region. Costs CPU on script-heavy pages. A `JSC_useJIT` you set yourself wins. |
 | Go soft memory limit (`GOMEMLIMIT`) 64 MiB (balanced) or 32 MiB (minimal), unless the variable is set | balanced, minimal | Keeps the heap of the Go host child from growing past the limit when idle. It is a soft limit: a program whose live heap is larger still works, with more GC. The shell has no garbage collector of its own. |
-| QuickJS heap limit 64 MiB (balanced), 32 MiB (minimal) instead of 256 MiB; `native.host.memoryMB` overrides | balanced, minimal | A runaway host script fails early instead of growing. |
+| Opon heap limit 64 MiB (balanced), 32 MiB (minimal) instead of 256 MiB; `native.host.memoryMB` overrides | balanced, minimal | A runaway host script fails early instead of growing. |
 
 ### Idle memory goes back
 

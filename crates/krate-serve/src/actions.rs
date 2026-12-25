@@ -176,7 +176,7 @@ pub(crate) async fn handle(
     if ret.is_empty() && !fetch_mode {
         ret = sanitize_return(header(h, header::REFERER), h);
     }
-    let Some(sc) = app.sidecar.get() else {
+    let Some(js) = app.action_js(&dir, req.path) else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "renderer unavailable");
     };
     let url = if req.query.is_empty() {
@@ -207,7 +207,7 @@ pub(crate) async fn handle(
         Ok(r) => r,
         Err(_) => return fail(StatusCode::BAD_REQUEST, "invalid server action request"),
     };
-    let res = match sc.send("/action", fwd).await {
+    let res = match js.send("/action", fwd).await {
         Ok(r) => r,
         Err(e) => {
             krate_diag::errln!("  [krate] action sidecar unavailable: {e}");
@@ -239,7 +239,7 @@ pub(crate) async fn handle(
     }
     // The sidecar sets no-store too: one header, not two.
     parts.headers.remove(header::CACHE_CONTROL);
-    no_store(hyper::Response::from_parts(parts, Body::incoming(b)))
+    no_store(hyper::Response::from_parts(parts, b))
 }
 
 /// The key flash cookies are sealed with: `KRATE_FLASH_SECRET` when set,

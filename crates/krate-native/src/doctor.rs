@@ -375,7 +375,7 @@ impl Checker<'_> {
         wanted.extend(needs.islands.iter().map(|r| (&**r, "native.host.islands")));
         let mut seen = Vec::new();
         for (runtime, why) in wanted {
-            if ["", crate::host::QUICKJS].contains(&runtime) || seen.contains(&runtime) {
+            if ["", crate::host::OPON].contains(&runtime) || seen.contains(&runtime) {
                 continue;
             }
             seen.push(runtime);
@@ -387,7 +387,7 @@ impl Checker<'_> {
         }
         if seen.is_empty() {
             let detail = "built into the shell; no other runtime is needed";
-            self.add("runtimes", "quickjs", Status::Ok, detail.into(), "");
+            self.add("runtimes", "opon", Status::Ok, detail.into(), "");
         }
     }
 

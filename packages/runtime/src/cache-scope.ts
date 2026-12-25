@@ -15,8 +15,8 @@
  *
  * State lives on `globalThis` under `Symbol.for` keys, so the copy bundled
  * into the renderer and the copy a page bundle imports share it. The module
- * has no Node imports: the embedded QuickJS API runtime bundles it too, and
- * there the data cache is backed by the Go host (`_go_cache_get/_go_cache_set`).
+ * has no Node imports: the embedded engine Opon runs it too. A host that has
+ * the data cache itself offers `_go_cache_get/_go_cache_set`.
  */
 
 import { HEAD_CLOSE, HEAD_OPEN } from './head-tags.js';
@@ -287,9 +287,8 @@ export function markErrorCaught(): void {
   }
 }
 
-// Data cache access. In QuickJS the Go host owns the cache (shared by every
-// VM worker and invalidated with the rest of the host's caches); values cross
-// the bridge as JSON.
+// Data cache access. A host may own the cache (shared by its workers and
+// invalidated with the rest of its caches); values cross the bridge as JSON.
 
 function goBridge(): Required<GoCacheBridge> | null {
   const g = globalThis as GoCacheBridge;

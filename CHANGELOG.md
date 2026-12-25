@@ -5,6 +5,33 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Added
+
+- The server can run JavaScript API routes, middleware, pages rendered per request and server actions in its own
+  process, on Krate's engine Opon: set `ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime` to `"opon"`. The
+  machine then needs no Node, Bun or Deno. `Intl` has the data of common locales. Packages are bundled, and what
+  needs Node is a build error with its place; `export const runtime = "nodejs"` in a file leaves it to Node, which
+  starts only then. Node stays the default. See
+  [API routes](https://krate.js.org/docs/features/api-routes/#running-routes-inside-the-server-opon).
+
+### Changed
+
+- `"quickjs"` as `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is the old name of `"opon"` and now does
+  what it says. The 0.7 alphas read it and used Node.
+- An unknown `ssr.middlewareRuntime` or `ssr.ssrRuntime` is a config error, as one of `ssr.apiRuntime` was.
+- [Opon](https://github.com/kratejs/opon), a JavaScript engine in Rust, takes the place of QuickJS: for config files,
+  plugins, custom checks and `generateStaticParams`, and for the TypeScript host code of native apps, where it compiles
+  hot code to machine code. JavaScript runs faster in both. `native.host.runtime` calls it `"opon"`; `"quickjs"`
+  stays valid.
+- Standard (TC39) decorators work in config files and plugins, exported classes included.
+
+### Fixed
+
+- An MDX expression without its closing brace is reported at its own line and column again, not at the start of the
+  document.
+
 ## 0.7.0-alpha.6 (2026-12-24)
 
 Faster rebuilds in `krate dev`, and fixes for visual editors and other tools that work on a site while it runs. This is

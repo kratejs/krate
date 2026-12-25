@@ -214,32 +214,40 @@ pub fn compile_located(
     let mut text = String::with_capacity(body.len());
     let mut chunk = String::new();
     let mut fence = Fence::default();
-    let mut errors = Vec::new();
-    let flush =
-        |chunk: &mut String, text: &mut String, tokens: &mut Tokens, errors: &mut Vec<String>| {
-            if !chunk.is_empty() {
-                text.push_str(&tokens.protect(chunk, mdx, errors));
-                chunk.clear();
-            }
-        };
+    // Where unterminated expressions start: the line of `out` and the column.
+    let mut errors: Vec<(usize, usize)> = Vec::new();
+    // The line of `out` the chunk starts at.
+    let mut first = 0;
+    let mut flush = |chunk: &mut String, text: &mut String, tokens: &mut Tokens, first: usize| {
+        let mut open = Vec::new();
+        text.push_str(&tokens.protect(chunk, mdx, &mut open));
+        errors.extend(open.into_iter().map(|at| {
+            let before = &chunk[..at];
+            let start = before.rfind('\n').map_or(0, |i| i + 1);
+            let col = before[start..].encode_utf16().count() + 1;
+            (first + before.matches('\n').count(), col)
+        }));
+        chunk.clear();
+    };
     for (n, line) in out.iter().enumerate() {
         let sep = if n + 1 < out.len() { "\n" } else { "" };
         if fence.feed(line) {
-            flush(&mut chunk, &mut text, &mut tokens, &mut errors);
+            flush(&mut chunk, &mut text, &mut tokens, first);
             text.push_str(line);
             text.push_str(sep);
+            first = n + 1;
         } else {
             chunk.push_str(line);
             chunk.push_str(sep);
         }
     }
-    flush(&mut chunk, &mut text, &mut tokens, &mut errors);
-    for e in errors {
+    flush(&mut chunk, &mut text, &mut tokens, first);
+    for (line, col) in errors {
         doc.diagnostics.push(Diagnostic {
-            line: line_off + 1,
-            col: 1,
+            line: from.get(line).copied().unwrap_or(line_off + 1),
+            col,
             warning: false,
-            message: e,
+            message: "unterminated { expression } in MDX".into(),
             hint: "Close the expression with }, or escape the brace as \\{ to print it literally."
                 .into(),
         });
@@ -991,8 +999,9 @@ impl Tokens {
     }
 
     /// Protects JSX tags (components, tags with expression attributes) and
-    /// `{expressions}` (MDX) in a chunk of Markdown outside fences.
-    fn protect(&mut self, text: &str, mdx: bool, errors: &mut Vec<String>) -> String {
+    /// `{expressions}` (MDX) in a chunk of Markdown outside fences. `open`
+    /// gets the offsets of expressions without an end.
+    fn protect(&mut self, text: &str, mdx: bool, open: &mut Vec<usize>) -> String {
         let b = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut md_open: Vec<String> = Vec::new();
@@ -1091,7 +1100,7 @@ impl Tokens {
                         last = i;
                     }
                     None => {
-                        errors.push("unterminated { expression } in MDX".into());
+                        open.push(i);
                         i += 1;
                     }
                 },
@@ -1619,6 +1628,28 @@ mod tests {
 
     fn mdx(s: &str) -> Document {
         compile(s, &Config::default(), &NoHost, true)
+    }
+
+    #[test]
+    fn an_open_expression_is_reported_where_it_starts() {
+        let at = |src: &str| {
+            let doc = mdx(src);
+            doc.diagnostics
+                .iter()
+                .map(|d| (d.line, d.col))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at("a {b\n"), [(1, 3)]);
+        let front = "---\ntitle: T\ntags: [a]\n---\n";
+        assert_eq!(
+            at(&format!("{front}\n# Head\n\n<Broken a={{ />\n")),
+            [(8, 11)]
+        );
+        // After statements, a fence and a directive, which take lines of
+        // their own; columns are UTF-16 units.
+        let src =
+            "import A from './a';\n\n```js\n{\n```\n\n:::note\none\ntwo\n:::\n\n\u{1f600} {x\n";
+        assert_eq!(at(src), [(12, 4)]);
     }
 
     #[test]

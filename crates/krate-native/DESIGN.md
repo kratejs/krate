@@ -54,7 +54,7 @@ same way: the CLI signs and publishes what the shell checks and installs. It is 
 crate of its own because it needs archives and Ed25519, which the format crate does
 not.
 
-`krate-shell` uses `rquickjs` (the version `krate-jseval` pins) and shares its
+`krate-shell` uses `opon` (the version `krate-jseval` has) and shares its
 polyfill sources, but not the crate itself: `krate-jseval` brings the oxc
 parser and transformer for TypeScript, and the shell only runs a bundle that
 the build has already compiled.
@@ -64,7 +64,7 @@ the build has already compiled.
 ```
 main thread        UI loop (GTK, AppKit, Win32). Owns every widget and webview.
 tokio workers (2)  scheme requests, SDK functions, sockets, timers.
-js-host thread     the QuickJS runtime. Owns the VM; nothing else touches it.
+js-host thread     the Opon engine. Owns the VM; nothing else touches it.
 blocking pool      file system, SQLite, HTTP downloads, hashing.
 ```
 
@@ -203,7 +203,7 @@ not need, because it looked frameworks up at run time. The cost is that a macOS 
 cannot be linked on Linux without an SDK. It is accepted because `objc2` gives
 typed, reference-counted Objective-C where Go sends untyped messages, type
 checking still works from any OS (`cargo check --target`; the shell needs stand-ins for
-the C compilers of `ring`, SQLite and QuickJS, which may write empty files), and the release
+the C compilers of `ring` and SQLite, which may write empty files), and the release
 already builds the macOS packages of `krate` on macOS runners.
 
 **Cross-building an app** gets simpler for users. `krate native build --target`
@@ -211,7 +211,7 @@ no longer compiles a shell: it takes the prebuilt one from the
 `@krate/core-<platform>` package of the target. Only Go host code is compiled,
 by Go, which cross-compiles.
 
-C code (QuickJS, SQLite) needs a C compiler for the target, as `krate` itself
+C code (SQLite) needs a C compiler for the target, as `krate` itself
 already does.
 
 ## 6. Go host code and single-file releases
@@ -242,7 +242,7 @@ shell cannot, so:
   directory when it first starts, named by its hash and checked before each start.
   A package has a directory, so there it is a program beside the app: nothing is
   written, and the signature of the app covers it.
-- **Shells with less.** The features `typescript` (QuickJS) and `sqlite` of
+- **Shells with less.** The features `typescript` (Opon) and `sqlite` of
   `krate-shell` make four shells: `krate-shell`, `krate-shell-ts`,
   `krate-shell-db` and `krate-shell-lean`. A release takes the smallest that has
   what the app needs, and the first when the others are not there. They are built
@@ -254,7 +254,7 @@ shell cannot, so:
 ## 7. Dependencies of the shell
 
 `tokio`, `hyper` (sockets and browser mode), `serde`, `serde_json`, `bytes`,
-`rquickjs`, `rusqlite` (bundled SQLite), `ureq` with `rustls` (updates, host
+`opon`, `rusqlite` (bundled SQLite), `ureq` with `rustls` (updates, host
 `fetch`), `ring` (Ed25519, SHA-2), `zip` and `tar` (updates), `sha2` (names of partitions
 on macOS and Windows), `zbus` (Linux), `libloading` (Linux),
 `objc2*` (macOS), `windows` and `webview2-com` (Windows).
@@ -317,7 +317,7 @@ the code of its stage.
 
 | Feature | Go source | Go tests | Status |
 | --- | --- | --- | --- |
-| TypeScript host on QuickJS: functions, streams, signals | `hostjs` | `hostjs/*_test.go` | done (`krate-shell/tests/it/jshost.rs`) |
+| TypeScript host on Opon: functions, streams, signals | `hostjs` | `hostjs/*_test.go` | done (`krate-shell/tests/it/jshost.rs`) |
 | Host `fetch`, crypto, timers, Web APIs | `jsruntime` | `jsruntime/webapi_test.go` | partial (works in `krate-shell/tests/it/jshost.rs`; Go's Web API matrix is not ported) |
 | Host calls the SDK (`__krateHost.call`) | `hostjs/bridge.go` | `bridge_test` | done (`krate-shell/tests/it/jshost.rs`) |
 | Host reload and source-mapped errors | `hostjs/host.go`, `sourcemap.go` | `host_test` | partial (reload and positions in the bundle are done; a whole error through a source map has no test yet) |
@@ -633,8 +633,8 @@ and packages come on top of the shell. The ordinary release profile gives
 
 TypeScript host code on both shells, 2026-12-23: the same app in browser mode,
 medians of seven rounds in turns, on a machine with other work (load 5 to 25, so
-read the ratios and not the times). Go runs QuickJS translated to Go, Rust the C
-one. A call is one HTTP request, whose cost is in the numbers.
+read the ratios and not the times). Go ran QuickJS translated to Go, Rust the C
+one, which Opon has replaced since. A call is one HTTP request, whose cost is in the numbers.
 
 | | Go | Rust | |
 | --- | --- | --- | --- |

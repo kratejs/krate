@@ -17,7 +17,7 @@ use krate_native_proto::permission::PermissionTable;
 use super::{Build, UNFINISHED, icon, io_error, purpose, shell, workers};
 use crate::capability::{Needs, covers};
 use crate::features::Uses;
-use crate::host::{Kind, QUICKJS};
+use crate::host::{Kind, OPON};
 use crate::{Code, Project, runtime};
 
 const USAGE: &str = "KR7290";
@@ -276,7 +276,7 @@ impl Making<'_> {
             .map_or(&none, |d| &d.inspect)
             .iter();
         for g in &self.code.host.groups {
-            let shell = g.runtime == QUICKJS;
+            let shell = g.runtime == OPON;
             // Compiled code is made by a release. Its bundle for the shell runs
             // until then.
             if !shell && !runtime::is_child(&g.runtime) {

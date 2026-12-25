@@ -342,7 +342,7 @@
       "islands": "n/a",
       "ssr": "supported",
       "target": "next/cache parity",
-      "summary": "@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache, QuickJS and Node API data caches before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).",
+      "summary": "@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache and the data caches of Node and Opon before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).",
       "tests": [
         "TestRevalidateHostAuth",
         "TestSSRInternalProxyLockdown",
@@ -937,22 +937,22 @@
       ]
     },
     {
-      "id": "native-ts-quickjs",
-      "area": "Native: TypeScript host code on QuickJS",
+      "id": "native-ts-opon",
+      "area": "Native: TypeScript host code in the shell",
       "native": {
         "linux": "supported",
         "macos": "supported",
         "windows": "supported"
       },
       "target": "Krate Native v1",
-      "summary": "TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded QuickJS engine with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.",
+      "summary": "TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded engine Opon with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.",
       "tests": [
         "TestCalls",
         "fixture:examples/native-tasks"
       ],
       "knownLimits": [
-        "QuickJS is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.",
-        "macOS and Windows: the embedded QuickJS engine is in the shell and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI."
+        "Opon is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.",
+        "macOS and Windows: the embedded engine is in the shell and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI."
       ]
     },
     {
@@ -1563,7 +1563,7 @@
         "windows": "supported"
       },
       "target": "Krate Native v1",
-      "summary": "krate native build --release puts the UI and the host code into a copy of a shell that was compiled ahead: one executable per target, with a report of the permissions and areas the app uses. The build takes the smallest of four shells (with or without QuickJS and SQLite) and downloads the one of another platform, so it needs no toolchain; Go host code is cross-compiled by Go.",
+      "summary": "krate native build --release puts the UI and the host code into a copy of a shell that was compiled ahead: one executable per target, with a report of the permissions and areas the app uses. The build takes the smallest of four shells (with or without Opon and SQLite) and downloads the one of another platform, so it needs no toolchain; Go host code is cross-compiled by Go.",
       "tests": [
         "TestNativeReleaseDerivesPermissionsAndReport",
         "TestNativeReleaseE2EGUI"
@@ -1582,7 +1582,7 @@
         "windows": "supported"
       },
       "target": "Krate Native v1",
-      "summary": "The @krate/core-<platform> packages carry four shells next to krate: krate-shell with everything, and krate-shell-ts, krate-shell-db and krate-shell-lean without SQLite, QuickJS or both. krate native build writes a runnable dist-native/<os>-<arch>/<productName> with app/ beside it, and a release takes the smallest shell that has what the app uses. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, and for another platform in its npm package.",
+      "summary": "The @krate/core-<platform> packages carry four shells next to krate: krate-shell with everything, and krate-shell-ts, krate-shell-db and krate-shell-lean without SQLite, Opon or both. krate native build writes a runnable dist-native/<os>-<arch>/<productName> with app/ beside it, and a release takes the smallest shell that has what the app uses. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, and for another platform in its npm package.",
       "tests": [
         "TestLocateNativeShellOrder",
         "TestNativePrebuiltShellWithoutGo"

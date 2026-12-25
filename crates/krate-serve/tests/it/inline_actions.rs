@@ -87,12 +87,12 @@ fn link_runtime(root: &Path) {
     krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
 }
 
-fn build(name: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+fn build(name: &str, way: Way) -> PathBuf {
+    let root = way.dir(name);
     let _ = std::fs::remove_dir_all(&root);
     project(&root);
     link_runtime(&root);
-    let report = krate_build::Builder::for_project(&root, config(&root))
+    let report = krate_build::Builder::for_project(&root, way.config(&root))
         .build(&krate_build::BuildOptions::default())
         .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
     assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -125,12 +125,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn inline_actions_seal_their_captures_and_run_on_the_server() {
+async fn inline_actions_seal_their_captures_and_run_on_the_server(way: Way) {
     if !prerequisites() {
         return;
     }
-    let root = build("krate-serve-inline-actions");
+    let root = build("krate-serve-inline-actions", way);
     let dist = root.join("dist");
 
     // The prerendered page: two plain endpoints, no token.
@@ -305,9 +304,7 @@ export function Card({ id }: { id: string }) {
     );
     link_runtime(&root);
     krate_diag::paths::link_dir(
-        krate_diag::paths::canonicalize(repo()
-            .join("examples/node_modules/preact"))
-            .unwrap(),
+        krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
         root.join("node_modules/preact"),
     )
     .unwrap();
@@ -324,3 +321,5 @@ export function Card({ id }: { id: string }) {
         "{diags:?}"
     );
 }
+
+both_ways!(inline_actions_seal_their_captures_and_run_on_the_server,);

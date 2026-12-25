@@ -224,13 +224,16 @@ async fn apply(app: &App, p: &Payload) -> serde_json::Value {
         routes.sort();
         revalidated.push(json!({ "target": tag, "kind": "tag", "routes": routes }));
     }
-    if !data_tags.is_empty()
-        && let Some(sc) = app.sidecar.get()
-        && let Err(e) = sc
-            .post_json("/invalidate", &json!({ "tags": data_tags }))
-            .await
-    {
-        krate_diag::errln!("  [krate] invalidating the sidecar's data cache: {e}");
+    if !data_tags.is_empty() {
+        let body = json!({ "tags": data_tags });
+        if let Some(sc) = app.sidecar.get()
+            && let Err(e) = sc.post_json("/invalidate", &body).await
+        {
+            krate_diag::errln!("  [krate] invalidating the sidecar's data cache: {e}");
+        }
+        if let Some(engines) = app.engines.get() {
+            engines.everywhere("/invalidate", &body).await;
+        }
     }
     json!({ "revalidated": revalidated, "skipped": skipped })
 }

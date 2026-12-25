@@ -1,6 +1,6 @@
 //! Community plugins (Go: internal/plugin's JS plugin runtime): modules
 //! listed under `plugins` (and `markdown.plugins`) run their lifecycle
-//! hooks in embedded QuickJS.
+//! hooks in embedded Opon.
 //!
 //! A hook is called as `fn(ctx, options, krate)` and returns
 //! `{ files, routes, generatedPages, html, headHTML, rawCSS, scripts,

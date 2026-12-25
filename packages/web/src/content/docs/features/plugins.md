@@ -8,14 +8,14 @@ order: 7
 
 Krate's plugin system is a single, unified interface with **9 hooks** across
 two runtimes. Built-in plugins are written in Go; community plugins are either
-JavaScript modules executed inside the embedded QuickJS runtime - no subprocess,
+JavaScript modules executed inside the embedded Opon runtime - no subprocess,
 no stdin/stdout protocol - **or** Go plugins run as a subprocess over HashiCorp
 `go-plugin`.
 
 ## Community plugin protocol
 
 Community JS plugins are JavaScript **or TypeScript** modules executed inside
-the embedded QuickJS runtime (`modernc.org/quickjs`). The module is bundled with
+the embedded Opon runtime. The module is bundled with
 esbuild (which transpiles `.ts`/`.tsx`) into a self-contained IIFE and its hooks
 are called directly from Go. Plugin modules may be plain `.js`, `.mjs`, `.cjs`
 or TypeScript `.ts`/`.tsx`; a plugin *directory* resolves its entry point in the
@@ -25,7 +25,7 @@ Plugins can be authored with full type-safety via the
 **`@krate/plugin`** package, which ships typed hook contexts, outputs, and
 descriptors plus compile-time-only helpers (`definePlugin`, `definePluginHooks`,
 `defineGoPlugin`). The helpers are erased when the module is bundled, so they
-add no runtime cost inside QuickJS.
+add no runtime cost inside Opon.
 
 ```ts
 // plugins/my-plugin/index.ts

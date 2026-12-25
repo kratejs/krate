@@ -26,7 +26,9 @@ use krate_config::model::Config;
 use tokio::net::TcpListener;
 
 use crate::body::{self, Body, Response};
+use crate::embedded::{self, Engines};
 use crate::isr::IsrCache;
+use crate::js::Js;
 use crate::render::{self, PageError, PageRequest};
 use crate::rules::{Pattern, RequestView, Rules};
 use crate::sidecar::{Runtime, Sidecar, SidecarConfig};
@@ -115,6 +117,9 @@ pub struct App {
     /// How to start it (an error when `ssr.ssrRuntime` is invalid).
     sidecar_config: Result<SidecarConfig, String>,
     sidecar_start: std::sync::Mutex<()>,
+    /// The engines in this process, once something runs in them.
+    pub engines: std::sync::OnceLock<Engines>,
+    engine_limits: embedded::Limits,
     /// The Go API host (`src/api/*.go`).
     pub go: crate::goapi::GoHost,
     /// The Rust API host (`src/api/*.rs`).
@@ -160,6 +165,63 @@ impl App {
         let sc = Sidecar::start(cfg).map_err(|e| format!("starting the sidecar: {e}"))?;
         Ok(self.sidecar.get_or_init(|| sc))
     }
+
+    /// What runs a server bundle. The sidecar starts now if nothing needed it
+    /// so far; None when it cannot.
+    pub fn js(&self, bundle: &std::path::Path) -> Option<Js> {
+        if embedded::runs_here(bundle) {
+            return self.engines().cloned().map(Js::Engines);
+        }
+        self.ensure_sidecar().ok().cloned().map(Js::Sidecar)
+    }
+
+    /// What runs a server action, by the path of its endpoint. One that is not
+    /// there gets its 404 from either.
+    pub(crate) fn action_js(&self, dir: &std::path::Path, path: &str) -> Option<Js> {
+        let id = path.rsplit('/').next().unwrap_or(path);
+        let files = crate::js::action_files(dir);
+        match files.iter().find(|(known, _)| known == id) {
+            Some((_, file)) => self.js(file),
+            None if self.engines.get().is_some() => self.engines().cloned().map(Js::Engines),
+            None => self.sidecar.get().cloned().map(Js::Sidecar),
+        }
+    }
+
+    /// The engines, started now if they were not. Needs a tokio runtime.
+    pub fn engines(&self) -> Option<&Engines> {
+        let cfg = self.sidecar_config.as_ref().ok()?;
+        Some(
+            self.engines
+                .get_or_init(|| start_engines(cfg, self.engine_limits, self.site.out_dir())),
+        )
+    }
+}
+
+/// Starts the engines with what the sidecar would get.
+fn start_engines(cfg: &SidecarConfig, limits: embedded::Limits, out: &std::path::Path) -> Engines {
+    // The sidecar inherits this process's variables.
+    let mut env: std::collections::BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    env.extend(cfg.env.iter().cloned());
+    Engines::start(embedded::Options {
+        cwd: krate_diag::paths::strip_verbatim(cfg.cwd.clone()),
+        server_dir: krate_diag::paths::strip_verbatim(out.join(".krate")),
+        env: env.into_iter().collect(),
+        hot: cfg.hot,
+        secret: cfg.secret.clone(),
+        limits,
+        log: cfg.log.clone().unwrap_or_else(|| {
+            Arc::new(|line, stderr| {
+                if stderr {
+                    krate_diag::errln!("{line}");
+                } else {
+                    krate_diag::outln!("{line}");
+                }
+            })
+        }),
+        runtime: tokio::runtime::Handle::current(),
+    })
 }
 
 fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
@@ -272,8 +334,22 @@ impl Server {
             None
         };
         let needs_sidecar = site.needs_sidecar();
+        let engine_limits = embedded::Limits::read(
+            // As many as the sidecar would have workers, if that is set.
+            [
+                cfg.ssr.renderer_workers,
+                cfg.ssr.api_workers,
+                cfg.ssr.node_workers,
+            ]
+            .into_iter()
+            .max()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|n| *n > 0),
+            opts.dev,
+            |name| std::env::var(name).ok(),
+        );
         let sidecar_config = (|| -> Result<SidecarConfig, String> {
-            let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
+            let runtime = Runtime::parse(cfg.ssr.sidecar_runtime())?;
             let mut env = project_env(&opts);
             env.extend([
                 (
@@ -330,6 +406,7 @@ impl Server {
                 cwd: opts.root.clone(),
                 env,
                 hot: opts.dev,
+                secret: crate::sidecar::random_secret(),
                 log: site.sidecar_log(),
                 ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
                     (cfg.ssr.timeout as u64 / 1000).max(5)
@@ -361,16 +438,27 @@ impl Server {
                 .map_err(|e| format!("starting the sidecar: {e}"))?;
             let _ = sidecar.set(sc);
         }
+        let engines = std::sync::OnceLock::new();
+        if site.needs_engines() {
+            let cfg = sidecar_config.as_ref().map_err(Clone::clone)?;
+            let _ = engines.set(start_engines(cfg, engine_limits, site.out_dir()));
+        }
 
         let mut gate = None;
-        let middleware = match (&site.server().middleware, sidecar.get()) {
-            (Some(m), Some(sc)) => {
-                let (matcher, auth) = middleware_info(sc, m).await;
-                gate = auth.map(|d| crate::auth::gate::Gate::new(Arc::new(d), sc.secret()));
-                Some((m.clone(), matcher))
-            }
-            (Some(m), None) => Some((m.clone(), None)),
-            (None, _) => None,
+        let runs = |m: &std::path::Path| match embedded::runs_here(m) {
+            true => engines.get().cloned().map(Js::Engines),
+            false => sidecar.get().cloned().map(Js::Sidecar),
+        };
+        let middleware = match &site.server().middleware {
+            Some(m) => match (runs(m), &sidecar_config) {
+                (Some(js), Ok(cfg)) => {
+                    let (matcher, auth) = middleware_info(&js, m).await;
+                    gate = auth.map(|d| crate::auth::gate::Gate::new(Arc::new(d), &cfg.secret));
+                    Some((m.clone(), matcher))
+                }
+                _ => Some((m.clone(), None)),
+            },
+            None => None,
         };
         if middleware.is_none() && !cfg.auth.protect.is_empty() && !opts.dev {
             krate_diag::errln!(
@@ -417,6 +505,8 @@ impl Server {
             sidecar,
             sidecar_config,
             sidecar_start: std::sync::Mutex::new(()),
+            engines,
+            engine_limits,
             go,
             rust,
             isr: IsrCache::new(max_entries, max_bytes),
@@ -526,6 +616,9 @@ impl Server {
             t.abort();
         }
         tokio::join!(self.app.go.stop(), self.app.rust.stop());
+        if let Some(engines) = self.app.engines.get() {
+            engines.stop();
+        }
         if let Some(sc) = self.app.sidecar.get() {
             sc.stop(Duration::from_secs(3)).await;
         }
@@ -553,7 +646,7 @@ pub async fn shutdown_signal() {
 /// The middleware's matcher (None runs it for every path) and, when it is
 /// only `auth.middleware`, what that enforces.
 async fn middleware_info(
-    sc: &Sidecar,
+    sc: &Js,
     bundle: &std::path::Path,
 ) -> (
     Option<Vec<Pattern>>,
@@ -583,7 +676,7 @@ fn compile_matcher(v: &serde_json::Value) -> Option<Vec<Pattern>> {
         .collect()
 }
 
-async fn ask_middleware(sc: &Sidecar, bundle: &std::path::Path) -> Option<serde_json::Value> {
+async fn ask_middleware(sc: &Js, bundle: &std::path::Path) -> Option<serde_json::Value> {
     let res = sc
         .post_json("/middleware-info", &serde_json::json!({ "bundle": bundle }))
         .await
@@ -591,7 +684,7 @@ async fn ask_middleware(sc: &Sidecar, bundle: &std::path::Path) -> Option<serde_
     read_json(res.into_body()).await
 }
 
-pub(crate) async fn read_json(b: Incoming) -> Option<serde_json::Value> {
+pub(crate) async fn read_json(b: Body) -> Option<serde_json::Value> {
     use http_body_util::BodyExt;
     let bytes = http_body_util::Limited::new(b, 16 << 20)
         .collect()
@@ -1463,7 +1556,7 @@ async fn proxy_api(
     incoming: Incoming,
     budget: Duration,
 ) -> Response {
-    let Some(sc) = app.sidecar.get() else {
+    let Some(js) = app.js(&bundle) else {
         return body::status(StatusCode::SERVICE_UNAVAILABLE);
     };
     if declares_too_much(app, ctx) {
@@ -1512,20 +1605,17 @@ async fn proxy_api(
     };
     // The budget is the handler's: a sidecar that still starts, which a slow
     // machine takes long for, does not use it up.
-    if let Err(e) = sc.port().await {
+    if let Err(e) = js.ready().await {
         krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
         return unavailable();
     }
     // A handler still running at its budget is answered 504; dropping the
     // call closes the sidecar connection, which aborts the handler's signal.
-    let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {
+    let Ok(sent) = tokio::time::timeout(budget, js.send("/api", req)).await else {
         return over_budget(ctx, budget);
     };
     match sent {
-        Ok(res) => {
-            let (parts, b) = res.into_parts();
-            hyper::Response::from_parts(parts, Body::incoming(b))
-        }
+        Ok(res) => res,
         Err(e) => {
             krate_diag::errln!("  [krate] API sidecar unavailable: {e}");
             unavailable()
@@ -1732,7 +1822,7 @@ async fn run_middleware(
     bundle: &std::path::Path,
     ctx: &mut Ctx,
 ) -> Option<Response> {
-    let Some(sc) = app.sidecar.get() else {
+    let Some(js) = app.js(bundle) else {
         krate_diag::errln!("  [krate] middleware unavailable: sidecar not running");
         return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
     };
@@ -1751,7 +1841,7 @@ async fn run_middleware(
         "method": ctx.method.as_str(),
         "headers": headers,
     });
-    let res = match sc.post_json("/middleware", &body).await {
+    let res = match js.post_json("/middleware", &body).await {
         Ok(r) => r,
         Err(e) => {
             krate_diag::errln!("  [krate] middleware unavailable: {e}");

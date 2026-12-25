@@ -1,7 +1,7 @@
 ---
 title: API Runtime Compatibility
 order: 6
-description: Which Web APIs and Node globals the embedded QuickJS runtime for API routes and middleware supports, generated from the compiler ledger.
+description: Which Web APIs and Node globals the embedded JavaScript engine has, for server code and for host code of native apps.
 ---
 
 <!-- Generated from packages/native/jsruntime/compat.json by
@@ -10,18 +10,38 @@ description: Which Web APIs and Node globals the embedded QuickJS runtime for AP
 
 # API Runtime Compatibility
 
-API routes and middleware run in Krate's embedded QuickJS runtime unless
-`ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or
-`"deno"`. This page lists what that runtime provides. It is generated from the
-ledger the compiler embeds, and every supported row names the Go tests that
-verify it. Tests named `corpus:<case>` are cases of the differential corpus
-(`packages/compiler/internal/build/testdata/api_runtime_corpus`), which runs
-each route under QuickJS and under Node and compares the responses; a row that
-cites a case with a recorded difference from Node is at most partial.
+Krate has a JavaScript engine of its own, Opon. It runs server code inside the
+server when `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is
+`"opon"` (see [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon)),
+and TypeScript host code of [native apps](/docs/native/). The tables list what
+both have, and [On the server](#on-the-server) what server code has besides.
+They come from a ledger; the tests it names are those of the Go version, whose
+scripts the engine still uses.
 
-Each feature group below is installed the first time code reads one of its
-globals, so a route pays only for the APIs it uses. Pooled API and middleware
-workers install the groups the build found in their sources when they start.
+## On the server
+
+Server code has everything below, and:
+
+| API | |
+|---|---|
+| `ReadableStream` | also `tee`, `pipeTo` and `pipeThrough`; no BYOB readers |
+| `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream` | yes |
+| `Request` and `Response` | bodies that stream both ways, and `clone()` of them |
+| `fetch` | answers stream; redirects, `gzip`, `deflate` and `br`; HTTP/1.1 and TLS with the certificates of Mozilla and `NODE_EXTRA_CA_CERTS`. A request body that is a stream is read before it is sent |
+| `crypto.subtle` | also AES-GCM (128 and 256 bits, IVs of 12 bytes), HKDF, and signatures: RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA (P-256 with SHA-256, P-384 with SHA-384) and Ed25519; keys as `raw`, `jwk`, `spki` and `pkcs8`. `generateKey` makes AES-GCM, HMAC and Ed25519 keys |
+| `Buffer` | `from`, `alloc`, `concat`, `compare`, `byteLength`; `toString`, `slice`, `equals`, `copy`, `write`, `fill`, `indexOf` and reading and writing numbers |
+| `Intl` | all of it, with the data of common locales; `toLocaleString()` and the like use it |
+| `process` | `env`, `cwd()`, `nextTick`, `hrtime`, `uptime()`, `platform`, `arch`, `pid`, `stdout.write`, `emitWarning`; `versions` is empty |
+| `node:async_hooks` | `AsyncLocalStorage`, `AsyncResource` |
+| `node:crypto` | `createHash` and `createHmac` (SHA-1, 256, 384, 512), `createCipheriv` and `createDecipheriv` (AES-GCM), `pbkdf2`, `hkdfSync`, `randomBytes`, `randomInt`, `randomUUID`, `randomFillSync`, `timingSafeEqual`, `webcrypto` |
+| `node:assert`, `buffer`, `events`, `module`, `path`, `perf_hooks`, `process`, `querystring`, `string_decoder`, `timers`, `timers/promises`, `url`, `util` | their common functions; `path` is the POSIX one |
+
+Other modules of Node are not there, and neither are `WebAssembly`,
+`WebSocket`, `EventSource`, `Worker` and `CompressionStream`. The build refuses
+code that needs them ([`KR7160`](/docs/reference/diagnostics/#kr7160)), with the
+file and the line, unless it says `export const runtime = "nodejs"`.
+
+Each feature group is installed the first time code reads one of its globals.
 
 Coverage: The WinterTC Minimum Common Web Platform API globals, plus the Node globals route handlers commonly reach for (Buffer, process, setImmediate, require, node: modules as one class).
 
@@ -31,20 +51,6 @@ Coverage: The WinterTC Minimum Common Web Platform API globals, plus the Node gl
 - **Partial** - implemented with the limits given in the notes.
 - **Not supported** - undefined, or a stub that throws `NotSupportedError`.
 - **By design** - handled another way on purpose.
-
-## Build-time warnings
-
-When an API route or middleware is built for the embedded runtime, Krate scans
-the modules it bundles and reports each not-supported API it uses as
-[`KR7160`](/docs/reference/diagnostics/#kr7160), with the file, line and
-column and the hint from this table. The build still succeeds. Only global
-references count: imports and locals of the same name, `typeof X` checks and
-code guarded by them are not reported, and a dependency is reported once per
-package and API. Calling the API at run time throws a `NotSupportedError`
-whose message carries the same code. Instance methods (such as
-`ReadableStream.prototype.tee`) cannot be seen by the scan and only fail at
-run time. Routes that import a `node:` builtin are served by Node and are not
-scanned.
 
 ## Summary
 
@@ -241,13 +247,13 @@ The Node globals the embedded runtime provides outside the prelude (process.env,
 
 ## Engine built-ins
 
-Globals that come from the QuickJS engine itself, not the prelude. Feature group: `engine`.
+Globals that come from the engine itself, not the prelude. Feature group: `engine`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
-| `globalThis` | Supported | Provided by QuickJS. |  | `TestCompatLedgerBehavior/globalThis` |
-| `WebAssembly` | Not supported | QuickJS has no WebAssembly engine. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
-| `Intl` | Not supported | QuickJS is built without Intl, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined. | Format dates and numbers by hand, or set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `globalThis` | Supported | Provided by the engine. |  | `TestCompatLedgerBehavior/globalThis` |
+| `WebAssembly` | Not supported | The engine does not run WebAssembly. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `Intl` | Not supported | The shell of native apps leaves the locale data out, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined there. Server code has them. | Format in the UI, or set native.host.runtime to "node" in krate.config.ts. |  |
 
 ## Global object
 

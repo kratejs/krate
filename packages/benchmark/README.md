@@ -29,7 +29,7 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
 2. **API throughput** - `GET /api/json` served by Krate's **Go API routes**
    (the compiled Go sidecar hit directly, and the same route through
    `krate serve`, the normal path), Krate's **TypeScript API routes** (through
-   `krate serve` on the embedded QuickJS runtime, on one Node worker, and on
+   `krate serve` on the embedded engine Opon, on one Node worker, and on
    eight Node workers), and a Next.js route handler on a single `next start`
    process - plus two baselines: a plain Node `http` server and a plain Go
    `net/http` server. Process counts are part of each row's name; only compare

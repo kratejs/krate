@@ -559,60 +559,50 @@ runtime: "node",              // "node" | "bun" | "deno"
 ```typescript
 ssr: {
   streaming: false,           // force all *static* pages to streaming SSR
-  ssrRuntime: "node",         // sidecar runtime: "node" | "bun" | "deno"
+  ssrRuntime: "node",         // renders pages and runs actions: opon | node | bun | deno
   rendererPort: 0,            // renderer sidecar port (0 = default)
   timeout: 5000,              // max render time (ms)
   maxCacheSize: 512,          // ISR in-memory cache entries
   cacheMemory: 64,            // MB for the in-memory render and data caches, per process
   nodeHeapLimit: 0,           // MB V8 heap per Node process (0 = from the container limit, -1 = V8 default)
-  middlewareRuntime: "quickjs",  // middleware.ts runtime
-  apiRuntime: "quickjs",        // API route runtime: quickjs | node | bun | deno | scriptc (experimental)
+  middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
+  apiRuntime: "node",           // API routes: opon | node | bun | deno | scriptc (experimental)
   scriptcStrict: false,         // apiRuntime "scriptc": fail the build for a route scriptc cannot compile
-  apiWorkers: 1,                // embedded QuickJS API worker pool (default 1)
-  apiIsolation: false,          // true = fresh VM per request (no shared state; slower)
-  nodeWorkers: 1,               // Node sidecar worker processes (cluster)
-  rendererWorkers: 1,           // SSR renderer worker processes (cluster; default 1)
+  apiWorkers: 1,                // these three: Node processes, or the most engines
+  nodeWorkers: 1,               //   with "opon"; the largest one counts
+  rendererWorkers: 1,
 }
 ```
 
-- **`ssrRuntime`** - which runtime launches the SSR sidecar that renders
-  SSR/ISR/streaming regions. `"node"` (default) runs the staged renderer driver
-  with plain `node`; `"bun"` runs it with `bun run`; `"deno"` runs it with
-  `deno run --allow-net --allow-read --allow-env --allow-sys`.
+- **`ssrRuntime`**, **`middlewareRuntime`** and **`apiRuntime`** say what runs pages
+  rendered per request and server actions, the middleware, and API routes. `"node"`
+  (default) is a Node process next to the server. `"opon"` is Krate's own JavaScript
+  engine inside the server's process: no Node has to be there, and what the engine cannot
+  run is a [`KR7160`](/docs/reference/diagnostics/#kr7160) build error, unless the file has
+  `export const runtime = "nodejs"`, which leaves it to Node. See
+  [Running routes inside the server](/docs/features/api-routes/#running-routes-inside-the-server-opon)
+  for what it has and how it differs. `"quickjs"` is its old name. `"bun"` (run with
+  `bun run`) and `"deno"` (`deno run --allow-net --allow-read --allow-env --allow-sys`)
+  take the place of Node: there is one such process for all three settings, and
+  `ssrRuntime` chooses it. The build bundles each module for what runs it, so run
+  `krate build` again after a change. `"opon"` cannot be combined with `cache.adapter`.
 - **`streaming`** - forces all *static* (SSG) pages into streaming mode.
   Explicit per-page `isr`/`ssr` config still wins.
-- **`middlewareRuntime`** and **`apiRuntime`** (`"quickjs"` | `"node"` |
-  `"bun"` | `"deno"`; `apiRuntime` also accepts `"scriptc"`, below) choose which runtime executes middleware and API routes.
-  Unset (default) uses the embedded QuickJS runtime with no Node.js
-  dependency, and serves an API route from the Node sidecar when it imports a
-  Node built-in or uses a global the embedded runtime lacks (`Buffer`,
-  `__dirname`, `process.cwd()`, ...) without a feature check. `"quickjs"` pins
-  every route to the embedded runtime: such a use is then a `KR7160` build error
-  (a route can still opt into Node with `export const runtime = "nodejs"`); `"node"`/`"deno"` use the Node `http` sidecar; **`"bun"` uses a
-  Bun-native sidecar built on `Bun.serve`** (no Node http stack, no cluster
-  shim) - the fastest JS/TS sidecar option. The build bundles each API route
-  only for the runtime that serves it, so run `krate build` again after
-  changing `apiRuntime`; `krate serve` warns when the build is for another one.
 - **`apiRuntime: "scriptc"`** is experimental and production only. `krate build`
   compiles the TypeScript routes that [scriptc](https://scriptc.dev) accepts
   into one native executable (needs `scriptc` on `PATH`, which needs Node 24 or
   later, and `clang` or `zig`; a missing tool is
   [`KR7236`](/docs/reference/diagnostics/#kr7236)); `krate serve` runs it as a
-  sidecar. A route scriptc rejects keeps running on the embedded runtime and
+  sidecar. A route scriptc rejects keeps running where it ran and
   is reported as [`KR7238`](/docs/reference/diagnostics/#kr7238); **`scriptcStrict`**
-  makes that an error. `krate dev` runs every route on the embedded runtime. See
+  makes that an error. `krate dev` does not compile routes. See
   [API routes](/docs/features/api-routes/#native-typescript-routes-with-scriptc-experimental).
-- **`nodeWorkers`** forks that many Node worker processes (`cluster`) for the
-  API sidecar when `apiRuntime` (or `middlewareRuntime`) is
-  `node`/`bun`/`deno`. Default `1`: one process that serves requests itself,
-  like `next start`. Each extra worker loads its own copy of the routes, their
-  dependencies and their connection pools, so raise it only for CPU-bound
-  routes. (Ignored by the Bun sidecar, which is single-process.)
-- **`rendererWorkers`** forks that many Node worker processes (`cluster`) for the
-  SSR renderer, so page/region rendering uses more than one CPU. Default `1`
-  (single process). Region and ISR caches are per-worker, and ISR disk
-  persistence is disabled while clustered. Irrelevant when all request-time
-  regions render on the Go host (Go components).
+- **`nodeWorkers`**, **`rendererWorkers`** and **`apiWorkers`**: the largest of them is
+  the number of Node processes (`cluster`) the server uses for JavaScript. Default `1`,
+  like `next start`. Each one loads its own copy of the routes, their dependencies and
+  their connection pools, and has caches and module state of its own. With `"opon"` it is
+  the most engines the server starts (default: the number of CPUs, at most 8), for which
+  the same is true.
 - **`cacheMemory`** is the memory budget, in MB, of each process's in-memory
   caches (default `64`): rendered ISR pages get half, PPR regions and the data
   cache (`fetch` and `unstable_cache`) a quarter each. Least-recently-used
@@ -628,29 +618,12 @@ ssr: {
   collects garbage before the container is killed instead of sizing its heap
   from the host's memory. Without a container limit V8's default is kept. `-1`
   turns it off, and a `--max-old-space-size` in `NODE_OPTIONS` wins.
-- **`apiWorkers`** sizes the embedded QuickJS API worker pool (default `1`).
-  Workers are long-lived VMs that each load a route once and reuse it, so
-  module state persists across requests (Node semantics) and a pool larger than
-  one runs requests in parallel. The default is 1 because the embedded VM's
-  allocator takes one process-wide lock, so extra VMs mostly add contention;
-  raise it for handlers that wait on I/O or timers.
-- **`apiRouteWorkers`** maps compiled filenames from `.krate/api-routes.json`
-  to dedicated embedded pools of 1–4096 workers each. For example,
-  `{ "events/[topic].js": 5 }` reserves a separate pool for all topic values.
-  Workers start on demand and keep independent module state. Use this for
-  endpoints waiting on timers or streams. A queued request can time out
-  with HTTP 504 after its route budget expires. Client cancellation removes
-  it from the queue. Development, isolation mode and sidecars ignore these
-  pools.
-- **`apiIsolation`** runs every API request in a fresh VM (no shared module
-  state). Slower; dev uses it automatically so route edits are picked up.
 
 Page-level rendering is opted into per page via
 `export const config = { isr | ssr | streaming, revalidate }` - see
 [Rendering](/docs/core-concepts/rendering/). SSR/ISR/streaming pages render in
-the sidecar, which resolves only the page's dynamic regions against the baked
-static shell; the embedded QuickJS runtime is used for middleware, API routes,
-and community plugins.
+what `ssrRuntime` names, which resolves only the page's dynamic regions against the baked
+static shell.
 
 ## Shared cache
 
@@ -1439,7 +1412,7 @@ Preflight `OPTIONS` requests are answered automatically when enabled.
 ## API sidecar
 
 Forward `/api/*` to your own HTTP service. Requests are forwarded first, and a
-`404` falls through to Krate's built-in Go/TS/QuickJS routes, so the sidecar can
+`404` falls through to Krate's built-in Go and TypeScript routes, so the sidecar can
 own exactly the routes it wants (including dynamic segments like
 `/users/[id]`) with no route declarations.
 

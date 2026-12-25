@@ -1,4 +1,4 @@
-//! The QuickJS side: runtime setup, the module resolver/loader, host
+//! The Opon side: runtime setup, the module resolver/loader, host
 //! functions and the job/timer loop.
 
 use std::cell::{Cell, RefCell};
@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rquickjs::context::EvalOptions;
-use rquickjs::loader::{ImportAttributes, Loader, Resolver};
-use rquickjs::module::Declared;
-use rquickjs::promise::PromiseState;
-use rquickjs::{Context, Ctx, Error, Exception, Function, Module, Object, Promise, Runtime, Value};
+use opon::context::EvalOptions;
+use opon::loader::{ImportAttributes, Loader, Resolver};
+use opon::module::Declared;
+use opon::promise::PromiseState;
+use opon::{Context, Ctx, Error, Exception, Function, Module, Object, Promise, Runtime, Value};
 
 use crate::cache::ModuleCache;
 use crate::compile::{self, ClassOptions, Format, JsxSettings};
@@ -21,7 +21,7 @@ use crate::resolve::{self, ImportKind, ResolveHook, Resolved, SHIMMED_BUILTINS};
 use crate::tsconfig::TsconfigCache;
 use crate::{ConsoleHook, ConsoleLevel, ERROR_GLOBAL, Options, RESULT_GLOBAL};
 
-/// Engine stack limit. QuickJS counts native stack bytes, and the evaluation
+/// Engine stack limit. Opon counts native stack bytes, and the evaluation
 /// may run on a thread with a 2 MiB stack (test threads, rayon workers).
 const STACK_LIMIT: usize = 768 << 10;
 
@@ -70,13 +70,13 @@ struct State {
     loading: Cell<u32>,
     /// Set when require() of an ES module was refused during a module load.
     esm_refused: Cell<bool>,
-    /// Resolved imports (importer, target) in the order QuickJS resolved
+    /// Resolved imports (importer, target) in the order Opon resolved
     /// them, to order module errors the way esbuild does.
     edges: RefCell<Vec<(String, String)>>,
     /// Files oxc_resolver resolved, the ones a tsconfig applies to.
     native: RefCell<HashSet<PathBuf>>,
     tsconfig: TsconfigCache,
-    /// The first module that QuickJS failed to compile ("SyntaxError: ...").
+    /// The first module that Opon failed to compile ("SyntaxError: ...").
     compile_error: RefCell<Option<String>>,
 }
 
@@ -237,7 +237,7 @@ impl Resolver for ModLoader {
         base: &str,
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<String> {
+    ) -> opon::Result<String> {
         let state = &self.0;
         let importer = state.importer(base).to_string_lossy().into_owned();
         match state.resolve_name(base, name, ImportKind::Import) {
@@ -262,7 +262,7 @@ impl Loader for ModLoader {
         ctx: &Ctx<'js>,
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<Module<'js, Declared>> {
+    ) -> opon::Result<Module<'js, Declared>> {
         let state = self.0.clone();
         state.loading.set(state.loading.get() + 1);
         let res = load_module(ctx, &state, name);
@@ -295,7 +295,7 @@ fn load_module<'js>(
     ctx: &Ctx<'js>,
     state: &State,
     name: &str,
-) -> rquickjs::Result<Module<'js, Declared>> {
+) -> opon::Result<Module<'js, Declared>> {
     if let Some(builtin) = name.strip_prefix("node:") {
         let src = builtin_module_source(ctx, builtin)?;
         return Module::declare(ctx.clone(), name, src);
@@ -360,7 +360,7 @@ fn declare<'js>(
     path: &Path,
     name: &str,
     code: String,
-) -> rquickjs::Result<Module<'js, Declared>> {
+) -> opon::Result<Module<'js, Declared>> {
     let recorded = state.errors.borrow().len();
     let module = match Module::declare(ctx.clone(), name, code) {
         Ok(m) => m,
@@ -369,7 +369,7 @@ fn declare<'js>(
         Err(Error::Exception) if state.errors.borrow().len() > recorded => {
             return Err(Error::Exception);
         }
-        // QuickJS rejected the compiled code (a standard decorator, say).
+        // Opon rejected the compiled code (a syntax error the parser lets pass, say).
         // Go runs one bundled module, so its error is the plain
         // "SyntaxError: ..." of the engine, without a file or stack.
         Err(Error::Exception) => {
@@ -443,7 +443,7 @@ fn facade(expr: &str, default_expr: &str, keys: &[String]) -> String {
     out
 }
 
-fn export_keys<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> rquickjs::Result<Vec<String>> {
+fn export_keys<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> opon::Result<Vec<String>> {
     let f: Function = ctx.globals().get("__krateExportKeys")?;
     f.call((v,))
 }
@@ -462,10 +462,10 @@ fn cjs_facade<'js>(
     state: &State,
     name: &str,
     static_names: &[String],
-) -> rquickjs::Result<String> {
+) -> opon::Result<String> {
     let load: Function = ctx.globals().get("__krateCjsLoad")?;
     state.esm_refused.set(false);
-    let ran: rquickjs::Result<Value> = load.call((name,));
+    let ran: opon::Result<Value> = load.call((name,));
     let keys = if state.esm_refused.replace(false) {
         if matches!(ran, Err(Error::Exception)) {
             let _ = ctx.catch();
@@ -484,7 +484,7 @@ fn cjs_facade<'js>(
     ))
 }
 
-fn builtin_module_source(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<String> {
+fn builtin_module_source(ctx: &Ctx<'_>, name: &str) -> opon::Result<String> {
     if SHIMMED_BUILTINS.contains(&name) {
         let shims: Object = ctx.globals().get("__krateNodeShims")?;
         let obj: Value = shims.get(name)?;
@@ -549,9 +549,14 @@ fn describe(v: Value<'_>) -> String {
                 Some(n) if !n.is_empty() => format!("{n}: {message}"),
                 _ => message,
             };
-            if let Some(st) = stack.filter(|s| !s.trim().is_empty()) {
-                s.push('\n');
-                s.push_str(st.trim_end());
+            if let Some(st) = stack {
+                // Some engines repeat the name and message there.
+                let frames = st.strip_prefix(s.as_str()).unwrap_or(&st).trim_end();
+                let frames = frames.trim_start_matches('\n');
+                if !frames.trim().is_empty() {
+                    s.push('\n');
+                    s.push_str(frames);
+                }
             }
             return s;
         }
@@ -577,7 +582,7 @@ fn register_hosts<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<State>,
     console: Option<ConsoleHook>,
-) -> rquickjs::Result<()> {
+) -> opon::Result<()> {
     let g = ctx.globals();
     for (name, level) in [
         ("console_log", ConsoleLevel::Log),
@@ -609,7 +614,7 @@ fn register_hosts<'js>(
         "__krateHostResolve",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, spec: String, from: String| -> rquickjs::Result<String> {
+            move |ctx: Ctx<'js>, spec: String, from: String| -> opon::Result<String> {
                 st.resolve_name(&from, &spec, ImportKind::Require)
                     .map_err(|msg| {
                         st.record_unresolved(Path::new(&from), &spec, &msg);
@@ -627,7 +632,7 @@ fn register_hosts<'js>(
         "__krateHostLoad",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Object<'js>> {
+            move |ctx: Ctx<'js>, name: String| -> opon::Result<Object<'js>> {
                 host_load(&ctx, &st, &name)
             },
         )?,
@@ -638,7 +643,7 @@ fn register_hosts<'js>(
         "__krateHostImportSync",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Value<'js>> {
+            move |ctx: Ctx<'js>, name: String| -> opon::Result<Value<'js>> {
                 if st.loading.get() > 0 {
                     st.esm_refused.set(true);
                     return Err(throw(
@@ -669,7 +674,7 @@ fn register_hosts<'js>(
 
 /// require()'s view of a file: JSON text, an empty asset, an ES module to
 /// import, or a compiled CommonJS wrapper function.
-fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> rquickjs::Result<Object<'js>> {
+fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> opon::Result<Object<'js>> {
     let out = Object::new(ctx.clone())?;
     let path = PathBuf::from(name);
     let fail = |msgs: Vec<ModuleMessage>| {
@@ -747,7 +752,7 @@ fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> rquickjs::Result
     Ok(out)
 }
 
-fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::Result<()> {
+fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> opon::Result<()> {
     register_hosts(ctx, state, opts.console.clone())?;
     let origin = Instant::now();
     ctx.globals().set(
@@ -835,7 +840,7 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
     Ok(())
 }
 
-fn run_script(ctx: &Ctx<'_>, name: &str, src: &str) -> rquickjs::Result<()> {
+fn run_script(ctx: &Ctx<'_>, name: &str, src: &str) -> opon::Result<()> {
     let mut o = EvalOptions::default();
     o.strict = false;
     o.filename = Some(name.to_string());
@@ -854,7 +859,7 @@ fn until_expr() -> String {
     )
 }
 
-/// A QuickJS runtime set up for one set of options: the loader, the
+/// A Opon runtime set up for one set of options: the loader, the
 /// limits and the evaluation state.
 pub(crate) struct Engine {
     // Dropped in this order: the context before its runtime.
@@ -945,7 +950,7 @@ impl Engine {
     pub(crate) fn evaluate(
         &self,
         opts: &Options,
-        extra: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<()>,
+        extra: impl for<'js> FnOnce(&Ctx<'js>) -> opon::Result<()>,
     ) -> Result<String, EvalError> {
         let state = &self.state;
         let deadline = self.deadline();
@@ -1067,12 +1072,12 @@ impl Engine {
             })?;
             let args: Vec<Value> = args
                 .iter()
-                .map(|a| rquickjs::String::from_str(ctx.clone(), a).map(|s| s.into_value()))
-                .collect::<rquickjs::Result<_>>()
+                .map(|a| opon::String::from_str(ctx.clone(), a).map(|s| s.into_value()))
+                .collect::<opon::Result<_>>()
                 .map_err(|e| EvalError::Engine {
                     message: e.to_string(),
                 })?;
-            let mut list = rquickjs::function::Args::new(ctx.clone(), args.len());
+            let mut list = opon::function::Args::new(ctx.clone(), args.len());
             for a in args {
                 list.push_arg(a).map_err(|e| EvalError::Engine {
                     message: e.to_string(),
@@ -1206,7 +1211,7 @@ fn settle(ctx: &Ctx<'_>, promise: &Promise<'_>, deadline: Instant) -> Option<Str
 
 /// Whether the heap is within 1/16 of the memory limit.
 fn heap_exhausted(rt: &Runtime, limit: usize) -> bool {
-    let used = usize::try_from(rt.memory_usage().malloc_size).unwrap_or(0);
+    let used = rt.memory_usage().used;
     used + (limit / 16).max(256 << 10) >= limit
 }
 
@@ -1322,7 +1327,7 @@ fn classify(
 /// A named import from a built-in the runtime lacks fails to link before
 /// its stub can throw; report it with the stub's message.
 fn explain_missing_builtin(text: String) -> String {
-    const MARK: &str = "in module 'node:";
+    const MARK: &str = "module 'node:";
     let Some(i) = text.find(MARK) else {
         return text;
     };

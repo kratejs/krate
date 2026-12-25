@@ -64,9 +64,45 @@ fn trim_heap() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn trim_heap() {}
 
+/// Set with `OPON_JIT` when this process set that, not the user.
+const JIT_OFF: &str = "KRATE_BUILD_JIT_OFF";
+
+/// Whether a command only builds: its scripts are short, and compiling them to
+/// machine code costs more than it saves. `krate native dev` and `run` start
+/// apps, which inherit what is set here.
+fn only_builds(argv: &[String]) -> bool {
+    // `krate native` has flags of its own.
+    let args = krate_config::cli::parse_flags(argv).map_or_else(|_| argv.to_vec(), |(_, a)| a);
+    let mut words = args.iter().map(String::as_str);
+    match words.next() {
+        Some("build" | "check" | "deploy") => true,
+        Some("native") => words.next() == Some("build"),
+        _ => false,
+    }
+}
+
+/// Turns the engine's JIT off for builds, unless the user said what they want,
+/// and on again in a server that a build started.
+#[allow(unsafe_code)]
+fn tune_engine(argv: &[String]) {
+    // SAFETY: this is the start of main, before any other thread.
+    unsafe {
+        if only_builds(argv) {
+            if env::var_os("OPON_JIT").is_none() {
+                env::set_var("OPON_JIT", "0");
+                env::set_var(JIT_OFF, "1");
+            }
+        } else if env::var_os(JIT_OFF).is_some() {
+            env::remove_var("OPON_JIT");
+            env::remove_var(JIT_OFF);
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    tune_allocator();
     let argv: Vec<String> = env::args().skip(1).collect();
+    tune_engine(&argv);
+    tune_allocator();
     krate_diag::term::init(argv.iter().any(|a| a == "--simple"));
     let _terminal = Restore;
     start(argv)
@@ -150,6 +186,37 @@ fn run(cli: &Cli) -> ExitCode {
             krate_diag::errln!("{C_RED}Unknown command:{C_RESET} {other}");
             krate_diag::errln!("Run {C_CYAN}krate help{C_RESET} for usage.");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn commands_that_only_build() {
+        let only = |line: &str| {
+            let argv: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            super::only_builds(&argv)
+        };
+        for line in [
+            "build",
+            "--mode test build .",
+            "check",
+            "deploy --target node",
+            "native build",
+        ] {
+            assert!(only(line), "{line}");
+        }
+        for line in [
+            "dev",
+            "serve",
+            "start build",
+            "preview",
+            "native dev",
+            "native run",
+            "--help",
+        ] {
+            assert!(!only(line), "{line}");
         }
     }
 }

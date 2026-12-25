@@ -1,7 +1,7 @@
 ---
 title: Host Runtimes
 order: 5
-description: Run TypeScript host code on Node, Bun, Deno or scriptc instead of the embedded QuickJS runtime - islands, release bundling and Deno permissions.
+description: Run TypeScript host code on Node, Bun, Deno or scriptc instead of the embedded Opon runtime - islands, release bundling and Deno permissions.
 ---
 
 # Host Runtimes
@@ -9,7 +9,7 @@ description: Run TypeScript host code on Node, Bun, Deno or scriptc instead of t
 > **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 > `scriptc` is experimental.
 
-TypeScript [host code](/docs/native/host-code/) runs on an **embedded QuickJS**
+TypeScript [host code](/docs/native/host-code/) runs on an **embedded Opon**
 runtime inside the shell by default. It starts fast and ships nothing extra, but
 it has no Node built-in modules. When host code needs `node:fs`, a package with
 Node-only dependencies, or a full engine, choose another runtime:
@@ -19,7 +19,7 @@ Node-only dependencies, or a full engine, choose another runtime:
 export default defineConfig({
   native: {
     host: {
-      runtime: "quickjs", // "quickjs" (default) | "node" | "bun" | "deno" | "scriptc"
+      runtime: "opon", // "opon" (default) | "node" | "bun" | "deno" | "scriptc"
       version: "22",      // node, bun and deno: the version a release bundles
       bundle: true,       // ship the runtime with the app; false uses PATH (dev only)
       islands: { sharp: "node" },
@@ -31,11 +31,14 @@ export default defineConfig({
 
 | Runtime | Where host code runs | Release build |
 |---------|----------------------|---------------|
-| `quickjs` | In the shell process | Nothing to ship |
+| `opon` | In the shell process | Nothing to ship |
 | `node` | A Node child process | A [Node single executable application](https://nodejs.org/api/single-executable-applications.html) |
 | `bun` | A Bun child process | `bun build --compile` |
 | `deno` | A Deno child process | `deno compile` |
-| `scriptc` | QuickJS in development; a native executable with no JavaScript engine in a release | `scriptc build` |
+| `scriptc` | Opon in development; a native executable with no JavaScript engine in a release | `scriptc build` |
+
+`opon` is [Opon](https://github.com/kratejs/opon), a JavaScript engine in Rust. It compiles hot code to machine
+code. Its old name here, `quickjs`, stays valid.
 
 Go host code does not depend on this setting: it is a program of its own, in
 development and in a release.
@@ -47,7 +50,7 @@ leaves the rest on the default one. A key is a **package name** (`sharp`,
 `@scope/name`) or a **path** relative to the project root (`src/native/**`,
 `src/lib/img.host.ts`; `*` stays inside one directory, `**` crosses
 directories, a plain directory matches everything below it). The value is
-`node`, `bun`, `deno` or `quickjs`.
+`node`, `bun`, `deno` or `opon`.
 
 A registered host export runs on an island when anything in its imports
 (transitively, through your files and through packages) matches a key. So
@@ -61,14 +64,14 @@ native: { host: { islands: { sharp: "node", "src/native/**": "bun" } } }
 - An export that reaches islands of two different runtimes cannot run anywhere:
   **KR7231**. Split it so each part imports one island.
 - An entry that matches no host code is **KR7232** (a warning).
-- With `runtime: "node"` and `islands: { "src/lib/fast.host.ts": "quickjs" }`
+- With `runtime: "node"` and `islands: { "src/lib/fast.host.ts": "opon" }`
   the module runs on the embedded runtime and the rest on Node.
 - Islands only choose between processes. Calls between exports on different
   runtimes go through the UI, like any other host call.
 
-## Node built-ins on QuickJS (KR7230)
+## Node built-ins on Opon (KR7230)
 
-A QuickJS host bundle that imports `node:fs` or any other Node built-in fails the
+An Opon host bundle that imports `node:fs` or any other Node built-in fails the
 build with **KR7230** at the import, with a hint that names the fix: add the
 file or package to `islands`, or set `runtime` to `node`. A package that uses a
 built-in is reported once, with the package name.
@@ -100,7 +103,7 @@ Differences from the embedded runtime:
   are not carried over; open signal connections reconnect on their own.
 - The SDK packages that need the shell (`@krate/app/db`, `/kv`, `/fs`, ...) are
   not wired into Node, Bun and Deno children yet. Call them from the UI or from
-  QuickJS host code.
+  Opon host code.
 - On Windows the child cannot use a unix socket (Node, Bun and Deno read a
   path as a named pipe there), so the shell uses loopback TCP instead; see
   [Transport](#transport). The transport tests run on every OS in
@@ -220,8 +223,8 @@ copies every sibling of the executable listed in `report.json`, and the macOS
 
 Why not embed them: a Node SEA or Bun executable is 60 to 100 MB, and the
 embedded zip would have to be unpacked to disk before every first start.
-A scriptc child replaces the in-process QuickJS stand-in: when the
-QuickJS bundle holds only scriptc ids, a release drops it (`hostjs` is absent
+A scriptc child replaces the in-process Opon stand-in: when the
+Opon bundle holds only scriptc ids, a release drops it (`hostjs` is absent
 from `app.json`).
 
 Host code in a child can call the Krate SDK (`@krate/app/db`, `kv`, `fs`, ...):
@@ -237,7 +240,7 @@ runtimes are not routed through it; go through the UI instead.
 JavaScript to native executables. With `runtime: "scriptc"` and
 `experimental.scriptc: true`:
 
-- `krate native dev` runs the host code on QuickJS for fast reloads.
+- `krate native dev` runs the host code on Opon for fast reloads.
 - A release compiles the host bundle into a child executable that speaks the
   child protocol, with no JavaScript engine. A library build would have no
   `async`, so it is always an executable.

@@ -150,7 +150,13 @@
   function cloneBody(from, to) {
     var st = bodyState(from);
     if (st.used) throw new TypeError('Response.clone: Body has already been consumed.');
-    if (st.stream) unsupported('cloning a Request/Response with a stream body');
+    if (st.stream) {
+      if (!K.tee) unsupported('cloning a Request/Response with a stream body');
+      var two = st.stream.tee();
+      st.stream = two[0];
+      to[kBody] = { empty: false, bytes: null, stream: two[1], used: false };
+      return;
+    }
     to[kBody] = { empty: st.empty, bytes: bodyBytes(st), stream: null, used: false };
   }
 
@@ -292,7 +298,11 @@
     });
     var raw, data;
     var goFetchAsync = G.__go_fetch_async;
-    if (goFetchAsync) {
+    if (K.streamFetch) {
+      // The server's engines hand the body on as it comes.
+      var got = await K.streamFetch(req.signal, payload, bytes);
+      raw = got.head; data = got.body;
+    } else if (goFetchAsync) {
       // A persistent host (hostjs) runs the request off the VM goroutine and
       // settles it through K.fetchDone.
       var signal = req.signal;
@@ -316,6 +326,7 @@
     }
     var res = JSON.parse(raw);
     var body = NULL_BODY.indexOf(res.status) >= 0 || req.method === 'HEAD' ? null : data;
+    if (!body && K.streamFetch) data.cancel();
     var out = new Response(body, { status: res.status, statusText: res.statusText, headers: new Headers(res.headers) });
     Object.defineProperty(out, 'url', { value: res.url || req.url });
     Object.defineProperty(out, 'redirected', { value: !!res.redirected });
