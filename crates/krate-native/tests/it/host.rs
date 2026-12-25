@@ -427,7 +427,7 @@ fn runtimes_and_islands() {
         [
             "bun src/b.host.b bun",
             "node src/a.host.a node",
-            "quickjs src/c.host.c "
+            "opon src/c.host.c "
         ]
     );
     let node = std::fs::read_to_string(&code.groups[1].bundle).expect("a bundle");
@@ -559,7 +559,7 @@ fn go_files_the_ui_imports() {
 }
 
 #[test]
-fn what_quickjs_does_not_have() {
+fn what_opon_does_not_have() {
     let f = app(&[
         (
             "src/a.host.ts",

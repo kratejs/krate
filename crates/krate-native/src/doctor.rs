@@ -375,7 +375,7 @@ impl Checker<'_> {
         wanted.extend(needs.islands.iter().map(|r| (&**r, "native.host.islands")));
         let mut seen = Vec::new();
         for (runtime, why) in wanted {
-            if ["", crate::host::QUICKJS].contains(&runtime) || seen.contains(&runtime) {
+            if ["", crate::host::OPON].contains(&runtime) || seen.contains(&runtime) {
                 continue;
             }
             seen.push(runtime);

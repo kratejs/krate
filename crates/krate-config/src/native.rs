@@ -598,14 +598,13 @@ impl Config {
         if n.window.title_bar.is_empty() {
             n.window.title_bar = "native".into();
         }
-        // The embedded engine by its name. Inside, and in what a build says
-        // of an app, it keeps the name of the engine before it.
-        if n.host.runtime.is_empty() || n.host.runtime == "opon" {
-            n.host.runtime = "quickjs".into();
+        // "quickjs" is the old name of the embedded engine.
+        if n.host.runtime.is_empty() || n.host.runtime == "quickjs" {
+            n.host.runtime = "opon".into();
         }
         for runtime in n.host.islands.0.iter_mut().flat_map(|m| m.values_mut()) {
-            if runtime == "opon" {
-                *runtime = "quickjs".into();
+            if runtime == "quickjs" {
+                *runtime = "opon".into();
             }
         }
         if n.host.bundle.is_none() {

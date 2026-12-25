@@ -188,7 +188,7 @@ How routes are chosen:
   built-in the embedded runtime cannot run). Node-only routes keep going to the
   Node sidecar.
 - `.krate/api-scriptc.json`, next to `api-routes.json`, records the runtime of
-  every route (`scriptc`, `quickjs` or `node`) and the reason for each fallback.
+  every route (`scriptc`, `opon` or `node`) and the reason for each fallback.
 
 How the executable behaves: it answers only the Krate host (the per-process
 secret, as the Node sidecar does), so middleware, CSRF, body limits and route

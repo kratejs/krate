@@ -247,13 +247,13 @@ The Node globals the embedded runtime provides outside the prelude (process.env,
 
 ## Engine built-ins
 
-Globals that come from the QuickJS engine itself, not the prelude. Feature group: `engine`.
+Globals that come from the engine itself, not the prelude. Feature group: `engine`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
-| `globalThis` | Supported | Provided by QuickJS. |  | `TestCompatLedgerBehavior/globalThis` |
-| `WebAssembly` | Not supported | QuickJS has no WebAssembly engine. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
-| `Intl` | Not supported | QuickJS is built without Intl, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined. | Format dates and numbers by hand, or set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `globalThis` | Supported | Provided by the engine. |  | `TestCompatLedgerBehavior/globalThis` |
+| `WebAssembly` | Not supported | The engine does not run WebAssembly. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `Intl` | Not supported | The shell of native apps leaves the locale data out, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined there. Server code has them. | Format in the UI, or set native.host.runtime to "node" in krate.config.ts. |  |
 
 ## Global object
 

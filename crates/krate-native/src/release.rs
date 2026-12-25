@@ -31,7 +31,7 @@ pub(crate) use self::runtimes::is_version;
 use crate::app::shell::{Parts, copy_tree, executable, file_safe};
 use crate::app::{self, App, Build, Target, effective, io_error, workers};
 use crate::go::Purpose;
-use crate::host::{Kind, QUICKJS, SCRIPTC};
+use crate::host::{Kind, OPON, SCRIPTC};
 use crate::package::icons::Icon;
 use crate::package::meta::{Meta, icon_error};
 use crate::{Project, runtime};
@@ -139,7 +139,7 @@ fn plan(app: &App) -> (Vec<usize>, bool) {
     let children = (0..groups.len()).filter(|i| compiled(&groups[*i].runtime));
     let of = |runtime: &str| groups.iter().find(|g| g.runtime == runtime);
     let only = of(SCRIPTC).is_some_and(|native| {
-        of(QUICKJS).is_some_and(|shell| {
+        of(OPON).is_some_and(|shell| {
             let ids: Vec<&str> = native.registered.iter().map(|r| &*r.id).collect();
             shell.registered.iter().all(|r| ids.contains(&&*r.id))
         })

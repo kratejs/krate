@@ -25,7 +25,7 @@ use krate_native_proto::manifest::Manifest;
 use self::shell::Shell;
 use crate::app::manifest::GoBinary;
 use crate::app::{self, Build};
-use crate::host::{CLIENT, QUICKJS};
+use crate::host::{CLIENT, OPON};
 use crate::project::{is_compiled, is_go, is_rust, is_script};
 use crate::{Before, Code, Project, runtime};
 
@@ -77,7 +77,7 @@ struct Stale {
 /// A digest of the bundles that run while an app is developed.
 fn scripts(code: &Code) -> u64 {
     let mut sum = DefaultHasher::new();
-    let runs = |r: &str| r == QUICKJS || runtime::is_child(r);
+    let runs = |r: &str| r == OPON || runtime::is_child(r);
     for g in code.host.groups.iter().filter(|g| runs(&g.runtime)) {
         (&g.runtime, std::fs::read(&g.bundle).ok()).hash(&mut sum);
     }

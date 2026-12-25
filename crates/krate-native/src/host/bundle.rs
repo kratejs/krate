@@ -15,7 +15,7 @@ use krate_jseval::tiers;
 use oxc_sourcemap::{SourceMap, SourceMapBuilder};
 
 use super::islands::{Graph, installed_in};
-use super::{QUICKJS, Registration, Unit, compat, stub};
+use super::{OPON, Registration, Unit, compat, stub};
 use crate::project::{Project, SourceFile, relative};
 
 const BUNDLE: &str = "KR7192";
@@ -84,7 +84,7 @@ impl Bundles<'_> {
     /// Bundles host functions for a runtime.
     pub fn make(&self, all: &[Registration], runtime: &str) -> Result<Script, Vec<Diagnostic>> {
         let modules: BTreeSet<&str> = all.iter().map(|r| &*r.from).collect();
-        self.of_entry(stub::entry(all, runtime != QUICKJS), &modules, runtime)
+        self.of_entry(stub::entry(all, runtime != OPON), &modules, runtime)
     }
 
     /// Bundles a worker, which is a module that runs in a process of its own.
@@ -100,7 +100,7 @@ impl Bundles<'_> {
         modules: &BTreeSet<&str>,
         runtime: &str,
     ) -> Result<Script, Vec<Diagnostic>> {
-        let child = runtime != QUICKJS;
+        let child = runtime != OPON;
         let root = self.project.root;
         let mut request = BundleRequest::new(Platform::Node, root);
         let units = self.units.iter();
@@ -130,7 +130,7 @@ impl Bundles<'_> {
         request.single_file = true;
         request.entry_names = "[name].js".into();
         let conditions: &[&str] = match runtime {
-            QUICKJS => &["import", "default"],
+            OPON => &["import", "default"],
             "bun" => &["bun", "node", "import", "default"],
             "deno" => &["deno", "node", "import", "default"],
             _ => &["node", "import", "default"],

@@ -235,8 +235,10 @@ export interface SSRConfig {
    */
   ssrRuntime?: RuntimeName;
   /**
-   * Size of the embedded QuickJS API worker pool; module state persists
-   * across requests. Default 1. Ignored with `apiIsolation`.
+   * How many processes a Node, Bun or Deno server runs, or the most engines
+   * of "opon"; the largest of this, `nodeWorkers` and `rendererWorkers` counts.
+   * Module state is kept in each. Default: one process, or one engine per
+   * processor, at most 8.
    */
   apiWorkers?: number;
   /** Dedicated embedded pools keyed by compiled route file, e.g. { "stream.js": 5 }. */

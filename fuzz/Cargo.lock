@@ -318,8 +318,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
- "equivalent",
- "foldhash",
 ]
 
 [[package]]
@@ -327,6 +325,31 @@ name = "hmac-sha1-compact"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "761f7b552454df3a39facd848c99d59e54dc22f239195004081b2829a4e40674"
+
+[[package]]
+name = "icu_collator"
+version = "2.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb9ddb9150d5c3ea1c74fd405798038b0a1700e1fef8cc75b0cdc37e97805b4b"
+dependencies = [
+ "icu_collator_data",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_locale_fallback",
+ "icu_normalizer",
+ "icu_properties",
+ "icu_provider",
+ "smallvec",
+ "utf16_iter",
+ "utf8_iter",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_collator_data"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "183f47e821a327661c1ebe152f61d5b6c2000010d228cadbbf226e0e2b8c2634"
 
 [[package]]
 name = "icu_collections"
@@ -387,6 +410,9 @@ dependencies = [
  "icu_properties",
  "icu_provider",
  "smallvec",
+ "utf16_iter",
+ "utf8_iter",
+ "write16",
  "zerovec",
 ]
 
@@ -570,6 +596,7 @@ dependencies = [
  "oxc_ast_visit",
  "oxc_span",
  "oxc_syntax",
+ "rayon",
  "regex",
  "serde",
  "serde_json",
@@ -579,8 +606,12 @@ dependencies = [
 name = "krate-diag"
 version = "0.6.0"
 dependencies = [
+ "libc",
+ "rustix",
  "serde",
  "serde_json",
+ "unicode-width",
+ "windows-sys",
 ]
 
 [[package]]
@@ -661,8 +692,11 @@ dependencies = [
 name = "krate-jseval"
 version = "0.6.0"
 dependencies = [
+ "krate-diag",
+ "opon",
  "oxc_allocator",
  "oxc_ast",
+ "oxc_ast_visit",
  "oxc_codegen",
  "oxc_diagnostics",
  "oxc_parser",
@@ -670,7 +704,6 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_transformer",
- "rquickjs",
  "serde_json",
  "url",
 ]
@@ -805,6 +838,87 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opon"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "libc",
+ "opon-bytecode",
+ "opon-vm",
+ "relative-path",
+]
+
+[[package]]
+name = "opon-bytecode"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "opon-syntax",
+]
+
+[[package]]
+name = "opon-intl"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "icu_collator",
+ "icu_locale_core",
+ "icu_segmenter",
+ "opon-num",
+ "opon-temporal",
+]
+
+[[package]]
+name = "opon-machine"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+
+[[package]]
+name = "opon-num"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "zmij_ecma",
+]
+
+[[package]]
+name = "opon-regexp"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+
+[[package]]
+name = "opon-syntax"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "unicode-id-start",
+]
+
+[[package]]
+name = "opon-temporal"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "opon-num",
+]
+
+[[package]]
+name = "opon-vm"
+version = "0.1.0"
+source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+dependencies = [
+ "libc",
+ "memchr",
+ "opon-bytecode",
+ "opon-intl",
+ "opon-machine",
+ "opon-num",
+ "opon-regexp",
+ "opon-syntax",
+ "opon-temporal",
+]
 
 [[package]]
 name = "outref"
@@ -1379,35 +1493,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rquickjs"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
-dependencies = [
- "rquickjs-core",
-]
-
-[[package]]
-name = "rquickjs-core"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
-dependencies = [
- "hashbrown 0.17.2",
- "relative-path",
- "rquickjs-sys",
-]
-
-[[package]]
-name = "rquickjs-sys"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1709,6 +1794,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "utf16_iter"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c7de35d9d8757dbc1f5125dc8b51438c68b4430546a735c3a9b91aaaaf9a18a"
+dependencies = [
+ "utf_types",
+]
+
+[[package]]
 name = "utf8_iter"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1903,6 +1997,12 @@ checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "write16"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1890f4022759daae28ed4fe62859b1236caebfc61ede2f63ed4e695f3f6d936"
 
 [[package]]
 name = "writeable"
