@@ -11,7 +11,8 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 - The server can run JavaScript API routes, middleware, pages rendered per request and server actions in its own
   process, on Krate's engine Opon: set `ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime` to `"opon"`. The
-  machine then needs no Node, Bun or Deno. Packages are bundled, and what needs Node is a build error with its place;
+  machine then needs no Node, Bun or Deno. `Intl` is there, with the data of common locales. Packages are bundled, and what needs
+  Node is a build error with its place;
   `export const runtime = "nodejs"` in a file leaves it to Node, which starts only then. Node stays the default. See
   [API routes](https://krate.js.org/docs/features/api-routes/#running-routes-inside-the-server-opon).
 
@@ -25,6 +26,11 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   hot code to machine code. JavaScript runs faster in both. `native.host.runtime` calls it `"opon"`; `"quickjs"`
   stays valid.
 - A standard (TC39) decorator in a config file or a plugin is an error that names its line and the option to set.
+
+### Fixed
+
+- An MDX expression without its closing brace is reported at its own line and column again, not at the start of the
+  document.
 
 ## 0.7.0-alpha.6 (2026-12-24)
 
