@@ -274,7 +274,7 @@ and reads its output. In Krate Native:
   `islands` entry and keep the code as TypeScript host code
   ([Host runtimes](/docs/native/runtimes/)). The SDK modules (`kv`, `fs`, `db`)
   are not wired into Node, Bun and Deno children yet; call them from the UI or
-  from QuickJS host code.
+  from Opon host code.
 
 Workers are copied to `host/workers` in a release build. A TypeScript worker
 needs Node, Bun or Deno on the user's machine, unless you bundle one with

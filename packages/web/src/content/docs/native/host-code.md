@@ -201,8 +201,8 @@ rejects functions and class instances at call time.
 |------|------|
 | KR7191 | An inline host function cannot be split: an anonymous default export, an expression-bodied arrow, or two functions with one name in a module |
 | KR7192 | The host bundle failed (unresolved import, syntax the script bundle cannot express) |
-| KR7193 | Warning: host code uses an API the embedded QuickJS runtime lacks. Use a Go host function or `native.host.islands` |
-| KR7230 | Host code on QuickJS imports a Node built-in (`node:fs`, `path`, ...). Use `native.host.islands` or `native.host.runtime`; see [Host runtimes](/docs/native/runtimes/) |
+| KR7193 | Warning: host code uses an API the embedded Opon runtime lacks. Use a Go host function or `native.host.islands` |
+| KR7230 | Host code on Opon imports a Node built-in (`node:fs`, `path`, ...). Use `native.host.islands` or `native.host.runtime`; see [Host runtimes](/docs/native/runtimes/) |
 | KR7195 | The UI imports a name the host module does not export |
 | KR7196 | The UI imports a host export that is a plain value, not a function or `hostSignal()` |
 

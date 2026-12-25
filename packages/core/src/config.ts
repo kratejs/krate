@@ -501,16 +501,16 @@ export interface NativeWindowConfig {
 
 /** Runtime for TypeScript host code in the native target. */
 export interface NativeHostConfig {
-  /** Default "quickjs". "scriptc" needs `experimental.scriptc`. */
-  runtime?: "quickjs" | "node" | "bun" | "deno" | "scriptc";
+  /** Default "opon"; "quickjs" is its old name. "scriptc" needs `experimental.scriptc`. */
+  runtime?: "opon" | "quickjs" | "node" | "bun" | "deno" | "scriptc";
   /** Pinned runtime version for node, bun and deno. */
   version?: string;
   /** Ship the runtime inside the app. Default true. */
   bundle?: boolean;
-  /** QuickJS heap limit in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
+  /** Heap limit of the embedded engine in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
   memoryMB?: number;
   /** Packages that run in a different runtime than the main host runtime. */
-  islands?: Record<string, "node" | "bun" | "deno" | "quickjs">;
+  islands?: Record<string, "node" | "bun" | "deno" | "opon" | "quickjs">;
 }
 
 /** The `native` block: desktop target settings (`krate native`). Experimental. */
@@ -1536,7 +1536,7 @@ export interface ChecksConfig {
   failOn?: "error" | "warning";
   /**
    * Paths (relative to the project root) to JS/TS modules that export a custom
-   * `check(page, krate)` rule. Runs in the embedded QuickJS runtime.
+   * `check(page, krate)` rule. Runs in the embedded runtime.
    */
   custom?: string[];
 }
