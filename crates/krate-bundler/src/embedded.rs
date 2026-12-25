@@ -74,7 +74,6 @@ const PATH: &[&str] = &["sep", "delimiter", "isAbsolute", "normalize", "join", "
 
 /// Globals of Node and the web that the engine does not have.
 const MISSING: &[&str] = &[
-    "Intl",
     "WebAssembly",
     "WebSocket",
     "EventSource",
@@ -349,12 +348,8 @@ fn first_decorator(code: &str, kind: SourceType) -> Option<u32> {
 
 /// Globals the engine does not have, in the project's own code.
 fn globals(cfg: &AppConfig, source: &Source, owner: &Owner<'_>, found: &mut Vec<Diagnostic>) {
-    let locale = ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
-    if !MISSING
-        .iter()
-        .chain(&locale)
-        .any(|n| source.text.contains(n))
-    {
+    // What a page does with them is mostly for the browser.
+    if owner.page || !MISSING.iter().any(|n| source.text.contains(n)) {
         return;
     }
     let alloc = Allocator::default();
@@ -390,37 +385,8 @@ fn globals(cfg: &AppConfig, source: &Source, owner: &Owner<'_>, found: &mut Vec<
         }
     }
     for (name, at) in names {
-        // What a page does with the others is mostly for the browser.
-        if owner.page && name != "Intl" {
-            continue;
-        }
-        let d = source.at(
-            cfg,
-            at,
-            &format!("{name} is not there on the embedded engine"),
-            owner,
-        );
-        found.push(if owner.page {
-            d.with_severity(Severity::Warning)
-        } else {
-            d
-        });
-    }
-    let member = semantic.nodes().iter().find_map(|n| match n.kind() {
-        AstKind::StaticMemberExpression(m) if locale.contains(&m.property.name.as_str()) => {
-            Some((m.property.span.start, m.property.name.to_string()))
-        }
-        _ => None,
-    });
-    if let Some((at, name)) = member {
-        let what = format!(
-            "{name}() ignores its locale on the embedded engine, which has no Intl: numbers and dates come out plain"
-        );
-        found.push(
-            source
-                .at(cfg, at, &what, owner)
-                .with_severity(Severity::Warning),
-        );
+        let what = format!("{name} is not there on the embedded engine");
+        found.push(source.at(cfg, at, &what, owner));
     }
 }
 

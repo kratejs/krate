@@ -86,6 +86,23 @@ export async function GET() {
 "#,
     ),
     (
+        "src/api/locale.ts",
+        r#"export function GET() {
+  const day = new Date(Date.UTC(2026, 0, 31, 20));
+  return Response.json([
+    (1234.5).toLocaleString('de-DE'),
+    new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5),
+    new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' }).format(1234),
+    day.toLocaleDateString('fr-FR', { dateStyle: 'long', timeZone: 'Asia/Tokyo' }),
+    day.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }),
+    new Intl.PluralRules('pl').select(3),
+    ['z', '\u00e4', 'a'].sort(new Intl.Collator('sv').compare),
+    new Intl.ListFormat('en').format(['a', 'b', 'c']),
+  ]);
+}
+"#,
+    ),
+    (
         "src/api/web.ts",
         r#"export async function POST(req: Request) {
   const out: Record<string, unknown> = {};
@@ -229,6 +246,7 @@ async fn answers(way: Way) -> Vec<String> {
         (Method::DELETE, "/api/fails", &[], ""),
         (Method::OPTIONS, "/api/fails", &[], ""),
         (Method::HEAD, "/api/builtins", &[], ""),
+        (Method::GET, "/api/locale", &[], ""),
     ];
     let mut out = Vec::new();
     for (method, path, headers, body) in asks {
@@ -271,6 +289,8 @@ async fn both_ways_answer_alike() {
     }
     assert!(node[0].contains("\"opened\":\"secret\""), "{}", node[0]);
     assert!(node[1].contains("\"jws\":[true,false]"), "{}", node[1]);
+    let locale = node.last().unwrap();
+    assert!(locale.contains("\"1.234,5\""), "{locale}");
 }
 
 async fn the_async_context_follows_each_request(way: Way) {
@@ -400,9 +420,9 @@ fn the_build_refuses_what_needs_node() {
             vec!["dep/index.js:1:", "\"net\" needs Node"],
         ),
         (
-            "export const GET = () => new Response(new Intl.NumberFormat('en').format(1));\n",
+            "export const GET = () => new Response(String(new WebSocket('ws://localhost')));\n",
             vec![],
-            vec!["src/api/x.ts:1:", "Intl is not there"],
+            vec!["src/api/x.ts:1:", "WebSocket is not there"],
         ),
         (
             "function log(v: unknown, _c: unknown) { return v as any; }\nclass A {\n  @log run() { return 'x'; }\n}\nexport const GET = () => new Response(new A().run());\n",

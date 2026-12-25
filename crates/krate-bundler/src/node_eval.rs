@@ -29,17 +29,14 @@ pub fn available() -> bool {
 }
 
 /// Whether an embedded engine failure is one Node would not have: the
-/// module uses the Fetch API, Intl or a Node built-in Opon lacks.
+/// module uses the Fetch API or a Node built-in Opon lacks.
 pub fn needs_node(err: &str) -> bool {
     // A module initializer reports a ReferenceError and stack. The
     // metadata driver can forward just the message.
     let message = err.lines().next().unwrap_or_default();
     matches!(
         message.strip_prefix("ReferenceError: ").unwrap_or(message),
-        "Intl is not defined"
-            | "Response is not defined"
-            | "Request is not defined"
-            | "Headers is not defined"
+        "Response is not defined" | "Request is not defined" | "Headers is not defined"
     ) || err.contains("fetch is not defined")
         || err.contains("'fetch' is not defined")
         || err.contains("which the embedded config runtime does not provide")
@@ -52,7 +49,6 @@ fn missing_node_globals_retry_only_recognized_references() {
     assert!(needs_node(
         "ReferenceError: Response is not defined\n    at module.js:1"
     ));
-    assert!(needs_node("Intl is not defined"));
     assert!(needs_node("Headers is not defined"));
     assert!(!needs_node("ReferenceError: MyResponse is not defined"));
     assert!(!needs_node("TypeError: Request is not defined"));

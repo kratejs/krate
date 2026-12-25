@@ -76,8 +76,8 @@ loaded from `node_modules` at run time. Code the engine cannot run is a
   from one that it does (`scryptSync` of `node:crypto`),
 - a package with a native addon, and packages in
   [`serverExternalPackages`](/docs/reference/config/#server-packages-traced-files-and-env-directory),
-- `Intl`, `WebAssembly`, `WebSocket`, `Worker` and a few other globals in your own
-  code (in a page, only a warning for `Intl`: pages have code for the browser too),
+- `WebAssembly`, `WebSocket`, `Worker` and a few other globals in the code of your own
+  routes, middleware and actions,
 - decorators, unless your `tsconfig.json` has `experimentalDecorators`, with which
   the build compiles them away.
 
@@ -88,7 +88,7 @@ it runs.
 
 **What there is.** `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
 streams with `tee`, pipes and `TransformStream`, `AbortController`, timers, `fetch`,
-`structuredClone`, `TextEncoder` and `TextDecoder`, Web Crypto (digests, HMAC, PBKDF2,
+`structuredClone`, `Intl` with the data of common locales, `TextEncoder` and `TextDecoder`, Web Crypto (digests, HMAC, PBKDF2,
 HKDF, AES-GCM, and signatures with RSA, ECDSA and Ed25519 keys), `Buffer`, and these
 modules of Node, in their common parts: `assert`, `async_hooks` (`AsyncLocalStorage`),
 `buffer`, `crypto`, `events`, `module`, `path`, `perf_hooks`, `process`, `querystring`,
@@ -97,8 +97,6 @@ modules of Node, in their common parts: `assert`, `async_hooks` (`AsyncLocalStor
 
 **What is different from Node.**
 
-- There is no `Intl`, so `toLocaleString()` and the like ignore the locale: `1234.5`
-  stays `1234.5`. The build warns where you call them.
 - Module state is per engine, see below. In Node it is per process.
 - A `throw` nobody catches, or a rejected promise nobody handles, is logged. It does
   not end the server.

@@ -21,7 +21,7 @@ oxc_semantic = "0.163"
 oxc_span = "0.163"
 oxc_transformer = "0.163"
 oxc_resolver = "11.25"
-opon = { workspace = true, features = ["loader"] }
+opon = { workspace = true, features = ["intl", "loader"] }
 serde_json = "1"
 url = "2.5"
 
