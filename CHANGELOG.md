@@ -25,7 +25,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   plugins, custom checks and `generateStaticParams`, and for the TypeScript host code of native apps, where it compiles
   hot code to machine code. JavaScript runs faster in both. `native.host.runtime` calls it `"opon"`; `"quickjs"`
   stays valid.
-- A standard (TC39) decorator in a config file or a plugin is an error that names its line and the option to set.
+- Standard (TC39) decorators work in config files and plugins, exported classes included.
 
 ### Fixed
 

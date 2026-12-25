@@ -1,5 +1,5 @@
 // Decorators: TypeScript legacy decorators from tsconfig, Krate tier
-// decorators, and standard decorators (rejected as in Go). Expected values
+// decorators, and standard decorators. Expected values
 // were checked against Go's krate config (esbuild + QuickJS).
 
 use crate::bootstrap;
@@ -150,17 +150,9 @@ fn class_fields_follow_use_define_for_class_fields() {
 }
 
 const SEAL: &str = "function seal(t: any) { t.sealedName = t.name; }\n@seal export class Site {}\n";
-/// What a file says of a decorator without the option.
-#[track_caller]
-fn refused(err: &EvalError, file: &str, line: u32) {
-    let m = &err.module_messages()[0];
-    assert!(m.text.contains("experimentalDecorators"), "{err:?}");
-    assert!(
-        m.file.as_ref().is_some_and(|f| f.ends_with(file)),
-        "{err:?}"
-    );
-    assert_eq!(m.line, line, "{err:?}");
-}
+/// Only a standard decorator gets a second argument for a class.
+const KIND: &str =
+    "function seal(t: any, c?: any) { t.sealedName = typeof c; }\n@seal export class Site {}\n";
 const IMPORT_SEAL: &str =
     "import { Site } from './lib/helper';\nexport default { name: (Site as any).sealedName };\n";
 
@@ -202,9 +194,9 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
         "lib/tsconfig.json",
         r#"{ "compilerOptions": {} }"#,
     );
-    write(d.path(), "lib/helper.ts", SEAL);
+    write(d.path(), "lib/helper.ts", KIND);
     write(d.path(), "krate.config.ts", IMPORT_SEAL);
-    refused(&eval_config(d.path()).unwrap_err(), "helper.ts", 2);
+    assert_eq!(config_value(d.path()), json!({"name": "object"}));
 
     // A package keeps no tsconfig, its own or the project's.
     let d = tempfile::tempdir().unwrap();
@@ -221,7 +213,7 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
         "krate.config.ts",
         "import { Site } from 'decopkg';\nexport default { name: (Site as any).sealedName };\n",
     );
-    refused(&eval_config(d.path()).unwrap_err(), "index.ts", 2);
+    assert_eq!(config_value(d.path()), json!({"name": "Site"}));
 
     // A .js file never takes TypeScript decorators.
     let d = tempfile::tempdir().unwrap();
@@ -229,14 +221,14 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
     write(
         d.path(),
         "lib/helper.js",
-        "function seal(t) { t.sealedName = t.name; }\n@seal export class Site {}\n",
+        "function seal(t, c) { t.sealedName = typeof c; }\n@seal export class Site {}\n",
     );
     write(
         d.path(),
         "krate.config.ts",
         IMPORT_SEAL.replace("helper", "helper.js").as_str(),
     );
-    refused(&eval_config(d.path()).unwrap_err(), "helper.js", 2);
+    assert_eq!(config_value(d.path()), json!({"name": "object"}));
 }
 
 #[test]
@@ -244,24 +236,24 @@ fn entry_and_virtual_files_get_no_tsconfig() {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "tsconfig.json", LEGACY);
     let entry = "function seal(t: any, c?: any) { t.x = typeof c; }\n@seal class A {}\nglobalThis.__krateEvalResult = (A as any).x;\n";
-    let err = eval(&Options {
+    let value = eval(&Options {
         source: entry.into(),
         resolve_dir: d.path().to_path_buf(),
         ..Options::default()
     });
-    refused(&err.unwrap_err(), "__krate_entry.ts", 2);
+    assert_eq!(value.unwrap(), json!("object"));
 
     let virt = d.path().join("virt.ts");
-    let err = eval(&Options {
+    let value = eval(&Options {
         source: format!(
             "import {{ Site }} from {:?};\nglobalThis.__krateEvalResult = (Site as any).sealedName;\n",
             virt.to_string_lossy()
         ),
         resolve_dir: d.path().to_path_buf(),
-        virtual_files: HashMap::from([(virt, SEAL.to_string())]),
+        virtual_files: HashMap::from([(virt, KIND.to_string())]),
         ..Options::default()
     });
-    refused(&err.unwrap_err(), "virt.ts", 2);
+    assert_eq!(value.unwrap(), json!("object"));
 }
 
 #[test]
@@ -289,21 +281,30 @@ fn broken_nested_tsconfig_is_a_module_error() {
 }
 
 #[test]
-fn standard_decorators_are_refused() {
+fn standard_decorators_run() {
     let d = tempfile::tempdir().unwrap();
-    for (line, source) in [
-        (
-            2,
-            "function tag(v: any, _c: any) { return v; }\n@tag class Site {}\nexport default { name: Site.name };\n",
-        ),
-        (
-            2,
-            "function dec(v: any, _c: any) { return v; }\nclass Site { @dec run() { return 1; } }\nexport default { n: new Site().run() };\n",
-        ),
-    ] {
-        write(d.path(), "krate.config.ts", source);
-        refused(&eval_config(d.path()).unwrap_err(), "krate.config.ts", line);
-    }
+    write(
+        d.path(),
+        "krate.config.ts",
+        "function tag(value: any, ctx: ClassDecoratorContext) { (value as any).tagged = String(ctx.name); }\n@tag class Site {}\nexport default { name: (Site as any).tagged };\n",
+    );
+    assert_eq!(config_value(d.path()), json!({"name": "Site"}));
+
+    // Exported classes, and a member.
+    write(
+        d.path(),
+        "lib/helper.ts",
+        "function name(v: any, c: any) { v.was = c.kind + ' ' + c.name; }\nfunction twice(f: any, _c: any) { return function (this: any) { return 2 * f.call(this); }; }\n@name export class Site { @twice run() { return 21; } }\nexport default @name class Other {}\n",
+    );
+    write(
+        d.path(),
+        "krate.config.ts",
+        "import Other, { Site } from './lib/helper';\nexport default { all: [(Site as any).was, (Other as any).was, new Site().run()] };\n",
+    );
+    assert_eq!(
+        config_value(d.path()),
+        json!({"all": ["class Site", "class Other", 42]})
+    );
 }
 
 #[test]

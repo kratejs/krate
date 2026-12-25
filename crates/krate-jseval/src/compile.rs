@@ -343,6 +343,7 @@ fn transform<'a>(
         // design:type metadata, so neither does this.
         options.decorator.emit_decorator_metadata = false;
     }
+    // Standard (TC39) decorators stay as written: Opon runs them.
     if !class.use_define_for_class_fields {
         options.assumptions.set_public_class_fields = true;
         options.typescript.remove_class_fields_without_initializer = true;
@@ -354,38 +355,12 @@ fn transform<'a>(
         }
         None => options.jsx.runtime = JsxRuntime::Classic,
     }
-    if !class.legacy_decorators
-        && let Some(span) = first_decorator(program)
-    {
-        // oxc 0.163 lowers the legacy ones only, and Opon reads the others
-        // without calling them.
-        let found = oxc_diagnostics::OxcDiagnostic::error(
-            "standard decorators are not supported here: set \"experimentalDecorators\": true in the tsconfig.json of this file, or call the decorator as a function",
-        )
-        .with_label(span);
-        return Err(syntax_messages(path, source, std::iter::once(&found)));
-    }
     let ret = Transformer::new(allocator, path, &options).build_with_scoping(scoping, program);
     if ret.diagnostics.has_errors() {
         return Err(syntax_messages(path, source, ret.diagnostics.errors()));
     }
     program.hashbang = None;
     Ok(Codegen::new().build(program).code)
-}
-
-/// The first decorator of a program.
-fn first_decorator(program: &Program<'_>) -> Option<oxc_span::Span> {
-    struct First(Option<oxc_span::Span>);
-    impl<'a> oxc_ast_visit::Visit<'a> for First {
-        fn visit_decorator(&mut self, d: &oxc_ast::ast::Decorator<'a>) {
-            if self.0.is_none_or(|s| d.span.start < s.start) {
-                self.0 = Some(d.span);
-            }
-        }
-    }
-    let mut first = First(None);
-    oxc_ast_visit::Visit::visit_program(&mut first, program);
-    first.0
 }
 
 /// Built-in JSX tags without local bindings. The semantic tree must

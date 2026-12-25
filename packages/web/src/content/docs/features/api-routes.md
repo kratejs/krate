@@ -77,9 +77,7 @@ loaded from `node_modules` at run time. Code the engine cannot run is a
 - a package with a native addon, and packages in
   [`serverExternalPackages`](/docs/reference/config/#server-packages-traced-files-and-env-directory),
 - `WebAssembly`, `WebSocket`, `Worker` and a few other globals in the code of your own
-  routes, middleware and actions,
-- decorators, unless your `tsconfig.json` has `experimentalDecorators`, with which
-  the build compiles them away.
+  routes, middleware and actions.
 
 Database drivers that open sockets (`pg`, `mysql2`, `ioredis`) are among them: use a
 driver that talks HTTP, or keep the route on Node. A package that imports a Node

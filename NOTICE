@@ -16,8 +16,9 @@ attributions (for example packages/3d, packages/konva, packages/three).
 Those notices apply to the packages that contain them.
 
 The krate program contains data of the Unicode Common Locale Data Repository
-(CLDR) and crates of ICU4X, for Intl in its JavaScript engine, under this
-license:
+(CLDR) and crates of ICU4X, for Intl in its JavaScript engine. The shells of
+native apps with TypeScript host code contain the names that CLDR has for the
+time zones of Windows. Both are under this license:
 
 UNICODE LICENSE V3
 

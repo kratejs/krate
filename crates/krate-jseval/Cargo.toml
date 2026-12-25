@@ -13,7 +13,6 @@ workspace = true
 krate-diag.workspace = true
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
-oxc_ast_visit = "0.163"
 oxc_codegen = "0.163"
 oxc_diagnostics = "0.163"
 oxc_parser = "0.163"

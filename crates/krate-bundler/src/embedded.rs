@@ -244,7 +244,6 @@ pub(crate) fn check(
             globals(cfg, &source, &owners[m.owner], &mut found);
         }
     }
-    decorators(cfg, out, owners, &modules, &mut found);
     found.sort_by(|a, b| (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col)));
     let (warnings, errors): (Vec<_>, Vec<_>) = found
         .into_iter()
@@ -292,58 +291,6 @@ fn modules_of(out: &BundleOutput, owners: &[Owner<'_>]) -> BTreeMap<String, Modu
         }
     }
     modules
-}
-
-/// Decorators the bundler left in: the engine evaluates and forgets them.
-fn decorators(
-    cfg: &AppConfig,
-    out: &BundleOutput,
-    owners: &[Owner<'_>],
-    modules: &BTreeMap<String, Module>,
-    found: &mut Vec<Diagnostic>,
-) {
-    for f in &out.files {
-        let left = std::str::from_utf8(&f.contents).is_ok_and(|code| {
-            f.path.ends_with(".mjs") && first_decorator(code, SourceType::mjs()).is_some()
-        });
-        if !left {
-            continue;
-        }
-        let mut place = None;
-        for id in &f.modules {
-            let Some(m) = modules.get(krate_frontend::resolve::file_of_module(id)) else {
-                continue;
-            };
-            if let Some(source) = Source::read(&m.path)
-                && let Some(at) = first_decorator(&source.text, source_type(&m.path))
-            {
-                place = Some((source, at, &owners[m.owner]));
-                break;
-            }
-        }
-        let what = "decorators are not run by the embedded engine";
-        found.push(match place {
-            Some((source, at, owner)) => source.at(cfg, at, what, owner),
-            None => Diagnostic::error(format!("{}: {what}", f.path)).with_code(UNSUPPORTED),
-        });
-    }
-}
-
-fn first_decorator(code: &str, kind: SourceType) -> Option<u32> {
-    struct First(Option<u32>);
-    impl<'a> Visit<'a> for First {
-        fn visit_decorator(&mut self, d: &Decorator<'a>) {
-            self.0 = Some(self.0.map_or(d.span.start, |at| at.min(d.span.start)));
-        }
-    }
-    if !code.contains('@') {
-        return None;
-    }
-    let alloc = Allocator::default();
-    let ret = oxc_parser::Parser::new(&alloc, code, kind).parse();
-    let mut first = First(None);
-    first.visit_program(&ret.program);
-    first.0
 }
 
 /// Globals the engine does not have, in the project's own code.
@@ -588,12 +535,5 @@ mod tests {
             "a,b"
         );
         assert_eq!(uses("import x from 'other'; x.a;"), "");
-    }
-
-    #[test]
-    fn decorators_are_found() {
-        let at = |src| first_decorator(src, SourceType::ts());
-        assert_eq!(at("class A { @b c() {} }"), Some(10));
-        assert_eq!(at("const a = '@b'; // @c"), None);
     }
 }

@@ -378,6 +378,29 @@ async fn node_starts_only_for_what_asks_for_it() {
     s.stop().await;
 }
 
+/// Node has no decorators yet, so there is nothing to compare with.
+#[tokio::test(flavor = "multi_thread")]
+async fn standard_decorators_run() {
+    if !prerequisites() {
+        return;
+    }
+    let route = r#"function twice(f: any, c: any) { return function (this: any) { return c.name + 2 * f.call(this); }; }
+class A {
+  @twice run() { return 21; }
+}
+export const GET = () => new Response(new A().run() as any);
+"#;
+    let root = project(
+        Way::Opon,
+        "krate-serve-decorators",
+        &[("src/api/x.ts", route)],
+    );
+    build(&root, Way::Opon.config(&root)).unwrap_or_else(|e| panic!("{e}"));
+    let s = Running::start(&root).await;
+    assert_eq!(get(&s.url("/api/x"), &[]).await.text(), "run42");
+    s.stop().await;
+}
+
 /// What the engine cannot run fails the build, at its place.
 #[test]
 fn the_build_refuses_what_needs_node() {
@@ -426,11 +449,6 @@ fn the_build_refuses_what_needs_node() {
             "export const GET = () => new Response(String(new WebSocket('ws://localhost')));\n",
             vec![],
             vec!["src/api/x.ts:1:", "WebSocket is not there"],
-        ),
-        (
-            "function log(v: unknown, _c: unknown) { return v as any; }\nclass A {\n  @log run() { return 'x'; }\n}\nexport const GET = () => new Response(new A().run());\n",
-            vec![],
-            vec!["src/api/x.ts:3:3", "decorators are not run"],
         ),
     ] {
         let said = route(text, &more);

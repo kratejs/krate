@@ -696,7 +696,6 @@ dependencies = [
  "opon",
  "oxc_allocator",
  "oxc_ast",
- "oxc_ast_visit",
  "oxc_codegen",
  "oxc_diagnostics",
  "oxc_parser",
@@ -842,7 +841,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "opon"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "libc",
  "opon-bytecode",
@@ -853,7 +852,7 @@ dependencies = [
 [[package]]
 name = "opon-bytecode"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "opon-syntax",
 ]
@@ -861,7 +860,7 @@ dependencies = [
 [[package]]
 name = "opon-intl"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "icu_collator",
  "icu_locale_core",
@@ -873,12 +872,12 @@ dependencies = [
 [[package]]
 name = "opon-machine"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 
 [[package]]
 name = "opon-num"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "zmij_ecma",
 ]
@@ -886,12 +885,12 @@ dependencies = [
 [[package]]
 name = "opon-regexp"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 
 [[package]]
 name = "opon-syntax"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "unicode-id-start",
 ]
@@ -899,7 +898,7 @@ dependencies = [
 [[package]]
 name = "opon-temporal"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "opon-num",
 ]
@@ -907,7 +906,7 @@ dependencies = [
 [[package]]
 name = "opon-vm"
 version = "0.1.0"
-source = "git+https://github.com/kratejs/opon?rev=06788df45c56a719be7bdc576adb5be360af80e5#06788df45c56a719be7bdc576adb5be360af80e5"
+source = "git+https://github.com/kratejs/opon?rev=1e22b32401118ba9ef68d6cbaf7d1bc877020131#1e22b32401118ba9ef68d6cbaf7d1bc877020131"
 dependencies = [
  "libc",
  "memchr",

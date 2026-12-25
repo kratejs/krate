@@ -68,7 +68,7 @@ krate-webapi = { path = "crates/krate-webapi" }
 # oxc crates move together; keep every oxc_* on the same version.
 # The JavaScript engine. Its feature `intl` adds 7 MB: the command has it, the
 # shell of native apps does not.
-opon = { git = "https://github.com/kratejs/opon", rev = "06788df45c56a719be7bdc576adb5be360af80e5", default-features = false }
+opon = { git = "https://github.com/kratejs/opon", rev = "1e22b32401118ba9ef68d6cbaf7d1bc877020131", default-features = false }
 oxc_allocator = "0.163"
 oxc_ast = "0.163"
 oxc_ast_visit = "0.163"
@@ -105,24 +105,13 @@ opt-level = 3
 [profile.shell.package.zlib-rs]
 opt-level = 3
 
-# The engine counts on arithmetic that wraps, as its own profiles have it: an
-# overflow check in its JIT would end the process, as nothing unwinds through
-# machine code.
+# The engine is slow without optimizations, also in tests.
 [profile.dev.package.opon-vm]
 opt-level = 2
-overflow-checks = false
 [profile.dev.package.opon-jit]
 opt-level = 2
-overflow-checks = false
-[profile.dev.package.opon-machine]
-overflow-checks = false
 [profile.dev.package.opon-regexp]
 opt-level = 2
-overflow-checks = false
-[profile.dev.package.opon-num]
-overflow-checks = false
-[profile.dev.package.opon-bytecode]
-overflow-checks = false
 
 # Image codecs run in tests and debug builds: unoptimized, an AVIF encode
 # takes minutes.

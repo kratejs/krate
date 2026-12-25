@@ -105,28 +105,7 @@ fn main() -> ExitCode {
     tune_allocator();
     krate_diag::term::init(argv.iter().any(|a| a == "--simple"));
     let _terminal = Restore;
-    on_a_full_stack(|| start(argv))
-}
-
-/// Of the first thread's stack musl only counts what was used so far, and the
-/// JavaScript engine takes that for all there is. A thread has it from the
-/// start.
-#[cfg(target_env = "musl")]
-fn on_a_full_stack(f: impl FnOnce() -> ExitCode + Send) -> ExitCode {
-    std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .name("krate".into())
-            .stack_size(8 << 20)
-            .spawn_scoped(s, f)
-            .expect("starting a thread")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
-}
-
-#[cfg(not(target_env = "musl"))]
-fn on_a_full_stack(f: impl FnOnce() -> ExitCode) -> ExitCode {
-    f()
+    start(argv)
 }
 
 /// Gives the terminal back its modes when `main` ends, by a panic too.
