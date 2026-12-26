@@ -1,15 +1,18 @@
-# @krate/motion
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/motion
 
-Animations for [Krate](https://krate.js.org) with the API of
-[Framer Motion](https://motion.dev/docs/react) (`motion/react`):
-`motion.div` and every HTML and SVG element, variants with staggered
-children, gestures, drag, layout and `layoutId` animations,
-`AnimatePresence`, `useScroll`/`useTransform`/`useSpring` and `animate()`.
-No React ships to the page.
+Animations with the Framer Motion API, compiled to signals. No React on the page.
+
+[![npm](https://img.shields.io/npm/v/@krate/motion?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/motion) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Docs and what differs from Framer Motion](https://krate.js.org/docs/features/motion/)
+
+## Install
 
 ```sh
-pnpm add @krate/motion
+npm install @krate/motion
 ```
+
+## Example
 
 ```tsx
 import { createSignal } from '@krate/runtime';
@@ -34,25 +37,30 @@ export default function Panel() {
 }
 ```
 
-The compiler turns every motion element into the plain element it stands
-for: its static HTML is the initial state, its Motion props re-animate when
-the signals they read change, and motion values write straight to the
-element on one batched frame loop. Opacity, transform, filter and clip-path
-run on the Web Animations API when the transition allows it. Drag, layout
-and gesture code ships only with the elements that use it.
+## What is in it
 
-In a `"use client"` component (a Preact island) the build resolves
-`@krate/motion` to `@krate/motion/island`, the same API rendered by Preact
-over the same engine, so a `motion/react` module runs with the import
-changed to `@krate/motion`.
+| For | What there is |
+|---|---|
+| **Elements** | `motion.div` and every HTML and SVG element, variants, staggered children |
+| **Gestures** | Hover, tap, drag |
+| **Layout** | `layout`, `layoutId`, `LayoutGroup`, `AnimatePresence`, `Reorder` |
+| **Hooks and functions** | `useScroll`, `useTransform`, `useSpring`, `animate()` |
+| **Setup** | `MotionConfig`, `LazyMotion`, `m` |
 
-Other exports: `m` (for `LazyMotion`), `MotionConfig`, `LayoutGroup`, `LazyMotion`,
-`Reorder`, the hooks and `animate()`. `@krate/motion/island` and `@krate/motion/engine`
-are the Preact and framework-free builds. `krate migrate nextjs` moves `framer-motion` and
-`motion/react` imports to `@krate/motion` when every imported name is provided.
+The first state of an animation is in the HTML. Drag, layout and gesture code goes only to pages that
+use it.
 
-See https://krate.js.org/docs/features/motion/ for the full API and what
-differs from Framer Motion.
+## Coming from Framer Motion
 
-Code ported from Framer Motion / Motion (framer-motion, motion-dom,
-motion-utils) is used under the MIT License, see NOTICE.
+Change the import from `framer-motion` or `motion/react` to `@krate/motion`.
+`krate migrate nextjs` does it for you when every name you import exists here.
+
+In a `"use client"` component the same import gives the Preact build, `@krate/motion/island`.
+`@krate/motion/engine` has the engine without a framework.
+
+Has code from [Motion](https://motion.dev) under the MIT License, see NOTICE.
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

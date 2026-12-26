@@ -1,16 +1,23 @@
-# @krate/auth
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/auth
 
-Authentication for [Krate](https://krate.js.org): OAuth and OpenID Connect
-providers, credentials, email magic links, Drizzle adapters, TOTP two-factor
-authentication, passkeys, signed tokens with a JWKS endpoint, and optional post-quantum cryptography.
+Sign-in for Krate: OAuth, passwords, magic links, passkeys and two-factor.
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../../LICENSE)
+[![npm](https://img.shields.io/npm/v/@krate/auth?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/auth) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Full guide](https://krate.js.org/docs/features/authentication/)
+
+## Install
 
 ```sh
 npm install @krate/auth
+
+# or start a new app with it
+npm create krate-app@latest my-app -- --with auth
 ```
 
-Declare providers and options in `krate.config.ts`:
+## Example
+
+Name the providers in `krate.config.ts`, and the paths that need a session:
 
 ```typescript
 import { defineConfig } from "@krate/core";
@@ -23,16 +30,15 @@ export default defineConfig({
 });
 ```
 
-Set `AUTH_SECRET` and each provider's `AUTH_<PROVIDER>_ID` / `AUTH_<PROVIDER>_SECRET`
-in `.env`.
-
-Create the instance and mount it as an API route:
+Create `src/auth.ts`:
 
 ```typescript
 import { defineAuth } from "@krate/auth";
 
 export const auth = defineAuth({});
 ```
+
+And the route `src/api/auth/[...all].ts`:
 
 ```typescript
 import { auth } from "../../auth";
@@ -41,10 +47,21 @@ export const GET = auth.handlers.GET;
 export const POST = auth.handlers.POST;
 ```
 
-Save the route as `src/api/auth/[...all].ts` and the instance as `src/auth.ts`. Protect
+Put `AUTH_SECRET` in `.env`, and `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` for each provider. Protect
 pages from the root `middleware` with `auth.middleware(request)`.
 
-Entry points:
+## What is in it
+
+| For | What there is |
+|---|---|
+| **Providers** | `github`, `google`, `credentials`, `email`, `resend`, `passkey`, `genericOAuth` and more |
+| **On the server** | `auth()`, `signIn`, `signOut`, `handlers`, `middleware` |
+| **In the browser** | `signIn`, `signOut`, `getSession`, `twoFactor`, `registerPasskey`, `signInWithPasskey` from `@krate/auth/client` |
+| **Databases** | Drizzle for SQLite, Postgres and MySQL, or memory for tests |
+| **Tokens** | Signed tokens with a JWKS endpoint |
+
+<details>
+<summary><b>Every entry point</b></summary>
 
 - `@krate/auth`: `defineAuth` (`handlers`, `auth()`, `signIn`, `signOut`, `middleware`),
   provider functions (`github`, `google`, `credentials`, `email`, `resend`, `passkey`,
@@ -64,6 +81,12 @@ Entry points:
 - `@krate/auth/pqc` (plus `/ml-dsa`, `/ml-kem`, `/x-wing`): pure JS ML-DSA, ML-KEM and X-Wing,
   loaded only when imported.
 
-The post-quantum entry points (`@krate/auth/pqc`, `/ml-dsa`, `/ml-kem`, `/x-wing`) are in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and their API may change in minor releases. The rest of `@krate/auth` is not in Labs.
+The post-quantum entry points (`@krate/auth/pqc`, `/ml-dsa`, `/ml-kem`, `/x-wing`) are in
+[Labs](https://krate.js.org/docs/guides/labs/) and may change in minor releases. The rest of `@krate/auth` is not.
 
-Read the full guide at [krate.js.org/docs/features/authentication](https://krate.js.org/docs/features/authentication/).
+</details>
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

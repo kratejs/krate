@@ -1,30 +1,25 @@
 # __PROJECT_DISPLAY_NAME__
 
-A documentation site scaffolded with
-[`create-krate-docs`](https://www.npmjs.com/package/create-krate-docs) and
-powered by the Krate [`docs` plugin](https://krate.js.org/docs/features/plugins/).
+A documentation site made with [Krate](https://krate.js.org).
 
-It ships with a sidebar, table of contents, breadcrumbs, prev/next navigation,
-light/dark theme, and full-text search (Pagefind) - the same experience as the
-official [krate.js.org](https://krate.js.org) docs.
-
-## Getting started
-
-Install dependencies and start the dev server:
+## Start
 
 ```bash
 npm install
-npm run dev
+npm run dev        # http://localhost:3000, reloads as you edit
 ```
 
-Open [http://localhost:3000](http://localhost:3000) to see your docs.
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Production build into `dist/` |
+| `npm run serve` | Build, then serve the result |
+| `npm run check` | Build, then check accessibility, SEO and page size |
+| `npm run typecheck` | Generate types and run `tsc` |
 
-## Writing docs
+## Write a page
 
-Add Markdown or MDX files under `src/content/docs/` - each file becomes a page
-automatically. Directories become sections in the sidebar.
-
-Use frontmatter to control the title and ordering:
+Add a Markdown or MDX file to `src/content/docs/`, and it is a page. Folders are sections of the sidebar.
+`title` and `order` place the page:
 
 ```md
 ---
@@ -35,41 +30,28 @@ order: 1
 # Getting Started
 ```
 
-## Scripts
+## Where things are
 
-| Command             | Description                                        |
-| ------------------- | -------------------------------------------------- |
-| `npm run dev`       | Start the dev server with hot reload               |
-| `npm run build`     | Build a production bundle into `dist/`             |
-| `npm run serve`     | Build and serve the production output              |
-| `npm run check`     | Build, then check accessibility, SEO and page size |
-| `npm run typecheck` | Generate types and run `tsc`                       |
+| Path | What it is |
+| --- | --- |
+| `src/content/docs/` | The docs |
+| `src/pages/` | The home page, the frame around it, and the 404 page |
+| `src/styles/site.css` | Styles around the docs |
+| `public/` | Files served as they are |
+| `krate.config.ts` | Title, links, search, and the address of the site |
+| `.env.example` | The variables the site reads. Copy it to `.env`, which git ignores |
 
-## Environment variables
+The sidebar and the rest of the frame come from `@krate/base-docs-theme`.
 
-Copy `.env.example` to `.env` and fill in the values. Git ignores `.env`.
+## Put it online
 
-## Project structure
-
-```
-.
-+-- krate.config.ts        # Krate config (docs plugin, search, SEO)
-+-- tsconfig.json          # TypeScript configuration
-+-- public/                # Styles, search script, favicon
-+-- src/
-    +-- content/
-    |   +-- docs/          # Markdown/MDX documentation pages
-    +-- pages/             # Home, layout, and 404 pages
-    +-- components/        # project components (docs shell comes from @krate/base-docs-theme)
+```bash
+npx krate deploy --target vercel   # or netlify, cloudflare, gh-pages, docker, node
 ```
 
-## Configuration
-
-Edit `krate.config.ts` to change the site title, add social links, point the
-sitemap at your real domain, and tune search.
+Set your own address in `krate.config.ts` first. The
+[deployment guide](https://krate.js.org/docs/guides/deployment/) has the next steps for each host.
 
 ## Learn more
 
-- [Krate documentation](https://krate.js.org/docs/)
-- [Customizing the docs site](https://krate.js.org/docs/guides/customizing-docs/)
-- [GitHub](https://github.com/kratejs/krate)
+[Docs](https://krate.js.org/docs/) · [Customizing the docs site](https://krate.js.org/docs/guides/customizing-docs/) · [Troubleshooting](https://krate.js.org/docs/guides/troubleshooting/)

@@ -1,26 +1,32 @@
-# @krate/docs
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/docs
 
-The Krate framework docs as plain Markdown files, for coding agents that read
-docs from disk instead of using the Krate MCP server. It is an optional
-download: no scaffold and no other `@krate` package depends on it.
+The Krate docs as Markdown files, for coding agents that read from disk.
+
+[![npm](https://img.shields.io/npm/v/@krate/docs?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/docs) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[MCP server, the other way](https://krate.js.org/docs/features/mcp/)
+
+## Install
 
 ```sh
-npm i -D @krate/docs
+npm install -D @krate/docs
 ```
 
-Install the same version as `@krate/core` (for example
-`npm i -D @krate/docs@0.5.0`), so the docs match the compiler you run.
+Install the same version as `@krate/core`, so the docs match your compiler. Nothing else depends on it.
 
-Files land in `node_modules/@krate/docs/`:
+## What is in it
 
-- `INDEX.md`: every page with its title and description. Start here.
-- `llms.txt`: the same index in `llms.txt` form.
-- `docs/`: the pages, laid out like https://krate.js.org/docs/
-  (`docs/getting-started.md`, `docs/features/...`, `docs/reference/...`).
+In `node_modules/@krate/docs/`:
 
-These are the same pages the `krate` binary embeds for its MCP `search_docs`
-tool. The sources live in `packages/web/src/content/docs` in the
-[Krate repository](https://github.com/kratejs/krate); the package is generated
-from them at release time.
+| File | What it is |
+|---|---|
+| `INDEX.md` | Every page with its title and description. Start here |
+| `llms.txt` | The same list in the `llms.txt` format |
+| `docs/` | The pages, in the folders of [krate.js.org/docs](https://krate.js.org/docs/) |
 
-Licensed under Apache-2.0.
+The package is made at release time from `packages/web/src/content/docs`.
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

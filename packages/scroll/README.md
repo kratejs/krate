@@ -1,16 +1,20 @@
-# @krate/scroll
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/scroll
 
-Smooth scrolling for [Krate](https://krate.js.org) with the API of
-[Lenis](https://github.com/darkroomengineering/lenis) 1.3: the `Lenis` class
-(`lenis`), `ReactLenis` and `useLenis` (`lenis/react`) and `Snap`
-(`lenis/snap`, here `@krate/scroll/snap`). Written for Krate, with no
-dependency on `lenis`: the component renders its markup on the server, the
-instance starts after hydration, and the SPA router scrolls soft navigations
-through it.
+Smooth scrolling with the Lenis API. No dependency on Lenis or React.
+
+[![npm](https://img.shields.io/npm/v/@krate/scroll?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/scroll) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Docs](https://krate.js.org/docs/features/smooth-scroll/)
+
+## Install
 
 ```sh
-pnpm add @krate/scroll
+npm install @krate/scroll
 ```
+
+## Example
+
+Put it around the site:
 
 ```tsx
 // src/pages/_layout.tsx
@@ -26,6 +30,8 @@ export default function Layout(props: { children?: any }) {
 }
 ```
 
+Then read or move the scroll anywhere:
+
 ```tsx
 import { createScrollState, useLenis } from '@krate/scroll';
 
@@ -36,15 +42,21 @@ export function Progress() {
 }
 ```
 
-- `@krate/scroll`: `Lenis` (default export), `SmoothScroll`/`ReactLenis`,
-  `useLenis`, `createLenis`, `createScrollState`, `LenisContext`.
-- `@krate/scroll/snap`: `Snap` (default export).
-- `@krate/scroll/style.css`: Lenis's recommended stylesheet.
-- `@krate/scroll/engine`: the framework-free engine (`Lenis`).
-- In a `"use client"` component the build resolves `@krate/scroll` to
-  `@krate/scroll/island`, lenis/react's API rendered by Preact. In a real-React island
-  it resolves to `@krate/scroll/react`, the same API over the React already on the page.
+## What is in it
 
-Docs: https://krate.js.org/docs/features/smooth-scroll/
+| Import | What it has |
+|---|---|
+| `@krate/scroll` | `SmoothScroll` (also `ReactLenis`), `useLenis`, `createLenis`, `createScrollState`, `LenisContext` and the class `Lenis` |
+| `@krate/scroll/snap` | `Snap` |
+| `@krate/scroll/style.css` | The stylesheet Lenis recommends |
+| `@krate/scroll/engine` | `Lenis` without a framework |
 
-The engine follows Lenis (MIT, darkroom.engineering); see NOTICE.
+The markup renders on the server, and the router scrolls through it when you follow a link. In a
+`"use client"` component the same import gives the API of `lenis/react`.
+
+Follows [Lenis](https://github.com/darkroomengineering/lenis) 1.3 (MIT, darkroom.engineering), see NOTICE.
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

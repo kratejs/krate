@@ -1,28 +1,37 @@
-# create-krate-docs
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> create-krate-docs
 
-Scaffold a new [Krate](https://github.com/kratejs/krate) documentation site in
-seconds. Ships with the same look and feel as the official
-[krate.js.org](https://krate.js.org) docs - sidebar, table of contents,
-breadcrumbs, prev/next navigation, dark/light theme, and full-text search.
+Starts a documentation site that looks like krate.js.org.
 
-```bash
+[![npm](https://img.shields.io/npm/v/create-krate-docs?color=c2410c&label=npm)](https://www.npmjs.com/package/create-krate-docs) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) · [Search](https://krate.js.org/docs/features/search/)
+
+## Start
+
+```sh
 npm create krate-docs@latest my-docs
-# or
-npx create-krate-docs@latest my-docs
+cd my-docs
+npm run dev
 ```
 
-Also works with `pnpm`, `yarn`, and `bun`:
+`pnpm create krate-docs` and `bun create krate-docs` work too. The site has a sidebar, a table of
+contents, search, and a light and dark mode.
 
-```bash
-pnpm create krate-docs my-docs
-bun create krate-docs my-docs
+## Write a page
+
+Add a Markdown file to `src/content/docs/`, and it is a page. `title` and `order` place it in the
+sidebar:
+
+```md
+---
+title: My Page
+order: 2
+---
+
+# My Page
 ```
 
-## Usage
-
-```
-create-krate-docs [project-directory] [options]
-```
+## Options
 
 | Option          | Description                              |
 | --------------- | ---------------------------------------- |
@@ -35,6 +44,9 @@ create-krate-docs [project-directory] [options]
 | `--no-git`      | Do not create a git repository           |
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
+
+<details>
+<summary><b>What it asks, and folders that are not empty</b></summary>
 
 Run without a project directory to be prompted for a name. Without a
 `--use-*` flag the package manager is taken from the command that launched the
@@ -52,16 +64,10 @@ already is inside a repository or a worktree: then nothing is created or
 committed. When the first commit fails (git has no name and email, or a hook
 refuses it), the project is still complete and the CLI prints what to run.
 
-Then:
+</details>
 
-```bash
-cd my-docs
-npm run dev      # dev server on http://localhost:3000
-```
-
-## What you get
-
-A ready-to-run Krate docs site, powered by the `docs` plugin:
+<details>
+<summary><b>Every file of a new site</b></summary>
 
 - `krate.config.ts` - the `docs()` plugin (search, social links), `sitemap()`,
   Markdown options and site metadata
@@ -79,31 +85,14 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
 - `AGENTS.md` - guidance for AI agents and contributors working in the site
 - `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
-The docs shell (sidebar, table of contents, breadcrumbs, prev/next, theme
-toggle) comes from `@krate/base-docs-theme` via `theme: baseDocsTheme()`. See
-that package's README for its options, and swap in
-`@krate/simple-docs-theme` for a zero-JS shell.
+</details>
 
-## Writing docs
+## Another look
 
-Add a Markdown file under `src/content/docs/` and it becomes a page automatically.
-Frontmatter `title` and `order` control the sidebar label and ordering:
+The theme is [`@krate/base-docs-theme`](https://www.npmjs.com/package/@krate/base-docs-theme).
+[`@krate/simple-docs-theme`](https://www.npmjs.com/package/@krate/simple-docs-theme) sends no JavaScript.
 
-```md
----
-title: My Page
-order: 2
 ---
 
-# My Page
-```
-
-## Docs
-
-- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/)
-- [Search](https://krate.js.org/docs/features/search/)
-- [Getting started](https://krate.js.org/docs/getting-started/)
-
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

@@ -1,57 +1,69 @@
-<div align="center">
+<p align="center">
+  <img src=".github/assets/banner.svg" width="960" alt="Krate. Write React and Next.js. Ship no React.">
+</p>
 
-# Krate
+<p align="center">
+  <a href="https://www.npmjs.com/package/@krate/core"><img src="https://img.shields.io/npm/v/@krate/core?color=c2410c&label=npm" alt="npm version"></a>
+  <a href="https://github.com/kratejs/krate/actions/workflows/rust-ci.yml?query=branch%3Arust"><img src="https://github.com/kratejs/krate/actions/workflows/rust-ci.yml/badge.svg?branch=rust" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-57606a" alt="License: Apache-2.0"></a>
+</p>
 
-**Write React and Next.js. Ship no React.**
+<p align="center">
+  <a href="https://krate.js.org/docs/getting-started/">Get started</a> ·
+  <a href="https://krate.js.org/docs/">Docs</a> ·
+  <a href="https://krate.js.org/playground/">Playground</a> ·
+  <a href="https://krate.js.org/docs/guides/migrating-from-nextjs/">Move from Next.js</a> ·
+  <a href="https://krate.js.org/docs/guides/benchmarks/">Benchmarks</a>
+</p>
 
-Krate is a Go-native, static-first web framework. You write React-style TSX
-components (`useState`, `useEffect`, `className`, and the rest of the common
-hooks) and Next.js-style pages, or let `krate migrate nextjs` move an App Router
-or Pages Router project over. Pages prerender to HTML by default, and any route
-can switch to SSR, ISR, streaming SSR or partial prerendering, with API routes
-and server actions alongside. The browser gets a small signal-based runtime
-(about 22 KB gzipped for a counter page) instead of React. One Go binary does
-the work: no bundler subprocess and no Node.js required for core compilation.
-The same compiler also targets desktop apps (Krate Native, in [Labs](#labs)).
+Krate compiles React-style TSX and Next.js-style pages to plain HTML and a small signal runtime. One
+native program builds, serves and deploys your site. Pages are static by default, and any route can
+render on the server.
 
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)](https://go.dev/)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+## Start
 
-</div>
+```sh
+npm create krate-app@latest my-app
+cd my-app
+npm run dev
+```
 
-## Highlights
+Already have a Next.js app? Run `krate migrate nextjs` in it. It shows a plan and changes nothing until
+you add `--apply`. For a documentation site, use `npm create krate-docs@latest`.
 
-- **Go-native compiler** - custom lexer, parser, bundler, CSS pipeline and renderer in one binary.
-- **React and Next.js code in, no React out** - most React components compile as written (hooks, context, refs, events, Suspense, class components; see the [compatibility matrix](https://krate.js.org/docs/guides/compatibility/)), and compiled React packages run as small Preact islands. The exception is libraries that need React's reconciler (such as `@react-three/fiber` or `react-konva`), which run as React islands that load React on the pages that use them. Underneath is fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`, which you can also use directly. Production builds ship only the runtime features a site references.
-- **Static-first, not static-only** - pages pre-render to HTML by default; switch a route to SSR, ISR, streaming or partial prerendering when it needs a server. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
-- **Server when you want it** - SSR, ISR (`revalidate`), per-region streaming and [partial prerendering](https://krate.js.org/docs/reference/config/#partial-prerendering-ppr) (`ppr`), plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
-- **API routes in TypeScript or Go** - `src/api/` routes run in Node, Bun or Deno, or inside the server on Krate's own engine [Opon](https://github.com/kratejs/opon), without Node. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
-- **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
-- **Component tiers** - static, client, server (`@server`) and runtime (`@runtime`, rendered at request time by the sidecar) components in one page. Server and runtime components can also be written in Go.
-- **Full CSS pipeline** - CSS Modules, Go-native Tailwind, minification, `@import` inlining.
-- **SPA router** - client-side navigation with DOM reconciliation, so state, focus and scroll survive transitions.
-- **Authentication** - `@krate/auth` covers OAuth/OIDC providers, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys. Post-quantum algorithms are optional and in [Labs](#labs).
-- **Animation and scrolling** - `@krate/motion` (Framer Motion API) and `@krate/scroll` (Lenis API), compiled for signals with no React on the page.
-- **2D and 3D (Labs)** - `@krate/konva` (react-konva API), `@krate/three` (react-three-fiber API) and `@krate/3d` (Filament), compiled for signals with no React on the page. See [Labs](#labs).
-- **Next.js migration** - `krate migrate nextjs` plans or applies a conservative move of an App Router or Pages Router project. See [Migrating from Next.js](https://krate.js.org/docs/guides/migrating-from-nextjs/).
-- **Agent-native** - `krate mcp` exposes the compiler, the dev server and the compiled site to AI agents over the Model Context Protocol. See [MCP server](https://krate.js.org/docs/features/mcp/).
-- **Deploy adapters** - `krate deploy` writes host files for Netlify, Vercel, Cloudflare, GitHub Pages, Docker and plain Node.
-- **Krate Native (Labs)** - build a desktop app from the same TSX, with Go or TypeScript host code and the system webview. See [Krate Native](https://krate.js.org/docs/native/).
-- **Plugin system** - plugins written in JavaScript or TypeScript, run by the engine inside Krate, Opon.
-- **Docs tooling** - a docs plugin with client-side search (Pagefind in production, docfind as the dev-time and fallback engine) and two docs themes.
+## What it looks like
 
-## Benchmarks
+```tsx
+// src/pages/index.tsx
+import { useState } from "react";
+
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + 1)}>{count}</button>;
+}
+```
+
+The page is HTML before any script runs. The browser gets the code for this button, and no React. You
+can also write [signals](https://krate.js.org/docs/core-concepts/reactivity/) directly.
+
+## How fast
 
 <!-- benchmarks:start -->
 <!-- Generated by scripts/sync-benchmarks.mjs from packages/web/src/data/benchmarks.json. -->
 
-Measured 2026-12-21 on 12 CPUs (Linux 6.12.118+deb13-amd64); full tables and method on the
-[Framework benchmarks](https://krate.js.org/docs/guides/benchmarks/) page.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/benchmarks-dark.svg">
+  <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: Krate 137 ms, Vite + React 2.25 s, Remix 3.65 s, Astro 3.69 s, SvelteKit 5.47 s, Next.js 7.80 s">
+</picture>
+
+Measured 2026-12-21 on 12 CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
+
+<details>
+<summary><b>The numbers, and server speed</b></summary>
 
 | Cold build, counter page | Median | JS loaded by the page (gzip) |
 |---|---:|---:|
-| **Krate** | **137 ms** | **14.4 KB** |
+| Krate | 137 ms | 14.4 KB |
 | Vite + React 6.4.3 | 2.25 s | 59.4 KB |
 | Remix 2.17.5 | 3.65 s | 84.0 KB |
 | Astro 5.18.2 | 3.69 s | 46.3 KB |
@@ -63,229 +75,59 @@ Measured 2026-12-21 on 12 CPUs (Linux 6.12.118+deb13-amd64); full tables and met
 | Krate - Go API route via krate serve | 14,907 |
 | Krate - TS API route (node, 8 workers) | 12,879 |
 | Krate - TS API route (node, 1 worker, default) | 4,372 |
-| Krate - TS API route (QuickJS, embedded default) | 4,684 |
 | Next.js - route handler (1 next start process) | 955 |
-
-API routes run in Node unless `ssr.apiRuntime` says otherwise, in one process unless
-`ssr.nodeWorkers` does.
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|
 | Krate - runtime TSX / node | 9,088 |
 | Krate - runtime TSX / bun | 3,927 |
+
+</details>
 <!-- benchmarks:end -->
 
-## Getting Started
+## What you get
 
-> The Krate docs website lives in [`packages/web`](packages/web/) - a full
-> documentation site you can build and run as a reference.
-> A feature-demo example lives in [`examples/`](examples/).
+| Area | What there is |
+|---|---|
+| **Rendering** | Static, SSR, ISR, streaming and partial prerendering, [chosen per route](https://krate.js.org/docs/core-concepts/rendering/) |
+| **React code** | Hooks, context, refs, Suspense and class components. React packages run as small Preact islands. [What works, with its tests](https://krate.js.org/docs/guides/compatibility/) |
+| **Server** | [API routes](https://krate.js.org/docs/features/api-routes/) in TypeScript, Go or Rust, [server actions](https://krate.js.org/docs/guides/server-actions/), middleware and [caching](https://krate.js.org/docs/guides/caching-and-revalidation/). With Node, Bun or Deno, or on Krate's own engine [Opon](https://github.com/kratejs/opon) |
+| **Styling and assets** | Tailwind, CSS Modules, images, icons, fonts, sitemap and feeds |
+| **Sign-in** | OAuth, passwords, magic links, passkeys and two-factor with [`@krate/auth`](https://krate.js.org/docs/features/authentication/) |
+| **Animation** | [`@krate/motion`](https://krate.js.org/docs/features/motion/) has the Framer Motion API, [`@krate/scroll`](https://krate.js.org/docs/features/smooth-scroll/) the Lenis API |
+| **Docs sites** | Markdown pages, search and two themes |
+| **Hosting** | `krate deploy` for Vercel, Netlify, Cloudflare, GitHub Pages, Docker and plain Node |
+| **AI agents** | [`krate mcp`](https://krate.js.org/docs/features/mcp/) gives them the compiler, the dev server and the docs |
+| **2D and 3D** (Labs) | JSX for [Konva](https://krate.js.org/docs/features/konva/), [three.js](https://krate.js.org/docs/features/three/) and [Filament](https://krate.js.org/docs/features/3d/) |
+| **Desktop apps** (Labs) | The same TSX as a Windows, macOS or Linux app, with [Krate Native](https://krate.js.org/docs/native/) |
 
-### Install the CLI
+Libraries that need React's own reconciler, such as `@react-three/fiber`, still load React on the pages
+that use them.
 
-```sh
-npm install -g @krate/core
-# or
-pnpm add -g @krate/core
-```
+<details>
+<summary><b>Commands</b></summary>
 
-### Create a project
+| Command | What it does |
+|---|---|
+| `krate dev` | Dev server with hot reload |
+| `krate build` | Production build into `dist/` |
+| `krate start` | Serve that build |
+| `krate check` | Check accessibility, SEO and page size |
+| `krate migrate nextjs` | Plan a move from Next.js |
+| `krate deploy --target <name>` | Write the files a host needs |
 
-```sh
-krate init my-app
-# or
-npx create-krate-app@latest my-app
-```
+[Every command and flag](https://krate.js.org/docs/cli/)
 
-For a documentation site, use `npx create-krate-docs@latest my-docs` instead.
+</details>
 
-Add a page:
-
-```tsx
-// src/pages/index.tsx
-export default function Home() {
-  return <h1>Hello, World!</h1>;
-}
-```
-
-Build and run:
-
-```sh
-krate dev       # dev server with hot reload on http://localhost:3000
-krate build     # production build -> dist/
-krate serve     # build, then serve the production output
-```
-
-See [Getting started](https://krate.js.org/docs/getting-started/) for the full walkthrough.
-
-## Quick Tour
-
-### Signals
-
-```tsx
-import { createSignal } from '@krate/runtime';
-
-export default function Counter() {
-  const [count, setCount] = createSignal(0);
-  return (
-    <div>
-      <span>{count()}</span>
-      <button onClick={() => setCount(c => c + 1)}>+</button>
-    </div>
-  );
-}
-```
-
-### Layouts and dynamic routes
-
-```tsx
-// src/pages/_layout.tsx - wraps every page in the directory
-export default function Layout({ children }) {
-  return (
-    <div>
-      <nav><a href="/">Home</a></nav>
-      <main>{children}</main>
-    </div>
-  );
-}
-```
-
-```tsx
-// src/pages/video/[id].tsx -> /video/abc123
-export default function VideoPage({ params }) {
-  return <h1>Video {params.id}</h1>;
-}
-```
-
-Dynamic pages can export `generateStaticParams` to pre-render a set of params.
-
-### Component tiers
-
-Components are classified into four tiers that decide how they render:
-
-| Tier | Client JS | Rendering |
-|------|-----------|-----------|
-| **Static** (`// @static` or `*.static.tsx`) | None | Evaluated at build time, pure HTML output |
-| **Client** (default) | Yes (hydration) | SSR/SSG + client hydration |
-| **Server** (`// @server` or `*.server.tsx`) | None | Evaluated at build time, HTML output only |
-| **Runtime** (`// @runtime` or `*.runtime.tsx`) | None | Rendered at request time by the sidecar, spliced into the static shell |
-
-```tsx
-// @runtime - rendered per request and spliced into the static shell
-export default function PriceTag({ price }) {
-  return <span>{price}</span>;
-}
-```
-
-See [Component tiers](https://krate.js.org/docs/core-concepts/component-tiers/) for detection priority and tier decorators.
-
-### Server actions
-
-```ts
-// src/actions/feedback.ts
-"use server";
-
-export async function saveFeedback(formData: FormData) {
-  const text = String(formData.get("text") || "").trim();
-  return { text, length: text.length };
-}
-```
-
-```tsx
-import { saveFeedback } from "../actions/feedback";
-
-export default function FeedbackPage() {
-  return (
-    <form action={saveFeedback}>
-      <input name="text" />
-      <button type="submit">Send</button>
-    </form>
-  );
-}
-```
-
-### Built-in components
-
-`Head`, `Link`, `Icon`, `Image`, `Script` and `Style` are recognized by the
-compiler by name - no import needed:
-
-```tsx
-export default function Page() {
-  return (
-    <>
-      <Head>
-        <title>My Page</title>
-        <meta name="description" content="A cool page" />
-      </Head>
-      <Icon name="lucide:heart" />
-      <Image src="/photo.jpg" width={800} alt="Photo" />
-      <Link href="/about">About</Link>
-    </>
-  );
-}
-```
-
-`<Image>` compiles to a WebP-first `<picture>` with build-time variants (pure
-Go, no cgo), responsive `srcset`, lazy loading, blur placeholders and
-aspect-ratio-based layout-shift mitigation. `<Link>` renders an SPA-enabled
-`<a>` with prefetching, `replace`, `scroll` and `aria-current` support, and
-leaves external links and modified clicks to the browser. See
-[Built-in components](https://krate.js.org/docs/features/built-in-components/).
-
-## Configuration
-
-`krate.config.ts` in your project root, type-checked with `defineConfig`:
-
-```typescript
-import { defineConfig, sitemap, docs } from '@krate/core';
-
-export default defineConfig({
-  entry: "src/index.tsx",
-  outDir: "dist",
-  pagesDir: "src/pages",
-  minify: true,
-  tailwind: { enabled: false, scanDirs: ["src"] },
-  redirects: [{ source: "/old", destination: "/new", permanent: true }],
-  plugins: [
-    sitemap({ baseUrl: "https://example.com" }),
-    docs({ contentDir: "src/content/docs", title: "Docs", search: { engine: "docfind" } }),
-  ],
-});
-```
-
-Unknown or misspelled keys are reported, and `defineConfig` type-checks every
-supported key. Every key is listed in the
-[configuration reference](https://krate.js.org/docs/reference/config/); `krate config`
-prints the resolved configuration of a project.
-
-## CLI
-
-| Command | Description |
-|---------|-------------|
-| `krate init [dir]` | Scaffold a new project (alias: `create`) |
-| `krate dev [dir]` | Build, serve on port 3000 and hot reload |
-| `krate build [dir]` | Production build |
-| `krate serve [dir]` | Build and serve the production output (`--no-build` reuses it) |
-| `krate start [dir]` | Serve the existing build output without rebuilding |
-| `krate check [dir]` | Build and run quality gates (a11y, SEO, performance) |
-| `krate fix [dir]` | Apply conservative source fixes (dry run unless `--apply`) |
-| `krate types [dir]` / `krate typecheck [dir]` | Generate route/content declarations / also run `tsc --noEmit` |
-| `krate inspect [dir]` | Print the compiled site model (`--json`) |
-| `krate migrate nextjs [dir]` | Plan or apply a Next.js migration (`--apply`) |
-| `krate deploy [dir]` | Write host adapter files (`--target netlify\|vercel\|cloudflare\|gh-pages\|docker\|node`) |
-| `krate native <command>` | Krate Native: `init`, `dev`, `build`, `package`, `sign`, `test` and more |
-| `krate mcp [dir]` | Start the MCP server (stdio, or `--http`) |
-| `krate doctor`, `info`, `explain <code>`, `config`, `clean`, `upgrade`, `plugin add`, `go:init` | Diagnostics, maintenance and tooling |
-
-See the [CLI reference](https://krate.js.org/docs/cli/) for every command and flag.
-
-## Packages
+<details>
+<summary><b>All packages</b></summary>
 
 | Package | Description |
 |---------|-------------|
-| [`@krate/core`](packages/core/) | The `krate` CLI as an npm wrapper, plus `defineConfig` and the config plugins. Platform binaries ship as `@krate/core-*` packages built in CI |
-| [`@krate/runtime`](packages/runtime/) | Client runtime: signals, hydration, SPA router, resources, context, and the server renderer |
-| [`@krate/components`](packages/components/) | Built-in component library |
+| [`@krate/core`](packages/core/) | The `krate` command, and typed config |
+| [`@krate/runtime`](packages/runtime/) | Signals, the router and server helpers |
+| [`@krate/components`](packages/components/) | Accessible UI components |
 | [`@krate/auth`](packages/auth/) | OAuth, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys |
 | [`@krate/motion`](packages/motion/) | Animations with the Framer Motion API |
 | [`@krate/scroll`](packages/scroll/) | Smooth scrolling with the Lenis API |
@@ -304,102 +146,22 @@ See the [CLI reference](https://krate.js.org/docs/cli/) for every command and fl
 | [`create-krate-docs`](packages/create-krate-docs/) | Docs-site scaffolder |
 | [`@krate/docs`](packages/docs/) | Optional: the framework docs as Markdown in `node_modules`, for agents without MCP |
 
-Private workspace packages: [`packages/web`](packages/web/) (the krate.js.org
-site, also a build smoke test), [`packages/benchmark`](packages/benchmark/)
-(cross-framework benchmark harness) and `packages/react-oracle` (React 19
-renderer used by the compiler's differential test).
-
-## Architecture
-
-```
-Source (.tsx/.ts/.md/.mdx)
-        |
-        v
-    Lexer (tokenize) --> Parser (AST) --> Bundler (imports, CSS modules, React rewrite)
-        |
-        v
-    Renderer (SSR: AST -> HTML + signal/handler detection)
-        |
-        v
-    Hydration Codegen (signals -> JS bundle with data-k/data-kh bindings)
-        |
-        v
-    Build Output (HTML + hashed JS + hashed CSS + manifest.json)
-```
-
-SSR, API routes, server actions and runtime components run on top of this
-output, served by the Go server with Node, Bun, Deno or Go sidecars where a
-route needs them. `krate.config.ts` and Tailwind configs are evaluated
-in-process (on the embedded engine Opon), so no `tsx` is needed.
-
-### Repo layout
-
-```
-packages/
-  compiler/            Go compiler + CLI (lexer, parser, bundler, renderer,
-                       build, css, config, jseval, check, mcp, plugin, deploy)
-  runtime/             @krate/runtime
-  components/          @krate/components
-  core/                @krate/core npm CLI wrapper + platform binaries
-  auth/ motion/ scroll/ three/ 3d/ konva/    feature packages
-  native/ app/         Krate Native (Go module) and its client package
-  plugin/ ts-plugin/   plugin types, TS language service plugin
-  tsconfig/ eslint-plugin/                   shared editor and lint setup
-  base-docs-theme/ simple-docs-theme/        docs themes
-  create-krate-app/ create-krate-docs/       scaffolders
-  docs/                @krate/docs, the framework docs as Markdown (generated)
-  web/                 the krate.js.org docs site
-  benchmark/           cross-framework benchmark harness
-  react-oracle/        React differential-test oracle
-examples/              example app and native examples (used by integration tests)
-scripts/               repo tooling (docs sync, platform packages, versioning)
-```
-
-The compiler embeds the WASM modules it needs for docs search:
-`packages/compiler/third_party/docfind` (vendored Microsoft docfind Rust
-sources) and `packages/compiler/internal/docfind` (wazero-driven build +
-search, plus the `go:embed`-ed WASM artifacts). Regenerate them with
-`node scripts/build-docfind.mjs`.
-
-## Documentation
-
-Everything in depth lives at [krate.js.org/docs](https://krate.js.org/docs/):
-[Getting started](https://krate.js.org/docs/getting-started/),
-[Rendering](https://krate.js.org/docs/core-concepts/rendering/),
-[Routing](https://krate.js.org/docs/core-concepts/routing/),
-[Authentication](https://krate.js.org/docs/features/authentication/),
-[Deployment](https://krate.js.org/docs/guides/deployment/),
-[Self-hosting](https://krate.js.org/docs/guides/self-hosting/),
-[Compatibility matrix](https://krate.js.org/docs/guides/compatibility/) and
-[Benchmarks](https://krate.js.org/docs/guides/benchmarks/).
+</details>
 
 ## Status
 
-Krate is early stage but actively developed. The compiler, reactivity,
-SSR/ISR, streaming, plugins and the component library are functional. Krate
-Native is in [Labs](#labs). See the [public roadmap](https://krate.js.org/roadmap/)
-for what's next.
+Krate is in active development, and APIs can still change before 1.0. The version in `latest` on npm has
+the compiler written in Go. The [0.7 alphas](https://github.com/kratejs/krate/releases) have the new one,
+written in Rust: `npm install @krate/core@alpha`.
 
-## Labs
-
-Some parts of Krate are in Labs: they work and are tested, but they are outside
-the core stability promise, and their APIs may change in minor releases.
-
-- Krate Native (`packages/native`, `@krate/app`, `krate native`)
-- `@krate/3d`
-- `@krate/three`
-- `@krate/konva`
-- the post-quantum options of `@krate/auth` (`@krate/auth/pqc`); the rest of
-  `@krate/auth` is not in Labs
-
-See [What Labs means](https://krate.js.org/docs/guides/labs/).
+Parts marked **Labs** work and are tested, but can change in any minor release: Krate Native, `@krate/3d`,
+`@krate/three`, `@krate/konva`, and the post-quantum options of `@krate/auth`.
+[What Labs means](https://krate.js.org/docs/guides/labs/) · [Roadmap](https://krate.js.org/roadmap/)
 
 ## Contributing
 
-Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for the
-development workflow, and [AGENTS.md](AGENTS.md) for the repo layout, commands
-and conventions.
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to set up the repository, and [AGENTS.md](AGENTS.md) where
+things are. Report security problems [privately](https://github.com/kratejs/krate/security/advisories/new),
+not as an issue.
 
-## License
-
-[Apache-2.0](LICENSE) (c) kratejs
+[Apache-2.0](LICENSE)
