@@ -320,6 +320,28 @@ video {
     object-fit: contain;
 }
 
+/* The name beside the logo in the letters of the wordmark. Its size and place are
+   those of public/wordmark-dark.svg for a logo of 28px. */
+.site-navbar-name {
+    display: block;
+    width: 66.6px;
+    height: 24.3px;
+    margin-left: -0.32rem;
+    background: currentColor;
+    -webkit-mask: url("/wordmark-letters.svg") center / 100% 100% no-repeat;
+    mask: url("/wordmark-letters.svg") center / 100% 100% no-repeat;
+    overflow: hidden;
+    text-indent: 100%;
+    white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+    .site-navbar-name {
+        background: CanvasText;
+        forced-color-adjust: none;
+    }
+}
+
 .site-nav {
     display: flex;
     align-items: center;
