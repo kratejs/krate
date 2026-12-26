@@ -96,7 +96,8 @@ jobs:
   native-styling:
     if: github.base_ref == 'rust-native'
     name: Native styling (macOS)
-    runs-on: macos-15
+    # Use the same Intel pool as install-smoke to avoid arm64 queue timeouts.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
