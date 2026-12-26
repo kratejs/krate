@@ -647,6 +647,13 @@ fn run_windows(
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let (power, theme) = (shell.power.clone(), shell.theme.clone());
     let (crash, remote) = (shell.crash.clone(), shell.remote.clone());
+    // Opt-in diagnostics for installed apps. Do not enable the dev server
+    // or log page URLs, app data or the contents of the manifest.
+    let trace = (std::env::var_os("KRATE_RENDERER_TRACE").as_deref() == Some("1".as_ref()))
+        .then(|| match backend {
+            Some(b) => format!("renderer={} window={}", b.name(), renderer.window),
+            None => format!("renderer={WEBVIEW} window=system"),
+        });
     let options = Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -684,6 +691,9 @@ fn run_windows(
         None => App::new(options),
     };
     let app = app.map_err(|e| e.to_string())?;
+    if let Some(trace) = trace {
+        log(trace);
+    }
     let handle = app.handle();
     shell.desk.attach(handle.clone());
     runtime.spawn(shell.theme.clone().follow());
