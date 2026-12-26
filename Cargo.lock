@@ -2223,6 +2223,8 @@ dependencies = [
  "krate-markdown",
  "krate-renderer",
  "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
  "oxc_diagnostics",
  "oxc_parser",
  "oxc_resolver",

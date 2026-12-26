@@ -204,7 +204,7 @@ The first pass:
   config, and a redirect is written with `statusCode: 308` for `permanent: true`
   and `307` for `false`, the statuses Next sends. Next sources keep their syntax,
   including a leading negative lookahead in a parameter such as
-  `/store/:slug((?!compare$)[^/]+)`. A redirect whose regex Go's RE2 engine
+  `/store/:slug((?!compare$)[^/]+)`. A redirect whose regex Rust's regex engine
   cannot run (lookbehind, a backreference) is written as a marked block
   (`// krate migrate: next.config redirects[i]`) at the start of the middleware
   function, creating `middleware.ts` when there is none, and an info line says

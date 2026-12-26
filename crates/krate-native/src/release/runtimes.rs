@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use krate_build::scriptc::{INSTALL, missing_linker};
 use krate_bundler::{BundleRequest, Bundler, EntryPoint, Platform, ScriptForm, ScriptOptions};
 use krate_diag::Diagnostic;
 
@@ -253,25 +254,15 @@ impl Child<'_> {
             problem(NO_TOOLCHAIN, message, hint)
         };
         let tool = program("scriptc").ok_or_else(|| {
-            let hint = "install it with npm install -g scriptc (needs Node 24 or later)";
-            missing("scriptc was not found on PATH".into(), hint.into())
+            missing("scriptc was not found on PATH".into(), INSTALL.into())
         })?;
         let here = *target == Target::default();
-        let linker = if here && target.os != "windows" {
-            "clang"
-        } else {
-            "zig"
-        };
-        let given = std::env::var_os("SCRIPTC_LINKER").is_some_and(|v| !v.is_empty());
-        if !given && program(linker).is_none() {
+        if let Some((linker, hint)) = missing_linker(!here) {
             let (os, arch) = (&target.os, &target.arch);
             let message = format!(
                 "{linker} was not found on PATH; scriptc links {os}/{arch} executables with it"
             );
-            return Err(missing(
-                message,
-                format!("install {linker}, or set SCRIPTC_LINKER"),
-            ));
+            return Err(missing(message, hint));
         }
         let mut c = Command::new(tool);
         c.arg("build").arg(self.bundle).arg("-o").arg(to);

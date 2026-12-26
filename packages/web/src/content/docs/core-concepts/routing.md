@@ -334,7 +334,7 @@ The response is never cached: ISR does not store it, it carries
 (`<Link>`, `router.push`) to a URL that answers 403 or 401 swaps the page in
 place like a 404 does: layout state is kept and back and forward work.
 
-Everything above holds in the Go server (`krate start`, `krate dev`) and in the
+Everything above holds in the Rust server (`krate start`, `krate dev`) and in the
 portable handler (`krate deploy --target node|vercel|netlify|cloudflare`).
 
 Two limits follow from how Krate renders:

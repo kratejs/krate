@@ -32,7 +32,7 @@ machine. A few formats need a platform tool; the table says which.
    native build` writes this when it finds a shell (see
    [Finding the shell](/docs/native/dev/#finding-the-shell)), and so does
    `krate native build --release` when it falls back to the prebuilt-shell
-   layout. No Go toolchain is needed. The shell finds `app/` next to itself, or
+   layout. Building Go or Rust host code still requires its toolchain. The shell finds `app/` next to itself, or
    in `Contents/Resources/app` inside a macOS bundle. The older pair
    `dist-native/krate-shell[.exe]` next to `dist-native/app/` is still packaged.
    With `app/` next to it the shell is that app: it refuses another app

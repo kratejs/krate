@@ -1,6 +1,6 @@
 ---
 title: Metadata routes
-description: sitemap.ts, robots.ts, manifest.ts, opengraph-image and twitter-image files, with ImageResponse drawing real PNGs at build time in pure Go.
+description: sitemap.ts, robots.ts, manifest.ts, opengraph-image and twitter-image files, with ImageResponse drawing real PNGs at build time in Rust.
 order: 7
 ---
 
@@ -136,7 +136,7 @@ export default async function Image({ params }: { params: Promise<{ slug: string
 
 ## What ImageResponse draws
 
-The image is drawn by a renderer written in Go: no headless browser, no native
+The image is drawn by a renderer written in Rust: no headless browser, no native
 module and no JavaScript dependency. It supports a defined subset and refuses the
 rest at build time. It is not a browser: do not expect arbitrary CSS to work.
 

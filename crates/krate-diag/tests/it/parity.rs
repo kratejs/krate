@@ -35,8 +35,13 @@ fn b64(s: &str) -> Vec<u8> {
 
 /// Codes with the meaning they had and a longer explanation. KR8011 is also
 /// reported for attributes, KR8358 no longer for en-US numbers, and KR7212 only
-/// for Go host code, since nothing else of a native release is compiled.
-const REWORDED: &[&str] = &["KR7212", "KR8011", "KR8358"];
+/// for Go host code, since nothing else of a native release is compiled. The other
+/// ones were about what 0.7 does not have: Go components, native plugins, API
+/// routes on scriptc, a shell compiled with the app.
+const REWORDED: &[&str] = &[
+    "KR7183", "KR7211", "KR7212", "KR7213", "KR7238", "KR7250", "KR7251", "KR7252", "KR7253",
+    "KR7254", "KR7255", "KR7256", "KR7257", "KR8011", "KR8350", "KR8358",
+];
 
 #[test]
 fn registry_matches_go() {

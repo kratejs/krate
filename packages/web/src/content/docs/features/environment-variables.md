@@ -98,8 +98,7 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 - **Plugins** - JavaScript and TypeScript plugins running in
   Opon.
 - **SSR / ISR / streaming pages** - the renderer, in Node or on Opon.
-- **`generateStaticParams`** - the embedded or bundled-runtime evaluation that
-  computes statically generated params.
+- **`generateStaticParams`** - Opon computes the route parameters at build time.
 
 In every case, on every runtime (Opon, Node, Bun, Deno) and in both
 `krate dev` and `krate serve`, `process.env` holds the shell environment plus the
@@ -167,56 +166,25 @@ limits. All are optional.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `KRATE_DEBUG` | unset | Re-throw internal panics with their original stack instead of reporting them as build errors. |
-| `KRATE_EXEC_TIMEOUT` | unset | Fallback timeout for external processes without a specific override (Go duration, e.g. `90s`). |
-| `KRATE_API_TIMEOUT` | `30s` | How long a JS/TS API route may take to return its response before it is answered with 504. A route's `export const maxDuration` overrides it. See [API routes](/docs/features/api-routes/#timeouts). |
-| `KRATE_GOAPI_TIMEOUT` | `15m` | Timeout for `go build` of the Go host (API routes + components). |
+| `KRATE_API_TIMEOUT_MS` | `30000` | How long a JS/TS API route may take to return its response before it is answered with 504. A route's `export const maxDuration` overrides it. See [API routes](/docs/features/api-routes/#timeouts). |
+| `KRATE_GOAPI_TIMEOUT` | `15m` | Timeout for `go build` of the Go API sidecar. |
 | `KRATE_GOAPI_TIDY_TIMEOUT` | `10m` | Timeout for `go mod tidy` when `go.tidy` is enabled. |
-| `KRATE_GIT_TIMEOUT` | `60s` | Timeout for `git` reads used by `lastUpdated`/sitemap. |
+| `KRATE_GIT_TIMEOUT` | `30s` | Timeout for MCP history queries to Git. |
 | `KRATE_ICON_CACHE_DIR` | unset | Directory of fetched `<Icon>` SVGs shared by every project on the machine, read before the Iconify API is asked and written beside the project's `.krate/cache/icons`. See [`<Icon>`](/docs/features/built-in-components/). |
 | `KRATE_INSTALL_TIMEOUT` | `30m` | Timeout for `krate plugin add` package installs. |
 | `KRATE_JS_ENGINES` | CPUs, at most 8 | The most engines that run server code inside the server (`ssr.apiRuntime: "opon"` and the like). See [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon). |
 | `KRATE_JS_MEMORY_MB` | `256` | Heap limit of each of these engines. |
 | `KRATE_JS_TIMEOUT` | `10s` | How long a script may run in one of these engines without a pause. |
 | `OPON_JIT` | on | `0` keeps the Opon engine from compiling hot code to machine code. `krate build`, `check` and `deploy` turn it off by themselves, as their scripts are short. |
-| `KRATE_MAX_MEMORY` | 3/4 of available memory | The most memory `krate build` and `krate dev` use, Node or Bun workers included: a size (`6G`, `4096M`, `2.5GiB`) or a percentage of the machine's or container's memory (`50%`). See [Build memory](#build-memory). |
 | `KRATE_PLUGIN_MAX_FILES` | `10000` | Max files a single plugin hook may emit. |
 | `KRATE_PLUGIN_MAX_FILE_BYTES` | `67108864` | Max size of a single plugin-emitted file. |
-| `KRATE_ALLOW_UNSAFE_OUTDIR` | unset | Allow an `outDir` that is a filesystem root or the project root (normally refused). |
 
-Set a timeout to `0` (or `off`) to disable it. Other operational variables
+Other operational variables
 include `KRATE_NO_BUILD_CACHE` (skip the disk build cache) and
 `KRATE_REQUIRE_E2E=1` (turn environment-missing test skips into failures).
 
-Browser and performance gates:
-
-| Variable | Default | Effect |
-|----------|---------|--------|
-| `KRATE_BROWSER` | unset | Selects `chromium`, `firefox`, or `webkit` for browser conformance and the React differential. |
-| `KRATE_HYDRATION_BUDGET_MS` | `1500` | Maximum island hydration time from navigation start in the browser conformance gate. CI uses `2500`. |
-| `KRATE_REACT_EXIT` | unset | Fail the React differential on any P0/P1 divergence (CI sets this). |
-| `KRATE_REACTBROWSER_REPORT` | unset | Write the React differential report to this path. |
-
 ## Build memory
 
-A build works within a memory budget: `KRATE_MAX_MEMORY` when set, otherwise
-three quarters of the memory available when the build starts. Inside a
-container (cgroup v2) the budget comes from the container's limit and what it
-already uses, not from the host's memory.
-
-The budget limits memory by slowing the build down, not by failing it:
-
-- The Go heap gets a soft limit (unless `GOMEMLIMIT` is set): half of the
-  budget, at least 4 GiB, and never more than the budget. The garbage collector
-  works harder as the heap nears it instead of growing into swap.
-- Pages, esbuild calls and build-time JavaScript renders start only while
-  memory allows. When the build's live data nears the budget, or the machine or
-  container runs short of memory, each kind of work runs one job at a time
-  until memory frees up. One job always runs, so the build always finishes.
-- Node build workers get a V8 heap limit of a quarter of the budget, between
-  1 GiB and 4 GiB. A worker that runs out of heap stops, and the embedded
-  engine runs the rest of the build, as for any worker failure.
-
-`krate build --profile` prints the budget and how often memory pressure held
-work back. To keep several builds on one machine within its memory, give each
-one a share, for example `KRATE_MAX_MEMORY=25% krate build`.
+For a large script-free static site, try `KRATE_STATIC_BATCH_SIZE=4096 krate build`.
+This sets the number of pages per batch. See [Build caching](/docs/cli/#build-caching)
+for restrictions and cache behavior.

@@ -200,6 +200,7 @@ export interface CacheConfig {
 }
 
 export interface SSRConfig {
+  /** @deprecated Does nothing since Krate 0.7. */
   rendererPort?: number;
   timeout?: number;
   maxCacheSize?: number;
@@ -209,12 +210,7 @@ export interface SSRConfig {
    * Least-recently-used entries are evicted to stay under it. Default 64.
    */
   cacheMemory?: number;
-  /**
-   * V8 old-generation heap limit of each Node process the server starts (SSR
-   * renderer and API sidecar workers), in MB. 0 (default) derives it from the
-   * container's memory limit when there is one; -1 leaves V8's default. A
-   * --max-old-space-size in NODE_OPTIONS wins.
-   */
+  /** @deprecated Does nothing since Krate 0.7. Set --max-old-space-size in NODE_OPTIONS. */
   nodeHeapLimit?: number;
   /**
    * What runs the middleware: "node" (default), "bun" or "deno" in a process
@@ -225,6 +221,8 @@ export interface SSRConfig {
    * What runs JavaScript API routes: "node" (default), "bun" or "deno" in a
    * process of their own, or "opon" inside the server, which then needs no
    * Node. A route with `export const runtime = "nodejs"` still runs in Node.
+   * "scriptc" (experimental) compiles the routes it accepts into a native
+   * server in `krate build`; the others run in Node.
    */
   apiRuntime?: RuntimeName | "scriptc";
   /** With `apiRuntime: "scriptc"`, fail the build when a route cannot be compiled. */

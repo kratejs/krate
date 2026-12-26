@@ -195,8 +195,9 @@ For a release, rollback is:
 
 The release workflow does not re-run the test suites. Its `CI on this commit` job
 requires a passed `Rust CI` run (a push to `rust` or a manual dispatch) of the exact
-commit. It waits while that run is in progress, starts one when the commit has none and
-is still the head of the branch, and stops the release as soon as a job of it fails. Fix
+commit. A merge passes at once when its pull request passed with the same files. It waits while that run is in progress, starts one when the commit has none and
+is still the head of the branch, and stops the release as soon as a job of it fails. A job whose
+machine GitHub lost runs again: no test of it failed. Fix
 it, or re-run the failed jobs when the cause was outside the repository, then start the
 release again.
 

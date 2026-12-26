@@ -146,6 +146,11 @@ for (const pg of plan.pages) {
       return fns.length > 0;
     };
   });
+  // Nothing is loaded from other sites: a test must pass without them.
+  await page.route((url) => url.origin !== base, (route) =>
+    route.request().resourceType() === "image"
+      ? route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' })
+      : route.fulfill({ status: 204 }));
   const rec = { errors: [], failures: [], requests: [] };
   page.on("pageerror", (e) => rec.errors.push(String(e && e.message ? e.message : e)));
   page.on("console", (m) => {

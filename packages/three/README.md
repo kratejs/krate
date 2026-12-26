@@ -1,18 +1,18 @@
-# @krate/three
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/three
 
-> **Labs.** `@krate/three` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+three.js scenes in JSX, with the react-three-fiber API. No React on the page.
 
-A [three.js](https://threejs.org) renderer for [Krate](https://krate.js.org).
-Scenes are written in JSX: `<Canvas>`, every three class as an element,
-pointer events, portals, `extend` and `createRoot`. Write scenes with Krate
-signals and the `createFrame`, `createThree`, `createLoader` and `createGraph`
-primitives, or with the API of
-[react-three-fiber](https://github.com/pmndrs/react-three-fiber) (`useFrame`,
-`useThree`, `useLoader`) as is.
+[![npm](https://img.shields.io/npm/v/@krate/three?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/three) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Docs](https://krate.js.org/docs/features/three/)
+
+## Install
 
 ```sh
-pnpm add @krate/three three
+npm install @krate/three three
 ```
+
+## Example
 
 ```tsx
 import { createSignal } from '@krate/runtime';
@@ -53,7 +53,8 @@ export default function Page() {
 }
 ```
 
-The same `Box` in React style, as react-three-fiber writes it:
+<details>
+<summary><b>The same box as react-three-fiber writes it</b></summary>
 
 ```tsx
 import { useRef, useState } from 'react';
@@ -81,15 +82,22 @@ function Box(props: { position: [number, number, number] }) {
 }
 ```
 
-`@krate/runtime` and `three` are peer dependencies. `@krate/three/drei` has drei's `OrbitControls`, `Environment` with
-`Lightformer` children, and `useGLTF`. In a `"use client"` component of a
-server-rendered page (a Preact island) the same imports resolve to an island
-build rendered by Preact, so the page ships no React runtime for the scene.
+</details>
 
-The scene is not part of the page's HTML: `<Canvas>` renders its wrapper and
-`<canvas>` element on the server, and the scene mounts in the browser.
+## What is in it
 
-Documentation: https://krate.js.org/docs/features/three/
+| For | What there is |
+|---|---|
+| **Elements** | `<Canvas>`, every three class as an element, pointer events, portals, `extend`, `createRoot` |
+| **With signals** | `createFrame`, `createThree`, `createLoader`, `createGraph` |
+| **As in react-three-fiber** | `useFrame`, `useThree`, `useLoader` |
+| **`@krate/three/drei`** | `OrbitControls`, `Environment` with `Lightformer`, `useGLTF` |
 
-Parts of this package are ported from react-three-fiber (MIT, Copyright (c)
-2019-2025 Poimandres); see [NOTICE](./NOTICE).
+The page's HTML has the `<canvas>`. The scene starts in the browser.
+
+Has code from react-three-fiber (MIT, Copyright (c) 2019-2025 Poimandres), see NOTICE.
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

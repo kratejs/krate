@@ -5,19 +5,19 @@ feature requests, documentation improvements, and pull requests.
 
 ## Getting Started
 
-Krate is a monorepo built with pnpm workspaces plus a Go compiler.
+Krate is a monorepo built with pnpm workspaces plus a Rust compiler.
 
 | Package | Location | Description |
 |---------|----------|-------------|
 | `@krate/core` | `packages/core` | npm wrapper + CLI entry point |
 | `@krate/runtime` | `packages/runtime` | Client-side runtime (signals, hydration, router) |
 | `@krate/components` | `packages/components` | Built-in component library |
-| Compiler | `packages/compiler` | Go compiler (lexer, parser, bundler, renderer) |
-| Docs example | `examples/` | Full docs site demonstrating the framework |
+| Compiler | `crates/` | Rust compiler (lexer, parser, bundler, renderer) |
+| Docs site | `packages/web/` | Full docs site demonstrating the framework |
 
 ### Prerequisites
 
-- [Go 1.26+](https://go.dev/dl/)
+- [Rust](https://rustup.rs/) 1.98 or later
 - [Node.js 20+](https://nodejs.org/)
 - [pnpm](https://pnpm.io/)
 
@@ -25,23 +25,19 @@ Krate is a monorepo built with pnpm workspaces plus a Go compiler.
 
 ```sh
 # Install JS dependencies (runtime, components, examples)
-pnpm install
+pnpm install --frozen-lockfile
+pnpm build
 
 # Build the compiler
-cd packages/compiler
-go build -o krate ./cmd/krate/
+cargo build -p krate-cli
 ```
 
 ### Running tests
 
 ```sh
-# Go compiler tests
-cd packages/compiler
-go test ./...
-
-# Build the docs example to smoke-test the full pipeline
-cd ../..
-./packages/compiler/krate build examples   # (or krate.exe on Windows)
+cargo test --workspace
+pnpm test:js
+./target/debug/krate-rs build examples
 ```
 
 ### Continuous Integration
@@ -54,8 +50,9 @@ Linux, Windows and macOS. The Go compiler's tests no longer run in CI.
 ## Project Layout
 
 ```
+crates/        Compiler, server, CLI and native shell
 packages/
-  compiler/    Go compiler (lexer, parser, bundler, renderer, build pipeline)
+  native/      Go SDK for native host code
   runtime/     Client-side runtime - signals, hydration, SPA router, resources
   components/  Built-in UI components (shadcn/ui-style)
   core/       npm CLI wrapper that downloads/executes the platform binary
@@ -68,21 +65,21 @@ examples/      Docs + feature demo site (also used for integration tests)
 1. Fork the repository and create a feature branch.
 2. Make your changes. Keep them focused and small.
 3. Add or update tests. New renderer/parser/bundler behavior should ship with
-   Go unit tests; new runtime behavior should be covered by the docs example.
-4. Run `go vet ./...` and `go test ./...` from `packages/compiler/`.
+   Rust tests. Cover runtime changes with Vitest.
+4. Format the files you changed with `rustfmt --edition 2024`, and run `cargo test --workspace`.
 5. Run `pnpm build` from the repo root to verify the JS packages compile.
-6. Open a pull request against `main`.
+6. Open a pull request against the target branch.
 
 ## Pull Request Guidelines
 
 - One logical change per PR. Keep the diff reviewable.
 - Use a descriptive title and reference related issues.
 - Update documentation (README, AGENTS.md) if user-facing behavior changes.
-- Verify CI passes: Go vet/tests, JS package build, and the `examples/` build.
+- Verify CI passes: Rust tests, JS package build, and the `examples/` build.
 
 ## Coding Conventions
 
-- **Go**: Follow standard `gofmt` formatting. Prefer small, single-purpose
+- **Rust**: Follow standard `rustfmt` formatting. Prefer small, single-purpose
   functions (~10-50 lines). The renderer pipeline is intentionally split into
   typed IR nodes - keep it that way rather than merging slot types.
 - **TypeScript**: Prefer signals and plain functions. No classes in the runtime.

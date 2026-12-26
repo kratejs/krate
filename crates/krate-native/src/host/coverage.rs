@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::process::Command;
 
+use krate_build::scriptc::{INSTALL, document, source_line};
 use krate_bundler::Bundler;
 use krate_diag::{Diagnostic, Severity};
 use oxc_sourcemap::SourceMap;
-use serde::Deserialize;
 
 use super::{Group, Options, SCRIPTC, split};
 use crate::step::{self, Step, program};
@@ -27,28 +27,6 @@ const NO_TOOLCHAIN: &str = "KR7236";
 const OWN: &str = "KR7237";
 const FAILED: &str = "KR7234";
 
-/// The document of `--print=diagnostics`.
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
-struct Document {
-    schema: String,
-    schema_version: u32,
-    diagnostics: Vec<Remark>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Remark {
-    code: String,
-    severity: String,
-    scope: String,
-    file: String,
-    line: u32,
-    column: u32,
-    message: String,
-    hint: String,
-}
-
 fn failed(message: String) -> Vec<Diagnostic> {
     vec![Diagnostic::error(message).with_code(FAILED)]
 }
@@ -63,8 +41,7 @@ pub fn check(
 ) -> Result<Option<Vec<Diagnostic>>, Vec<Diagnostic>> {
     let tool = program("scriptc").ok_or_else(|| {
         let message = "native.host.runtime scriptc: scriptc was not found on PATH";
-        let hint = "install it with npm install -g scriptc (needs Node 24 or later)";
-        vec![Diagnostic::new("krate.config", 1, 1, message, hint, "").with_code(NO_TOOLCHAIN)]
+        vec![Diagnostic::new("krate.config", 1, 1, message, INSTALL, "").with_code(NO_TOOLCHAIN)]
     })?;
     let mut config = project.config.clone();
     let mut native = crate::app::effective(&config);
@@ -109,29 +86,12 @@ pub fn check(
 
 /// Reads the document, with places in the files that people wrote.
 fn read(said: &str, root: &Path, group: &Group) -> Result<Vec<Diagnostic>, String> {
-    // Lines about its progress may stand around it.
-    let start = said.find("{\"schema\"").or_else(|| said.find('{'));
-    let json = match (start, said.rfind('}')) {
-        (Some(start), Some(end)) if start < end => &said[start..=end],
-        _ => said,
-    };
-    let document: Document =
-        serde_json::from_str(json).map_err(|e| format!("reading its diagnostics: {e}"))?;
-    if document.schema != "scriptc-diagnostics" {
-        return Err(format!("unexpected output (schema {:?})", document.schema));
-    }
-    if document.schema_version != 1 {
-        let version = document.schema_version;
-        return Err(format!(
-            "version {version} of its diagnostics is newer than this Krate understands (1)"
-        ));
-    }
+    let document = document(said)?;
     let map = std::fs::read_to_string(&group.map).unwrap_or_default();
     let map = SourceMap::from_json_string(&map).ok();
     let table = map.as_ref().map(SourceMap::generate_lookup_table);
     let bundle = krate_diag::paths::canonicalize(&group.bundle).ok();
-    let counts = |r: &&Remark| ["reached", "preflight", ""].contains(&&*r.scope);
-    let remarks = document.diagnostics.iter().filter(counts);
+    let remarks = document.diagnostics.iter().filter(|r| r.counts());
     Ok(remarks
         .map(|r| {
             let (mut file, mut line, mut column) = (r.file.clone(), r.line, r.column);
@@ -159,11 +119,9 @@ fn read(said: &str, root: &Path, group: &Group) -> Result<Vec<Diagnostic>, Strin
             } else {
                 &*r.hint
             };
-            let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
-            let source = text.lines().nth(line.saturating_sub(1) as usize);
+            let source = source_line(&root.join(&file), line);
             let message = format!("scriptc {}: {}", r.code, r.message);
             let (line, column) = (line.max(1) as i64, column.max(1) as i64);
-            let source = source.unwrap_or_default();
             let new = Diagnostic::new(&*file, line, column, message, hint, source)
                 .with_code(if own { OWN } else { REFUSED });
             if r.severity == "warning" {

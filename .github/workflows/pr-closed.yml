@@ -1,0 +1,43 @@
+name: Closed pull request
+
+# What a merged or closed pull request leaves behind: its runs, which hold
+# machines (Macs above all) that others wait for, and its caches, which no other
+# branch can read.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  stop:
+    name: Stop its runs
+    # The token of a pull request from a fork may only read.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.pull_request.head.ref }}
+      REF: refs/pull/${{ github.event.pull_request.number }}/merge
+    steps:
+      # Runs of the branch that are not for a pull request, such as a dry run of
+      # the release, go on.
+      - name: Cancel the runs that have not ended
+        run: |
+          for status in queued pending waiting in_progress; do
+            gh api --method GET "repos/$GH_REPO/actions/runs" -f event=pull_request -f branch="$BRANCH" -f status="$status" -f per_page=100 \
+              --jq '.workflow_runs[].id'
+          done | sort -u | grep -vx "$GITHUB_RUN_ID" | while read -r id; do
+            echo "cancelling $id"
+            gh run cancel "$id" || true
+          done
+
+      - name: Delete the caches
+        run: |
+          gh api --method GET "repos/$GH_REPO/actions/caches" -f ref="$REF" -f per_page=100 --jq '.actions_caches[].id' | while read -r id; do
+            gh api --method DELETE "repos/$GH_REPO/actions/caches/$id" || true
+          done

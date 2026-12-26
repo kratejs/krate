@@ -34,6 +34,9 @@ export async function jobsOf(call, runId) {
 const bad = new Set(['failure', 'timed_out', 'startup_failure']);
 export const failed = (job) => bad.has(job.conclusion);
 
+/** Whether GitHub lost the machine of a failed job: then none of its steps failed. */
+export const lost = (job) => failed(job) && (job.steps ?? []).length > 0 && !job.steps.some((s) => bad.has(s.conclusion)) && job.steps.some((s) => !s.conclusion);
+
 // eslint-disable-next-line no-control-regex
 const COLOR = /\u001B\[[0-9;]*m/g;
 

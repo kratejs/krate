@@ -1,13 +1,13 @@
-# @krate/web - the Krate documentation website
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> krate.js.org
 
-The site at [krate.js.org](https://krate.js.org), built with Krate itself. It
-is private (never published) and doubles as a large build smoke test. It uses
-the `docs` plugin with `@krate/base-docs-theme` (sidebar, edit links,
-feedback, full-text search), a typed `blog` content collection, sitemap,
-robots and feed plugins, build checks (a11y, SEO, budgets), a demos gallery
-and an in-browser playground that runs the compiler as WebAssembly.
+The website and docs of Krate, built with Krate. Private, never published.
 
-## Layout
+[![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[The site](https://krate.js.org) · [Writing docs](https://krate.js.org/docs/contributing/docs/)
+
+<details>
+<summary><b>Layout</b></summary>
 
 ```
 src/content/docs/   Documentation content (Markdown + MDX); also embedded into the compiler
@@ -23,6 +23,8 @@ public/             Static assets, redirects and headers; public/playground hold
 scripts/            Build, check and end-to-end scripts
 krate.config.ts     Framework config (docs plugin, content collections, SEO, feeds, checks)
 ```
+
+</details>
 
 ## Development
 
@@ -86,10 +88,3 @@ Docs search defaults to **Pagefind** in production (a post-build pass over the
 built HTML) and **docfind** (WASM) during `krate dev`, with a JSON index as the
 fallback. See the [search docs](https://krate.js.org/docs/features/search/)
 for the engine matrix.
-
-## Docs
-
-- [Playground](https://krate.js.org/docs/guides/playground/)
-- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/)
-- [Contributing to the docs](https://krate.js.org/docs/contributing/docs/)
-- [Benchmarks](https://krate.js.org/docs/guides/benchmarks/)

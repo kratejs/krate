@@ -49,6 +49,8 @@ impl std::fmt::Display for Addr {
 pub(crate) enum Ready {
     /// It accepts connections at the address it was given.
     Accepts,
+    /// The same, and it takes a port alone.
+    Port,
     /// It prints this and its port (0 on a socket). Such a host also stops
     /// when its stdin closes.
     Line(&'static str),
@@ -351,7 +353,7 @@ impl<T: Send + Sync + 'static> Process<T> {
             .envs(launch.vars.iter().map(|(k, v)| (k, v)))
             .envs((launch.env)(&addr))
             .stdin(match launch.ready {
-                Ready::Accepts => Stdio::null(),
+                Ready::Accepts | Ready::Port => Stdio::null(),
                 Ready::Line(_) => Stdio::piped(),
             })
             .stdout(Stdio::piped())
@@ -399,7 +401,7 @@ impl<T: Send + Sync + 'static> Process<T> {
                         status.unwrap_or_else(|e| e.to_string())
                     ))
                 }
-                Ready::Accepts => loop {
+                Ready::Accepts | Ready::Port => loop {
                     if let Ok(Some(st)) = child.try_wait() {
                         return Err(format!("the {label} host exited during startup ({st})"));
                     }
@@ -449,11 +451,13 @@ impl<T: Send + Sync + 'static> Process<T> {
 
     fn address(&self, ready: Ready) -> Result<Addr, String> {
         #[cfg(unix)]
-        if let Some(p) = self.socket_path() {
+        if !matches!(ready, Ready::Port)
+            && let Some(p) = self.socket_path()
+        {
             return Ok(Addr::Unix(p));
         }
         Ok(Addr::Tcp(match ready {
-            Ready::Accepts => free_port().ok_or("no free loopback port")?,
+            Ready::Accepts | Ready::Port => free_port().ok_or("no free loopback port")?,
             Ready::Line(_) => 0,
         }))
     }

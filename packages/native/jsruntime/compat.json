@@ -18,7 +18,7 @@
     "timers": {
       "title": "Timers",
       "section": "webapi/timers.js",
-      "description": "setTimeout and friends, queueMicrotask and performance, driven by the Go job loop.",
+      "description": "setTimeout and friends, queueMicrotask and performance, driven by the host event loop.",
       "requires": [],
       "globals": [
         "setTimeout",
@@ -55,7 +55,7 @@
     "url": {
       "title": "URL",
       "section": "webapi/url.js",
-      "description": "URL (parsed by the Go host) and URLSearchParams.",
+      "description": "URL (parsed by the host) and URLSearchParams.",
       "requires": [],
       "globals": [
         "URLSearchParams",
@@ -65,7 +65,7 @@
     "fetch": {
       "title": "Fetch, Request and Response",
       "section": "webapi/fetch.js",
-      "description": "Headers, Request, Response and fetch (performed by the Go host). The API and middleware runners always use this feature.",
+      "description": "Headers, Request, Response and fetch (performed by the host). The API and middleware runners always use this feature.",
       "requires": [
         "events",
         "url"
@@ -96,7 +96,7 @@
     "formdata": {
       "title": "Blob, File and FormData",
       "section": "webapi/formdata.js",
-      "description": "Blob, File and FormData, with multipart parsing in the Go host.",
+      "description": "Blob, File and FormData, with multipart parsing in the host.",
       "requires": [],
       "globals": [
         "Blob",
@@ -107,7 +107,7 @@
     "crypto": {
       "title": "Crypto",
       "section": "webapi/crypto.js",
-      "description": "crypto.getRandomValues, randomUUID and crypto.subtle (digest, HMAC and PBKDF2 in the Go host).",
+      "description": "crypto.getRandomValues, randomUUID and crypto.subtle (digest, HMAC and PBKDF2 in the host).",
       "requires": [],
       "globals": [
         "CryptoKey",
@@ -117,7 +117,7 @@
     "console": {
       "title": "Console",
       "section": "webapi/console.js",
-      "description": "console methods backed by the Go host.",
+      "description": "console methods backed by the host.",
       "requires": [],
       "globals": [
         "console"
@@ -444,7 +444,7 @@
       "api": "URL",
       "status": "partial",
       "feature": "url",
-      "notes": "WHATWG parsing (Go host); URL.canParse and URL.parse. Host parsing differs from Node: IPv6 literals are kept as written (no zero compression), numeric IPv4 forms (hex, octal, shortened) are not normalized, file://localhost keeps localhost and every blob: URL has origin \"null\". The username and password setters re-encode existing percent escapes, and the protocol setter applies special/non-special scheme switches that Node ignores.",
+      "notes": "The Rust host parses URLs. URL.canParse and URL.parse are available.",
       "tests": [
         "TestCompatLedgerBehavior/URL",
         "TestWebAPIMatrix/url parts",
@@ -572,7 +572,7 @@
       "api": "fetch",
       "status": "supported",
       "feature": "fetch",
-      "notes": "Performed by the Go host and buffered; honours cache and next.revalidate/tags options.",
+      "notes": "Performed by the host and buffered; honours cache and next.revalidate/tags options.",
       "tests": [
         "TestCompatLedgerBehavior/fetch",
         "TestFetchExists",
@@ -1177,7 +1177,7 @@
       "status": "not-supported",
       "feature": "node",
       "notes": "The Node Buffer global is not defined.",
-      "hint": "Use Uint8Array with TextEncoder/TextDecoder and atob/btoa, or set ssr.apiRuntime to \"node\" in krate.config.ts (an API route that imports { Buffer } from \"node:buffer\" is served by Node automatically)."
+      "hint": "Use Uint8Array with TextEncoder/TextDecoder and atob/btoa. Server code also has Buffer as listed above."
     },
     {
       "api": "global",
@@ -1213,8 +1213,8 @@
       "api": "node:*",
       "status": "by-design",
       "feature": "node",
-      "notes": "An API route that imports a node: builtin (or anything else esbuild leaves external) is marked nodeOnly in .krate/api-routes.json and served by the Node sidecar, so it is not scanned for this ledger. A middleware that does so is built for the Node sidecar and recorded as nodeOnly in .krate/middleware.json.",
-      "hint": "Nothing to do: the route or middleware runs on Node automatically. Set ssr.middlewareRuntime to \"node\" to make that explicit.",
+      "notes": "Opon supports the server modules listed above. Unsupported static Node imports in server code cause a build error (KR7160).",
+      "hint": "For code that needs Node, export const runtime = \"nodejs\" in that file.",
       "tests": [
         "TestAPIRouteNodeBuiltinIsNodeOnly"
       ]

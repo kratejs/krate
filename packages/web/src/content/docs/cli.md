@@ -31,6 +31,7 @@ The `krate` CLI is the single entry point for building and serving Krate sites.
 | `krate config [dir]` | Print the fully resolved configuration (`--schema` for the JSON Schema) |
 | `krate plugin add <pkg>` | Install a JavaScript or TypeScript plugin and print the config that registers it |
 | `krate mcp [dir]` | Start the MCP (Model Context Protocol) server (stdio, or `--http`) |
+| `krate native` | [Desktop apps](/docs/native/) with a system webview and host code |
 | `krate version` | Print the version |
 | `krate help [command]` | Print usage; `krate <command> --help` prints one command's usage |
 
@@ -131,11 +132,10 @@ variables for `.env`, lines for `.gitignore`).
 
 ## `krate build`
 
-Builds the site into `outDir` (default `dist`). The build empties `outDir` first,
-so it stops with `KR8350`, before deleting anything, when `outDir` is, or
-contains, the project root, `pagesDir` or `publicDir` (for example `outDir: ".."`
-or `"."`). A directory outside the project that holds none of those, such as
-`../site-dist`, is fine.
+Builds the site into `outDir` (default `dist`). Use a dedicated output
+directory. Krate stages files before publication and checks whether the
+existing output belongs to a Krate build. It preserves unrelated files
+such as `CNAME` in a previous build.
 
 ```sh
 krate build
@@ -155,24 +155,11 @@ krate build ./my-site
 | `--table` | Print the size of each route and its change since the last build |
 | `--simple` | Plain output, without the progress tree |
 | `--mode <name>` | Set the environment mode (like `KRATE_ENV`); loads `.env.<name>` and is passed to a function-form `defineConfig` |
+| `--keep-going` | Publish successful pages even if others fail. The command still exits with an error. |
+| `--replace-out-dir` | Allow replacement of an output directory that Krate did not create. Back up files you need first. |
 
-With `--profile`, the build prints its phases (`build:*`, which add up to the
-total), then each phase's steps under it with the time no step accounts for as
-`(untracked)`: the write and tools phases, every step of a page summed over the
-pages (`page:*`, which add up to `page:total`; pages build in parallel, so the
-sums exceed the wall time), and the island steps. Work that runs beside the
-pages is listed as `parallel:*` (API routes, server render modules, server
-bundles) and `batch:*` (the batched check builds of client components and the
-resource-hint renders), followed by every esbuild call, counted and timed by
-the function that made it. `--cpuprofile <path>` writes a Go CPU profile whose
-samples carry `phase` and `esbuild` labels (`go tool pprof -tags`).
-
-A successful build ends with the number of pages and the time it took:
-
-```text
-  Building /home/me/site -> /home/me/site/dist
-  Done! 5 pages (built in 0.954s)
-```
+With `--profile`, Krate reports stage timings, cache reuse and output changes.
+Builds stage files under `.krate/` before publishing them.
 
 While it runs, a terminal shows what is being worked on, with counts where the
 amount is known. The tree goes away when the build ends:
@@ -221,55 +208,18 @@ HTML that links a stylesheet or script that does not exist.
 
 ## Build caching
 
-`krate build` keeps a cross-run cache under `.krate/cache/build/`. On a rebuild,
-Krate can skip bundling, compilation and emission for a page when its source,
-imports, layouts, content dependencies and configuration are unchanged.
-The cache covers pages rendered at request time and the concrete pages that
-`generateStaticParams` expands.
+Krate stores compiled pages, modules and bundles in `.krate/cache/build/`.
+The index records the inputs each entry used. The compiler checks file contents,
+the runtime, configuration and lockfile before reusing work. A page that reads
+one article can survive an edit to another article in the same collection.
 
-Krate validates collections and enumerates routes on every full build. A
-static page that selects one entry by exact slug can reuse its result when
-a different article changes. A list that reads only slugs, paths and metadata
-can also survive a body edit. Pages with dynamic reads, content-dependent
-layouts or unrecognized access patterns keep the broader collection check.
-Use `krate build --profile` to compare page hits and misses. A dynamic route
-template still runs even when all of its concrete pages are cache hits.
+Use `krate build --profile` to check reuse. Run `krate clean --cache` after
+editing an installed dependency in place, or set `KRATE_NO_BUILD_CACHE=1` to
+skip the build cache. Protect cached output as you would your server bundles.
 
-The site-wide steps after the pages are kept the same way, each replayed when
-what it depends on and every file it read are unchanged:
-
-- the check build of every `"use client"` component (`.krate/cache/build/chunks/`):
-  it bundles the component with its whole import graph;
-- the server render modules of client components, each page's server bundle,
-  the linking of the server bundles, and the island chunks
-  (`.krate/cache/build/esbuild/`);
-- the prerender of an async page that turned out to need request-time rendering
-  (it calls `headers()`, `cookies()` and the like): it is not rendered again
-  while its server code is unchanged. A page whose prerender produced HTML is
-  always rendered again, since that HTML may come from data read at build time;
-- the `.br` and `.gz` siblings of precompressed assets (`.krate/cache/precompress/`),
-  by the content they encode.
-
-So an edit rebuilds only the pages that import the edited file, and the
-site-wide steps that read it. Installed packages are covered by the lockfile
-(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` or `bun.lock`) rather than
-by their files, so after editing a file under `node_modules` by hand, run
-`krate clean --cache` or build with `KRATE_NO_BUILD_CACHE=1`. To keep the cache between CI or Docker builds,
-persist `.krate/cache` (for example as a BuildKit cache mount). Environment
-values reach the keys only as hashes, but the cache holds copies of build
-output, server bundles included: protect it as you would `dist`.
-
-The cache is transparent and always produces identical output. It is disabled
-automatically when a page can't be faithfully replayed:
-
-- when `sourcemap` is enabled,
-- when a native plugin registers per-page hooks (`AfterParse`,
-  `AfterMarkdownParse`, `AfterRender`, `AfterPage`), or
-- when any community (JS/TS) plugin is configured, since its hooks can't be
-  statically verified.
-
-Set `KRATE_NO_BUILD_CACHE=1` to force a clean build, and run `krate clean` to
-remove the cache.
+For large static sites without scripts, islands or server routes, set
+`KRATE_STATIC_BATCH_SIZE` to a positive page count. Batching disables the
+build and compression caches.
 
 ### Change report
 
@@ -308,7 +258,10 @@ restart only when nothing changed.
 
 ## `krate dev`
 
-Starts a build + HTTP dev server with hot reload.
+Starts the development server with hot reload. Pages build on first request.
+Use `--eager` to build them all before serving or `--warm` to build unvisited
+pages in the background while idle. With `--port 0`, Krate chooses a free
+port and prints the URL. This also works for `serve` and `start`.
 
 ```sh
 krate dev
@@ -612,14 +565,14 @@ krate deploy --target node
 | `vercel` | `vercel.json` at the project root (redirects, rewrites, headers, `outputDirectory`) |
 | `gh-pages` | `.nojekyll`, `404.html` |
 | `docker` | `Dockerfile` + `.dockerignore` at the project root (runs `krate serve`) |
-| `node` | `dist/.krate/server/server.mjs`, a plain Node server (SSR, ISR, API routes, actions, middleware; no Go binary) |
+| `node` | `dist/.krate/server/server.mjs`, a plain Node server (SSR, ISR, API routes, actions, middleware; no Krate binary) |
 
 For a project with server features, `vercel`, `netlify` and `cloudflare` write
 the server as well: `.vercel/output/` (Build Output API v3, with a Node.js
 function), `netlify/functions/krate.mjs` + `netlify/server/krate-server.mjs` + `netlify.toml`, and
 `.krate/deploy/cloudflare/worker.mjs` + `wrangler.jsonc`.
 
-Go and Rust API routes, Go components and a custom API sidecar cannot run on the
+Go and Rust API routes and a custom API sidecar cannot run on the
 serverless targets: `krate deploy` fails naming them (use `--target docker`).
 Static-only hosts (`gh-pages`) fail for projects with server features unless you
 pass `--static-only`, which publishes only the static pages.
@@ -655,7 +608,7 @@ the packages never drift apart:
 
 ```sh
 krate upgrade                 # the newest version of your channel (see below)
-krate upgrade 0.5.1           # a specific version
+krate upgrade 0.7.0-alpha.8           # a specific version
 krate upgrade next            # a dist-tag
 krate upgrade --dry-run       # show the plan and the commands, change nothing
 krate upgrade --global        # upgrade the globally installed CLI instead
@@ -686,7 +639,7 @@ Passing a directory (`krate upgrade ./site`) targets another project. See
 ## `krate info`
 
 Prints a Markdown report to paste into a bug report: the krate version, OS and
-architecture, Go and Node versions, the package manager and its version, the
+architecture, Node version, the package manager and its version, the
 installed `@krate/*` package versions, and a short config summary (output mode,
 runtime, directories, base path, plugin names).
 
@@ -752,8 +705,7 @@ output directory cannot delete your sources. `krate build` applies the same chec
 ## `krate go:init`
 
 Sets up the Go workspace so editors resolve the helper imports
-(`github.com/kratejs/krate/packages/compiler/goext/...`) for Go API routes and
-Go components. It:
+(`github.com/kratejs/krate/packages/compiler/goext/...`) for Go API routes. It:
 
 - vendors the helper module under `.krate/goext`,
 - writes a project `go.mod` (only when one is absent) and a `go.work`,
@@ -765,12 +717,11 @@ krate go:init
 
 Safe to run repeatedly; it never overwrites an existing `go.mod`, `go.work`, or
 user-authored workspace. See
-[Go Components](/docs/features/go-components/) and
 [API Routes](/docs/features/api-routes/).
 
 ## `krate version`
 
-Prints the version of the native compiler binary (`krate v<version>`), which is
+Prints the version of the native compiler binary (`krate v<version> (rust)`), which is
 the code that actually runs. `krate --version` and `krate -v` do the same. When
 it differs from the `@krate/core` npm package, a warning goes to stderr; reinstall
 to get the matching platform package.

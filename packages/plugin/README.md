@@ -1,13 +1,10 @@
-# @krate/plugin
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/plugin
 
-TypeScript types and helpers for writing [Krate](https://krate.js.org) plugins:
-JavaScript community plugins, Go-plugin descriptors, markdown transforms,
-custom quality-check rules and docs themes. It is for plugin and theme authors;
-an app that only uses plugins does not need it.
+Types and helpers for writing Krate plugins, check rules and docs themes.
 
-The `define*` helpers are identity functions that exist for type checking. They
-are erased when Krate bundles a plugin for its embedded engine Opon, so a
-plugin works without this package present at run time.
+[![npm](https://img.shields.io/npm/v/@krate/plugin?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/plugin) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Creating plugins](https://krate.js.org/docs/guides/creating-plugins/) · [Quality checks](https://krate.js.org/docs/features/quality-checks/) · [Docs themes](https://krate.js.org/docs/guides/customizing-docs/)
 
 ## Install
 
@@ -15,12 +12,9 @@ plugin works without this package present at run time.
 npm install -D @krate/plugin
 ```
 
-Node 20 or newer. `@krate/core` depends on this package for its config types.
+Only needed to write a plugin, not to use one. The helpers disappear when Krate bundles the plugin.
 
-## Usage
-
-A JS plugin is a module with a `hooks` export and a default factory used from
-`krate.config.ts`:
+## Example
 
 ```ts
 // plugins/demo/index.ts
@@ -46,6 +40,8 @@ export default function demoPlugin(options: DemoOptions = {}) {
 }
 ```
 
+Use it in the config:
+
 ```ts
 // krate.config.ts
 import { defineConfig } from "@krate/core";
@@ -54,36 +50,22 @@ import demoPlugin from "./plugins/demo";
 export default defineConfig({ plugins: [demoPlugin({ greeting: "Hi" })] });
 ```
 
-## Exports
+## What is in it
 
-- Plugins: `definePlugin`, `definePluginHooks`, `defineGoPlugin`, and the types
-  `PluginHooks`, `PluginDescriptor`, `GoPluginDescriptor`, `PluginOutput`,
-  `Krate`.
-- Hook contexts: `BuildContext`, `BuildResultContext`, `ParseContext`,
-  `MarkdownContext`, `RenderContext`, `PageContext`, `ServeRequestContext`,
-  `ServeResponseContext`, and their result types. The nine hooks are
-  `BeforeBuild`, `AfterParse`, `AfterMarkdownParse`, `AfterRender`,
-  `GenerateRoutes`, `AfterPage`, `AfterBuild`, `ServeRequest` and
-  `ServeResponse`.
-- Markdown: `defineMarkdownPlugin(transform)` for an `AfterMarkdownParse`
-  transform listed under `markdown.plugins`.
-- Checks: `defineCheckRule(fn)` for custom rules listed under `checks.custom`.
-- Docs themes: `defineDocsTheme` and the docs option types
-  (`DocsLayoutProps`, `DocsSidebarItem`, `DocsSearchOptions`, ...).
-- AST: `AstNode`, `AstNodeOf`, `AST_KINDS`, `isAstKind` and related types for
-  plugins that inspect the parsed program.
+| For | What there is |
+|---|---|
+| **Plugins** | `definePlugin`, `definePluginHooks`, `PluginOutput`, `Krate`, and a type for the context of each hook |
+| **Markdown** | `defineMarkdownPlugin`, for `markdown.plugins` |
+| **Checks** | `defineCheckRule`, for `checks.custom` |
+| **Docs themes** | `defineDocsTheme` and the types of its options |
+| **Syntax tree** | `AstNode`, `AstNodeOf`, `AST_KINDS`, `isAstKind` |
 
-Go plugins are written against the Go SDK in `packages/compiler/pluginsdk`;
-`defineGoPlugin` only types the npm descriptor that points at the binaries.
+The hooks: `BeforeBuild`, `GenerateRoutes`, `AfterParse`, `AfterMarkdownParse`, `AfterRender`,
+`AfterPage`, `AfterBuild`, `ServeRequest` and `ServeResponse`.
 
-## Docs
+Krate 0.7 does not run Go plugins, so `defineGoPlugin` has no use there.
 
-- [Plugins](https://krate.js.org/docs/features/plugins/)
-- [Creating plugins](https://krate.js.org/docs/guides/creating-plugins/) - hooks, the `krate` capability API, Go plugins
-- [Quality checks](https://krate.js.org/docs/features/quality-checks/) - custom rules
-- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) - docs themes
-- [Config reference](https://krate.js.org/docs/reference/config/) - `markdown.plugins` and `checks.custom`
+---
 
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

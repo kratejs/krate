@@ -21,7 +21,7 @@ export default defineConfig({
       contentDir: "src/content/docs",
       title: "My Docs",
       theme: baseDocsTheme(),
-      search: { enabled: true, engine: "pagefind" }, // recommended; "docfind" | "json"
+      search: { enabled: true, engine: "pagefind" }, // or "json"
       links: [{ icon: "lucide:github", url: "https://github.com/me/project" }],
     }),
   ],
@@ -61,7 +61,7 @@ The generated page passes render props only, so a theme can lay out the sidebar,
 breadcrumbs, search, and footer however it likes.
 
 It also writes `docs/data/sidebar.json` and `docs/data/search-index.json` plus
-the search assets (Pagefind bundle, or docfind WASM) under `docs/search/`.
+the client under `docs/search/`. Pagefind writes its bundle under `pagefind/`.
 
 ## File conventions
 

@@ -149,11 +149,10 @@ fastest.
 ### Native TypeScript routes with scriptc (experimental)
 
 `ssr.apiRuntime: "scriptc"` compiles the TypeScript routes that
-[scriptc](https://scriptc.dev) accepts into one native executable at
-`krate build`. `krate serve` starts that executable next to the host and sends
-the compiled routes to it; every other route runs where it ran before. It is
-experimental and production only: scriptc compiles a subset of TypeScript, and
-the support is tied to the scriptc version you install.
+[scriptc](https://scriptc.dev) accepts into one native server at `krate build`.
+`krate start` and `krate serve` run it beside the server and send it those routes;
+every other route runs on Node. It is experimental: scriptc compiles a subset of
+TypeScript, and what it takes depends on its version.
 
 ```typescript
 export default {
@@ -161,68 +160,34 @@ export default {
 };
 ```
 
-What you need at build time: `scriptc` on `PATH` (`npm install -g scriptc`, which
-needs Node 24 or later to run) and the linker it uses, `clang` on macOS and glibc
-Linux (or `zig`; set `SCRIPTC_LINKER` to use another). Nothing is needed to run
-the build output beyond the executable the build wrote. A missing tool fails the
-build with [`KR7236`](/docs/reference/diagnostics/#kr7236) and says what to
-install, unless no route can be compiled.
+To build, you need scriptc on `PATH` (`npm install -g scriptc`, with Node 24 or
+later) and a linker: `clang`, or `zig` on Windows. `SCRIPTC_LINKER` names another
+one. A missing tool stops the build with [`KR7236`](/docs/reference/diagnostics/#kr7236).
+A machine that runs the build needs none of them, and no Node when every route is
+compiled and nothing else needs it. Build on the platform you deploy to.
 
-How routes are chosen:
+A route is compiled when it
 
-- The build compiles the **original route sources** (`src/api/**/*.ts`), not the
-  bundles, so scriptc sees your types and runs typed code on its fast path.
-  It generates `.krate/api-scriptc/main.ts` (named imports of each route's
-  `GET`, `POST`, ... exports and a small `node:http` server) and compiles it
-  to `.krate/api-scriptc-server`.
-- Each route is first checked with `scriptc coverage --fail-on=blockers`. A route
-  with a blocker is not compiled: it keeps its embedded-runtime bundle and runs
-  where it would without scriptc, and the build prints a [`KR7238`](/docs/reference/diagnostics/#kr7238)
-  warning at the line scriptc rejects, with its hint. Set `ssr.scriptcStrict: true` to make
-  each of those an error instead.
-- A route also stays off scriptc, with the reason in the warning, when it has a
-  default export or `export *` (scriptc rejects default exports), exports no
-  HTTP method by name, or is Node-only (it imports a native addon or a Node
-  built-in the embedded runtime cannot run). Node-only routes keep going to the
-  Node sidecar.
-- `.krate/api-scriptc.json`, next to `api-routes.json`, records the runtime of
-  every route (`scriptc`, `opon` or `node`) and the reason for each fallback.
+- exports its handlers by name (`export function GET`), without a default export
+  or `export *`;
+- uses web standards. The compiled server has no `request.cookies`,
+  `request.nextUrl`, `cookies()`, `headers()`, `draftMode()`, `after()`,
+  `revalidatePath()` or `revalidateTag()`, and no `@krate/*` or `next/*` modules.
+  The build looks for these by name, also in the modules of your project that the
+  route imports;
+- does not ask for Node with `export const runtime = "nodejs"`;
+- passes `scriptc coverage`, which also checks its types.
 
-How the executable behaves: it answers only the Krate host (the per-process
-secret, as the Node sidecar does), so middleware, CSRF, body limits and route
-budgets (`maxDuration`, answered `504`) still apply in front of it. It returns
-`405` with `Allow`, an automatic `OPTIONS` answer, `HEAD` from `GET`, `500` with
-no error detail for a thrown error, a `Content-Length` for a complete body and
-streams other bodies as they are produced. `krate serve` restarts it if it exits
-and stops it on shutdown.
+The build warns about each other route with [`KR7238`](/docs/reference/diagnostics/#kr7238),
+at the line that keeps it on Node. Set `ssr.scriptcStrict: true` to make that an
+error. `.krate/scriptc-api/routes.json` lists where each route runs.
 
-Limits to know about:
+Middleware, the CSRF check, body limits and `maxDuration` (`504`) work as for other
+routes. `request.signal` aborts when the client goes away. `[id]` and `[...rest]`
+params are strings in a plain object.
 
-- `krate dev` never compiles: it runs every route as without scriptc
-  (and says so once), so a route can pass in dev and fall back in the build. Run
-  `krate build` to see the warnings.
-- The compiled server does not provide `request.cookies`, `request.nextUrl`,
-  `after()`, `revalidatePath()`, `revalidateTag()` or the request-store helpers
-  (`cookies()`, `headers()`, `draftMode()`), and a route cannot import `@krate/*`
-  or `next/*` modules. The build finds these before compiling: a route that
-  uses one, or imports a local module under the project root that does,
-  is not compiled. It falls back to the embedded runtime with a
-  [`KR7238`](/docs/reference/diagnostics/#kr7238) warning at the file and line of
-  the use (an error with `ssr.scriptcStrict`). The check is by name, so it can
-  report a local function that happens to be called `headers`; rename it or
-  keep the route on the default runtime. `request.signal` works: it aborts
-  when the client disconnects. The list shrinks as the server gains features.
-- Dynamic route params are passed as a plain object, as for the other runtimes.
-  There is no `eval`, `new Function`, `vm` or dynamic `import()`.
-- Routes are compiled together: one coverage-clean entry is built, so a scriptc
-  version that rejects the generated server (not your code) fails the build with
-  [`KR7237`](/docs/reference/diagnostics/#kr7237) rather than falling back.
-- The executable is built for the machine that runs `krate build`. Build on the
-  platform you deploy to.
-
-To check a route by hand, run scriptc on the entry the build generated:
-`scriptc coverage .krate/api-scriptc/main.ts --fail-on=blockers`, or compile
-one route's handlers into a scratch entry the same way.
+`krate dev` does not compile routes: they run on Node there, so run `krate build` to
+see the warnings.
 
 ### The request
 
@@ -300,7 +265,7 @@ on the Node and Bun sidecars alike:
 - `req.body`: parsed by content type: JSON (`{}` when empty) and
   `application/x-www-form-urlencoded` become objects, anything else is the
   text. An invalid JSON body is answered `400`, and a body over the limit
-  (1 MB by default) `413`.
+  returns `413`.
 - `res.status(code)`, `res.json(value)`, `res.send(value)` and
   `res.redirect([status,] url)` (307 by default).
 
@@ -331,7 +296,7 @@ Static route handlers support:
   optional `[[...slug]]` segments are expanded from `generateStaticParams()` and
   passed via `context.params` (which can be read directly or awaited).
 - **`ImageResponse`:** a `.tsx` handler returning `new ImageResponse(...)` from
-  `@krate/runtime/og` is drawn in pure Go at build time into PNG files.
+  `@krate/runtime/og` is drawn by the Rust compiler at build time into PNG files.
 - **Extensionless `Content-Type` headers and directory collisions:** when an
   output URL has no file extension (such as `/cards/intro` returning `image/png`
   or `/notes/intro` returning `text/markdown; charset=utf-8`), Krate records the
@@ -384,8 +349,8 @@ Krate reads the value when it builds the route, so it must be a constant
 positive whole number of seconds (`60` or `5 * 60`, at most 3600). Anything else
 (a variable, `0`, `1.5`) is ignored with a [`KR8601`](/docs/reference/diagnostics/#kr8601)
 warning and the route keeps the default. A route without `maxDuration` uses
-`KRATE_API_TIMEOUT` (a Go duration such as `45s`, default `30s`), which is also
-the default for routes that do not set one.
+`KRATE_API_TIMEOUT_MS` on the Rust server. Set a positive number of
+milliseconds, for example `45000` for 45 seconds. The default is `30000`.
 
 How each target applies it:
 
@@ -536,7 +501,7 @@ the module config, so unchanged routes skip `go build`. See
 
 You can run your own HTTP service (any language) and let Krate forward `/api/*`
 to it. Krate forwards the request first; if your service returns `404`, the
-request falls through to Krate's built-in Go and TypeScript routes, and finally to a
+request falls through to Krate's built-in API routes, and finally to a
 `404` if nothing matches. Because the sidecar sees the full path, it can own
 dynamic routes itself (`/api/users/123`, `/api/blog/2024/hello`) with no route
 declaration:

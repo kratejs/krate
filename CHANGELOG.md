@@ -7,16 +7,35 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## 0.7.0-alpha.8 (2026-12-26)
 
-Fixes for what 0.7.0-alpha.7 did worse than 0.5 in a large app: blank pages, dead table rows, open menus and a late first
-paint.
+A security fix for pages cached with `revalidate`, API routes on scriptc, and fixes for what 0.7.0-alpha.7 did worse than
+0.5 in a large app: blank pages, dead table rows, open menus and a late first paint.
+
+### Security
+
+- **Cached pages.** `krate start` could show one visitor's content to others: a page with `revalidate` was cached when a
+  part inside `<Suspense>` read `cookies()` or `headers()` after the rest of the page was done. Such a page is now
+  rendered for each visitor. Only the 0.7 alphas had this, and only with `krate start` and `krate serve`.
+
+### Added
+
+- **API routes on scriptc** (experimental) are back: with `ssr.apiRuntime: "scriptc"`, `krate build` compiles the
+  TypeScript routes that [scriptc](https://scriptc.dev) accepts into one native server. The others run on Node, with a
+  warning that says why. The 0.7 alphas read the setting and ran every route on Node.
+- **Docs for 0.7.** The docs describe the Rust compiler, with a guide for
+  [upgrading from 0.6](https://krate.js.org/docs/guides/upgrading/#from-06-to-07). Every README is new.
 
 ### Changed
 
+- **Settings that did nothing.** The build warns about `ssr.rendererPort` and `ssr.nodeHeapLimit`: 0.7 does not use them.
+- **Error codes.** The explanations of codes about Go components and native plugins say what 0.7 does.
 - **Less JavaScript.** A component of a `"use client"` file that only draws elements (no state, hooks, handlers,
   components or browser globals) is markup when a server component renders it, and sends no code to the browser.
 
 ### Fixed
 
+- **Query strings.** A page with `revalidate` that reads `searchParams` or `useSearchParams()` is rendered per request, as
+  in Next.js. Everyone got the page of the first visitor's query.
+- **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
 - **Navigation.** A link to a page with another layout no longer blanks the site with a `NotFoundError` from
   `insertBefore`. The title of the new page is announced to screen readers again.
 - **Tables.** Client components in a table that a server component renders work again. Their rows showed twice, did not
@@ -29,6 +48,8 @@ paint.
   no second link, and `preloadLimit` counts the fonts of a page, not of each stylesheet.
 - **Error pages.** Each route group can have its own `error.tsx`, `404.tsx` or other status page.
 - **Hydration.** `useSyncExternalStore` uses its server snapshot on the server and for the first render, as React does.
+- **`krate dev`.** An edit that lands while a not-found page is made no longer answers with a bare "404 page not found",
+  and pages built by `--eager` stay when the system tells late of files that did not change, as macOS does.
 - **Mac disk images.** Packaging an app as a `.dmg` no longer fails now and then with "No space left on device".
 
 ## 0.7.0-alpha.7 (2026-12-25)
@@ -796,7 +817,7 @@ Upgrading from 0.4: see the Breaking list below and
 - `krate migrate nextjs` moves `@react-three/fiber` and `@react-three/drei` code to `@krate/three` when every
   fiber and drei API the project's modules use is provided, and adds `@krate/three` to `package.json`. The 3D
   pages then stop shipping React, react-dom and a second copy of the React libraries around the canvas (on
-  DigitalDesigns, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
+  one large app, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
   `<Environment preset>`, fiber's `reconciler`, a package built on fiber) keeps every fiber module on the
   real-React island, and the report names each blocking use.
 - `@krate/three/drei`: drei's `OrbitControls`, `Environment` (rendered from `Lightformer` children, or a `map`),

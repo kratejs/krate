@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decide } from './release-ci-gate.mjs';
+import { lost } from './release-github.mjs';
 
 const sha = 'abc123';
 const run = (over) => ({ head_sha: sha, event: 'push', status: 'completed', conclusion: 'success', ...over });
@@ -38,4 +39,13 @@ test('cancelled runs say nothing, so CI is dispatched', () => {
 
 test('schedule runs count as full runs', () => {
   assert.equal(decide([run({ event: 'schedule' })], sha).action, 'pass');
+});
+
+test('a lost machine is not a failed test', () => {
+  const step = (name, conclusion) => ({ name, conclusion });
+  const job = (...steps) => ({ conclusion: 'failure', steps });
+  assert.equal(lost(job(step('Set up', 'success'), step('Run the suites', null), step('Post', null))), true);
+  assert.equal(lost(job(step('Set up', 'success'), step('Run the suites', 'failure'), step('Post', 'success'))), false);
+  assert.equal(lost(job()), false);
+  assert.equal(lost({ conclusion: 'success', steps: [step('Set up', null)] }), false);
 });

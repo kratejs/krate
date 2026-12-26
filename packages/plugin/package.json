@@ -1,7 +1,7 @@
 {
   "name": "@krate/plugin",
   "version": "0.1.0",
-  "description": "TypeScript types and helpers for writing Krate plugins (JS community plugins, Go plugin descriptors, and docs themes).",
+  "description": "TypeScript types and helpers for writing Krate plugins (hooks, check rules and docs themes).",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://krate.js.org",

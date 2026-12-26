@@ -1,6 +1,6 @@
 ---
 title: Version Matrix
-description: Supported React, Preact, Node, Bun, Deno, Go, and browser versions.
+description: Supported React, Preact, Node, Bun, Deno, Go, Rust, and browser versions.
 order: 15
 ---
 
@@ -27,7 +27,7 @@ documented island limit (for example `useFormStatus` is idle).
 
 | Runtime | Versions | Scope |
 | --- | --- | --- |
-| Node.js | 20, 22, 24, 26 | API routes, server actions, SSR, `generateStaticParams` |
+| Node.js | 20, 22, 24, 26 | API routes, server actions, SSR |
 | Bun | not tested in CI | `ssr.apiRuntime: "bun"` |
 | Deno | not tested in CI | `ssr.apiRuntime: "deno"` |
 
@@ -43,11 +43,12 @@ projects should use an active or maintenance LTS line (22, 24, or 26).
 
 | Component | Coverage |
 | --- | --- |
+| Rust | 1.98 minimum for the compiler workspace |
 | Go | The version in `packages/compiler/go.mod`, for Go API routes, on Ubuntu, macOS, and Windows |
 | Chromium, Firefox, WebKit | Hydration, islands and routing in each browser |
 | Node package manager | pnpm 11.9.0 (CI and repo `packageManager`) |
 
-Node is required for sidecars and for JavaScript package tooling. The core
+Node runs the npm wrapper and the default JavaScript sidecar. Opon runs in process. The core
 compiler itself is a single native binary; static sites do not need Node at runtime.
 
 ## Release gate

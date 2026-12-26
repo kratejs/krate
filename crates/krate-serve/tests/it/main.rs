@@ -14,6 +14,9 @@ mod islands;
 mod options;
 mod route_params;
 mod rust_api;
+// The stand-in is a script.
+#[cfg(unix)]
+mod scriptc;
 mod serve;
 mod serve_hooks;
 mod server_calls;

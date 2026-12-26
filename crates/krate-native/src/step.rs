@@ -2,9 +2,7 @@
 //! goes on is shown on the way: in the display of the build where there is one,
 //! and as plain lines in a log.
 
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -49,22 +47,7 @@ pub(crate) struct Output {
     pub text: String,
 }
 
-/// A program of PATH. Tools of npm are `.cmd` files on Windows.
-pub(crate) fn program(name: &str) -> Option<PathBuf> {
-    program_in(name, &std::env::var_os("PATH")?)
-}
-
-/// A program of a list of directories.
-pub(crate) fn program_in(name: &str, path: &OsStr) -> Option<PathBuf> {
-    let endings: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &[""]
-    };
-    std::env::split_paths(path)
-        .flat_map(|dir| endings.iter().map(move |e| dir.join(format!("{name}{e}"))))
-        .find(|p| p.is_file())
-}
+pub(crate) use krate_build::toolrun::{program, program_in};
 
 /// `47s` or `2m05s`.
 fn shown(d: Duration) -> String {

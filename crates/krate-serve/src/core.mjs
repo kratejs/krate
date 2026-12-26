@@ -129,6 +129,23 @@ function thenable(rec) {
   });
 }
 
+// The query of a request. A render that looks at it is of this request alone,
+// so it is not cached (the same as for cookies() and headers()).
+function trackedQuery(rec, scope) {
+  const read = (k) => { if (typeof k === 'string' && (k !== 'then' || Object.hasOwn(rec, k))) scope.noStore = true; };
+  const view = (target) => new Proxy(target, {
+    get(t, k) { read(k); return Reflect.get(t, k); },
+    has(t, k) { read(k); return Reflect.has(t, k); },
+    ownKeys(t) { scope.noStore = true; return Reflect.ownKeys(t); },
+    getOwnPropertyDescriptor(t, k) { read(k); return Reflect.getOwnPropertyDescriptor(t, k); },
+  });
+  const plain = view({ ...rec });
+  return {
+    plain,
+    prop: view(Object.defineProperty({ ...rec }, 'then', { enumerable: false, value: (ok) => ok(plain) })),
+  };
+}
+
 // What a thrown value means for the response (request-context.ts).
 function classify(e) {
   const d = e && typeof e.digest === 'string' ? e.digest : '';
@@ -193,22 +210,31 @@ function makeRequestCookies(header) {
 
 // The page's metadata and generateMetadata (with its layouts'), resolved
 // for this request: tags the host merges into the document head.
-async function pageMetadata(mod, ctx, body) {
+async function pageMetadata(mod, ctx, searchParams, body) {
   const segs = Array.isArray(mod.__krateMetadata) ? mod.__krateMetadata : [];
   if (!segs.some((m) => m && (m.metadata || typeof m.generateMetadata === 'function'))) return '';
   if (typeof mod.__krateResolveMetadata !== 'function') return '';
   const r = await mod.__krateResolveMetadata(
     segs.map((m) => ({ mod: m, file: body.route || '' })),
-    { params: ctx.params, searchParams: ctx.searchParams },
+    { params: ctx.params, searchParams },
   );
   for (const e of r.errors || []) console.error(`[krate] generateMetadata failed in ${e.file}:`, e.error);
   return mod.__krateRenderMetadataTags(r.metadata, r.templates, new URL(body.url).pathname);
 }
 
+// Whether and how long the host may keep what a render made.
+const caching = (scope) => ({
+  tags: [...scope.tags],
+  revalidate: scope.revalidate || 0,
+  noStore: !!(scope.noStore || scope.errorCaught),
+});
+
 async function renderOne(mod, id, body, deferred) {
   const scope = { route: body.route || '', tags: new Set(), revalidate: 0, noStore: false };
   const ctx = requestContext(body);
-  const props = { params: thenable(ctx.params), searchParams: thenable(ctx.searchParams) };
+  const query = trackedQuery(ctx.searchParams, scope);
+  ctx.searchParams = query.plain;
+  const props = { params: thenable(ctx.params), searchParams: query.prop };
   // An error page: rendered again without the layouts that fail.
   const errorPage = id === 'page' && body.error && typeof mod.renderError === 'function';
   if (body.error) props.error = body.error;
@@ -220,7 +246,7 @@ async function renderOne(mod, id, body, deferred) {
           // The page streams its slow <Suspense> boundaries: they come
           // after the page frame, each in a frame of its own.
           if (id === 'page' && deferred && typeof mod.renderStream === 'function') {
-            return mod.renderStream(props, { defer: (bid, work) => deferred.push({ id: bid, work }) });
+            return mod.renderStream(props, { defer: (bid, work) => deferred.push({ id: bid, work, scope }) });
           }
           if (id === 'page') return mod.render(props);
           if (typeof mod.renderHole !== 'function') throw new Error('the server bundle has no hole ' + id);
@@ -230,15 +256,9 @@ async function renderOne(mod, id, body, deferred) {
     );
     html = String(html ?? '');
     let head = scope.hints && scope.hints.size ? [...scope.hints].join('') : '';
-    if (id === 'page') head = (await requestStore.run(ctx, () => renderStore.run(scope, () => pageMetadata(mod, ctx, body)))) + head;
+    if (id === 'page') head = (await requestStore.run(ctx, () => renderStore.run(scope, () => pageMetadata(mod, ctx, query.prop, body)))) + head;
     if (head) html = '<!--krate-head-->' + head + '<!--/krate-head-->' + html;
-    const frame = {
-      id,
-      html,
-      tags: [...scope.tags],
-      revalidate: scope.revalidate || 0,
-      noStore: !!(scope.noStore || scope.errorCaught),
-    };
+    const frame = { id, html, ...caching(scope) };
     if (deferred && deferred.length) frame.defer = deferred.map((d) => d.id);
     return frame;
   } catch (e) {
@@ -248,10 +268,13 @@ async function renderOne(mod, id, body, deferred) {
   }
 }
 
-// A streamed boundary's frame once its content settled.
+// A streamed boundary's frame once its content settled. It says again how the
+// page may be cached: the page frame went out before the boundary read its
+// cookies or data.
 async function boundaryFrame(d, route) {
   try {
-    return { id: d.id, html: String((await d.work) ?? '') };
+    const html = String((await d.work) ?? '');
+    return { id: d.id, html, ...caching(d.scope) };
   } catch (e) {
     const c = classify(e);
     if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}, digest ${c.digest}):`, e && e.stack ? e.stack : e);

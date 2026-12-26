@@ -1,7 +1,8 @@
 name: CI
 
 # The repository checks, the JavaScript packages and the install smoke tests.
-# The compiler's own tests are in rust-ci.yml.
+# The compiler's own tests are in rust-ci.yml. A change to text runs the checks
+# alone, and a merge runs nothing when its pull request passed with the same files.
 
 on:
   pull_request:
@@ -10,13 +11,11 @@ on:
       - main
       - dev
       - rust
-  schedule:
-    - cron: "37 2 * * *"
   workflow_dispatch:
 
 # A new commit cancels the run in progress of a pull request or of dev and
 # rust, so a burst of merges runs CI once, on the latest commit. Pushes to
-# main, the nightly run and manual runs are never cancelled.
+# main and manual runs are never cancelled.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')) && 'latest' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
@@ -35,8 +34,48 @@ env:
   CARGO_PROFILE_DEV_STRIP: symbols
 
 jobs:
+  # What this change can break, and whether a pull request passed with the same
+  # files (scripts/ci-scope.mjs).
+  scope:
+    name: What to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      install: ${{ steps.scope.outputs.install }}
+      any: ${{ steps.scope.outputs.any }}
+      reused: ${{ steps.scope.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Look at the change
+        id: scope
+        run: |
+          node scripts/ci-scope.mjs ci >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # Found by its name after the merge, once this run has passed.
+      - name: Leave a mark of the files tested
+        if: steps.scope.outputs.mark != ''
+        run: echo "${{ github.event.pull_request.head.sha }}" > tested.txt
+
+      - uses: actions/upload-artifact@v4
+        if: steps.scope.outputs.mark != ''
+        with:
+          name: ${{ steps.scope.outputs.mark }}
+          path: tested.txt
+          retention-days: 14
+          overwrite: true
+
   lint:
     name: Lint and checks
+    needs: scope
+    if: needs.scope.outputs.reused != 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -97,6 +136,8 @@ jobs:
   # only fail there.
   install-smoke:
     name: Install smoke test (${{ matrix.os }})
+    needs: [scope, lint]
+    if: needs.scope.outputs.install == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -163,7 +204,7 @@ jobs:
           KRATE_BUILD_PROFILE: dev
 
       - name: Test the release scripts
-        run: node --test scripts/smoke-helpers.test.mjs scripts/smoke-cleanup.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/release-page.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
+        run: node --test scripts/ci-scope.test.mjs scripts/smoke-helpers.test.mjs scripts/smoke-cleanup.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/release-page.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
 
       - name: Install and run the packages
         run: node scripts/smoke-install.mjs
@@ -181,6 +222,8 @@ jobs:
   # installed inside node:alpine, where @krate/core picks core-linux-x64-musl.
   install-smoke-musl:
     name: Install smoke test (Alpine, musl)
+    needs: [scope, lint]
+    if: needs.scope.outputs.install == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:

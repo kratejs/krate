@@ -1,9 +1,20 @@
-# github.com/kratejs/krate/packages/native
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> Krate Native, the Go module
 
-The Go module behind Krate's desktop target. It is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its APIs may change in minor releases. Apps are created and built with
-`krate native init`, `dev`, `build`, `package` and the other `krate native` commands; start at
-the [Krate Native docs](https://krate.js.org/docs/native/). The UI half of the SDK is the
-`@krate/app` npm package (`packages/app`).
+What the Go host code of a Krate desktop app imports. In [Labs](https://krate.js.org/docs/guides/labs/): it may change in minor releases.
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Krate Native](https://krate.js.org/docs/native/) · [Data and system](https://krate.js.org/docs/native/sdk/)
+
+## Use it
+
+An app with Go host code has this module in its `go.mod`, at the version of its compiler.
+`krate native init` and `krate native dev` set that up. The UI half is
+[`@krate/app`](../app), and the shell that runs the app is Rust, in
+[`crates/krate-shell`](../../crates/krate-shell).
+
+<details>
+<summary><b>Every package of the module</b></summary>
 
 | Package | Role |
 | --- | --- |
@@ -30,6 +41,8 @@ the [Krate Native docs](https://krate.js.org/docs/native/). The UI half of the S
 | `plugin` | The native plugin runtime: `Plugin`, `Meta`, `Host` (installs a plugin's ops under `plugin/<name>.`, gates them by permission and window scope, runs the lifecycle hooks) and `Context` (what a plugin's `Init` gets). See the Native plugins docs page |
 | `memstat` | Per-process memory (PSS and private dirty on Linux, footprint on macOS, private bytes on Windows) with roles for the shell, host children and webview processes; behind the shell's `memory` dev command |
 | `platform/probe` | The result type of that webview probe, shared by the per-OS platform packages |
+
+</details>
 
 Size, start-up and memory budgets are in `budgets.json`; see `BUDGETS.md`.
 The macOS (WKWebView) and Windows (WebView2) memory levers run in the CI native job, which prints the measured numbers; no test asserts what a lever saves. See the "macOS and Windows" section of the Memory docs page.
@@ -142,4 +155,3 @@ unix socket (`KRATE_GOHOST_PARENT`) for the Go host child, and the
 permission-filtered `krate/<area>.<Name>` ids for the page. Optional platform
 capabilities are interfaces in `platform/caps`; an SDK call answers
 `krate.ErrUnsupported` when the platform lacks one.
-

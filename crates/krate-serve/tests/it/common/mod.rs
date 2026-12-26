@@ -114,7 +114,7 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-fn link_runtime(root: &Path) {
+pub fn link_runtime(root: &Path) {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     let _ = krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst);
@@ -432,6 +432,33 @@ export default function Stream() {
         &holes
             .replace("import Inc from '../components/Inc';", "")
             .replace("<Inc />", ""),
+    );
+    // Cached pages that read the request, in every way there is.
+    write(
+        root,
+        "src/pages/isr-query.tsx",
+        "export const revalidate = 86400;\nexport default async function Page({ searchParams }: any) {\n  const { q } = await searchParams;\n  return <main><p id=\"v\">{q ?? 'none'}</p></main>;\n}\n",
+    );
+    write(
+        root,
+        "src/pages/isr-hook.tsx",
+        "'use client';\nimport { useSearchParams } from '@krate/runtime';\nexport const revalidate = 86400;\nexport default function Page() { return <main><p id=\"v\">{useSearchParams().get('q') ?? 'none'}</p></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/isr-title.tsx",
+        "export const revalidate = 86400;\nexport async function generateMetadata({ searchParams }: any) { return { title: 'q ' + ((await searchParams).q ?? 'none') }; }\nexport default async function Page() { return <main><h1>Title</h1></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/isr-late.tsx",
+        "import { Suspense } from 'react';\nimport { cookies } from '@krate/runtime/server';\nexport const revalidate = 86400;\nasync function Who() {\n  await new Promise((r) => setTimeout(r, 60));\n  return <p id=\"v\">{(await cookies()).get('q')?.value ?? 'none'}</p>;\n}\nexport default async function Page() { return <main><Suspense fallback={<i>wait</i>}><Who /></Suspense></main>; }\n",
+    );
+    // It takes the query and does not look at it.
+    write(
+        root,
+        "src/pages/isr-unread.tsx",
+        "export const revalidate = 86400;\nexport async function generateMetadata({ params }: any) { await params; return { title: 'Unread' }; }\nexport default async function Page(props: any) { const { searchParams, ...rest } = props; return <main><h1>{typeof searchParams + Object.keys(rest).length}</h1></main>; }\n",
     );
     // A runtime component that fails per request: the page keeps the
     // component's build-time markup (krate start and the portable server).
