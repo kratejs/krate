@@ -416,7 +416,7 @@ jobs:
   rust-native-renderer:
     name: Rust native renderer (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -511,7 +511,9 @@ jobs:
 
       - name: Windows, pictures and input
         if: ${{ !cancelled() }}
-        timeout-minutes: 8
+        # The macOS test gives the icon service 15 minutes before the
+        # four-minute window watchdog starts.
+        timeout-minutes: ${{ runner.os == 'macOS' && 22 || 8 }}
         env:
           KRATE_NATIVE_GUI: "1"
           KRATE_SHOTS: ${{ github.workspace }}/shots

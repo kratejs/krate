@@ -19,12 +19,12 @@ use krate_soft::Cpu;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
-use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindow};
+use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindow, NSWorkspace};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, ns_string};
 use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
 const WINDOW: WindowRef = WindowRef(7);
@@ -166,8 +166,14 @@ pub fn run() {
         jobs,
         drawn: Cell::new(0),
     });
-    // A loop that hangs would hold the job up until its end.
-    std::thread::spawn(|| {
+    // Like the platform dialog suite, budget separately for the first icon.
+    // On hosted Macs this can take ten minutes. Keep the loop free meanwhile.
+    let (ready, icon) = channel();
+    std::thread::spawn(move || {
+        if icon.recv_timeout(Duration::from_secs(900)).is_err() {
+            println!("the system icon service did not answer");
+            std::process::exit(3);
+        }
         std::thread::sleep(Duration::from_secs(240));
         println!("the test hangs");
         std::process::exit(3);
@@ -181,6 +187,15 @@ pub fn run() {
         };
         // The loop ends however the test does.
         let ends = Ends(&user);
+        let begun = Instant::now();
+        println!("--- waiting for the first alert icon");
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(ns_string!("/Applications"));
+        println!(
+            "  an icon of {} after {} ms",
+            icon.size().width,
+            begun.elapsed().as_millis()
+        );
+        ready.send(()).expect("the watchdog");
         user.plays();
         drop(ends);
     });
@@ -263,7 +278,19 @@ impl User {
         let job: Job = Box::new(move |app| drop(tx.send(job(app))));
         self.ask.send(job).expect("the app runs");
         (self.wake)();
-        rx.recv_timeout(PATIENCE).expect("the app answers")
+        rx.recv_timeout(PATIENCE)
+            .inspect_err(|_| {
+                // The test driver's backtrace cannot show what stopped AppKit.
+                // Sample just this test process before the watchdog takes it down.
+                if let Some(dir) = std::env::var_os("KRATE_SHOTS") {
+                    let _ = std::process::Command::new("/usr/bin/sample")
+                        .arg(std::process::id().to_string())
+                        .args(["1", "-file"])
+                        .arg(std::path::PathBuf::from(dir).join("app-sample.txt"))
+                        .status();
+                }
+            })
+            .expect("the app answers")
     }
 
     /// Lets the app do what runs a loop of its own, and does not wait for it.
@@ -640,14 +667,14 @@ impl User {
             dialogs.message(Some(&*window), &dialog, answer);
             println!("  returned from the sheet request");
         });
-        self.until("a sheet", || {
+        self.until("a sheet with the keyboard", || {
             self.on_app(|_| {
                 content("Soft")
                     .window()
-                    .is_some_and(|w| w.attachedSheet().is_some())
+                    .and_then(|w| w.attachedSheet())
+                    .is_some_and(|sheet| sheet.isVisible() && sheet.isKeyWindow())
             })
         });
-        rests(800);
         self.key(36, CGEventFlags::empty());
         self.hears("the answer", |h| *h == Heard::Pressed(Some(1)));
         self.until("the sheet is gone", || {
