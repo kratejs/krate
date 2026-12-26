@@ -106,7 +106,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Check native styling regressions
-        run: cargo test --locked -p krate-doc --test it -- chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
+        run: >-
+          cargo test --locked -p krate-doc --test it --
+          chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
 
   # Installs the packed packages with npm and runs the installed compiler. It
   # needs a version nothing on npm has, as at release time. macOS and Windows
