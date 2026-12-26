@@ -197,10 +197,16 @@ fn luminance_masks_apply_premultiplied_coverage_across_tiles() {
 
 #[test]
 fn hidden_contents_keep_the_box_and_rebuild_after_a_restyle() {
-    for display in ["block", "inline-block", "flex", "grid"] {
+    for (display, font) in [
+        ("block", ""),
+        ("inline-block", ""),
+        ("inline-block", "font:32px/56px serif"),
+        ("flex", ""),
+        ("grid", ""),
+    ] {
         let mut doc = load(
             &format!(
-                "<!doctype html><style>body{{margin:0}}main{{display:{display};width:100px;background:blue;padding:4px}}\
+                "<!doctype html><style>body{{margin:0;{font}}}main{{display:{display};width:100px;background:blue;padding:4px}}\
              .hide{{content-visibility:hidden}}div{{background:red;width:40px;height:22px}}\
              main::after{{content:'test'}}</style><main><div></div></main>"
             ),
@@ -213,18 +219,33 @@ fn hidden_contents_keep_the_box_and_rebuild_after_a_restyle() {
         for _ in 0..2 {
             doc.set_attribute(host, "class", "hide");
             doc.resolve();
-            assert_eq!(doc.rect(host).unwrap()[2..], [108.0, 8.0], "{display}");
+            let hidden = doc.rect(host).unwrap();
+            assert_eq!(hidden[2..], [108.0, 8.0], "{display}");
             assert!(
                 doc.rect(child).unwrap_or_default() == [0.0; 4],
                 "{display} {:?}",
                 doc.rect(child)
             );
-            check(&doc.render_viewport(), 6, 6, [0, 0, 255], 0);
+            // An empty inline-block sits on the line baseline, which depends
+            // on the font. Sample inside its padding, even when it moves.
+            check(
+                &doc.render_viewport(),
+                hidden[0] as u32 + 6,
+                hidden[1] as u32 + 6,
+                [0, 0, 255],
+                0,
+            );
             doc.set_attribute(host, "class", "");
             doc.resolve();
             assert_eq!(doc.rect(child).unwrap(), before);
             assert_eq!(doc.rect(host).unwrap(), orig);
-            check(&doc.render_viewport(), 6, 6, [255, 0, 0], 0);
+            check(
+                &doc.render_viewport(),
+                before[0] as u32 + 2,
+                before[1] as u32 + 2,
+                [255, 0, 0],
+                0,
+            );
         }
     }
 }
