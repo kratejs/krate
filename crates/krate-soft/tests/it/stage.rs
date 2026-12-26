@@ -53,6 +53,16 @@ impl App for Recorder {
 
     fn window(&self, window: WindowRef, event: WindowEvent) {
         assert_eq!(window, WINDOW);
+        // OLE needs a synchronous answer before returning to the source.
+        // X11 exercises its separate, asynchronous answers in x11.rs.
+        #[cfg(windows)]
+        if super::win32::accepts_files(&event) {
+            self.window
+                .borrow()
+                .as_ref()
+                .expect("a window")
+                .drag_answer(krate_doc::editing::transfer::Effect::Copy);
+        }
         if event == WindowEvent::Paint {
             let window = self.window.borrow().clone().expect("a window");
             let (width, height) = window.size();
@@ -79,7 +89,9 @@ impl App for Recorder {
 
 fn green_page() -> krate_doc::tiles::Frame {
     let mut options = krate_doc::Options::new("", "a.html");
-    options.viewport = (150, 200);
+    // The scene clips this page to the left half. Cover the 420 × 260
+    // resize as well as the original 300 × 200 window.
+    options.viewport = (210, 260);
     let html = "<!doctype html><body style='margin:0;background:#00ff00'>";
     let mut doc = Doc::load(html, &options);
     doc.resolve();

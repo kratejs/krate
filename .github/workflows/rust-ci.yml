@@ -475,6 +475,9 @@ jobs:
       - name: Build the tests and the shell
         run: |
           cargo test --locked -p krate-soft -p krate-native-renderer --no-run
+          # The GUI invocation uses a different feature set. Keep its cold
+          # compilation outside the window interaction timeout.
+          cargo test --locked -p krate-soft --test it --no-run
           cargo build --locked -p krate-native-shell
 
       - name: Check native styling regressions

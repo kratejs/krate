@@ -28,8 +28,24 @@ use windows::core::{BOOL, HRESULT, implement};
 use crate::stage::{self, Heard, Line, PATIENCE, WINDOW};
 
 pub fn run() {
+    // A blocked system call (notably DoDragDrop) has no channel timeout.
+    std::thread::spawn(|| {
+        pause(240_000);
+        eprintln!("the Windows GUI test hangs");
+        std::process::exit(3);
+    });
     stage::run(|line| User(line).plays());
     println!("ok: windows, input, surfaces, clipboard and drops on Windows");
+}
+
+pub(super) fn accepts_files(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::DragOver { types, allowed, .. } => {
+            allowed.copy && types.iter().any(|s| s == FILES)
+        }
+        WindowEvent::DragDrop { data, .. } => data.iter().any(|e| e.format == FILES),
+        _ => false,
+    }
 }
 
 struct User(Line);
@@ -127,13 +143,21 @@ fn until(what: &str, done: impl Fn() -> bool) {
 
 impl User {
     fn plays(&self) {
+        println!("--- opens");
         let w = self.opens();
+        println!("--- points and types");
         self.points_and_types();
+        println!("--- uses a menu");
         self.uses_a_menu();
+        println!("--- shares the clipboard");
         self.shares_the_clipboard();
+        println!("--- drops files");
         self.drops_files();
+        println!("--- holds the window");
         self.holds_the_window(w);
+        println!("--- draws its own title bar");
         self.draws_its_own_title_bar(w);
+        println!("--- controls the window");
         self.controls_the_window();
     }
 
@@ -326,7 +350,7 @@ impl User {
         let (done, effect) = unsafe {
             OleInitialize(None).expect("OLE");
             let data = OleGetClipboard().expect("the files");
-            let source: IDropSource = Source(Cell::new(0)).into();
+            let source: IDropSource = Source(Cell::new(false)).into();
             let mut effect = DROPEFFECT_NONE;
             let done = DoDragDrop(&data, &source, DROPEFFECT_COPY, &raw mut effect);
             drop((data, source));
@@ -335,14 +359,21 @@ impl User {
         };
         assert_eq!(done, windows::Win32::Foundation::DRAGDROP_S_DROP);
         assert_eq!(effect, DROPEFFECT_COPY);
+        self.hears(
+            "the file offer",
+            |h| matches!(h, Heard::Window(e @ WindowEvent::DragOver { .. }) if accepts_files(e)),
+        );
         let heard = self.hears("the drop", |h| {
-            matches!(h, Heard::Window(WindowEvent::Drop { .. }))
+            matches!(h, Heard::Window(WindowEvent::DragDrop { .. }))
         });
-        let want = WindowEvent::Drop {
-            paths: files,
-            at: Some((120.0, 90.0)),
+        let Heard::Window(WindowEvent::DragDrop { x, y, data, .. }) = heard else {
+            unreachable!()
         };
-        assert_eq!(heard, Heard::Window(want));
+        assert_eq!((x, y), (120.0, 90.0));
+        assert!(
+            data.contains(&Entry::new(FILES, uri_list(&files))),
+            "{data:?}"
+        );
     }
 
     /// Windows runs a loop of its own while the title bar is held. The page goes on.
@@ -450,24 +481,27 @@ impl User {
     }
 }
 
-/// Lets go after a few looks.
+/// Lets go when the window accepts a copy.
 #[implement(IDropSource)]
-struct Source(Cell<u32>);
+struct Source(Cell<bool>);
 
 impl IDropSource_Impl for Source_Impl {
-    fn QueryContinueDrag(&self, _: BOOL, _: MODIFIERKEYS_FLAGS) -> HRESULT {
-        self.0.set(self.0.get() + 1);
-        // The drag only looks again when something happens.
-        mouse(MOUSEEVENTF_MOVE, 0);
-        pause(20);
-        if self.0.get() < 10 {
-            windows::Win32::Foundation::S_OK
-        } else {
+    fn QueryContinueDrag(&self, escape: BOOL, _: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            windows::Win32::Foundation::DRAGDROP_S_CANCEL
+        } else if self.0.get() {
             windows::Win32::Foundation::DRAGDROP_S_DROP
+        } else {
+            windows::Win32::Foundation::S_OK
         }
     }
 
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        // A modifier transition prompts OLE to query the source again
+        // without moving the pointer off the asserted drop coordinates.
+        if effect.contains(DROPEFFECT_COPY) && !self.0.replace(true) {
+            press(&[VK_CONTROL]);
+        }
         windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
