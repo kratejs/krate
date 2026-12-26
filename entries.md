@@ -7,6 +7,45 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native renderer internal alpha 1 · 26 December 2026
+
+The integration combines `rust-native` at `6c403f8fc` with `rust` at
+`111616011`. The build evaluator and TypeScript host use Opon. QuickJS
+bytecode for pages belongs to the native builder. The system webview remains
+the default. This is a preview, with no installer or hardware sign-off.
+
+- After the JS packages and debug CLI are built, run
+  `node scripts/native-example-input.mjs` on macOS with Go available.
+  The test links AppKit input into a separate example. It checks host calls,
+  file grants and a denied sibling, pane limits and message delivery. The
+  drop uses a private pasteboard and the window's callbacks. A Finder drag
+  still needs a human check.
+- With an unpublished version and a built platform package, run
+  `node scripts/smoke-install.mjs`. It checks the installed compiler, both
+  release builds and KR7323 with the native shell hidden. For real input,
+  set `KRATE_SMOKE_SHOTS` to an output directory on a Mac with permission
+  to post events and capture windows, or run under the isolated X11 display
+  in CI. The note fixture lives under `scripts/fixtures/installed-note`.
+  Its two launches check UTF-8 storage, the DOM and the effective backend
+  with `KRATE_RENDERER_TRACE=1`. The third checks the default webview.
+  Startup measures spawn to the first hydrated host response. RSS covers
+  the app process one second later. These samples are smoke checks.
+- Replaying the frozen comparison below on Apple silicon produced the same
+  native PNGs for 600 views and seven CSS grids. All six fresh exact checks
+  passed and the one-level red-channel control failed as intended. The
+  112 earlier increases above 16 and three strict-only increases were
+  reviewed against the frozen pages, starting with desktop search. The
+  additional high-difference pixels were within text bounds. Rendering
+  owns the page fixtures, 141 non-exact CSS cases and 42 box misses.
+  Four missed boxes intersect the viewport, all range inputs on
+  `/demos/chart/` (129 CSS px wide against Chromium's 156).
+
+Physical qualification and signing remain open on
+[Windows x64](https://github.com/kratejs/krate/issues/172),
+[Intel Mac](https://github.com/kratejs/krate/issues/173),
+[Apple silicon Mac](https://github.com/kratejs/krate/issues/174) and
+[Linux x64 X11](https://github.com/kratejs/krate/issues/175).
+
 ## Native styling compared with Chromium · 26 December 2026
 
 The same Chromium 161.0.8219.4 screenshots were used to compare the original

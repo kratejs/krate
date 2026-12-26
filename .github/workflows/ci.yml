@@ -10,6 +10,7 @@ on:
       - main
       - dev
       - rust
+      - 'integration/native-*'
   schedule:
     - cron: "37 2 * * *"
   workflow_dispatch:
@@ -94,7 +95,7 @@ jobs:
   # Rust CI exercises these checks on PRs into rust. On rust-native,
   # also run the Mac-specific glyph and layout tests before merging.
   native-styling:
-    if: github.base_ref == 'rust-native'
+    if: github.base_ref == 'rust-native' || startsWith(github.ref, 'refs/heads/integration/native-')
     name: Native styling (macOS)
     # Use the same Intel pool as install-smoke to avoid arm64 queue timeouts.
     runs-on: macos-26-intel
@@ -193,7 +194,22 @@ jobs:
         run: node --test scripts/smoke-helpers.test.mjs scripts/smoke-cleanup.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
 
       - name: Install and run the packages
-        run: node scripts/smoke-install.mjs
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 libxkbcommon-x11-0 xvfb xauth openbox xdotool imagemagick fonts-noto-color-emoji'
+            export KRATE_SMOKE_SHOTS="$PWD/installed-shots"
+            dbus-run-session -- crates/krate-native-platform/tests/on-display.sh node scripts/smoke-install.mjs
+          else
+            node scripts/smoke-install.mjs
+          fi
+
+      - name: Save the installed app windows and backend traces
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-note-${{ matrix.platform }}
+          path: installed-shots
+          if-no-files-found: error
 
       - name: Build and release a desktop app with the packed programs
         run: node scripts/rust-native-smoke.mjs dist-platform/${{ matrix.platform }}/bin/krate${{ runner.os == 'Windows' && '.exe' || '' }}

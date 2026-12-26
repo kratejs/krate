@@ -31,9 +31,11 @@ import { nativeShell, platforms, shells } from './platform-package.mjs';
 import { releasePackages } from './release-packages.mjs';
 import { platformFor, spawnPlan } from './smoke-helpers.mjs';
 import { removeDir } from './smoke-cleanup.mjs';
+import { installedNote } from './smoke-native-renderer.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
+for (const key of ['KRATE_SHELL', 'KRATE_NATIVE_RENDERER', 'KRATE_NATIVE_WINDOW']) delete process.env[key];
 // The packages the scaffolded projects build with.
 const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'tsconfig', 'base-docs-theme', 'core'];
 const addonDirs = [...templateDirs, 'auth'];
@@ -156,6 +158,7 @@ function checkEveryPackage(work, tarballs, version) {
   krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
   run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
   krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
+  return app;
 }
 
 // Signs in to the dashboard as a person without JavaScript does: the server
@@ -353,7 +356,8 @@ async function main() {
       }
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
-    checkEveryPackage(work, [platformTarball, ...packed.values()], version);
+    const all = checkEveryPackage(work, [platformTarball, ...packed.values()], version);
+    await installedNote(all, target, version);
     console.log(`smoke-install: ${releasePackages.length} packages ok`);
   } finally {
     // Windows can hold a just-run executable for a moment; a leftover temp

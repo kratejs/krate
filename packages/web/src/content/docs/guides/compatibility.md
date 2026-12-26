@@ -90,6 +90,8 @@ submission are listed as limits in the details.
 
 | Surface | Linux | macOS | Windows | v1 target |
 |---|---|---|---|---|
+| Native: CPU renderer windows (preview) | Partial | Partial | Partial | Krate Native Labs |
+| Native: installed CPU renderer (preview) | Partial | Partial | Partial | Krate Native Labs |
 | Native: window and custom scheme | Supported | Partial | Supported | Krate Native v1 |
 | Native: streaming responses | Supported | Supported | Supported | Krate Native v1 |
 | Native: host calls, streams and signals | Supported | Supported | Supported | Krate Native v1 |
@@ -664,6 +666,33 @@ Known limits:
 Diagnostics: `KR7150`, `KR7151`
 
 Evidence: `TestParityCorpus`, `TestTranspiledRegexesMatchRegexp2`, `TestAdversarialInputs`, `TestThemeCSSMatchesChromaPerMode`, `TestSSRCodeHighlightingE2E`, `ci:code highlighting size budget`
+
+### Native: CPU renderer windows (preview)
+
+**Linux:** Partial - **macOS:** Partial - **Windows:** Partial
+
+The opt-in native renderer draws a page in a CPU window and can run QuickJS page scripts alongside the TypeScript host. Each desktop needs its own window, input and accessibility checks. System webview results do not establish renderer support.
+
+Known limits:
+
+- Linux glibc x64 targets X11. Physical 1× and 2× Orca, XIM and portal tests are open in #175. XWayland, ARM64 and musl desktop operation remain unqualified.
+- macOS needs separate physical 1× and 2× VoiceOver runs on Intel (#173) and Apple silicon (#174).
+- Windows x64 needs physical display checks at 100%, 125%, 150% and 200%, IME, Narrator and device input (#172). Windows ARM64 is outside the tested matrix.
+
+Evidence: `fixture:crates/krate-native-shell/tests/app.mjs`, `fixture:crates/krate-native-shell/tests/windows-input.mjs`, `ci:Rust native renderer`
+
+### Native: installed CPU renderer (preview)
+
+**Linux:** Partial - **macOS:** Partial - **Windows:** Partial
+
+The platform package includes a separate krate-shell-native. An explicit native release fails with KR7323 when that program is missing. Omitting the renderer keeps the system webview as the default.
+
+Known limits:
+
+- Tarball builds and a standalone launch do not qualify a signed installer or update. Physical installer and signing checks are open on Windows x64 (#172), macOS Intel (#173), macOS Apple silicon (#174) and Linux glibc x64 X11 (#175).
+- The window smoke test requires an interactive Mac or an isolated X11 display. On other builders it checks release construction and the missing-shell diagnostic.
+
+Evidence: `fixture:scripts/smoke-native-renderer.mjs`, `fixture:scripts/fixtures/installed-note/src/pages/index.tsx`, `ci:Install smoke test`
 
 ### Native: window and custom scheme
 

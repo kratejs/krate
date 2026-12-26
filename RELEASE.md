@@ -171,14 +171,21 @@ For a release, rollback is:
 
 ## Release verification
 
-The release workflow does not re-run the test suites. Its `ci-gate` job
-requires a passed `Rust CI` run (a push to `rust` or a manual dispatch) of the exact tagged commit. It waits while that run is in
-progress, dispatches CI on the tag when the commit has none, and fails the
-release when the run failed: fix it on `dev`, or re-run the failed jobs, then
-re-run the release. Tag a commit whose `dev` or `main` CI is green and the gate
-passes at once. The release itself only runs what depends on the version: the
-seven platform packages (in parallel), `check:version`, `check:release`, the
-docs site build and the install smoke test of the tarballs it publishes.
+Before pushing a `v*` tag, verify that **Rust CI passed on the exact commit
+SHA you will tag**. The `ci-gate` job in `.github/workflows/release.yml`
+checks `rust-ci.yml`. A push to `rust` or `integration/native-*` runs the
+full suite, as does a manual dispatch. Pull request runs and the separate
+`ci.yml` workflow do not satisfy this gate. A merge that changes the SHA
+needs its own full run.
+
+The gate waits up to four hours for a full run. If none is available or
+all were cancelled, it requests a dispatch on the tag. If the run failed,
+fix the failure and qualify the new commit, or rerun the failed jobs on
+the tagged SHA and then rerun the release.
+
+A manual dispatch of `release.yml` is a dry run. It skips the CI gate and
+publishing, builds the seven platform packages, runs `check:version` and
+`check:release`, builds the docs site and smoke-tests the tarballs.
 
 ### Platform packages
 

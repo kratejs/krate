@@ -48,6 +48,25 @@ node window.mjs --view $CARGO_TARGET_DIR/release/krate-view --doc $BIN --out win
 
 ## Strict paint check
 
+On the reference Mac, run the complete check from the repository root.
+Use a fresh directory for each run so a failure leaves both images intact.
+
+```sh
+cargo build --locked -p krate-doc
+out="$(mktemp -d)/strict"
+node crates/krate-doc/tools/boxdiff/strict.mjs \
+  --bin "${CARGO_TARGET_DIR:-target}/debug/krate-doc" --out "$out"
+```
+
+After six exact captures this runs the light paint fixture once more,
+changing the top left pixel from white to `#feffff` on the native side
+only. Expect one failed comparison in the log. The check succeeds only if
+the gate rejects that single pixel at tolerance zero and the same pair
+passes at tolerance one. Inspect `summary.json` and the PNGs under
+`control/paint/chromium-paint.html@448x176/` in the output directory.
+
+### Running individual lists
+
 From the repository root, compare the six hard-edged samples with a fresh
 Chromium screenshot in both colour schemes. On macOS the second list
 also tests fractional positions, saturated colours, translucency and both
