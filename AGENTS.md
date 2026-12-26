@@ -158,6 +158,12 @@ roadmap, version and release checks, `pnpm run typecheck`, `pnpm run test:js`,
 and the install smoke tests (Linux, macOS, Windows, Alpine) with the Rust
 compiler.
 
+Both workflows run what a change can break (`scripts/ci-scope.mjs`): text alone runs
+the lint job, and a merge runs nothing when its pull request passed with exactly the
+same files. The slow jobs start after the lint and `cargo check` jobs. When a program
+or test starts to read a file that the script calls text, change the script's lists.
+Merging or closing a pull request stops its runs (`pr-closed.yml`).
+
 `.github/workflows/rust-ci.yml` tests the compiler:
 
 - Unit tests and the integration suites on Linux, Windows and macOS, with

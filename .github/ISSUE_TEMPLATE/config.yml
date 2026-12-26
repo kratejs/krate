@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/kratejs/krate/blob/main/SECURITY.md
+    about: Please do not open an issue. This page says how to report it privately.
+  - name: Docs
+    url: https://krate.js.org/docs/
+    about: Guides, the config reference and every diagnostic code.
