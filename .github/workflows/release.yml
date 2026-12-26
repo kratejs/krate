@@ -252,7 +252,7 @@ jobs:
           KRATE_SMOKE_ONLY: build,release
 
   publish:
-    name: ${{ inputs.dry_run && 'Everything but publishing' || 'Publish' }}
+    name: Publish
     needs: [version, ci-gate, linux, build, macos, docs, check]
     # Written out, because a dry run skips the CI gate.
     if: >-

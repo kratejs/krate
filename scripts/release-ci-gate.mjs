@@ -9,6 +9,7 @@
  *   - passes as soon as a full run of the commit has succeeded;
  *   - waits while one is queued or in progress;
  *   - fails as soon as a job of the last one has failed;
+ *   - runs a job again when GitHub lost its machine, up to twice: no test failed;
  *   - starts CI when the commit has no full run (or only cancelled ones), then
  *     waits for that run.
  *
@@ -22,7 +23,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { failed, failureOf, github, jobsOf, pause } from './release-github.mjs';
+import { failed, failureOf, github, jobsOf, lost, pause } from './release-github.mjs';
 
 export const WORKFLOW = process.env.KRATE_CI_WORKFLOW || 'rust-ci.yml';
 const fullEvents = new Set(['push', 'schedule', 'workflow_dispatch']);
@@ -58,6 +59,7 @@ async function main() {
 
   const deadline = Date.now() + timeoutMin * 60_000;
   let dispatched = false;
+  let again = 0;
   let last = '';
   for (;;) {
     const { action, runs } = decide((await call(`/actions/workflows/${WORKFLOW}/runs?head_sha=${sha}&per_page=100`)).workflow_runs, sha);
@@ -67,7 +69,20 @@ async function main() {
     if (action === 'pass') return;
     if (action !== 'dispatch') {
       // With several runs, one that can still pass is worth the wait.
-      const jobs = await Promise.all(runs.map(async (r) => (await jobsOf(call, r.id)).filter(failed)));
+      const all = await Promise.all(runs.map(async (r) => (await jobsOf(call, r.id)).filter(failed)));
+      const jobs = all.map((of) => of.filter((j) => !lost(j)));
+      const at = all.findIndex((of, i) => of.length > 0 && jobs[i].length === 0);
+      if (at !== -1 && again < 2) {
+        // Its other jobs go on; a run can be started again once it has ended.
+        if (runs[at].status === 'completed') {
+          again++;
+          console.log(`GitHub lost the machine of ${all[at].map((j) => j.name).join(', ')}: running it again`);
+          await call(`/actions/runs/${runs[at].id}/rerun-failed-jobs`, { method: 'POST' }).catch((err) => console.log(err.message));
+        }
+        await pause(pollSec);
+        continue;
+      }
+      if (jobs[0].length === 0) jobs[0] = all[0];
       if (action === 'fail' || jobs.every((j) => j.length > 0)) {
         return stop(jobs[0].length > 0 ? `${jobs[0].length} CI job${jobs[0].length === 1 ? '' : 's'} failed` : `the CI run failed: ${runs[0].html_url}`, jobs[0]);
       }
