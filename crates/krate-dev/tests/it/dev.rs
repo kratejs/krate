@@ -405,8 +405,28 @@ async fn streams_hear_of_failed_pages_after_the_routes_changed() {
     dev.stop().await;
 }
 
+/// A dev server whose server code runs in a sidecar, or in its own process.
+async fn start_on(root: &std::path::Path, opon: bool) -> Dev {
+    Dev::start_with(root, |o| {
+        if opon {
+            o.config.ssr.api_runtime = "opon".into();
+            o.config.ssr.ssr_runtime = "opon".into();
+        }
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn request_time_pages_and_api_routes_run_in_dev() {
+    request_time_pages_and_api_routes_run_in_dev_with(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_time_pages_and_api_routes_run_in_dev_without_node() {
+    request_time_pages_and_api_routes_run_in_dev_with(true).await;
+}
+
+async fn request_time_pages_and_api_routes_run_in_dev_with(opon: bool) {
     if !prerequisites() {
         return;
     }
@@ -424,7 +444,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
             "export function GET() { return Response.json({ hello: 'v1' }); }\n",
         ),
     ]);
-    let dev = Dev::start(dir.path(), false).await;
+    let dev = start_on(dir.path(), opon).await;
     dev.settle().await;
     let a = dev.get("/now/7/").await;
     assert_eq!(a.status, 200, "{}", a.body);
@@ -486,6 +506,18 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
         })
         .await
     );
+    if opon {
+        assert_eq!(dev.state().await["sidecar"], false);
+        // A route that asks for Node has another bundle: the server starts
+        // again with it.
+        write(
+            &dev.root,
+            "src/api/hello.ts",
+            "export const runtime = 'nodejs';\nexport function GET() { return Response.json({ hello: 'v3' }); }\n",
+        );
+        let task = dev.task.as_ref().unwrap();
+        assert!(eventually(WAIT, async || task.is_finished()).await);
+    }
     dev.stop().await;
 }
 
@@ -1369,6 +1401,15 @@ async fn new_action_files_are_served_without_a_restart() {
 /// dev server's own output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actions_that_capture_values_work_before_the_first_build() {
+    actions_that_capture_values_work_before_the_first_build_with(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actions_that_capture_values_work_before_the_first_build_without_node() {
+    actions_that_capture_values_work_before_the_first_build_with(true).await;
+}
+
+async fn actions_that_capture_values_work_before_the_first_build_with(opon: bool) {
     if !prerequisites() {
         return;
     }
@@ -1398,7 +1439,7 @@ export default async function Home() {
         ),
     ]);
     assert!(!dir.path().join("dist").exists());
-    let dev = Dev::start(dir.path(), false).await;
+    let dev = start_on(dir.path(), opon).await;
     let page = dev.get("/").await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(!page.body.contains("archived"), "{}", page.body);

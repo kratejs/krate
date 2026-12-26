@@ -197,6 +197,21 @@ impl RuntimeUsage {
 /// behind those names are not bundled either. Returns the module and the
 /// runtime names it still imports (`names` plus the ones it re-exports).
 pub fn trimmed_prelude(names: &BTreeSet<String>) -> (String, BTreeSet<String>) {
+    // A dev session asks for the same names with every edit.
+    type Trimmed = (String, BTreeSet<String>);
+    static LAST: std::sync::Mutex<Option<(BTreeSet<String>, Trimmed)>> =
+        std::sync::Mutex::new(None);
+    if let Some((of, trimmed)) = LAST.lock().expect("prelude").as_ref()
+        && of == names
+    {
+        return trimmed.clone();
+    }
+    let trimmed = trim_prelude(names);
+    *LAST.lock().expect("prelude") = Some((names.clone(), trimmed.clone()));
+    trimmed
+}
+
+fn trim_prelude(names: &BTreeSet<String>) -> (String, BTreeSet<String>) {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, PRELUDE, SourceType::mjs()).parse();
     let mut program = ret.program;

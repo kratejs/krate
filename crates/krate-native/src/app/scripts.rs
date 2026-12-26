@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use krate_jseval::bytecode;
+use super::bytecode;
 use krate_native_proto::scripts::{DIR, ORIGIN, file, seal};
 use rayon::prelude::*;
 

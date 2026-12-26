@@ -1,8 +1,8 @@
-//! The QuickJS side of the plugin host: worker threads, each keeping one
+//! The Opon side of the plugin host: worker threads, each keeping one
 //! loaded [`Session`] per plugin module, and the `krate` capabilities a
 //! hook calls into.
 //!
-//! QuickJS runtimes are not `Send`, so a session never leaves the thread
+//! Opon runtimes are not `Send`, so a session never leaves the thread
 //! that opened it. Hook calls come from any thread (page workers) and
 //! queue for the next free worker.
 

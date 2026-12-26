@@ -525,7 +525,7 @@ export function createClient(options: ClientOptions = {}): Client {
 }
 
 // The in-process bridge hostjs installs as __krateHost when TS host code runs
-// in the shell's QuickJS VM.
+// in the shell's Opon VM.
 export interface HostBridge {
   call(id: string, args?: unknown[]): Promise<unknown>;
   stream(id: string, args?: unknown[]): AsyncIterable<unknown>;

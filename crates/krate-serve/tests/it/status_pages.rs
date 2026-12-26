@@ -11,8 +11,8 @@ use hyper::StatusCode;
 const RUNTIME: &str =
     "import { cookies, headers, notFound, redirect } from \"@krate/runtime/server\";\n";
 
-fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+fn site(way: Way, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = way.dir(name);
     let _ = std::fs::remove_dir_all(&root);
     write(
         &root,
@@ -25,7 +25,7 @@ fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
-    let report = krate_build::Builder::for_project(&root, config(&root))
+    let report = krate_build::Builder::for_project(&root, way.config(&root))
         .build(&krate_build::BuildOptions::default())
         .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
     assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -35,8 +35,9 @@ fn site(name: &str, files: &[(&str, &str)]) -> PathBuf {
 /// Fails until the browser has the `ok` cookie.
 const FLAKY: &str = "RUNTIMEexport default async function P() { if (!(await cookies()).get('ok')) throw new Error('secret <boom>'); return <main id=\"fine\">fine</main>; }\n";
 
-fn dynamic_site(name: &str) -> PathBuf {
+fn dynamic_site(way: Way, name: &str) -> PathBuf {
     site(
+        way,
         name,
         &[
             (
@@ -73,15 +74,16 @@ fn dynamic_site(name: &str) -> PathBuf {
     )
 }
 
-fn dynamic() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| dynamic_site("krate-serve-status-dynamic"))
+fn dynamic(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || dynamic_site(way, "krate-serve-status-dynamic"))
 }
 
-fn plain() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
+fn plain(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || {
         site(
+            way,
             "krate-serve-status-plain",
             &[
                 ("src/pages/_layout.tsx", "export default function L({ children }: any) { return <div><header>Site</header>{children}</div>; }\n"),
@@ -121,12 +123,11 @@ fn is_digest(d: &str) -> bool {
     d.len() == 10 && d.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn status_pages_render_for_the_request_under_an_async_layout() {
+async fn status_pages_render_for_the_request_under_an_async_layout(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(dynamic()).await;
+    let s = Running::start(dynamic(way)).await;
     let ann = ("cookie", "user=ann");
     // A URL without a route, a file name typed in a browser, notFound().
     for (path, accept) in [
@@ -175,12 +176,11 @@ async fn status_pages_render_for_the_request_under_an_async_layout() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_prerendered_error_page_names_the_failure() {
+async fn a_prerendered_error_page_names_the_failure(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(plain()).await;
+    let s = Running::start(plain(way)).await;
     let r = get(&s.url("/flaky/"), &[]).await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
     let html = r.text();
@@ -202,7 +202,7 @@ async fn status_pages_of_a_node_deploy_render_for_the_request() {
     if !prerequisites() {
         return;
     }
-    let root = dynamic_site("krate-serve-status-deploy");
+    let root = dynamic_site(Way::Node, "krate-serve-status-deploy");
     let out = root.join("dist");
     krate_build::deploy::emit("node", &config(&root), &root, &out, false).unwrap();
     let server = node_server(&out.join(".krate/server/server.mjs"), &[]).await;
@@ -245,12 +245,11 @@ async fn status_pages_of_a_node_deploy_render_for_the_request() {
 }
 
 /// A page that only redirects has no JSX to know it by.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_async_page_that_only_redirects() {
+async fn an_async_page_that_only_redirects(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(plain()).await;
+    let s = Running::start(plain(way)).await;
     for path in ["/go/", "/go-arrow/"] {
         let r = get(&s.url(path), &[]).await;
         assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT, "{path}");
@@ -269,8 +268,8 @@ async fn try_again_loads_the_page_again_in_browsers() {
         return;
     }
     for (root, paths) in [
-        (dynamic(), &["/flaky/", "/app/flaky/"][..]),
-        (plain(), &["/flaky/"][..]),
+        (dynamic(Way::Node), &["/flaky/", "/app/flaky/"][..]),
+        (plain(Way::Node), &["/flaky/"][..]),
     ] {
         let s = Running::start(root).await;
         for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
@@ -300,3 +299,9 @@ async fn try_again_loads_the_page_again_in_browsers() {
         s.stop().await;
     }
 }
+
+both_ways!(
+    status_pages_render_for_the_request_under_an_async_layout,
+    a_prerendered_error_page_names_the_failure,
+    an_async_page_that_only_redirects,
+);

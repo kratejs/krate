@@ -266,7 +266,7 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
     virtual_files.insert(server_only.clone(), "export {};\n".into());
     let image_module = dir.join("__krate_meta_image.js");
     let runtime_module = dir.join("__krate_meta_runtime.js");
-    let quickjs_hook: krate_jseval::ResolveHook = {
+    let engine_hook: krate_jseval::ResolveHook = {
         let hook = hook.clone();
         std::sync::Arc::new(move |importer: &Path, spec: &str| match spec {
             "server-only" => Some(server_only.clone()),
@@ -291,7 +291,7 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         node_shims: true,
         jsx_import_source: Some("@krate/runtime/server".into()),
         virtual_files,
-        resolve_import: Some(quickjs_hook),
+        resolve_import: Some(engine_hook),
         ..Default::default()
     });
     let err = match quick_result {

@@ -248,10 +248,30 @@ pub trait Site: Send + Sync + 'static {
 
     /// Whether the server starts the JavaScript sidecar.
     fn needs_sidecar(&self) -> bool {
-        !self.pages().is_empty()
-            || !self.server().api.is_empty()
-            || self.server().middleware.is_some()
-            || self.server().actions.is_some()
+        self.runtimes().0
+    }
+
+    /// Whether the server starts the engines in its own process.
+    fn needs_engines(&self) -> bool {
+        self.runtimes().1
+    }
+
+    /// Whether some server code runs in the sidecar, and whether some runs in
+    /// the server's own process.
+    fn runtimes(&self) -> (bool, bool) {
+        let server = self.server();
+        let pages = self.pages();
+        let bundles = pages.iter().map(|p| p.bundle.as_path());
+        let api = server.api.iter().map(|(_, _, f)| f.as_path());
+        let mut both =
+            (server.actions.as_deref()).map_or((false, false), crate::js::action_runtimes);
+        for b in bundles.chain(api).chain(server.middleware.as_deref()) {
+            match crate::embedded::runs_here(b) {
+                true => both.1 = true,
+                false => both.0 = true,
+            }
+        }
+        both
     }
 
     /// Sees every request first (after the health checks), before the base
@@ -589,6 +609,26 @@ impl Site for BuiltSite {
 
     fn pages(&self) -> Vec<Arc<Page>> {
         self.pages.clone()
+    }
+
+    fn runtimes(&self) -> (bool, bool) {
+        let server = self.server();
+        let pages = self.pages.iter().map(|p| p.bundle.as_path());
+        let status = self.status.iter().filter_map(|s| s.page.as_deref());
+        let api = server.api.iter().map(|(_, _, f)| f.as_path());
+        let actions = server.actions.as_deref();
+        let mut both = actions.map_or((false, false), crate::js::action_runtimes);
+        for b in pages
+            .chain(status.map(|p| p.bundle.as_path()))
+            .chain(api)
+            .chain(server.middleware.as_deref())
+        {
+            match crate::embedded::runs_here(b) {
+                true => both.1 = true,
+                false => both.0 = true,
+            }
+        }
+        both
     }
 
     fn server(&self) -> &ServerParts {

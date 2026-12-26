@@ -155,14 +155,33 @@ impl Resolver {
         {
             return v.clone();
         }
+        let generation = self.context.generation();
         let v = self.resolve_uncached(importer, spec);
-        self.memo
-            .write()
-            .unwrap()
-            .entry(dir.into_owned())
-            .or_default()
-            .insert(spec.to_owned(), v.clone());
+        let mut memo = self.memo.write().unwrap();
+        if self.context.generation() == generation {
+            memo.entry(dir.into_owned())
+                .or_default()
+                .insert(spec.to_owned(), v.clone());
+        }
         v
+    }
+
+    /// Files changed: what is being resolved now is not remembered. Called
+    /// before [`Self::saw_otherwise`] is asked about them.
+    pub fn files_changed(&self) {
+        self.context.changed();
+    }
+
+    /// Forgets every result, in every clone: files were added or removed.
+    pub fn forget(&self) {
+        self.context.forget();
+        self.memo.write().unwrap().clear();
+    }
+
+    /// Whether a remembered result looked at `path` and found it in another
+    /// state than it is in now (`there`: it exists).
+    pub fn saw_otherwise(&self, path: &std::path::Path, there: bool) -> bool {
+        self.context.saw_otherwise(path, there)
     }
 
     fn resolve_uncached(&self, importer: &str, imp: &str) -> String {
@@ -297,8 +316,10 @@ impl ImportResolver {
         if let Some(v) = self.context.imports.read().unwrap().get(&key) {
             return v.clone();
         }
+        let generation = self.context.generation();
         let v = self.context.resolve_import_with(importer, imp, None);
-        self.context.imports.write().unwrap().insert(key, v.clone());
+        self.context
+            .keep(&self.context.imports, generation, key, v.clone());
         v
     }
 }
@@ -592,6 +613,33 @@ impl ResolutionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resolver_forgets_files_that_came_and_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let importer = root.join("page.tsx").to_string_lossy().into_owned();
+        let (file, index) = (root.join("label.ts"), root.join("label/index.ts"));
+        std::fs::create_dir(root.join("label")).unwrap();
+        std::fs::write(&index, "").unwrap();
+        let r = Resolver::new();
+        let clone = r.clone();
+        let label = || std::path::PathBuf::from(clone.resolve(&importer, "./label"));
+        assert_eq!(label(), index);
+        std::fs::write(&file, "").unwrap();
+        assert!(r.saw_otherwise(&file, true));
+        assert!(!r.saw_otherwise(&root.join("other.ts"), true));
+        r.forget();
+        assert_eq!(label(), file);
+        assert!(!r.saw_otherwise(&file, true));
+        std::fs::remove_file(&file).unwrap();
+        assert!(r.saw_otherwise(&file, false));
+        r.forget();
+        assert_eq!(label(), index);
+        // A directory that is gone, by its own name.
+        assert!(r.saw_otherwise(&root.join("label"), false));
+        assert!(!r.saw_otherwise(&root.join("lab"), false));
+    }
 
     #[test]
     fn clone_shares_memo_and_clear_memo_detaches() {

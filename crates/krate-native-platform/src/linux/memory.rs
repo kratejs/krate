@@ -93,7 +93,7 @@ pub fn trim_soon() {
     });
 }
 
-/// GTK, WebKit's libraries, QuickJS and this program share the heap of the C
+/// GTK, WebKit's libraries, Opon and this program share the heap of the C
 /// library. Only glibc's keeps freed memory until it is asked.
 fn trim() {
     // SAFETY: malloc_trim takes a number and may be called at any time.

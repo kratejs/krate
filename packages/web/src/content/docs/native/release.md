@@ -89,7 +89,7 @@ compiled with the toolchain.
 
 ## Sizes
 
-Two parts of the shell are large and not used by every app: QuickJS, which runs
+Two parts of the shell are large and not used by every app: Opon, which runs
 TypeScript host code, and SQLite, which `@krate/app/kv` and `@krate/app/db` use. A
 release takes the smallest shell with what the app needs. The other SDK areas are
 in every shell; a page can use only those the
@@ -104,7 +104,7 @@ in every shell; a page can use only those the
 
 The UI adds its compressed size, and Go host code a program of its own: that of
 `examples/native-tasks` is 6.5 MB, and 2.7 MB in the archive. An app whose only host
-code is Go is therefore about 11.9 MB: the shell without QuickJS and SQLite, and its
+code is Go is therefore about 11.9 MB: the shell without Opon and SQLite, and its
 host with the runtime of Go beside it.
 
 ## Derived permissions
@@ -236,7 +236,7 @@ interpreted, so neither has anything of a profile: for an app without Go host
 code the command stops with `KR7214`. A configured `native.release.pgo` that does
 not exist is a note, not an error. Without a profile nothing changes.
 
-Missing: the Go version profiled the shell and QuickJS as well.
+Missing: the Go version profiled the shell and Opon as well.
 
 ## Measuring memory
 

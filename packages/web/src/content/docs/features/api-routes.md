@@ -26,81 +26,125 @@ Route mapping follows the page convention:
 
 ## JS/TS routes
 
-JS/TS routes are compiled and served by the **embedded QuickJS runtime** by
-default (no Node.js process) or by a Node/Bun/Deno sidecar when configured.
+`krate build` bundles each route, and the server runs it in one of two ways:
+
+- **Node** (the default): a Node process next to the server, or Bun or Deno
+  (`ssr.ssrRuntime`). Every package works.
+- **Opon** (`ssr.apiRuntime: "opon"`): Krate's own JavaScript engine, inside the
+  server's process. No Node, Bun or Deno has to be installed where the site runs,
+  and no request takes the way to another process and back.
 
 A route file can be `.ts`, `.js`, `.tsx` or `.jsx`. JSX in a route builds the
 server element tree, the one `renderToString` from `@krate/runtime/server` and
 `ImageResponse` from `@krate/runtime/og` take, so an Open Graph image route can
 be written as `src/api/og.tsx`.
 
-Each route is compiled twice: a self-contained IIFE bundle for the embedded
-runtime and an ESM output for the Node sidecar. Routes that import a Node
-built-in or a native module that cannot be bundled are marked **Node-only** and
-transparently forwarded to the sidecar. Packages with a native `.node` addon
-(`@napi-rs/canvas`, `sharp`) are detected and stay in `node_modules`; list other
-packages that must not be bundled in
-[`serverExternalPackages`](/docs/reference/config/#server-packages-traced-files-and-env-directory).
-The embedded runtime cannot load a native addon at all, so such a route always
-runs on the Node sidecar. Middleware on the Node runtime
-(`ssr.middlewareRuntime: "node"`) keeps the same packages external, so it can
-import one too, for example to warm a cache when the server starts; on the
-embedded runtime it cannot (call the addon from an API route).
+### Running routes inside the server (Opon)
 
-A route is also Node-only when anything it bundles, its own file or a helper it
-imports, uses a global the embedded runtime lacks without a feature check:
-`Buffer`, `__dirname`, `__filename`, `process.cwd()`, `process.nextTick`, and the
-other [not-supported APIs](/docs/reference/api-runtime-compat/). With `ssr.apiRuntime`
-unset the build moves such a route to the Node sidecar by itself and prints one line
-naming the first use (`api/embed.ts -> Node (Buffer at src/server/embed.ts:2)`);
-a use guarded by `typeof Buffer !== "undefined"` keeps the route embedded. Two
-overrides:
+```typescript
+// krate.config.ts
+export default defineConfig({
+  ssr: {
+    apiRuntime: "opon",        // API routes
+    middlewareRuntime: "opon", // src/middleware.ts
+    ssrRuntime: "opon",        // pages rendered per request, server actions
+  },
+});
+```
 
-- `export const runtime = "nodejs"` in a route always serves it from Node;
-  `export const runtime = "edge"` keeps it on the embedded runtime, and then an
-  unguarded use of an unsupported global in its own files is a [`KR7160`](/docs/reference/diagnostics/#kr7160) build error.
-- `ssr.apiRuntime: "quickjs"` asks for the embedded runtime for every route that does
-  not export `runtime = "nodejs"`; such a use is a `KR7160` error there too, because
-  the route would fail at run time.
+Each setting is on its own; what you leave out stays on Node. `krate dev`,
+`krate serve` and `krate start` all follow them. `"quickjs"` is the old name of
+`"opon"` and means the same. The build decides where a route runs, so build again
+after a change.
 
-### Runtime model and performance
+A route, a page, the middleware or a `"use server"` module that needs Node keeps it
+with one line:
 
-- The embedded runtime keeps a **pool of long-lived VMs** (`ssr.apiWorkers`,
-  default `1`). Each worker loads a route module once and reuses it,
-  so a request is a single handler call rather than a fresh VM plus a full
-  re-evaluation. With the default single worker, requests run one at a time; set
-  `ssr.apiWorkers` above 1 to run them in parallel (the embedded VM's allocator is
-  serialized process-wide, so this helps handlers that wait on I/O, not CPU-bound ones).
-  During a production `krate build` targeting `docker` (or when `ssr.apiWorkers` or
-  `ssr.nodeWorkers` is set above 1), when `ssr.apiRuntime` is unset, at least one
-  route stays on the embedded runtime, and `node` or `bun` is on `PATH`, the build
-  prints a one-time [`KR7161`](/docs/reference/diagnostics/#kr7161) hint recommending
-  `ssr.apiRuntime: "node"` (or `"bun"`) for higher throughput; set
-  `ssr.apiRuntime: "quickjs"` to keep the embedded runtime and silence it.
-- Give a waiting route its own pool with `ssr.apiRouteWorkers`. For example,
-  `ssr: { apiRouteWorkers: { "stream.js": 5 } }` lets five streams wait
-  concurrently while other routes keep their default worker. Use the compiled
-  `file` name from `.krate/api-routes.json`. All parameter values for a
-  dynamic route share its pool. Each worker loads a separate module instance,
-  so keep shared counters or transactions in external storage. Development,
-  isolation mode and sidecar routes ignore this setting.
-- **Module state persists per worker across requests** (the same semantics as
-  Node/Next: a module's top-level state survives between requests). Set
-  `ssr.apiIsolation: true` to run every request in a fresh VM instead.
-- The Node sidecar is one process by default (`ssr.nodeWorkers` forks a
-  `node:cluster` of more), and imports each route once (module cache) in
-  production. In a production build the routes share the app modules they
-  import: a module (and its module-level state, such as a database pool) has
-  one instance per process, not one per route.
-- Set `ssr.apiRuntime: "bun"` to run the JS/TS routes in a **Bun sidecar** using
-  `Bun.serve` (no Node `http` stack, no cluster shim) - the fastest of the
-  sidecar options. `ssr.apiRuntime: "node"` (or `"deno"`) uses the Node `http`
-  sidecar instead. The top-level `runtime: "bun"` selects the same Bun server
-  when no explicit `apiRuntime` is set. A route is bundled only for the
-  runtime that serves it (plus Node for a Node-only route under the embedded
-  runtime), so rebuild after changing `apiRuntime`.
-- Go API routes (`src/api/*.go`) remain the fastest option; the sidecar binary
-  is a compiled Go server.
+```typescript
+export const runtime = "nodejs";
+```
+
+The Node process then starts for that code only. When nothing asks for it, none
+starts.
+
+**What the build refuses.** A route on Opon has its packages in its bundle; nothing is
+loaded from `node_modules` at run time. Code the engine cannot run is a
+[`KR7160`](/docs/reference/diagnostics/#kr7160) build error with the file and the line:
+
+- an import of a Node built-in it does not have (`node:fs`, `node:net`,
+  `node:http`, `node:child_process` and others), or of a name it does not have
+  from one that it does (`scryptSync` of `node:crypto`),
+- a package with a native addon, and packages in
+  [`serverExternalPackages`](/docs/reference/config/#server-packages-traced-files-and-env-directory),
+- `WebAssembly`, `WebSocket`, `Worker` and a few other globals in the code of your own
+  routes, middleware and actions.
+
+Database drivers that open sockets (`pg`, `mysql2`, `ioredis`) are among them: use a
+driver that talks HTTP, or keep the route on Node. A package that imports a Node
+built-in with `import()`, for when it is there, gets a warning, and the import fails if
+it runs.
+
+**What there is.** `Request`, `Response`, `Headers`, `FormData`, `Blob`, `File`, `URL`,
+streams with `tee`, pipes and `TransformStream`, `AbortController`, timers, `fetch`,
+`structuredClone`, `Intl` with the data of common locales, `TextEncoder` and `TextDecoder`, Web Crypto (digests, HMAC, PBKDF2,
+HKDF, AES-GCM, and signatures with RSA, ECDSA and Ed25519 keys), `Buffer`, and these
+modules of Node, in their common parts: `assert`, `async_hooks` (`AsyncLocalStorage`),
+`buffer`, `crypto`, `events`, `module`, `path`, `perf_hooks`, `process`, `querystring`,
+`string_decoder`, `timers`, `url` and `util`. The
+[compatibility page](/docs/reference/api-runtime-compat/#on-the-server) has the details.
+
+**What is different from Node.**
+
+- Module state is per engine, see below. In Node it is per process.
+- A `throw` nobody catches, or a rejected promise nobody handles, is logged. It does
+  not end the server.
+- `console` prints objects as JSON.
+- No file can be read and no process started. `fetch` reaches whatever it does in Node.
+- `process.env` is the same. `process.versions.node` is not there, by which packages
+  tell that this is not Node.
+- `cache.adapter` (a shared data cache) needs Node; the config is refused.
+
+**Engines.** Each engine runs on a thread of its own, with modules and a heap of its
+own. The server starts one. A request goes to an engine without work; when all have
+some, another starts, up to a limit, and from then on they take requests in turns: while
+one waits for a `fetch` or a timer, its engine goes on with another, as Node does. What
+`cookies()`, `headers()` and `AsyncLocalStorage` give belongs to the request, whichever
+else its engine works on. Engines that had nothing to do for 30 seconds end, but for one.
+
+A module variable, an in-memory cache or a counter is therefore **per engine**: with more
+than one, two requests may see two of them. Keep what has to be shared in a database, or
+set the limit to 1. `krate dev` has one engine.
+
+| Setting | Default | |
+|---|---|---|
+| `ssr.rendererWorkers`, `ssr.apiWorkers`, `ssr.nodeWorkers` | the number of CPUs, at most 8 | the most engines; the largest of the three counts |
+| `KRATE_JS_ENGINES` | | the same, from the environment |
+| `KRATE_JS_MEMORY_MB` | `256` | memory of each engine's heap |
+| `KRATE_JS_TIMEOUT` | `10s` | how long a script may run without a pause |
+| `OPON_JIT=0` | on | do not compile hot code to machine code |
+
+A script that runs longer than `KRATE_JS_TIMEOUT` without waiting for anything, such as an
+endless loop, is stopped. Its request gets a 500, as do the others its engine was working
+on, and a new engine takes its place. An engine that has used up its memory is replaced as
+well, once its requests are done.
+
+**Which to choose.** Opon for sites that should be one binary, for small containers, and
+for routes that answer with JSON or little HTML: there is no second process to reach. Node
+for packages that need it, and for pages that render a lot of HTML per request: V8 is
+faster at that.
+
+### Running routes in Node
+
+- The process is one by default. `ssr.nodeWorkers`, `ssr.apiWorkers` or
+  `ssr.rendererWorkers` above 1 fork a `node:cluster` of that many.
+- Routes share the app modules they import: a module, with its state such as a database
+  pool, has one instance per process.
+- Packages stay in `node_modules`, so it has to be where the server runs, native addons
+  included.
+- `ssr.ssrRuntime: "bun"` or `"deno"` runs the same code there.
+
+Go API routes (`src/api/*.go`) and [Rust routes](/docs/features/rust-api-routes/) are the
+fastest.
 
 ### Native TypeScript routes with scriptc (experimental)
 
@@ -133,7 +177,7 @@ How routes are chosen:
   to `.krate/api-scriptc-server`.
 - Each route is first checked with `scriptc coverage --fail-on=blockers`. A route
   with a blocker is not compiled: it keeps its embedded-runtime bundle and runs
-  on QuickJS, and the build prints a [`KR7238`](/docs/reference/diagnostics/#kr7238)
+  where it would without scriptc, and the build prints a [`KR7238`](/docs/reference/diagnostics/#kr7238)
   warning at the line scriptc rejects, with its hint. Set `ssr.scriptcStrict: true` to make
   each of those an error instead.
 - A route also stays off scriptc, with the reason in the warning, when it has a
@@ -142,7 +186,7 @@ How routes are chosen:
   built-in the embedded runtime cannot run). Node-only routes keep going to the
   Node sidecar.
 - `.krate/api-scriptc.json`, next to `api-routes.json`, records the runtime of
-  every route (`scriptc`, `quickjs` or `node`) and the reason for each fallback.
+  every route (`scriptc`, `opon` or `node`) and the reason for each fallback.
 
 How the executable behaves: it answers only the Krate host (the per-process
 secret, as the Node sidecar does), so middleware, CSRF, body limits and route
@@ -154,7 +198,7 @@ and stops it on shutdown.
 
 Limits to know about:
 
-- `krate dev` never compiles: it runs every route on the embedded QuickJS runtime
+- `krate dev` never compiles: it runs every route as without scriptc
   (and says so once), so a route can pass in dev and fall back in the build. Run
   `krate build` to see the warnings.
 - The compiled server does not provide `request.cookies`, `request.nextUrl`,
@@ -180,48 +224,17 @@ To check a route by hand, run scriptc on the entry the build generated:
 `scriptc coverage .krate/api-scriptc/main.ts --fail-on=blockers`, or compile
 one route's handlers into a scratch entry the same way.
 
-### Web APIs in the embedded runtime
+### The request
 
-Route handlers receive a standard Web `Request` and return a `Response`; the
-embedded runtime implements the platform APIs they usually need, and behaves
-like the Node sidecar for them (the same route code is compared against both
-in the test suite):
+Route handlers receive a standard Web `Request` and return a `Response`.
+`request.cookies` (`get`, `getAll`, `has`, read-only, each cookie a `{ name, value }`) and
+`request.nextUrl` (a `URL` with `basePath` and `clone()`) are available as in Next.js. A
+cookie value is unquoted and percent-decoded, the same in pages, routes and middleware, so
+`cookies().set("ui", "mode=light&nav=open")` reads back as `mode=light&nav=open`.
+`request.signal` aborts when the client goes away or the route is out of time.
 
-- `Request`, `Response` (`json`, `redirect`, `error`, body streams), `Headers`
-  (case-insensitive, iterable, `getSetCookie()`), `FormData` (urlencoded and
-  multipart bodies), `Blob`/`File`, `URL`/`URLSearchParams` (spec parsing; an
-  invalid URL throws), `AbortController`/`AbortSignal`, `ReadableStream`.
-- `request.json()`, `.text()`, `.formData()`, `.arrayBuffer()` and `.blob()`
-  return promises, so `await req.json().catch(() => null)` works.
-  `request.cookies` (`get`, `getAll`, `has`, read-only, each cookie a `{ name, value }`) and
-  `request.nextUrl` (a `URL` with `basePath` and `clone()`) are available as in Next.js. A
-  cookie value is unquoted and percent-decoded, the same in pages, routes and middleware, so
-  `cookies().set("ui", "mode=light&nav=open")` reads back as `mode=light&nav=open`.
-- `TextEncoder`/`TextDecoder` (UTF-8), `atob`/`btoa`, `structuredClone`,
-  `queueMicrotask`, `performance.now()`, real `setTimeout`/`setInterval`
-  (handlers can `await new Promise((r) => setTimeout(r, 100))`), `fetch`, and
-  `crypto.getRandomValues` / `randomUUID` / `subtle.digest` / HMAC
-  `subtle.importKey`, `sign`, `verify` and raw `exportKey`, and PBKDF2
-  `subtle.deriveBits` / `deriveKey` (to an HMAC key) for password hashing.
-
-Anything the embedded runtime does not implement (for example `TransformStream`,
-`WritableStream`, `WebSocket`, `Buffer`, AES in `crypto.subtle`) throws a
-`NotSupportedError` naming the API and suggesting `ssr.apiRuntime: "node"`, and
-the error is logged. The build reports the same APIs ahead of time: when a route
-is built for the embedded runtime, each unsupported global it (or a dependency
-it bundles) uses is reported with the file, line, column and an alternative: as a
-[`KR7160`](/docs/reference/diagnostics/#kr7160) warning for a use the build cannot move to Node, and as an error
-when the embedded runtime was requested explicitly (see above). The full list, with what is
-partial and the tests behind each entry, is in the
-[API runtime compatibility](/docs/reference/api-runtime-compat/) reference,
-generated from the ledger the compiler checks against.
-A handler that stays pending longer than 30 seconds (`KRATE_API_TIMEOUT`) is
-answered with 504 (see [Timeouts](#timeouts)). Request and response bodies, binary included, are copied into and out
-of the VM as raw bytes, so a megabyte body costs about a millisecond each way.
-While a handler holds a body, the VM's memory limit (`KRATE_JS_MEMORY_MB`,
-default 32) grows by twice the body length when it is read as bytes or form
-data and five times when it is read as text or JSON; a handler that loops over
-a large body byte by byte in JavaScript is still much slower than on Node.
+A handler that stays pending longer than 30 seconds is answered with 504 (see
+[Timeouts](#timeouts)).
 
 ### Methods, errors and streaming
 
@@ -234,7 +247,7 @@ a large body byte by byte in JavaScript is still much slower than on Node.
 - `/api` requests appear in the access log, and middleware (see
   [Middleware](/docs/features/middleware/)) runs in front of them.
 - A `Response` with a `ReadableStream` body streams to the client as it is
-  produced (Server-Sent Events work on the QuickJS and Node runtimes); streaming
+  produced (Server-Sent Events work on Node and on Opon); streaming
   responses extend the server write deadline.
 - Several `Set-Cookie` headers on one response are all delivered.
 
@@ -407,15 +420,10 @@ export async function POST(request: Request) {
 }
 ```
 
-On the Node, Bun and Deno sidecars and in the portable serverless handler the
+On Node, on Opon and in the portable serverless handler the
 tasks start after the handler has returned its response (the serverless handler
 passes them to the platform's `waitUntil`; on Cloudflare that is the Worker's
 `ctx.waitUntil`, also for `after()` called while a page renders or in middleware).
-The embedded QuickJS runtime has no
-request-scoped store: there `after()` runs the task on the next microtask turn,
-which is right after the handler settles but may be cut short when the response
-finishes the request. Use the Node runtime (`ssr.apiRuntime: "node"`) for work
-that must complete.
 
 ## Go routes
 
@@ -528,7 +536,7 @@ the module config, so unchanged routes skip `go build`. See
 
 You can run your own HTTP service (any language) and let Krate forward `/api/*`
 to it. Krate forwards the request first; if your service returns `404`, the
-request falls through to Krate's built-in Go/TS/QuickJS routes, and finally to a
+request falls through to Krate's built-in Go and TypeScript routes, and finally to a
 `404` if nothing matches. Because the sidecar sees the full path, it can own
 dynamic routes itself (`/api/users/123`, `/api/blog/2024/hello`) with no route
 declaration:

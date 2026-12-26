@@ -387,16 +387,18 @@ function that only server components use belongs in an ordinary module.
 
 ## Execution runtime
 
-Actions run in the Node-family sidecar (`node`, `bun`, or `deno`). They are not
-executed in the embedded QuickJS runtime yet, so `krate serve` starts a Node
-sidecar when an action manifest exists even if `ssr.apiRuntime` is `quickjs`.
-`krate build` still needs no Node. A static-only deployment must provide a
-server endpoint for `/__krate/action/*` or it cannot use actions. Restart
-`krate dev` after adding the first action file so the sidecar and endpoint are
-started.
+Actions run where pages render: in Node by default, or inside the server with
+`ssr.ssrRuntime: "opon"` (see
+[API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon) for what
+that engine has and what it does not). An action module that needs Node says so with
+`export const runtime = "nodejs"`; it is the one export that is not a function. For an
+inline action, the line goes into the file the action is in.
 
-Each action is bundled with its dependencies (third-party packages stay
-external and resolve from the project's `node_modules`). The sidecar loads each
+A static-only deployment must provide a server endpoint for `/__krate/action/*` or it
+cannot use actions.
+
+Each action is bundled with its dependencies (for Node, third-party packages stay
+external and resolve from the project's `node_modules`). The server loads each
 action module once in production and re-imports it after a rebuild in dev.
 
 ## Request input and context

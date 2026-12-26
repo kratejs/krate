@@ -22,7 +22,7 @@ A tour of the features that ship with Krate beyond the core compiler.
 | [Async Server Components](/docs/features/server-components/) | `async` components that fetch per request, request APIs, `"use client"` boundaries |
 | [API Routes](/docs/features/api-routes/) | TypeScript and Go endpoints in one namespace |
 | [Go Components](/docs/features/go-components/) | Server and runtime components written in Go, importing any Go package |
-| [Plugin System](/docs/features/plugins/) | Go plugin hooks + JS/TS community plugins via QuickJS, typed with `@krate/plugin` |
+| [Plugin System](/docs/features/plugins/) | Go plugin hooks + JS/TS community plugins vian Opon, typed with `@krate/plugin` |
 | [Search](/docs/features/search/) | Docs search bar: Pagefind (default, recommended), docfind WASM, or JSON |
 | [Redirects & Rewrites](/docs/features/redirects-rewrites/) | URL manipulation from config |
 | [Middleware](/docs/features/middleware/) | Request interception before page rendering |

@@ -131,8 +131,8 @@
     },
     "engine": {
       "title": "Engine built-ins",
-      "section": "QuickJS",
-      "description": "Globals that come from the QuickJS engine itself, not the prelude.",
+      "section": "engine",
+      "description": "Globals that come from the engine itself, not the prelude.",
       "requires": []
     },
     "global": {
@@ -1027,7 +1027,7 @@
       "api": "globalThis",
       "status": "supported",
       "feature": "engine",
-      "notes": "Provided by QuickJS.",
+      "notes": "Provided by the engine.",
       "tests": [
         "TestCompatLedgerBehavior/globalThis"
       ]
@@ -1049,15 +1049,15 @@
       "api": "WebAssembly",
       "status": "not-supported",
       "feature": "engine",
-      "notes": "QuickJS has no WebAssembly engine.",
+      "notes": "The engine does not run WebAssembly.",
       "hint": "Set ssr.apiRuntime to \"node\" in krate.config.ts."
     },
     {
       "api": "Intl",
       "status": "not-supported",
       "feature": "engine",
-      "notes": "QuickJS is built without Intl, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined.",
-      "hint": "Format dates and numbers by hand, or set ssr.apiRuntime to \"node\" in krate.config.ts."
+      "notes": "The shell of native apps leaves the locale data out, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined there. Server code has them.",
+      "hint": "Format in the UI, or set native.host.runtime to \"node\" in krate.config.ts."
     },
     {
       "api": "process",

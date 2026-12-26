@@ -5,7 +5,7 @@ import { missingPackages, publishAll } from './publish-packages.mjs';
 import { bootstrapVersion, needsOTP, placeholderManifest, planTrust, trustsWorkflow } from './npm-trust.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { packageNotice, platformManifest, platforms } from './platform-package.mjs';
+import { dataNotice, packageNotice, platformManifest, platforms } from './platform-package.mjs';
 import { nativeTemplate, nativeTemplateKrateDep, npmPackageNames, pinNativeTemplate, releasePackages, trustedPublisher } from './release-packages.mjs';
 
 test('distTag rejects an identifier npm cannot use as a tag, before anything is published', () => {
@@ -137,5 +137,6 @@ test('every published package ships a NOTICE that credits Krate', () => {
   for (const target of platforms) {
     assert.ok(platformManifest(target, '0.0.0').files.includes('NOTICE'), `@krate/${target.pkg}: "files" must list NOTICE`);
   }
+  assert.match(dataNotice(readFileSync('NOTICE', 'utf8').replace(/\r\n/g, '\n')), /Unicode[\s\S]*UNICODE LICENSE V3[\s\S]*Unicode-3\.0\n$/);
   assert.match(packageNotice('@krate/x'), /^@krate\/x\n[\s\S]*https:\/\/github\.com\/kratejs\/krate/);
 });

@@ -358,8 +358,17 @@ impl Test {
         let extra = vec![item("mine", "Mine")];
         self.context_mode(ContextOf::View(view), ContextMode::Extend, extra)
             .await;
-        self.right_click(300, 150).await;
-        input::menu_opens(&self.app).await;
+        // Another program may take the keyboard for a moment, and macOS closes the
+        // menu then: whoever wants it clicks again.
+        let mut clicks = 0;
+        loop {
+            self.right_click(300, 150).await;
+            if input::menu_opens(&self.app).await {
+                break;
+            }
+            clicks += 1;
+            assert!(clicks < 3, "no menu opens");
+        }
         input::keys(&self.app, &["Up", "Return"]).await;
         self.clicked("mine", w, false).await;
         self.close(w).await;

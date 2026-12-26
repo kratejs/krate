@@ -7,6 +7,7 @@ mod auth;
 mod browser;
 mod common;
 mod deploy;
+mod embedded;
 mod error_boundary;
 mod inline_actions;
 mod islands;

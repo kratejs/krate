@@ -21,7 +21,7 @@
 //! Codecs: PNG, JPEG, GIF and the WebP decoder are the pure-Rust ones of
 //! the `image` crate; AVIF is ravif (rav1e, pure Rust, no assembly); lossy
 //! WebP is libwebp, compiled from source by `libwebp-sys` with the C
-//! compiler the workspace already needs for QuickJS.
+//! compiler the workspace already needs for SQLite.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

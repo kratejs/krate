@@ -602,15 +602,15 @@ Code that is highlighted in the browser (a `<Code>` whose text changes at run ti
 
 ### KR7160
 
-**API not supported by the embedded API runtime**
+**API not supported by the embedded engine**
 
-API routes and middleware run in Krate's embedded QuickJS runtime unless `ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or `"deno"`. The build scans the modules each route or middleware bundles and finds globals that runtime lacks, such as `Buffer`, `__dirname`, `process.cwd`, `TransformStream` or `WebSocket`. Only global references count: an import or local variable of the same name, a `typeof X` check and code guarded by one are not reported. When `ssr.apiRuntime` (or `ssr.middlewareRuntime`) is unset, an API route or middleware whose bundled modules use such a global is served by the Node sidecar instead, and the build prints one line naming the first use. The diagnostic is therefore a warning for a use that the build cannot move (a scan that is incomplete, or a middleware with `ssr.middlewareRuntime: "quickjs"`) and an error when the embedded runtime was requested explicitly (`ssr.apiRuntime: "quickjs"`, or `export const runtime = "edge"` in the route), because the route would fail at run time with a `NotSupportedError` carrying the same code. In a dependency of an explicitly embedded route the report stays a warning, once per package and API, since libraries often detect features before using them. A route that imports a `node:` builtin, or exports `runtime = "nodejs"`, is served by Node and is not scanned. The full list is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
+Server code runs on Krate's own engine Opon, inside the server, when `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is `"opon"`. It has the Web APIs and the common parts of some Node modules, but not all of Node. The build looks at the modules that end up in each bundle and refuses what would fail at run time: an import of a Node built-in that is not there (`node:fs`, `node:net`), or of a name that is not (`scryptSync` of `node:crypto`), a native addon, a package that is left out of the bundle, and a global such as `WebSocket` or `WebAssembly` in your own routes, middleware and actions. A `typeof X` check is not reported, and an `import()` inside a package is a warning, since packages often try what may be missing. Add `export const runtime = "nodejs"` to the file the hint names to run it in Node, or do without the API. What the engine has is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
 
 ### KR7161
 
 **API routes run on the default embedded runtime**
 
-When `ssr.apiRuntime` is unset, `krate serve` runs JS/TS API routes that do not require Node in Krate's embedded QuickJS runtime. That keeps a single binary with no Node process, and serves one request at a time by default (`ssr.apiWorkers` defaults to 1, and QuickJS serializes its allocator process-wide). During a production build targeting `docker` or when `ssr.apiWorkers` or `ssr.nodeWorkers` is set above 1, if at least one route stays on the embedded runtime and `node` or `bun` is on `PATH`, the build prints this warning once. For higher throughput when the server has Node or Bun, set `ssr.apiRuntime: "node"` (or `"bun"`) in `krate.config.ts`. To keep the embedded runtime and silence this warning, set `ssr.apiRuntime: "quickjs"` explicitly. See [API Routes](/docs/features/api-routes/#runtime-model-and-performance).
+Krate no longer reports this. Up to 0.6, API routes without `ssr.apiRuntime` ran on an embedded engine that served one request at a time, and this warning suggested Node for servers that have it. Since 0.7 they run in Node unless you choose another runtime. With `ssr.apiRuntime: "opon"` they run inside the server, on as many engines as the machine has processors, at most 8. See [API Routes](/docs/features/api-routes/#running-routes-inside-the-server-opon).
 
 ### KR7170
 
@@ -724,7 +724,7 @@ The host entry and the host modules it imports are bundled into one ES2020 scrip
 
 **Host code uses an API the embedded runtime lacks**
 
-Host code runs on an embedded JavaScript runtime (QuickJS) by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules and no DOM. The build found a reference to an API the runtime does not provide, so the call would throw. Implement the work as a Go host function, or run the module on a full runtime with `native.host.islands`. A reference inside a feature check such as `typeof X !== "undefined"` is not reported.
+Host code runs on an embedded JavaScript engine, Opon, by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules and no DOM. The build found a reference to an API the runtime does not provide, so the call would throw. Implement the work as a Go host function, or run the module on a full runtime with `native.host.islands`. A reference inside a feature check such as `typeof X !== "undefined"` is not reported.
 
 ### KR7195
 
@@ -872,9 +872,9 @@ Packaging needs `native.appId` (reverse-DNS), `native.productName` and a semanti
 
 ### KR7230
 
-**Host code imports a Node built-in on the QuickJS runtime**
+**Host code imports a Node built-in on the embedded engine**
 
-Host code runs on an embedded QuickJS runtime by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules, so an import of `node:fs`, `node:path` or any other built-in cannot work and the build refuses it. Run the host code on a full runtime with `native.host.runtime` set to `"node"`, `"bun"` or `"deno"`, or run only the module (or package) that needs the built-in there with `native.host.islands`, for example `{ "sharp": "node" }`. Go host functions are the third option.
+Host code runs on the embedded engine Opon by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules, so an import of `node:fs`, `node:path` or any other built-in cannot work and the build refuses it. Run the host code on a full runtime with `native.host.runtime` set to `"node"`, `"bun"` or `"deno"`, or run only the module (or package) that needs the built-in there with `native.host.islands`, for example `{ "sharp": "node" }`. Go host functions are the third option.
 
 ### KR7231
 
@@ -904,7 +904,7 @@ A release build turns each host child into a self-contained executable: a Node s
 
 **scriptc cannot compile this host code**
 
-With `native.host.runtime` set to `"scriptc"` the host code is compiled to a native executable that has no JavaScript engine, so code scriptc rejects fails the build; there is no fallback to an interpreter. The message carries scriptc's own diagnostic code (SC####) and hint. Rewrite the code as the hint suggests, move it to a Go host function, or run it on QuickJS or Node. `krate native check --scriptc` reports these without building.
+With `native.host.runtime` set to `"scriptc"` the host code is compiled to a native executable that has no JavaScript engine, so code scriptc rejects fails the build; there is no fallback to an interpreter. The message carries scriptc's own diagnostic code (SC####) and hint. Rewrite the code as the hint suggests, move it to a Go host function, or run it on Opon or Node. `krate native check --scriptc` reports these without building.
 
 ### KR7236
 
@@ -922,7 +922,7 @@ The host code compiled, but scriptc rejected a line of the Krate host child runt
 
 **API route cannot be compiled by scriptc**
 
-With `ssr.apiRuntime` set to `"scriptc"` (experimental), each TypeScript API route that scriptc accepts is compiled into one native server executable. A route scriptc rejects, or one that cannot be compiled on its own (a default export, `export *`, no HTTP method export, a `runtime = "nodejs"` route), is reported here and keeps running on the embedded QuickJS runtime. The message carries scriptc's own diagnostic code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. `scriptc coverage <entry> --fail-on=blockers` reports the same blockers by hand.
+With `ssr.apiRuntime` set to `"scriptc"` (experimental), each TypeScript API route that scriptc accepts is compiled into one native server executable. A route scriptc rejects, or one that cannot be compiled on its own (a default export, `export *`, no HTTP method export, a `runtime = "nodejs"` route), is reported here and keeps running on the default runtime. The message carries scriptc's own diagnostic code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. `scriptc coverage <entry> --fail-on=blockers` reports the same blockers by hand.
 
 ### KR7240
 

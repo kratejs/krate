@@ -1,5 +1,5 @@
 // Decorators: TypeScript legacy decorators from tsconfig, Krate tier
-// decorators, and standard decorators (rejected as in Go). Expected values
+// decorators, and standard decorators. Expected values
 // were checked against Go's krate config (esbuild + QuickJS).
 
 use crate::bootstrap;
@@ -150,6 +150,9 @@ fn class_fields_follow_use_define_for_class_fields() {
 }
 
 const SEAL: &str = "function seal(t: any) { t.sealedName = t.name; }\n@seal export class Site {}\n";
+/// Only a standard decorator gets a second argument for a class.
+const KIND: &str =
+    "function seal(t: any, c?: any) { t.sealedName = typeof c; }\n@seal export class Site {}\n";
 const IMPORT_SEAL: &str =
     "import { Site } from './lib/helper';\nexport default { name: (Site as any).sealedName };\n";
 
@@ -191,13 +194,9 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
         "lib/tsconfig.json",
         r#"{ "compilerOptions": {} }"#,
     );
-    write(d.path(), "lib/helper.ts", SEAL);
+    write(d.path(), "lib/helper.ts", KIND);
     write(d.path(), "krate.config.ts", IMPORT_SEAL);
-    let err = eval_config(d.path()).unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "SyntaxError: unexpected token in expression: '@'"
-    );
+    assert_eq!(config_value(d.path()), json!({"name": "object"}));
 
     // A package keeps no tsconfig, its own or the project's.
     let d = tempfile::tempdir().unwrap();
@@ -214,10 +213,7 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
         "krate.config.ts",
         "import { Site } from 'decopkg';\nexport default { name: (Site as any).sealedName };\n",
     );
-    assert!(matches!(
-        eval_config(d.path()),
-        Err(EvalError::Runtime { .. })
-    ));
+    assert_eq!(config_value(d.path()), json!({"name": "Site"}));
 
     // A .js file never takes TypeScript decorators.
     let d = tempfile::tempdir().unwrap();
@@ -225,42 +221,39 @@ fn nearest_tsconfig_wins_and_node_modules_get_none() {
     write(
         d.path(),
         "lib/helper.js",
-        "function seal(t) { t.sealedName = t.name; }\n@seal export class Site {}\n",
+        "function seal(t, c) { t.sealedName = typeof c; }\n@seal export class Site {}\n",
     );
     write(
         d.path(),
         "krate.config.ts",
         IMPORT_SEAL.replace("helper", "helper.js").as_str(),
     );
-    assert!(eval_config(d.path()).is_err());
+    assert_eq!(config_value(d.path()), json!({"name": "object"}));
 }
 
 #[test]
 fn entry_and_virtual_files_get_no_tsconfig() {
     let d = tempfile::tempdir().unwrap();
     write(d.path(), "tsconfig.json", LEGACY);
-    let entry =
-        "function seal(t: any) { t.x = 1; }\n@seal class A {}\nglobalThis.__krateEvalResult = 1;\n";
-    let err = eval(&Options {
+    let entry = "function seal(t: any, c?: any) { t.x = typeof c; }\n@seal class A {}\nglobalThis.__krateEvalResult = (A as any).x;\n";
+    let value = eval(&Options {
         source: entry.into(),
         resolve_dir: d.path().to_path_buf(),
         ..Options::default()
-    })
-    .unwrap_err();
-    assert!(err.to_string().starts_with("SyntaxError"), "{err}");
+    });
+    assert_eq!(value.unwrap(), json!("object"));
 
     let virt = d.path().join("virt.ts");
-    let err = eval(&Options {
+    let value = eval(&Options {
         source: format!(
             "import {{ Site }} from {:?};\nglobalThis.__krateEvalResult = (Site as any).sealedName;\n",
             virt.to_string_lossy()
         ),
         resolve_dir: d.path().to_path_buf(),
-        virtual_files: HashMap::from([(virt, SEAL.to_string())]),
+        virtual_files: HashMap::from([(virt, KIND.to_string())]),
         ..Options::default()
-    })
-    .unwrap_err();
-    assert!(err.to_string().starts_with("SyntaxError"), "{err}");
+    });
+    assert_eq!(value.unwrap(), json!("object"));
 }
 
 #[test]
@@ -288,41 +281,29 @@ fn broken_nested_tsconfig_is_a_module_error() {
 }
 
 #[test]
-fn standard_decorators_fail_like_go() {
+fn standard_decorators_run() {
     let d = tempfile::tempdir().unwrap();
     write(
         d.path(),
         "krate.config.ts",
         "function tag(value: any, ctx: ClassDecoratorContext) { (value as any).tagged = String(ctx.name); }\n@tag class Site {}\nexport default { name: (Site as any).tagged };\n",
     );
-    let err = eval_config(d.path()).unwrap_err();
-    assert!(matches!(err, EvalError::Runtime { .. }), "{err:?}");
-    assert_eq!(
-        err.to_string(),
-        "SyntaxError: unexpected token in expression: '@'"
-    );
+    assert_eq!(config_value(d.path()), json!({"name": "Site"}));
 
-    // An exported class fails on the `@` too, not on the export.
+    // Exported classes, and a member.
     write(
         d.path(),
         "lib/helper.ts",
-        "function seal(v: any, _c: any) { return v; }\n@seal export class Site {}\nexport default @seal class Other {}\n",
+        "function name(v: any, c: any) { v.was = c.kind + ' ' + c.name; }\nfunction twice(f: any, _c: any) { return function (this: any) { return 2 * f.call(this); }; }\n@name export class Site { @twice run() { return 21; } }\nexport default @name class Other {}\n",
     );
-    write(d.path(), "krate.config.ts", IMPORT_SEAL);
-    assert_eq!(
-        eval_config(d.path()).unwrap_err().to_string(),
-        "SyntaxError: unexpected token in expression: '@'"
-    );
-
-    // A member decorator is a property name QuickJS rejects.
     write(
         d.path(),
         "krate.config.ts",
-        "function dec(v: any, _c: any) { return v; }\nclass Site { @dec run() { return 1; } }\nexport default { n: new Site().run() };\n",
+        "import Other, { Site } from './lib/helper';\nexport default { all: [(Site as any).was, (Other as any).was, new Site().run()] };\n",
     );
     assert_eq!(
-        eval_config(d.path()).unwrap_err().to_string(),
-        "SyntaxError: invalid property name"
+        config_value(d.path()),
+        json!({"all": ["class Site", "class Other", 42]})
     );
 }
 

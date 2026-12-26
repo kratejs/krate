@@ -186,12 +186,23 @@ impl TailwindScanner {
                 })
                 .cloned(),
         );
-        // The results only fill sets, so the order of the files is free.
+        // The results only fill sets, so the order of the files is free, and
+        // a file that is in a directory and in the list counts once.
+        paths.sort_unstable();
+        paths.dedup();
         let names = names_signature(&self.names);
-        let scans: Vec<Arc<FileScan>> = paths
-            .par_iter()
-            .filter_map(|path| self.scan_file(path, &names))
-            .collect();
+        let scan = |path: &String| self.scan_file(path, &names);
+        // Files a watch session scanned are read and compared, which is not
+        // worth waking the pool for when they are few.
+        let known = paths.len() <= 256 && {
+            let files = self.session.files.lock().unwrap();
+            paths.iter().filter(|p| !files.contains_key(*p)).count() <= 1
+        };
+        let scans: Vec<Arc<FileScan>> = if known {
+            paths.iter().filter_map(scan).collect()
+        } else {
+            paths.par_iter().filter_map(scan).collect()
+        };
         let mut classes = StrSet::new();
         for scan in scans {
             add_all(&mut classes, &scan.tokens);

@@ -10,7 +10,7 @@ badge:
 # Creating Plugins
 
 Krate exposes a single plugin interface with **9 hooks** across two runtimes:
-**JavaScript** community plugins (run in the embedded QuickJS runtime) and
+**JavaScript** community plugins (run in the embedded Opon runtime) and
 **Go** plugins (run as a subprocess over HashiCorp `go-plugin`). This guide
 covers authoring both.
 
@@ -36,12 +36,12 @@ Serve hooks are **non-streaming only**: `ServeResponse` runs on buffered
 responses; a streaming response (signalled by a `Flush()`) passes through
 unchanged.
 
-## JavaScript plugins (QuickJS)
+## JavaScript plugins (Opon)
 
 A community plugin is a plain JS/TS module executed inside Krate's embedded
-QuickJS runtime - no subprocess. It lives in local project code and is wired in
+Opon runtime - no subprocess. It lives in local project code and is wired in
 from `krate.config.ts`. Modules may be `.js`, `.mjs`, `.cjs`, or TypeScript
-`.ts`/`.tsx` - esbuild transpiles TS before the bundle runs in QuickJS, and a
+`.ts`/`.tsx` - esbuild transpiles TS before the bundle runs in Opon, and a
 plugin *directory* resolves `index.ts` as its entry point just like `index.js`:
 
 ```ts
@@ -98,7 +98,7 @@ export default function demoPlugin(options: DemoOptions = {}) {
   descriptors. `definePluginHooks` type-checks every hook's `ctx`; `definePlugin`
   types the factory's descriptor; `Krate` types the richer build context. The
   helpers are compile-time only and erase to nothing when the plugin is bundled
-  for QuickJS, so plain `.js` plugins keep working without the package.
+  for Opon, so plain `.js` plugins keep working without the package.
 - **Signature** - every hook receives `(ctx, options, krate)`: `ctx` is the
   JSON-serialized context (lowercase fields like `ctx.html`, `ctx.page`,
   `ctx.outName`, `ctx.headHTML`, `ctx.rawCSS`), `options` is the per-plugin
@@ -336,7 +336,7 @@ export default function myPlugin() {
 ```
 
 Krate discovers the manifest by running this factory once (bundled with esbuild
-into QuickJS), picks the binary matching the host `GOOS-GOARCH`, and spawns it.
+into Opon), picks the binary matching the host `GOOS-GOARCH`, and spawns it.
 
 Krate ships a cross-compile script that builds every binary listed in your
 manifest:

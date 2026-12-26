@@ -47,10 +47,10 @@ use crate::placement::Placement;
 use crate::project::{Project, SourceFile, is_compiled};
 
 /// The runtime in the shell.
-pub const QUICKJS: &str = "quickjs";
+pub const OPON: &str = "opon";
 /// The module of the client of host code, in the directory of the output.
 pub(crate) const CLIENT: &str = "app.js";
-/// Compiled code. While an app is developed it runs on QuickJS.
+/// Compiled code. While an app is developed it runs on Opon.
 pub(crate) const SCRIPTC: &str = "scriptc";
 
 const NO_PACKAGE: &str = "KR7200";
@@ -103,7 +103,7 @@ pub struct Registration {
 /// A bundle and what it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
-    /// `quickjs`, `node`, `bun`, `deno` or `scriptc`.
+    /// `opon`, `node`, `bun`, `deno` or `scriptc`.
     pub runtime: String,
     pub bundle: PathBuf,
     pub map: PathBuf,
@@ -614,7 +614,7 @@ fn write_bundles(
     let native = bundles.project.config.native.as_ref();
     let host = native.map(|n| &n.host);
     let default = match host.map(|h| &*h.runtime) {
-        None | Some("") => QUICKJS,
+        None | Some("") => OPON,
         Some(runtime) => runtime,
     };
     let islands: BTreeMap<String, String> = host
@@ -641,7 +641,7 @@ fn write_bundles(
     for (runtime, own) in &of_runtime {
         if runtime == SCRIPTC {
             // A release compiles the second one.
-            jobs.push((QUICKJS, QUICKJS, own.clone()));
+            jobs.push((OPON, OPON, own.clone()));
             jobs.push((SCRIPTC, SCRIPTC, own.clone()));
         } else {
             jobs.push((runtime, runtime, own.clone()));
@@ -652,7 +652,7 @@ fn write_bundles(
     for (name, runtime, own) in jobs {
         match bundles.make(&own, runtime) {
             Ok(script) => {
-                if runtime == QUICKJS {
+                if runtime == OPON {
                     errors.extend(bundles.builtin_errors(&script.graph));
                     out.warnings.extend(bundles.missing_apis(&script.graph));
                     graph.clone_from(&script.graph);
@@ -677,7 +677,7 @@ fn write_bundles(
             .to_string_lossy()
             .into_owned()
     };
-    let in_shell = out.groups.iter().any(|g| g.runtime == QUICKJS);
+    let in_shell = out.groups.iter().any(|g| g.runtime == OPON);
     let externals = graph.values().flatten().filter(|i| !graph.contains_key(*i));
     let manifest = Manifest {
         version: 1,
@@ -743,7 +743,7 @@ fn write_group(
     script: &Script,
     out: &Path,
 ) -> std::io::Result<Group> {
-    let shell = runtime == QUICKJS;
+    let shell = runtime == OPON;
     let dir = out.join("host");
     let dir = if shell { dir } else { dir.join(runtime) };
     let bundle = dir.join(if shell { "host.js" } else { "host.mjs" });

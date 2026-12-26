@@ -12,11 +12,9 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use krate_native_proto::HostError;
 use krate_native_proto::wire::Payload;
-use rquickjs::context::EvalOptions;
-use rquickjs::function::Opt;
-use rquickjs::{
-    ArrayBuffer, Context, Ctx, Exception, Function, Object, Runtime, TypedArray, Value,
-};
+use opon::context::EvalOptions;
+use opon::function::Opt;
+use opon::{ArrayBuffer, Context, Ctx, Exception, Function, Object, Runtime, TypedArray, Value};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -165,7 +163,7 @@ pub(super) struct Vm {
     watchdog: Duration,
 }
 
-type Js<T> = rquickjs::Result<T>;
+type Js<T> = opon::Result<T>;
 
 fn script(name: &str) -> EvalOptions {
     let mut o = EvalOptions::default();
@@ -200,14 +198,14 @@ fn caught(ctx: &Ctx) -> (String, String) {
         return (text, e.stack().unwrap_or_default());
     }
     let text = thrown
-        .get::<rquickjs::Coerced<String>>()
+        .get::<opon::Coerced<String>>()
         .map_or_else(|_| "a value that is not an error".into(), |c| c.0);
     (text, String::new())
 }
 
 impl Vm {
     pub fn new(options: Options, shared: Shared) -> Result<Self, String> {
-        let failed = |e: rquickjs::Error| format!("starting QuickJS: {e}");
+        let failed = |e: opon::Error| format!("starting Opon: {e}");
         let runtime = Runtime::new().map_err(failed)?;
         runtime.set_memory_limit(options.memory_mb << 20);
         runtime.set_max_stack_size(STACK);

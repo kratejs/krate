@@ -1,5 +1,5 @@
 //! Custom rules (`checks.custom`): JS/TS modules exporting a check
-//! function, run in embedded QuickJS. A module exports
+//! function, run in embedded Opon. A module exports
 //! `default function check(page, krate)` (or a named `check`) returning
 //! `{ rule, message, severity?, line?, col?, hint? }` findings. Each worker
 //! thread loads each module once and runs it over its share of the pages.

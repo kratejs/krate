@@ -30,7 +30,7 @@ The following are in scope:
 - XSS via SSR output, hydration bindings, `$esc()`, or HTML entity escaping
 - Path traversal in the bundler, CSS `@import` inlining, icons, plugins, or API route resolution
 - Handler/script string injection (escaping of inline JS)
-- The embedded QuickJS plugin/API runtime sandbox
+- The sandbox of the embedded engine Opon, for plugins and server code
 - The Go API sidecar and middleware execution
 - Request handling in `krate serve` (headers, body limits, timeouts, panic
   isolation)
@@ -65,7 +65,9 @@ will not face legal action from us.
 - Never interpolate user content into HTML or JS without escaping.
 - The `$esc()` sanitizer and `escapeHTML()` are security boundaries. Do not
   weaken them.
-- JS plugins run in QuickJS with a 32 MB memory limit, a 256 KB stack, and a
-  `30s` eval timeout (`packages/native/jsruntime/jsruntime.go`). Plugin file writes go
+- JS plugins run in Opon with a 128 MB memory limit, a 768 KB stack, and a
+  `30s` eval timeout (`crates/krate-jseval`). Server code there has a 256 MB
+  heap per engine and `10s` without a pause (`crates/krate-serve/src/embedded`),
+  and loads modules from the server's own output only. Plugin file writes go
   through `pluginapi.WriteFileToRoot`, which rejects paths that escape the
   project root (`WithinRoot`). Preserve these guarantees.

@@ -152,10 +152,10 @@ fn write_react_fixtures(root: &Path) {
     );
 }
 
-fn fixture() -> &'static Path {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-actions");
+fn fixture(way: Way) -> &'static Path {
+    static ROOTS: Roots = [const { OnceLock::new() }; 2];
+    way.once(&ROOTS, || {
+        let root = way.dir("krate-serve-actions");
         let _ = std::fs::remove_dir_all(&root);
         write_project(&root);
         write_react_fixtures(&root);
@@ -163,13 +163,11 @@ fn fixture() -> &'static Path {
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst).unwrap();
         krate_diag::paths::link_dir(
-            krate_diag::paths::canonicalize(repo()
-                .join("examples/node_modules/preact"))
-                .unwrap(),
+            krate_diag::paths::canonicalize(repo().join("examples/node_modules/preact")).unwrap(),
             root.join("node_modules/preact"),
         )
         .unwrap();
-        let report = krate_build::Builder::for_project(&root, config(&root))
+        let report = krate_build::Builder::for_project(&root, way.config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
         assert!(report.succeeded(), "{:?}", report.diagnostics);
@@ -219,7 +217,7 @@ fn the_build_renders_action_forms_and_keeps_action_code_on_the_server() {
     if !prerequisites() {
         return;
     }
-    let root = fixture();
+    let root = fixture(Way::Node);
     let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
     let forms: Vec<&str> = html
         .match_indices("<form")
@@ -280,12 +278,11 @@ fn the_build_renders_action_forms_and_keeps_action_code_on_the_server() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fetch_calls_return_results_errors_redirects_and_cookies() {
+async fn fetch_calls_return_results_errors_redirects_and_cookies(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
 
     let r = call(&srv, "save", serde_json::json!([{ "text": " hi " }]), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
@@ -337,12 +334,11 @@ async fn fetch_calls_return_results_errors_redirects_and_cookies() {
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_endpoint_rejects_other_methods_origins_and_large_bodies() {
+async fn the_endpoint_rejects_other_methods_origins_and_large_bodies(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start_with(fixture(), |c| c.server.max_body_size = 1024).await;
+    let srv = Running::start_with(fixture(way), |c| c.server.max_body_size = 1024).await;
     let url = srv.url(&format!("/__krate/action/{}", id("save")));
     let r = get(&url, &[]).await;
     assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED);
@@ -373,12 +369,11 @@ async fn the_endpoint_rejects_other_methods_origins_and_large_bodies() {
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn native_form_posts_redirect_back_with_flash_state() {
+async fn native_form_posts_redirect_back_with_flash_state(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = Running::start(fixture()).await;
+    let srv = Running::start(fixture(way)).await;
     let host = srv.addr.to_string();
     let referer = srv.url("/?from=form");
     let form = [
@@ -487,12 +482,11 @@ async fn native_form_posts_redirect_back_with_flash_state() {
     srv.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_actions_see_their_own_request() {
+async fn concurrent_actions_see_their_own_request(way: Way) {
     if !prerequisites() {
         return;
     }
-    let srv = std::sync::Arc::new(Running::start(fixture()).await);
+    let srv = std::sync::Arc::new(Running::start(fixture(way)).await);
     let mut tasks = Vec::new();
     for i in 0..16 {
         let srv = srv.clone();
@@ -525,7 +519,7 @@ async fn actions_in_browsers() {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture(Way::Node)).await;
     for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let script =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/actions.mjs");
@@ -563,3 +557,10 @@ async fn actions_in_browsers() {
     }
     s.stop().await;
 }
+
+both_ways!(
+    fetch_calls_return_results_errors_redirects_and_cookies,
+    the_endpoint_rejects_other_methods_origins_and_large_bodies,
+    native_form_posts_redirect_back_with_flash_state,
+    concurrent_actions_see_their_own_request,
+);

@@ -139,7 +139,7 @@ pub(crate) fn record_flags_from_set(
 /// Resolves and attaches metadata head tags for all freshly compiled pages.
 /// Static `metadata` / `viewport` exports across all layouts and pages are
 /// first evaluated statically in parallel, and any remaining ones that need
-/// QuickJS are batched into a single `krate_jseval::eval` call so shared
+/// Opon are batched into a single `krate_jseval::eval` call so shared
 /// dependencies (such as `zod` or env helpers) load once per build.
 pub(crate) fn apply_all(
     compiled: &mut [crate::app::CompiledPage],
@@ -264,7 +264,7 @@ pub(crate) fn apply_all(
         let d_step1 = t_step1.elapsed();
         let pending_count = pending_js.len();
 
-        // Step 2: Evaluate all remaining static exports in ONE QuickJS runtime.
+        // Step 2: Evaluate all remaining static exports in ONE Opon runtime.
         let t_step2 = std::time::Instant::now();
         let mut batch_ok = 0usize;
         let mut batch_err_sample: Option<String> = None;
@@ -353,7 +353,7 @@ pub(crate) fn apply_all(
     // Step 2b: Batch SSG `generateMetadata` calls across all cache-miss pages
     // whose layouts only have static metadata (already populated in Step 1/2).
     // This evaluates e.g. 20+ `generateStaticParams` routes of one dynamic
-    // page in a single QuickJS runtime instead of 20+ separate runtimes.
+    // page in a single Opon runtime instead of 20+ separate runtimes.
     let t_step2b = std::time::Instant::now();
     let mut precomputed_gen: BTreeMap<usize, Option<Map<String, Value>>> = BTreeMap::new();
     {

@@ -574,7 +574,7 @@ pub(crate) fn verify_carried(
             "next.config {} could not be carried into krate.config.ts and is commented out there: {}",
             p.label, p.disabled
         );
-        let mut hint = "krate.config.ts is evaluated by esbuild and an embedded QuickJS, so it cannot import Next.js packages (next/server, next/headers) or Node-only modules the evaluator does not shim. Move the value into a plain module and import it, or write the rule by hand".to_string();
+        let mut hint = "krate.config.ts is evaluated by the embedded engine Opon, so it cannot import Next.js packages (next/server, next/headers) or Node-only modules the evaluator does not shim. Move the value into a plain module and import it, or write the rule by hand".to_string();
         if p.fallback.is_some() {
             reason.push_str(" (its static headers were translated instead)");
         } else if p.label.starts_with("headers") {

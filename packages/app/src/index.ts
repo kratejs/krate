@@ -9,7 +9,7 @@ export type { Client, ClientOptions } from "./client.js";
 let current: Client | undefined;
 
 // getClient returns the shared client, creating it on first use. In TS host
-// code (QuickJS in the shell, where __krateHost.call exists) it dispatches
+// code (Opon in the shell, where __krateHost.call exists) it dispatches
 // in-process into the shell's registry; in a page it uses HTTP.
 export function getClient(): Client {
   if (current) return current;

@@ -26,7 +26,7 @@ The same compiler also targets desktop apps (Krate Native, in [Labs](#labs)).
 - **React and Next.js code in, no React out** - most React components compile as written (hooks, context, refs, events, Suspense, class components; see the [compatibility matrix](https://krate.js.org/docs/guides/compatibility/)), and compiled React packages run as small Preact islands. The exception is libraries that need React's reconciler (such as `@react-three/fiber` or `react-konva`), which run as React islands that load React on the pages that use them. Underneath is fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`, which you can also use directly. Production builds ship only the runtime features a site references.
 - **Static-first, not static-only** - pages pre-render to HTML by default; switch a route to SSR, ISR, streaming or partial prerendering when it needs a server. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
 - **Server when you want it** - SSR, ISR (`revalidate`), per-region streaming and [partial prerendering](https://krate.js.org/docs/reference/config/#partial-prerendering-ppr) (`ppr`), plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
-- **API routes in TypeScript or Go** - `src/api/` routes run on an embedded QuickJS runtime by default, or on a Node, Bun or Deno sidecar. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
+- **API routes in TypeScript or Go** - `src/api/` routes run in Node, Bun or Deno, or inside the server on Krate's own engine [Opon](https://github.com/kratejs/opon), without Node. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
 - **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
 - **Component tiers** - static, client, server (`@server`) and runtime (`@runtime`, rendered at request time by the sidecar) components in one page. Server and runtime components can also be written in Go.
 - **Full CSS pipeline** - CSS Modules, Go-native Tailwind, minification, `@import` inlining.
@@ -38,7 +38,7 @@ The same compiler also targets desktop apps (Krate Native, in [Labs](#labs)).
 - **Agent-native** - `krate mcp` exposes the compiler, the dev server and the compiled site to AI agents over the Model Context Protocol. See [MCP server](https://krate.js.org/docs/features/mcp/).
 - **Deploy adapters** - `krate deploy` writes host files for Netlify, Vercel, Cloudflare, GitHub Pages, Docker and plain Node.
 - **Krate Native (Labs)** - build a desktop app from the same TSX, with Go or TypeScript host code and the system webview. See [Krate Native](https://krate.js.org/docs/native/).
-- **Plugin system** - Go plugin hooks plus community plugins written in JavaScript, executed inside the embedded QuickJS runtime.
+- **Plugin system** - Go plugin hooks plus community plugins written in JavaScript, executed inside the embedded engine Opon.
 - **Docs tooling** - a docs plugin with client-side search (Pagefind in production, docfind as the dev-time and fallback engine) and two docs themes.
 
 ## Benchmarks
@@ -66,8 +66,8 @@ Measured 2026-12-21 on 12 CPUs (Linux 6.12.118+deb13-amd64); full tables and met
 | Krate - TS API route (QuickJS, embedded default) | 4,684 |
 | Next.js - route handler (1 next start process) | 955 |
 
-Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
-Docker builds and worker-tuned configs print warning KR7161 to suggest it.
+API routes run in Node unless `ssr.apiRuntime` says otherwise, in one process unless
+`ssr.nodeWorkers` does.
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|
@@ -330,7 +330,7 @@ Source (.tsx/.ts/.md/.mdx)
 SSR, API routes, server actions and runtime components run on top of this
 output, served by the Go server with Node, Bun, Deno or Go sidecars where a
 route needs them. `krate.config.ts` and Tailwind configs are evaluated
-in-process (esbuild plus embedded QuickJS), so no `tsx` is needed.
+in-process (on the embedded engine Opon), so no `tsx` is needed.
 
 ### Repo layout
 

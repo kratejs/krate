@@ -760,10 +760,10 @@ impl Config {
         }
         if !matches!(
             ssr.api_runtime.to_lowercase().as_str(),
-            "" | "quickjs" | "node" | "bun" | "deno" | "scriptc"
+            "" | "opon" | "quickjs" | "node" | "bun" | "deno" | "scriptc"
         ) {
             return Err(format!(
-                "ssr.apiRuntime must be \"quickjs\", \"node\", \"bun\", \"deno\" or \"scriptc\", got {}\n  hint: use one of those values, or remove ssr.apiRuntime for the embedded QuickJS runtime (\"node\" runs routes on the Node API sidecar)",
+                "ssr.apiRuntime must be \"opon\", \"node\", \"bun\", \"deno\" or \"scriptc\", got {}\n  hint: use one of those values, or remove ssr.apiRuntime for Node (\"opon\" runs routes inside the server, without a Node process)",
                 go_quote(&ssr.api_runtime)
             ));
         }
@@ -771,6 +771,29 @@ impl Config {
             return Err(
                 "ssr.middlewareRuntime \"scriptc\" is not supported; only ssr.apiRuntime can be \"scriptc\"".into(),
             );
+        }
+        for (key, value) in [
+            ("middlewareRuntime", &ssr.middleware_runtime),
+            ("ssrRuntime", &ssr.ssr_runtime),
+        ] {
+            if !matches!(
+                value.trim().to_lowercase().as_str(),
+                "" | "opon" | "quickjs" | "node" | "bun" | "deno"
+            ) {
+                return Err(format!(
+                    "ssr.{key} must be \"opon\", \"node\", \"bun\" or \"deno\", got {}",
+                    go_quote(value)
+                ));
+            }
+        }
+        let embedded = [&ssr.api_runtime, &ssr.middleware_runtime, &ssr.ssr_runtime]
+            .into_iter()
+            .any(|r| crate::model::is_embedded_runtime(r));
+        if embedded && !matches!(self.cache.adapter.as_str(), "" | "memory") {
+            return Err(format!(
+                "cache.adapter {} needs Node, and the \"opon\" runtime of ssr has none\n  hint: remove cache.adapter, or set ssr.apiRuntime, ssr.middlewareRuntime and ssr.ssrRuntime to \"node\"",
+                go_quote(&self.cache.adapter)
+            ));
         }
         if ssr.scriptc_strict && !ssr.api_runtime.eq_ignore_ascii_case("scriptc") {
             warnings.push(
@@ -966,5 +989,39 @@ mod tests {
         assert!(check_trace_glob("../x", false).is_err());
         assert!(check_trace_glob("../x", true).is_ok());
         assert!(check_trace_glob("/x", true).is_err());
+    }
+
+    #[test]
+    fn runtimes_of_server_code() {
+        let check = |set: &dyn Fn(&mut crate::model::Config)| {
+            let mut c = crate::model::Config::default_for(std::path::Path::new("/p"));
+            set(&mut c);
+            c.validate().map(drop)
+        };
+        for r in ["", "opon", "quickjs", "node", "Bun", "deno"] {
+            let all = |c: &mut crate::model::Config| {
+                c.ssr.api_runtime = r.into();
+                c.ssr.middleware_runtime = r.into();
+                c.ssr.ssr_runtime = r.into();
+            };
+            assert_eq!(check(&all), Ok(()), "{r}");
+        }
+        let e = check(&|c| c.ssr.middleware_runtime = "opom".into()).unwrap_err();
+        assert!(e.contains("ssr.middlewareRuntime must be \"opon\""), "{e}");
+        let e = check(&|c| {
+            c.ssr.api_runtime = "opon".into();
+            c.cache.adapter = "redis".into();
+            c.cache.url = "redis://127.0.0.1:1".into();
+        })
+        .unwrap_err();
+        assert!(e.contains("cache.adapter \"redis\" needs Node"), "{e}");
+        let sidecar = |ssr: &str, api: &str| {
+            let mut c = crate::model::SsrConfig::default();
+            (c.ssr_runtime, c.api_runtime) = (ssr.into(), api.into());
+            c.sidecar_runtime().to_owned()
+        };
+        assert_eq!(sidecar("opon", "bun"), "bun");
+        assert_eq!(sidecar("opon", "opon"), "node");
+        assert_eq!(sidecar("deno", "opon"), "deno");
     }
 }

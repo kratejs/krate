@@ -12,6 +12,7 @@
     if (a === undefined) return 'undefined';
     try { var s = JSON.stringify(a); return s === undefined ? String(a) : s; } catch (_) { return String(a); }
   }
+  K.format = fmt;
   function line(args) { return Array.prototype.map.call(args, fmt).join(' '); }
   var goLog = G.console_log, goError = G.console_error, goWarn = G.console_warn;
   // Read the descriptor, not G.console, which may be this feature's own

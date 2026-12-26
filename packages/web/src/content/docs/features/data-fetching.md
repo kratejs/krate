@@ -76,7 +76,7 @@ output on every machine:
   return real iterators (`.next()`, `.toArray()`, `.map()`) that also work with
   `for...of`, spread, `Array.from` and destructuring.
 - Regular expressions work at build time with JavaScript semantics (via the
-  embedded QuickJS engine): regex literals (`/pattern/flags`) and
+  embedded Opon engine): regex literals (`/pattern/flags`) and
   `new RegExp(...)` can be stored in module constants and objects, passed to
   `exec`, `test`, `String.prototype.match`, `matchAll`, `replace`, `replaceAll`
   (with string or function replacers), `search` and `split`, and honour

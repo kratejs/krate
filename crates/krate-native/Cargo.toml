@@ -34,6 +34,8 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 rayon = "1"
 regex = "1"
 ring = "0.17"
+# Compile the native page modules with the engine that loads them in krate-script.
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 syn = { version = "2", features = ["full"] }

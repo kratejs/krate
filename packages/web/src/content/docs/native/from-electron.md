@@ -15,7 +15,7 @@ An Electron app is a Node.js main process, one or more Chromium renderer
 processes and a preload script between them. A Krate Native app is a small
 shell that shows your pages in the **system webview** (WebKitGTK on Linux, WKWebView
 on macOS, WebView2 on Windows) and runs your **host code** (Go, or TypeScript
-on an embedded QuickJS) beside them. The UI is TSX that Krate
+on the embedded engine Opon) beside them. The UI is TSX that Krate
 compiles; the page is plain HTML, CSS and a small signal runtime.
 
 What carries over: HTML, CSS and the web platform your pages use, TypeScript,
@@ -44,7 +44,7 @@ repository: [`examples/native-from-electron`](https://github.com/kratejs/krate/t
 | `session` | Cookies and site data for the app's own pages ([`cookies`](/docs/native/webcontents/#cookies-and-site-data)); for remote pages, a [partition](/docs/native/remote/#the-security-model) with its own storage, user agent, proxy and request rules. |
 | `protocol.handle`, `webRequest` | The app's pages are served by the shell from the app directory over a fixed scheme (`krate://app`, `https://app.localhost` on Windows). You cannot register another scheme or intercept the app's own requests. For remote pages: [request rules](/docs/native/remote/#request-rules) (block, redirect, headers). |
 | `utilityProcess.fork` | [Workers](/docs/native/processes/#workers): `native.workers`, started by name, with their own narrowed permissions. |
-| Child processes (`child_process`) | Go host code uses `os/exec`; TypeScript host code on QuickJS has no `child_process`; use a [worker](/docs/native/processes/#workers) or a Node, Bun or Deno [host runtime](/docs/native/runtimes/). |
+| Child processes (`child_process`) | Go host code uses `os/exec`; TypeScript host code on Opon has no `child_process`; use a [worker](/docs/native/processes/#workers) or a Node, Bun or Deno [host runtime](/docs/native/runtimes/). |
 | `MessageChannelMain` | [Ports](/docs/native/processes/#message-ports), shell-backed (the engines cannot share a real `MessagePort`). |
 | `app.getPath('userData')` | `appDataDir()` from `@krate/app/os`. |
 | `electron-store` or a JSON file in `userData` | `@krate/app/kv` (a key-value store), `@krate/app/db` (SQLite), or files through `@krate/app/fs`. |
@@ -151,7 +151,7 @@ What changed:
 - **No registration, no channel names.** The export is the API. The page imports
   it (`import { saveDraft } from '../lib/store.host'`) and the compiler turns the
   import into a call to the id `src/lib/store.host.saveDraft`.
-- **No `fs` from Node.** TypeScript host code runs on an embedded QuickJS by
+- **No `fs` from Node.** TypeScript host code runs on the embedded engine Opon by
   default, which has no Node built-ins (importing `node:fs` is `KR7230`). The
   same `@krate/app/fs` and `@krate/app/kv` the page can use also work in host
   code, in-process. A relative path is relative to the app data directory, so
@@ -430,7 +430,7 @@ equivalent in this release.
 | `safeStorage` | `secretSet`, `secretGet`, `secretDelete` from `@krate/app/os` | OS credential store (Keychain, Credential Manager, Secret Service). Needs `os:secrets` and `os:secrets.read`. |
 | `electron-store` | `kv.get`, `kv.set`, `kv.delete`, `kv.keys` | |
 | `better-sqlite3` | `db.exec`, `db.query`, `db.transaction` from `@krate/app/db` | SQLite. |
-| `net.request`, `net.fetch` | `fetch` in the page; `net/http` in Go host code | Use `fetch` in the page or `net/http` in Go host code. TypeScript host code on QuickJS has a limited API surface ([`KR7193`](/docs/native/host-code/#other-errors) warns about APIs it lacks). The `net` permission is reserved. |
+| `net.request`, `net.fetch` | `fetch` in the page; `net/http` in Go host code | Use `fetch` in the page or `net/http` in Go host code. TypeScript host code on Opon has a limited API surface ([`KR7193`](/docs/native/host-code/#other-errors) warns about APIs it lacks). The `net` permission is reserved. |
 | `nativeImage` | none | Images are PNG bytes. |
 
 ### System
@@ -592,7 +592,7 @@ See [Development](/docs/native/dev/).
   there. WebKit has no `MessagePort` sharing between webviews, which is why
   [ports](/docs/native/processes/#message-ports) are shell-backed.
 - **No Node in the page, and no Node by default in host code.** TypeScript host
-  code runs on QuickJS unless you choose `node`, `bun` or `deno`. Many npm
+  code runs on Opon unless you choose `node`, `bun` or `deno`. Many npm
   packages that touch `fs`, `path` or `child_process` belong in Go host code, in a
   worker or in a Node host child.
 - **No `require`, no `remote`, no synchronous IPC.** Every host call is

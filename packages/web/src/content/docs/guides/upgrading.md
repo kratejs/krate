@@ -46,7 +46,7 @@ In order, with the one that bites first at the top:
 | 8 | `bin/krate` is gone from `@krate/core` | `krate: command not found`, or a script runs `node_modules/@krate/core/bin/krate` | Use `krate`, `npx krate` or `node_modules/.bin/krate` |
 | 9 | Server hardening | Middleware runs on more URLs; proxy headers read differently | [See below](#server-behaviour-changes) |
 | 10 | `basePath` is added by `<Link>`, `navigate()` and redirects | Links under a base path get the prefix twice | [Drop the hand-written prefix](#links-add-the-base-path) |
-| 11 | `ssr.apiRuntime` is validated | A config error naming the value | Use `"quickjs"`, `"node"`, `"bun"`, `"deno"` or `"scriptc"`, or remove the key |
+| 11 | `ssr.apiRuntime` is validated | A config error naming the value | Use `"opon"`, `"node"`, `"bun"`, `"deno"` or `"scriptc"`, or remove the key |
 | 12 | Pages under an async `_layout.tsx` render per request | The build lists a static page as server-rendered | [See below](#other-behaviour-changes) |
 | 13 | Inline server actions need `KRATE_ACTION_SECRET` on a deployed server | The deploy warns | Set it in the deployment's environment |
 | 14 | Redirects, `trailingSlash` and `headers` rules follow Next.js | A redirect status, query string or header differs | [See below](#redirects-and-headers) |
@@ -349,7 +349,7 @@ the old behaviour.
 - Deployed servers read the key that seals inline server-action arguments only
   from `KRATE_ACTION_SECRET`. It is never written into a deploy bundle. Set it
   in the deployment's environment when inline actions capture values.
-- A QuickJS API route that times out answers `504` (it was `500`) and
+- An API route that times out answers `504` (it was `500`) and
   `request.signal` is aborted.
 
 ### Redirects and headers
@@ -383,7 +383,7 @@ Check these if they touch your setup:
   shell plus `.env` files, with the shell winning, on every runtime. Code that
   relied on a shell variable being absent will see it.
 - **Build-time folding.** Expression folding (the JS-engine fallback and
-  `getCollection()` chains) runs in a QuickJS VM with only the ECMAScript
+  `getCollection()` chains) runs in an engine with only the ECMAScript
   built-ins, `structuredClone` and `console`: no `fetch`, `crypto`, timers,
   `process` or `require`. An expression that uses `localeCompare`,
   `toLocale*String`, `Date.prototype.toString` or `globalThis` stays a run-time
@@ -394,7 +394,7 @@ Check these if they touch your setup:
 - **API routes on the Node sidecar.** With `ssr.apiRuntime` unset, a route that
   uses a global the embedded runtime lacks (`Buffer`, `__dirname`,
   `process.cwd()`, ...) is served by the Node sidecar. The build prints which
-  routes moved. With `ssr.apiRuntime: "quickjs"` the same use is a `KR7160` error.
+  routes moved. With an embedded `ssr.apiRuntime` the same use is a `KR7160` error.
   The API sidecar is one process by default; set `ssr.nodeWorkers` to cluster.
 - **Tailwind turns on** when a project stylesheet has `@import "tailwindcss"`
   and `tailwind.enabled` is not set. `tailwind: { enabled: false }` keeps it off.

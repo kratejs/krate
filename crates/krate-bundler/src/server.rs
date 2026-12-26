@@ -16,7 +16,7 @@
 //! class maps of the CSS modules it uses.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use krate_diag::Diagnostic;
@@ -24,6 +24,7 @@ use krate_diag::Diagnostic;
 use crate::app::{AppConfig, CompiledPage, runtime_self_resolve, write_file};
 use crate::bundler::{BundleRequest, Bundler, EntryPoint, Platform};
 use crate::client::ClientCompiler;
+use crate::embedded::{self, Owner};
 
 /// A written server bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,15 +61,23 @@ pub fn build_server_bundles(
     let order: Vec<String> = pages.iter().map(|p| p.page.route.clone()).collect();
     let (server, plain): (Vec<&CompiledPage>, Vec<&CompiledPage>) =
         pages.into_iter().partition(|p| p.server_islands.is_some());
+    // So are those of the engine in the server's process.
+    let here = |p: &&CompiledPage| cfg.embedded.pages && !embedded::wants_node(&p.page.source);
     let mut outs = Vec::new();
     let mut warnings = Vec::new();
-    for group in [plain, server] {
+    for (group, here) in [plain, server].into_iter().flat_map(|g| {
+        let (engine, node): (Vec<_>, Vec<_>) = g.into_iter().partition(here);
+        [(node, false), (engine, true)]
+    }) {
         if group.is_empty() {
             continue;
         }
         let has_islands = group[0].server_islands.is_some();
         let request = |without: &BTreeSet<String>| {
             let mut req = server_request(cfg, compiler);
+            if here {
+                embedded::request(cfg, &mut req);
+            }
             // Pages only: what an API route or an image route renders is no
             // page of the site.
             crate::client::locate_sources(&mut req, tiers);
@@ -94,13 +103,17 @@ pub fn build_server_bundles(
         };
         // Islands whose modules cannot be bundled for the server render in
         // the browser only.
-        let (cache_name, ids) = if has_islands {
-            (
+        let (cache_name, ids) = match (has_islands, here) {
+            (true, false) => (
                 "server-islands",
                 crate::server_islands::island_ids(&group, true),
-            )
-        } else {
-            ("server-plain", BTreeSet::new())
+            ),
+            (true, true) => (
+                "server-islands-opon",
+                crate::server_islands::island_ids(&group, true),
+            ),
+            (false, false) => ("server-plain", BTreeSet::new()),
+            (false, true) => ("server-plain-opon", BTreeSet::new()),
         };
         let (mut out, left_out) = crate::server_islands::bundle_with_islands(ids, |without| {
             crate::app::bundle_cached(cfg, cache_name, &request(without), bundler, compiler)
@@ -108,6 +121,17 @@ pub fn build_server_bundles(
         warnings.extend(crate::server_islands::left_out_warnings(
             &group, &left_out, compiler,
         ));
+        if here {
+            let owners: Vec<Owner<'_>> = group
+                .iter()
+                .map(|p| Owner {
+                    entry: &p.page.slug,
+                    file: &p.page.source,
+                    page: true,
+                })
+                .collect();
+            embedded::check(cfg, &out, &owners)?;
+        }
         let icons = crate::server_icons::fill(cfg, &group, &mut out, compiler)?;
         outs.push((out, group, icons));
     }
@@ -158,7 +182,11 @@ pub fn build_server_bundles(
             }
         }
         watch.sort();
-        let base = entry.path.trim_end_matches(".server.mjs");
+        let base = entry
+            .path
+            .trim_end_matches(embedded::SUFFIX)
+            .trim_end_matches(".mjs")
+            .trim_end_matches(".server");
         write_file(
             &dir.join(format!("{base}.watch.json")),
             serde_json::to_string_pretty(&watch)
@@ -207,8 +235,10 @@ pub struct BuiltServerRoutes {
 /// output directory.
 pub const SERVER_ROUTES_DIR: &str = ".krate/server";
 
-/// Bundles the API routes and middleware for Node: one ES module each in
-/// `.krate/server`, sharing chunks, packages left to node_modules.
+/// Bundles the API routes and middleware: one ES module each in
+/// `.krate/server`, sharing chunks. For Node, packages are left to
+/// node_modules; for the engine in the server (see [`crate::embedded`]) they
+/// are in the bundle.
 pub fn build_server_routes(
     cfg: &AppConfig,
     compiler: &Arc<ClientCompiler>,
@@ -228,9 +258,6 @@ pub fn build_server_routes(
         return Ok(BuiltServerRoutes::default());
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let mut req = server_request(cfg, compiler);
-    req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
-    req.entry_names = "[name].mjs".into();
     let name_of = |i: usize, route: &str| {
         let slug: String = route
             .trim_start_matches('/')
@@ -245,38 +272,76 @@ pub fn build_server_routes(
             .collect();
         format!("r{i}-{slug}")
     };
-    for (i, (route, file)) in routes.api.iter().enumerate() {
-        req.entries.push(EntryPoint {
-            name: name_of(i, route),
-            module: file.to_string_lossy().into_owned(),
-        });
-    }
+    // Each entry with its module, and whether the engine in the server runs it.
+    let runs_here = |on: bool, file: &Path| on && !embedded::wants_node(file);
+    let mut entries: Vec<(String, &Path, bool)> = routes
+        .api
+        .iter()
+        .enumerate()
+        .map(|(i, (route, file))| {
+            let here = runs_here(cfg.embedded.api, file);
+            (name_of(i, route), file.as_path(), here)
+        })
+        .collect();
     if let Some(m) = &routes.middleware {
-        req.entries.push(EntryPoint {
-            name: "middleware".into(),
-            module: m.to_string_lossy().into_owned(),
-        });
+        let here = runs_here(cfg.embedded.middleware, m);
+        entries.push(("middleware".into(), m, here));
     }
-    let out = crate::app::bundle_cached(cfg, "server-routes", &req, bundler, compiler)?;
-    for f in &out.files {
-        let contents = crate::app::server_file(cfg, &f.path, &f.contents);
-        write_file(&dir.join(&f.path), &contents)?;
-    }
-    let file_of = |name: &str| -> Result<String, Vec<Diagnostic>> {
-        out.entry(name)
-            .map(|e| format!("{SERVER_ROUTES_DIR}/{}", e.path))
-            .ok_or_else(|| vec![Diagnostic::error(format!("no server bundle for {name}"))])
-    };
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
     let mut built = BuiltServerRoutes::default();
+    for here in [false, true] {
+        let group: Vec<_> = entries.iter().filter(|(_, _, h)| *h == here).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let mut req = server_request(cfg, compiler);
+        req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
+        req.entry_names = "[name].mjs".into();
+        if here {
+            embedded::request(cfg, &mut req);
+        }
+        for (name, file, _) in &group {
+            req.entries.push(EntryPoint {
+                name: name.clone(),
+                module: file.to_string_lossy().into_owned(),
+            });
+        }
+        let cache_name = if here {
+            "server-routes-opon"
+        } else {
+            "server-routes"
+        };
+        let out = crate::app::bundle_cached(cfg, cache_name, &req, bundler, compiler)?;
+        if here {
+            let owners: Vec<Owner<'_>> = group
+                .iter()
+                .map(|(name, file, _)| Owner {
+                    entry: name,
+                    file,
+                    page: false,
+                })
+                .collect();
+            embedded::check(cfg, &out, &owners)?;
+        }
+        for f in &out.files {
+            let contents = crate::app::server_file(cfg, &f.path, &f.contents);
+            write_file(&dir.join(&f.path), &contents)?;
+        }
+        for (name, _, _) in &group {
+            let e = out
+                .entry(name)
+                .ok_or_else(|| vec![Diagnostic::error(format!("no server bundle for {name}"))])?;
+            files.insert(name.clone(), format!("{SERVER_ROUTES_DIR}/{}", e.path));
+        }
+        built.watch_files.extend(out.watch_files.iter().cloned());
+    }
+    built.watch_files.sort();
+    built.watch_files.dedup();
     for (i, (route, _)) in routes.api.iter().enumerate() {
-        built
-            .api
-            .push((route.clone(), file_of(&name_of(i, route))?));
+        let file = files[&name_of(i, route)].clone();
+        built.api.push((route.clone(), file));
     }
-    if routes.middleware.is_some() {
-        built.middleware = Some(file_of("middleware")?);
-    }
-    built.watch_files = out.watch_files.clone();
+    built.middleware = files.remove("middleware");
     for (route, file) in &routes.api {
         let Ok(src) = std::fs::read_to_string(file) else {
             continue;

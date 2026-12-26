@@ -12,7 +12,7 @@ Krate caches request-time work in three places:
 |-------|-------|----------|
 | ISR page cache | The rendered body of each ISR page variant (route + params + query) | SSR renderer (one per worker), or a [shared cache](#sharing-caches-between-instances) |
 | Region cache | Rendered dynamic regions (Suspense/runtime components, Go regions) | SSR renderer and Go host |
-| Data cache | `unstable_cache` results and `fetch` responses requested with cache options | Each server process (renderer, Node API sidecar, Go host for QuickJS routes), or a shared cache |
+| Data cache | `unstable_cache` results and `fetch` responses requested with cache options | Each server process, or each engine when it runs on [Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon), or a shared cache |
 
 `@krate/runtime/cache` (also re-exported from `@krate/runtime/server`) is the
 API for all three. It mirrors `next/cache`.
@@ -221,8 +221,7 @@ Time-based ISR keeps its stale-while-revalidate behavior.
 | Context | Behavior |
 |---------|----------|
 | Server action | Queued, then applied before the action responds. The JSON response carries `"revalidated": true` and `"revalidation": { "paths": [...], "tags": [...] }`, and the client dispatches a `krate:revalidate` window event with that detail so the router can refresh the current route. |
-| Node/Bun API route | Queued, then applied before the response is sent. |
-| Embedded (QuickJS) API route | Applied synchronously by the Go host. |
+| JavaScript API route, in Node, Bun, Deno or on Opon | Queued, then applied before the response is sent. |
 | Go API route | `krate.RevalidatePath(path, "page"\|"layout")` / `krate.RevalidateTag(tag)` from `goext/krate`; returns after the caches were invalidated. |
 | Rust API route | `krate::revalidate_path(path).await?`, `krate::revalidate_layout(path)`, `krate::revalidate_tag(tag)`; returns after the caches were invalidated. |
 | Other server code under `krate serve` / `krate dev` (a timer, a queue consumer) | Sent immediately; failures are logged. |
@@ -247,12 +246,11 @@ Unknown paths are reported as skipped too.
 
 `krate serve` and `krate dev` start a loopback-only internal endpoint,
 `POST /__krate/internal/revalidate`, authenticated with a random per-process
-secret. Every server runtime (SSR renderer, Node/Bun API and action sidecar,
-QuickJS routes, Go and Rust API routes) receives `KRATE_HOST_URL` and
+secret. Every server runtime (Node, Bun or Deno, Go and Rust API routes) receives `KRATE_HOST_URL` and
 `KRATE_INTERNAL_SECRET`. The host resolves paths against the build manifest and
 invalidates the renderer (fanned out to every `ssr.rendererWorkers` worker), the
-Go region cache, the QuickJS data cache and the Node API sidecar's data cache
-(fanned out to every API worker) before it answers:
+Go region cache and the data cache of every Node process and every Opon engine
+before it answers:
 
 ```json
 { "revalidated": [{ "target": "/blog/hello", "kind": "path", "routes": ["/blog/[slug]"] }],
@@ -281,7 +279,7 @@ export default {
 |-------|-----------------------|
 | ISR page cache | Entries live in the store. An instance serves a page another one rendered; stale-while-revalidate and the tags a render read work across instances. |
 | Data cache (`fetch` with `next` options, `unstable_cache`) | Entries live in the store, tagged. Concurrent identical misses in one process still share one upstream call. |
-| Region caches (Suspense/runtime component and Go regions) and the embedded QuickJS data cache | Stay in each instance's memory (they hold request-keyed fragments), but a revalidation clears them on every instance. |
+| Region caches (Suspense/runtime component and Go regions) | Stay in each instance's memory (they hold request-keyed fragments), but a revalidation clears them on every instance. |
 | `revalidatePath` / `revalidateTag` | The originating instance purges the store, then publishes the revalidation on the store's channel; every other instance clears what it keeps in memory. A missed message (a dropped connection) makes the instance clear everything. |
 
 Redis is built in (a small RESP client with no dependency; `rediss://` for TLS,
@@ -328,7 +326,7 @@ Krate imports its default export (a factory called with `{ url, prefix, timeoutM
 ...options }`, or an adapter object). Methods may reject: Krate bounds and
 tolerates them. The Go host joins the invalidation channel for `redis` only; with
 a custom adapter the shared ISR and data caches and revalidation work, but the
-Go-host regions and QuickJS data cache of other instances are not cleared.
+Go-host regions of other instances are not cleared.
 
 ### Serverless targets
 

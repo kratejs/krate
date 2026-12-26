@@ -95,7 +95,7 @@ submission are listed as limits in the details.
 | Native: host calls, streams and signals | Supported | Supported | Supported | Krate Native v1 |
 | Native: Go host code | Supported | Supported | Supported | Krate Native v1 |
 | Native: Rust host code | Supported | Supported | Supported | Krate Native v1 |
-| Native: TypeScript host code on QuickJS | Supported | Supported | Supported | Krate Native v1 |
+| Native: TypeScript host code in the shell | Supported | Supported | Supported | Krate Native v1 |
 | Native: Node, Bun and Deno host children | Supported | Partial | Partial | Krate Native v1 |
 | Native: SDK data areas (kv, db, fs, net, os) | Supported | Partial | Partial | Krate Native v1 |
 | Native: SDK windows | Partial | Partial | Partial | Krate Native v1 |
@@ -353,7 +353,7 @@ Evidence: `TestPrepareActionsBuildsManifestAndBundle`, `TestRewriteActionImports
 
 **Source:** Supported - **Islands:** n/a - **SSR:** Supported
 
-@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache, QuickJS and Node API data caches before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).
+@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache and the data caches of Node and Opon before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).
 
 Known limits:
 
@@ -729,16 +729,16 @@ Known limits:
 
 Evidence: `fixture:scripts/rust-native-host.mjs`
 
-### Native: TypeScript host code on QuickJS
+### Native: TypeScript host code in the shell
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded QuickJS engine with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.
+TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded engine Opon with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.
 
 Known limits:
 
-- QuickJS is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.
-- macOS and Windows: the embedded QuickJS engine is in the shell and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI.
+- Opon is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.
+- macOS and Windows: the embedded engine is in the shell and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI.
 
 Evidence: `TestCalls`, `fixture:examples/native-tasks`
 
@@ -1152,7 +1152,7 @@ Evidence: `TestGUIFileDropFromARealDrag`, `TestNativeE2EFilesGUI`
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-krate native build --release puts the UI and the host code into a copy of a shell that was compiled ahead: one executable per target, with a report of the permissions and areas the app uses. The build takes the smallest of four shells (with or without QuickJS and SQLite) and downloads the one of another platform, so it needs no toolchain; Go host code is cross-compiled by Go.
+krate native build --release puts the UI and the host code into a copy of a shell that was compiled ahead: one executable per target, with a report of the permissions and areas the app uses. The build takes the smallest of four shells (with or without Opon and SQLite) and downloads the one of another platform, so it needs no toolchain; Go host code is cross-compiled by Go.
 
 Known limits:
 
@@ -1165,7 +1165,7 @@ Evidence: `TestNativeReleaseDerivesPermissionsAndReport`, `TestNativeReleaseE2EG
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-The @krate/core-&lt;platform&gt; packages carry four shells next to krate: krate-shell with everything, and krate-shell-ts, krate-shell-db and krate-shell-lean without SQLite, QuickJS or both. krate native build writes a runnable dist-native/&lt;os&gt;-&lt;arch&gt;/&lt;productName&gt; with app/ beside it, and a release takes the smallest shell that has what the app uses. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, and for another platform in its npm package.
+The @krate/core-&lt;platform&gt; packages carry four shells next to krate: krate-shell with everything, and krate-shell-ts, krate-shell-db and krate-shell-lean without SQLite, Opon or both. krate native build writes a runnable dist-native/&lt;os&gt;-&lt;arch&gt;/&lt;productName&gt; with app/ beside it, and a release takes the smallest shell that has what the app uses. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, and for another platform in its npm package.
 
 Known limits:
 

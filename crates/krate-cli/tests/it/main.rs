@@ -7,3 +7,4 @@ mod migrate_cli;
 mod native_cli;
 mod project_cli;
 mod terminal;
+mod without_node;

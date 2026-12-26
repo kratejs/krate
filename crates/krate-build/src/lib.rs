@@ -355,6 +355,13 @@ impl Builder {
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
+        let here = krate_config::model::is_embedded_runtime;
+        cfg.embedded = krate_bundler::embedded::Embedded {
+            api: here(&self.config.ssr.api_runtime),
+            middleware: here(&self.config.ssr.middleware_runtime),
+            pages: here(&self.config.ssr.ssr_runtime),
+        };
+        cfg.server_external_packages = self.config.server_external_packages.clone();
         cfg.url_rules = cfg.server_routes.middleware.is_some()
             || (self.config.redirects.iter().map(|r| (&r.has, &r.missing)))
                 .chain(self.config.rewrites.iter().map(|r| (&r.has, &r.missing)))

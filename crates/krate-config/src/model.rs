@@ -228,6 +228,26 @@ go_struct! {
 }
 go_struct_impl!(SsrConfig);
 
+/// Whether a runtime setting names the engine in the server's own process.
+/// "quickjs" is its old name.
+pub fn is_embedded_runtime(name: &str) -> bool {
+    name.eq_ignore_ascii_case("opon") || name.eq_ignore_ascii_case("quickjs")
+}
+
+impl SsrConfig {
+    /// The runtime of the sidecar process, for what does not run in the
+    /// server's own: `ssrRuntime`, else the other two, else Node.
+    pub fn sidecar_runtime(&self) -> &str {
+        if !is_embedded_runtime(&self.ssr_runtime) {
+            return &self.ssr_runtime;
+        }
+        [&self.api_runtime, &self.middleware_runtime]
+            .into_iter()
+            .find(|r| matches!(r.to_ascii_lowercase().as_str(), "node" | "bun" | "deno"))
+            .map_or("node", String::as_str)
+    }
+}
+
 go_struct! {
     pub struct PathAlias as "config.PathAlias" {
         pub prefix: String => "prefix";

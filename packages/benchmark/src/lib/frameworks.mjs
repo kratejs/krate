@@ -134,11 +134,12 @@ export const API_FRAMEWORKS = [
   },
   {
     id: 'krate-ts',
-    name: 'Krate - TS API route (QuickJS, embedded default)',
+    name: 'Krate - TS API route (Opon, inside the server)',
     fixture: 'krate',
     install: false,
-    prepare: prepareKrateBuilt,
-    start: (ctx, port) => startKrateServe(ctx, port, 'bench-serve-config.ts', null),
+    // The build decides where a route runs.
+    prepare: (ctx) => prepareKrateBuilt(ctx, "{ apiRuntime: 'opon' }"),
+    start: (ctx, port) => startKrateServe(ctx, port, 'bench-serve-config.ts', "{ apiRuntime: 'opon' }"),
     path: '/api/json',
   },
   {
@@ -238,15 +239,16 @@ export const API_FRAMEWORKS = [
 ];
 
 // prepareKrateBuilt links the checkout's runtime and runs `krate build`.
-async function prepareKrateBuilt(ctx) {
+async function prepareKrateBuilt(ctx, ssr) {
   await prepareKrateApp(ctx);
-  const res = await run(ctx.krateBin, ['build'], { cwd: ctx.workDir });
+  const config = ssr ? ['--config', await writeKrateConfig(ctx, 0, 'bench-build-config.ts', ssr), '.'] : [];
+  const res = await run(ctx.krateBin, ['build', ...config], { cwd: ctx.workDir });
   if (res.code !== 0) throw new Error(res.stderr || 'krate build failed');
 }
 
-// startKrateServe writes a throwaway config and starts `krate serve` on port.
-// ssr is the source text of the `ssr` config value, or null for the defaults.
-async function startKrateServe(ctx, port, file, ssr) {
+// writeKrateConfig writes a throwaway config and returns its path. ssr is the
+// source text of the `ssr` config value, or null for the defaults.
+async function writeKrateConfig(ctx, port, file, ssr) {
   const cfgPath = join(ctx.workDir, '.krate', file);
   const lines = [
     'export default {',
@@ -260,6 +262,12 @@ async function startKrateServe(ctx, port, file, ssr) {
   if (ssr) lines.push(`  ssr: ${ssr},`);
   lines.push('};', '');
   await writeText(cfgPath, lines.join('\n'));
+  return cfgPath;
+}
+
+// startKrateServe starts `krate serve` on port.
+async function startKrateServe(ctx, port, file, ssr) {
+  const cfgPath = await writeKrateConfig(ctx, port, file, ssr);
   return spawnProcess(ctx.krateBin, ['serve', '--config', cfgPath, '.'], { cwd: ctx.workDir });
 }
 

@@ -121,7 +121,7 @@ modules it found.
 | `permissions` | no restriction | An optional allowlist of [SDK permission names](/docs/native/sdk/#permissions). A build [derives](/docs/native/release/#derived-permissions) the permissions the code needs, writes them to `app.json`, and fails (KR7210) if one is not listed. Unknown names fail the config check |
 | `deepLinks` | none | URL schemes without `://` |
 | `fileAssociations` | none | File types the app opens: `ext` (without the dot), `name`, `mime`, `role` (`editor` or `viewer`), `icon`. See [Files](/docs/native/files/) |
-| `host` | `runtime: "quickjs"` | `runtime` is `quickjs`, `node`, `bun`, `deno` or `scriptc`; `scriptc` needs `experimental.scriptc: true`; `islands` maps a package to `node`, `bun`, `deno` or `quickjs` |
+| `host` | `runtime: "opon"` | `runtime` is `opon`, `node`, `bun`, `deno` or `scriptc`; `scriptc` needs `experimental.scriptc: true`; `islands` maps a package to `node`, `bun`, `deno` or `opon` |
 | `release` | `compile: "auto"`, `pgo: "native.pgo"` | `compile: "never"` keeps the shell and the app directory apart; `auto` and `always` make one executable ([release builds](/docs/native/release/)); `pgo` is the CPU profile of the Go host that `krate native profile` writes and `--release` uses |
 | `bundle` | none | `macos.category`, `windows.publisher`, `windows.installer` (`msix` or `nsis`), `windows.webview2` (`download`, `embed`, `fixed` or `none`) with `windows.webview2Path`, `linux.formats` (`deb`, `rpm`, `appimage`) |
 | `updater` | none | `url` (https, may contain `{target}`, `{version}`, `{channel}`) and `publicKey`, both required; optional `channel`, `maxStarts`, `healthTimeout`, `confirm` (see [Updates](/docs/native/updater/)) |

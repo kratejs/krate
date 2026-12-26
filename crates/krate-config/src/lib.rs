@@ -6,7 +6,7 @@
 //! `internal/environ`.
 //!
 //! [`load_with`] reads `krate.config.{ts,js,mjs,json}` (evaluated in the
-//! embedded QuickJS runtime through `krate-jseval`, with `extends` chains and
+//! embedded runtime through `krate-jseval`, with `extends` chains and
 //! a static fallback parser), decodes it with Go encoding/json semantics into
 //! [`Config`], validates it, resolves paths and reads tsconfig.json path
 //! aliases. [`Config::to_json`] prints it exactly like Go's

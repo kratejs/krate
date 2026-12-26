@@ -170,12 +170,11 @@ async fn routing_redirects_and_status_pages() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ssr_renders_per_request_with_the_request() {
+async fn ssr_renders_per_request_with_the_request(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let a = get(&s.url("/ssr/"), &[("x-test", "first")]).await;
     assert_eq!(a.status, StatusCode::OK, "{}", a.text());
     assert_eq!(a.header("cache-control"), "no-store");
@@ -202,12 +201,11 @@ async fn ssr_renders_per_request_with_the_request() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn isr_caches_refreshes_and_revalidates() {
+async fn isr_caches_refreshes_and_revalidates(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let n = |r: &Res| {
         let t = r.text();
         let at = t.find("<p id=\"n\">").unwrap() + "<p id=\"n\">".len();
@@ -255,12 +253,11 @@ async fn isr_caches_refreshes_and_revalidates() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dynamic_routes_head_not_found_and_redirect() {
+async fn dynamic_routes_head_not_found_and_redirect(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let r = get(&s.url("/posts/7/"), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let t = r.text();
@@ -282,17 +279,16 @@ async fn dynamic_routes_head_not_found_and_redirect() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn streaming_flushes_the_shell_before_slow_holes() {
+async fn streaming_flushes_the_shell_before_slow_holes(way: Way) {
     if !prerequisites() {
         return;
     }
-    let root = fixture();
+    let root = fixture_for(way);
     let manifest = std::fs::read_to_string(root.join("dist/.krate/manifest.json")).unwrap();
     assert!(manifest.contains("\"mode\": \"streaming\""), "{manifest}");
     let s = Running::start(root).await;
     // The slow part waits until what comes before it is here.
-    gate().close("Gated");
+    way.gate().close("Gated");
     let mut res = read(&s.url("/gated/")).await;
     assert_eq!(res.status, StatusCode::OK);
     assert_eq!(res.headers["cache-control"], "no-store");
@@ -302,7 +298,7 @@ async fn streaming_flushes_the_shell_before_slow_holes() {
     assert!(early.contains("<p id=\"fast\">fast at"), "{early}");
     assert!(early.contains("<p id=\"fallback\">loading</p>"), "{early}");
     assert!(!early.contains("slow done"), "{early}");
-    gate().open("Gated");
+    way.gate().open("Gated");
     // Then the slow hole swaps in, and only then the page's scripts.
     let body = res.rest().await;
     let tpl = body.find("<template data-krate-hole=").unwrap();
@@ -314,12 +310,11 @@ async fn streaming_flushes_the_shell_before_slow_holes() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn middleware_redirect_has_one_location() {
+async fn middleware_redirect_has_one_location(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let r = get(&s.url("/mw-block/redirect/"), &[]).await;
     assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(r.headers.get_all("location").iter().count(), 1);
@@ -328,12 +323,11 @@ async fn middleware_redirect_has_one_location() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn api_routes_and_middleware() {
+async fn api_routes_and_middleware(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let r = get(&s.url("/api/hello?name=krate"), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(r.text(), r#"{"hello":"krate"}"#);
@@ -358,11 +352,11 @@ async fn api_routes_and_middleware() {
     assert!(r.text().contains("API Route Not Found"));
 
     // A streamed API body arrives as it is produced.
-    gate().close("api-stream");
+    way.gate().close("api-stream");
     let mut res = read(&s.url("/api/stream")).await;
     res.until("first\n").await;
     assert_eq!(res.text, "first\n");
-    gate().open("api-stream");
+    way.gate().open("api-stream");
     assert_eq!(res.rest().await, "first\nsecond\n");
 
     // Middleware: matched paths only.
@@ -422,12 +416,11 @@ async fn sidecar_requires_its_secret_and_stops_with_the_server() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn ppr_caches_runtime_holes() {
+async fn ppr_caches_runtime_holes(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start_with(fixture(), |c| {
+    let s = Running::start_with(fixture_for(way), |c| {
         c.ppr = true;
         c.ppr_revalidate = 30;
     })
@@ -436,25 +429,24 @@ async fn ppr_caches_runtime_holes() {
         let at = b.find("<p id=\"fast\">").unwrap();
         b[at..at + b[at..].find("</p>").unwrap()].to_owned()
     };
-    let before = gate().asked("Cached");
+    let before = way.gate().asked("Cached");
     let first = get(&s.url("/cached/"), &[]).await.text();
     assert!(first.contains("slow done"));
     let second = get(&s.url("/cached/"), &[]).await.text();
     // Both holes come from the cache: the same render, without the wait.
     assert_eq!(fast(&first), fast(&second));
-    assert_eq!(gate().asked("Cached"), before + 1);
+    assert_eq!(way.gate().asked("Cached"), before + 1);
     assert!(second.contains("<p id=\"slow\">slow done</p>"));
     s.stop().await;
 }
 
 /// A runtime component that fails keeps its build-time markup: the page
 /// answers 200 with it (the portable server matches, see deploy.rs).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failing_runtime_component_keeps_its_build_time_markup() {
+async fn a_failing_runtime_component_keeps_its_build_time_markup(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let r = get(&s.url("/flaky/"), &[("x-fail", "1")]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     let t = r.text();
@@ -481,12 +473,11 @@ async fn a_failing_runtime_component_keeps_its_build_time_markup() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
+async fn a_burst_keeps_each_render_bound_to_its_request(way: Way) {
     if !prerequisites() {
         return;
     }
-    let s = Running::start(fixture()).await;
+    let s = Running::start(fixture_for(way)).await;
     let mut tasks = tokio::task::JoinSet::new();
     // Establish the sockets before releasing all 192 requests together.
     // The host's TCP accept backlog can be smaller than the render burst.
@@ -532,3 +523,15 @@ async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
     .expect("all renders should finish");
     s.stop().await;
 }
+
+both_ways!(
+    ssr_renders_per_request_with_the_request,
+    isr_caches_refreshes_and_revalidates,
+    dynamic_routes_head_not_found_and_redirect,
+    streaming_flushes_the_shell_before_slow_holes,
+    middleware_redirect_has_one_location,
+    api_routes_and_middleware,
+    ppr_caches_runtime_holes,
+    a_failing_runtime_component_keeps_its_build_time_markup,
+    a_burst_keeps_each_render_bound_to_its_request,
+);

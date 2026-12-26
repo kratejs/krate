@@ -155,7 +155,7 @@ fn read(said: &str, root: &Path, group: &Group) -> Result<Vec<Diagnostic>, Strin
                 || file.contains("packages/app/src/wire.ts")
                 || file.contains("@krate/app/");
             let hint = if r.hint.is_empty() {
-                "see https://scriptc.dev/docs/limitations; or run this code on QuickJS or Node"
+                "see https://scriptc.dev/docs/limitations; or run this code on Opon or Node"
             } else {
                 &*r.hint
             };

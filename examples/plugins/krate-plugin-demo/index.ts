@@ -1,5 +1,5 @@
 // krate-plugin-demo - a community plugin written in TypeScript.
-// Community plugins run inside krate's embedded QuickJS runtime - no
+// Community plugins run inside krate's embedded Opon runtime - no
 // subprocess, no stdin/stdout protocol. The plugin module is bundled with
 // esbuild (which handles .ts) and evaluated in a fresh VM per hook.
 // A community plugin exports:
@@ -9,7 +9,7 @@
 //       import demoPlugin from './plugins/krate-plugin-demo';
 //       export default { plugins: [demoPlugin({ greeting: 'Hi' })] };
 // The factory result `{ name, module, options }` is what lands in the config.
-// `module` points back at this file so the compiler can bundle it for QuickJS.
+// `module` points back at this file so the compiler can bundle it for Opon.
 // Each hook receives (ctx, options, krate) where ctx is the JSON-serialized
 // hook context, options is the per-plugin options object, and krate is the
 // richer build context ({ root, outDir, pagesDir, config, dev, pages, version })
@@ -129,7 +129,7 @@ export default function demoPlugin(options: DemoPluginOptions = {}) {
     name: "demo",
     order: 10,
     // Point back at this file so the compiler can bundle it. In the config
-    // bootstrap this is the real file:// URL; inside the esbuild IIFE (QuickJS)
+    // bootstrap this is the real file:// URL; inside the esbuild IIFE (Opon)
     // it's empty, which is fine - the compiler already resolved it.
     module: typeof import.meta !== "undefined" && import.meta.url ? import.meta.url : "",
     options,

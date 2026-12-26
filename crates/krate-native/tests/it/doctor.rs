@@ -68,7 +68,7 @@ fn an_app_without_wishes_needs_only_the_shell() {
         "  ok       WebKitGTK        2.50 (needs 2.40 or newer); Debian 13",
         "                            /lib/webkit.so",
         "  warn     display          no DISPLAY",
-        "  ok       quickjs          built into the shell",
+        "  ok       opon             built into the shell",
         "Everything this project needs is in place.",
     ] {
         assert!(text.contains(line), "{line:?} in\n{text}");

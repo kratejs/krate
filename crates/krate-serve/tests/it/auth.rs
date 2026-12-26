@@ -2,7 +2,6 @@
 //! route protection, rate limits and post-quantum operations in the server.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use crate::common::*;
 use hyper::{Method, StatusCode};
@@ -69,11 +68,11 @@ fn configure(cfg: &mut Config) {
     ];
 }
 
-fn project(name: &str, auth: &str, middleware: &str) -> Option<PathBuf> {
+fn project(way: Way, name: &str, auth: &str, middleware: &str) -> Option<PathBuf> {
     if !prerequisites() || !auth_dist() {
         return None;
     }
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("krate-serve-auth-{name}"));
+    let root = way.dir(&format!("krate-serve-auth-{name}"));
     let _ = std::fs::remove_dir_all(&root);
     write(
         &root,
@@ -167,6 +166,7 @@ export async function GET() {
     );
     let mut cfg = config(&root);
     configure(&mut cfg);
+    way.configure(&mut cfg);
     let report = krate_build::Builder::for_project(&root, cfg)
         .build(&krate_build::BuildOptions::default())
         .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
@@ -223,9 +223,8 @@ fn location(r: &Res) -> &str {
     r.header("location")
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn protect_rules_hold_and_pages_need_no_javascript() {
-    let Some(root) = project("main", &auth_ts(""), DOCUMENTED) else {
+async fn protect_rules_hold_and_pages_need_no_javascript(way: Way) {
+    let Some(root) = project(way, "main", &auth_ts(""), DOCUMENTED) else {
         return;
     };
     let s = start(&root, |_| {}).await;
@@ -327,12 +326,7 @@ async fn protect_rules_hold_and_pages_need_no_javascript() {
     }
 
     // Without the sidecar the rules hold and static and cached pages serve.
-    s.app
-        .sidecar
-        .get()
-        .unwrap()
-        .stop(Duration::from_secs(3))
-        .await;
+    s.stop_js().await;
     let r = get(&s.url("/dashboard/"), &signed).await;
     assert_eq!(
         (r.status, r.header("cache-control")),
@@ -354,9 +348,8 @@ async fn protect_rules_hold_and_pages_need_no_javascript() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn sign_in_attempts_are_limited_before_the_sidecar() {
-    let Some(root) = project("limit", &auth_ts(""), DOCUMENTED) else {
+async fn sign_in_attempts_are_limited_before_the_sidecar(way: Way) {
+    let Some(root) = project(way, "limit", &auth_ts(""), DOCUMENTED) else {
         return;
     };
     // Four attempts per window, three workers with a memory each.
@@ -409,12 +402,7 @@ async fn sign_in_attempts_are_limited_before_the_sidecar() {
     assert!(!sign_in(&s, "free@example.test").await.is_empty());
 
     // The flood never needs the sidecar.
-    s.app
-        .sidecar
-        .get()
-        .unwrap()
-        .stop(Duration::from_secs(3))
-        .await;
+    s.stop_js().await;
     let json = [
         ("content-type", "application/json"),
         ("x-forwarded-for", "192.0.2.10"),
@@ -426,10 +414,10 @@ async fn sign_in_attempts_are_limited_before_the_sidecar() {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn hooks_only_javascript_has_still_run() {
+async fn hooks_only_javascript_has_still_run(way: Way) {
     // `authorized` decides, through an arrow function wrapper.
     let Some(root) = project(
+        way,
         "authorized",
         &auth_ts(
             "callbacks: { authorized: ({ request, auth }) => new URL(request.url).pathname.startsWith('/login') || Boolean(auth && auth.user.role === 'admin') },",
@@ -452,21 +440,16 @@ async fn hooks_only_javascript_has_still_run() {
         get(&s.url("/"), &[("cookie", &admin)]).await.status,
         StatusCode::OK
     );
-    s.app
-        .sidecar
-        .get()
-        .unwrap()
-        .stop(Duration::from_secs(3))
-        .await;
+    s.stop_js().await;
     // It cannot be asked: closed.
     let r = get(&s.url("/"), &[("cookie", &admin)]).await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_middleware_that_does_more_is_not_replaced() {
+async fn a_middleware_that_does_more_is_not_replaced(way: Way) {
     let Some(root) = project(
+        way,
         "custom",
         &auth_ts(""),
         r#"import { auth } from "./auth";
@@ -502,10 +485,10 @@ export async function middleware(request: Request) {
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn no_secret_and_native_cryptography() {
+async fn no_secret_and_native_cryptography(way: Way) {
     let broken = auth_ts("").replace(SECRET, "");
     let Some(root) = project(
+        way,
         "nosecret",
         &broken,
         "export { auth } from \"./auth\";\nimport { auth } from \"./auth\";\nexport default auth.middleware;\n",
@@ -537,3 +520,11 @@ async fn no_secret_and_native_cryptography() {
     assert_eq!(v["refused"], "the Krate server answered 400");
     s.stop().await;
 }
+
+both_ways!(
+    protect_rules_hold_and_pages_need_no_javascript,
+    sign_in_attempts_are_limited_before_the_sidecar,
+    hooks_only_javascript_has_still_run,
+    a_middleware_that_does_more_is_not_replaced,
+    no_secret_and_native_cryptography,
+);

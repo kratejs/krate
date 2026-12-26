@@ -246,7 +246,7 @@ async fn errors_name_the_place_in_the_source() {
         e.message
     );
     assert!(
-        stack.contains("host/host.js:7:18") && !stack.contains("krate:host"),
+        stack.contains("host/host.js:7:12") && !stack.contains("krate:host"),
         "{stack}"
     );
     assert!(short.logged("krate host: "));

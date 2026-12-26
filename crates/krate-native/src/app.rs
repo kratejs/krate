@@ -11,6 +11,7 @@
 //! app/scripts/         scripts of the UI, compiled for the native renderer
 //! ```
 
+mod bytecode;
 mod icon;
 pub(crate) mod manifest;
 mod scripts;

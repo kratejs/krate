@@ -175,7 +175,7 @@ pub(crate) fn compile(
         );
     }
     // The params JSX runtime stores elements as data. Supply inert types
-    // for implicit tags without loading the server renderer into QuickJS.
+    // for implicit tags without loading the server renderer into Opon.
     let mut code = String::new();
     if params_jsx {
         for name in implicit_jsx_tags(&sem.semantic) {
@@ -343,10 +343,7 @@ fn transform<'a>(
         // design:type metadata, so neither does this.
         options.decorator.emit_decorator_metadata = false;
     }
-    // Standard (TC39) decorators stay as written: oxc 0.163 can only lower
-    // the legacy ones (its DecoratorMode is Legacy or Preserve), and Go's
-    // esbuild, with no target, passes them through too, so QuickJS rejects
-    // both with the same SyntaxError.
+    // Standard (TC39) decorators stay as written: Opon runs them.
     if !class.use_define_for_class_fields {
         options.assumptions.set_public_class_fields = true;
         options.typescript.remove_class_fields_without_initializer = true;
@@ -363,47 +360,7 @@ fn transform<'a>(
         return Err(syntax_messages(path, source, ret.diagnostics.errors()));
     }
     program.hashbang = None;
-    if !class.legacy_decorators {
-        unexport_decorated_classes(allocator, program);
-    }
     Ok(Codegen::new().build(program).code)
-}
-
-/// Turns `export @dec class X {}` (and `export default`) into the bare
-/// decorated class. Such a module can never run: the standard decorator is
-/// kept for QuickJS to reject, as Go's bundle does. Go's bundle has no
-/// `export` keyword there, so this makes QuickJS fail on the `@` with the
-/// same message ("unexpected token in expression") instead of reporting
-/// "invalid export syntax".
-fn unexport_decorated_classes<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
-    use oxc_allocator::TakeIn;
-    use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind};
-    for stmt in program.body.iter_mut() {
-        let decorated = match &*stmt {
-            Statement::ExportDeclaration(e) => {
-                matches!(&e.declaration, Declaration::ClassDeclaration(c) if !c.decorators.is_empty())
-            }
-            Statement::ExportDefaultDeclaration(e) => matches!(
-                &e.declaration,
-                ExportDefaultDeclarationKind::ClassDeclaration(c) if !c.decorators.is_empty()
-            ),
-            _ => false,
-        };
-        if !decorated {
-            continue;
-        }
-        *stmt = match stmt.take_in(&allocator) {
-            Statement::ExportDeclaration(e) => match e.unbox().declaration {
-                Declaration::ClassDeclaration(c) => Statement::ClassDeclaration(c),
-                _ => unreachable!(),
-            },
-            Statement::ExportDefaultDeclaration(e) => match e.unbox().declaration {
-                ExportDefaultDeclarationKind::ClassDeclaration(c) => Statement::ClassDeclaration(c),
-                _ => unreachable!(),
-            },
-            _ => unreachable!(),
-        };
-    }
 }
 
 /// Built-in JSX tags without local bindings. The semantic tree must

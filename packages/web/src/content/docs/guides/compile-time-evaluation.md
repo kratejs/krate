@@ -269,7 +269,7 @@ runs after a purity check and only when every identifier in the expression is a
 known local value or an allowed global.
 
 The fallback, and the evaluation of `getCollection()` chains, run in a
-stripped-down QuickJS VM: the ECMAScript built-ins plus `structuredClone` and
+stripped-down Opon VM: the ECMAScript built-ins plus `structuredClone` and
 `console`, with no `fetch`, `crypto`, timers, `process` or `require`. In that
 VM `localeCompare`, the `toLocale*String` methods and `Date.prototype.toString`
 (which `String(date)` and template literals call) throw, so an expression that

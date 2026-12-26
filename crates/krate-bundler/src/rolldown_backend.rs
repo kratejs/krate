@@ -36,6 +36,7 @@ use crate::bundler::{
     BundleOutput, BundleRequest, Bundler, FileKind, OutputFile, Platform, ScriptForm,
     SourceTransform,
 };
+use crate::embedded::Foreign;
 
 /// The Rolldown bundler.
 #[derive(Clone, Copy, Debug, Default)]
@@ -183,6 +184,11 @@ impl Drop for PooledRayon {
 fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     let pooled = PooledRayon::checkout(threads)?;
     let slot = pooled.slot.as_ref().expect("pool");
+    if rayon::current_thread_index().is_none() {
+        let run = || slot.pool.install(|| slot.rt.block_on(generate(req)));
+        return std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]));
+    }
     // A plain thread, not a worker of any pool: it blocks on the
     // dedicated pool without stealing the caller's pool's jobs.
     std::thread::scope(|s| {
@@ -255,6 +261,7 @@ async fn generate_once(
     }
     let errors: Arc<std::sync::Mutex<Vec<Diagnostic>>> = Arc::default();
     let graph: Arc<std::sync::Mutex<BTreeMap<String, Vec<String>>>> = Arc::default();
+    let foreign: Arc<std::sync::Mutex<BTreeSet<Foreign>>> = Arc::default();
     let plugin = KratePlugin {
         errors: errors.clone(),
         browser: browser.clone(),
@@ -293,6 +300,7 @@ async fn generate_once(
         self_resolve: req.self_resolve.clone(),
         external_packages: req.external_packages.clone(),
         graph: req.script.is_some().then(|| graph.clone()),
+        foreign: foreign.clone(),
     };
     let define: rolldown_utils::indexmap::FxIndexMap<String, String> =
         req.define.iter().cloned().collect();
@@ -311,7 +319,7 @@ async fn generate_once(
         platform: Some(match req.platform {
             Platform::Browser => rolldown::Platform::Browser,
             Platform::Node => rolldown::Platform::Node,
-            Platform::Worker => rolldown::Platform::Neutral,
+            Platform::Worker | Platform::Embedded => rolldown::Platform::Neutral,
         }),
         code_splitting: req
             .single_file
@@ -364,6 +372,13 @@ async fn generate_once(
                     .unwrap_or_default(),
                 Platform::Browser => vec!["browser".into(), "import".into(), "default".into()],
                 Platform::Node => vec!["node".into(), "import".into(), "default".into()],
+                // Code for servers that are not Node, and not for a browser.
+                Platform::Embedded => vec![
+                    "edge-light".into(),
+                    "worker".into(),
+                    "import".into(),
+                    "default".into(),
+                ],
                 Platform::Worker => vec![
                     "workerd".into(),
                     "worker".into(),
@@ -374,7 +389,7 @@ async fn generate_once(
             }),
             main_fields: match &req.script {
                 Some(s) => s.main_fields.clone(),
-                None => matches!(req.platform, Platform::Worker)
+                None => matches!(req.platform, Platform::Worker | Platform::Embedded)
                     .then(|| vec!["module".into(), "main".into()]),
             },
             ..Default::default()
@@ -518,6 +533,9 @@ async fn generate_once(
         data_modules: published.into_iter().collect(),
         env_reads,
         graph: std::mem::take(&mut *graph.lock().expect("graph")),
+        foreign: std::mem::take(&mut *foreign.lock().expect("foreign"))
+            .into_iter()
+            .collect(),
         warnings,
     })
 }
@@ -723,6 +741,8 @@ struct KratePlugin {
     browser: Option<Arc<ServerCode>>,
     /// Gets the modules of a script and their imports.
     graph: Option<Arc<std::sync::Mutex<BTreeMap<String, Vec<String>>>>>,
+    /// Gets what a bundle for the engine leaves out.
+    foreign: Arc<std::sync::Mutex<BTreeSet<Foreign>>>,
 }
 
 /// The server code a browser bundle meets. A module of the project that
@@ -1070,6 +1090,19 @@ impl Plugin for KratePlugin {
         if krate_frontend::resolve::data_query(args.specifier).is_some() {
             return self.resolve_data(ctx, args.specifier, importer_path).await;
         }
+        if self.platform == Platform::Embedded
+            && let Some(importer) = importer_path
+            && (krate_frontend::resolve::is_node_builtin(args.specifier)
+                || args.specifier.ends_with(".node")
+                || self.is_external(args.specifier))
+        {
+            self.foreign.lock().expect("foreign").insert(Foreign {
+                importer: importer.to_owned(),
+                spec: args.specifier.to_owned(),
+                lazy: args.kind == rolldown_common::ImportKind::DynamicImport,
+            });
+            return Ok(Some(external(args.specifier)));
+        }
         let context: Option<String> = match (&self.contexts, tagged, args.importer) {
             (_, Some(c), _) => Some(c.to_owned()),
             (Some(cx), None, Some(i)) => cx.context_of_virtual(i),
@@ -1101,16 +1134,16 @@ impl Plugin for KratePlugin {
         // `server-only` (and `client-only`) as empty no-op modules on the
         // server so unbundled Node loads without `--conditions=react-server`
         // do not throw "This module cannot be imported from a Client Component".
-        if self.platform == Platform::Node && matches!(spec, "server-only" | "client-only") {
+        if self.platform.is_server() && matches!(spec, "server-only" | "client-only") {
             return Ok(Some(HookResolveIdOutput::from_id("\0krate:empty-marker")));
         }
-        if self.platform == Platform::Node && spec == "cloudflare:workers" {
+        if self.platform.is_server() && spec == "cloudflare:workers" {
             return Ok(Some(external("@krate/runtime/cloudflare-workers")));
         }
-        if self.platform == Platform::Node && spec.starts_with("cloudflare:") {
+        if self.platform.is_server() && spec.starts_with("cloudflare:") {
             return Ok(Some(external(spec)));
         }
-        if self.platform == Platform::Node && krate_frontend::resolve::is_node_builtin(spec) {
+        if self.platform.is_server() && krate_frontend::resolve::is_node_builtin(spec) {
             return Ok(Some(external(spec)));
         }
         if self.browser.is_some()
@@ -1424,7 +1457,7 @@ fn is_ts_or_jsx_path(path: &str) -> bool {
     )
 }
 
-fn is_binary_asset_ext(path: &str) -> bool {
+pub(crate) fn is_binary_asset_ext(path: &str) -> bool {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
