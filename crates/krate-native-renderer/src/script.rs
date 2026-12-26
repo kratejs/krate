@@ -335,3 +335,21 @@ impl Embed {
         Err(NO_ENGINE.into())
     }
 }
+
+#[test]
+fn engine_free_pages_keep_history_and_reject_scripts() {
+    let options = krate_doc::Options::new("", "a/index.html");
+    let mut doc = Doc::load("<main>Static</main><script>throw 1</script>", &options);
+    let session = Session::sharing(Rc::new(LocalStore::new(None)));
+    let (id, _) = session.enter("/a/", false, None);
+    let mut page = Embed::with_session(true, session);
+    page.loaded(&mut doc, None);
+    assert!(!page.running());
+    assert_eq!(page.eval_detached(&mut doc, "1").unwrap_err(), NO_ENGINE);
+    let history = page.session();
+    history.push(id, "/a/#next", "null", false, (0., 32.));
+    let back = history.go(id, -1, (0., 0.)).expect("back entry");
+    assert!(back.same_document);
+    assert_eq!(back.url, "/a/");
+    assert_eq!(back.scroll, (0., 32.));
+}

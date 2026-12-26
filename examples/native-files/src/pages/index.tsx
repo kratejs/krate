@@ -1,4 +1,4 @@
-import { createSignal } from '@krate/runtime';
+import { createSignal, onCleanup, onMount } from '@krate/runtime';
 import { onOpenFile } from '@krate/app/app';
 import { onFileDrop } from '@krate/app/window';
 import { readText } from '@krate/app/fs';
@@ -21,6 +21,17 @@ export default function Home() {
       (line) => setOpened([...opened(), line]),
       (e) => setProblems([...problems(), 'open ' + path + ': ' + String(e)]),
     );
+  });
+  // Let the renderer accept file drops anywhere in the window. The SDK
+  // delivers the granted paths once, independently of the DOM drop event.
+  onMount(() => {
+    const accept = (event: DragEvent) => {
+      if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+    };
+    for (const type of ['dragenter', 'dragover', 'drop'] as const) {
+      document.addEventListener(type, accept);
+      onCleanup(() => document.removeEventListener(type, accept));
+    }
   });
   onFileDrop((e) => {
     for (const path of e.paths) {

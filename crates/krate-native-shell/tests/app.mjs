@@ -4,20 +4,31 @@
  *
  *   node crates/krate-native-shell/tests/app.mjs <krate-shell-native> [directory for pictures]
  *
- * The page answers what it is asked. On macOS the fonts of the system are asked
- * for too, by the names style sheets have for them, and a picture is taken that
- * shows several scripts and emoji.
+ * On macOS, check system fonts by their CSS names. To take a picture on Linux,
+ * use an isolated X display with a window manager, xdotool and ImageMagick.
+ * The test moves the pointer and clicks the button before capturing the window.
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const [program, shots] = process.argv.slice(2);
 assert.ok(program, 'usage: app.mjs <krate-shell-native> [directory for pictures]');
 const mac = process.platform === 'darwin';
+const x11 = shots && process.platform === 'linux';
+const title = x11 ? `Native ${process.pid}` : 'Native';
+if (x11) assert.ok(process.env.DISPLAY, 'a display is required to capture the native app');
+
+function run(command, ...args) {
+  const result = spawnSync(command, args, { stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 15_000 });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, `${command} failed`);
+  return result.stdout.trim();
+}
 
 const texts = {
   latin: 'Sphinx of black quartz',
@@ -42,7 +53,7 @@ ${fonts.map((f, n) => `<div style="font-family: ${f}"><span id="f${n}">iiiWWW ${
 const dir = mkdtempSync(join(tmpdir(), 'krate native \u00E9 '));
 mkdirSync(join(dir, 'dist'));
 writeFileSync(join(dir, 'dist', 'index.html'), page);
-writeFileSync(join(dir, 'app.json'), JSON.stringify({ appId: 'dev.krate.nativetest', renderer: 'native', window: { title: 'Native', width: 640, height: 720 } }));
+writeFileSync(join(dir, 'app.json'), JSON.stringify({ appId: 'dev.krate.nativetest', renderer: 'native', window: { title, width: 640, height: 720 } }));
 
 const child = spawn(resolve(program), ['--dev', dir], { stdio: ['pipe', 'pipe', 'inherit'] });
 const ended = new Promise((done) => child.on('exit', (code, signal) => done(signal ?? code)));
@@ -68,7 +79,20 @@ try {
   assert.equal(await line(), 'ready');
   assert.equal(await query('document.title'), 'native ok');
   for (const id of Object.keys(texts)) assert.ok((await width(id)) > 10, `${id} has no width`);
-  assert.equal(await query("(document.getElementById('b').click(), document.getElementById('b').textContent)"), 'pressed');
+  let windowId;
+  if (x11) {
+    windowId = run('xdotool', 'search', '--sync', '--onlyvisible', '--name', `^${title}$`);
+    assert.match(windowId, /^\d+$/, 'expected one visible app window');
+    const [x, y] = await query("(() => { const r = document.getElementById('b').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()");
+    run('xdotool', 'windowactivate', '--sync', windowId, 'mousemove', '--window', windowId, String(Math.round(x)), String(Math.round(y)), 'click', '1');
+    const button = () => query("document.getElementById('b').textContent");
+    const deadline = Date.now() + 5000;
+    while (await button() !== 'pressed' && Date.now() < deadline) await delay(50);
+    assert.equal(await button(), 'pressed', 'X11 click did not reach the page');
+    console.log(`ok: X11 window ${windowId} received a click and ran the page script`);
+  } else {
+    assert.equal(await query("(document.getElementById('b').click(), document.getElementById('b').textContent)"), 'pressed');
+  }
   const same = async (id) => Math.abs((await width(`i${fonts.indexOf(id)}`)) - (await width(`m${fonts.indexOf(id)}`))) < 0.1;
   assert.ok(await same('monospace'), 'monospace is not');
   if (process.platform === 'win32') {
@@ -87,14 +111,22 @@ try {
   }
   if (shots) {
     mkdirSync(shots, { recursive: true });
-    if (mac) spawnSync('/usr/sbin/screencapture', ['-x', join(shots, 'app.png')], { stdio: 'inherit' });
+    if (mac) run('/usr/sbin/screencapture', '-x', join(shots, 'app.png'));
+    if (x11) {
+      const image = join(shots, 'app.png');
+      run('import', '-silent', '-window', windowId, image);
+      assert.ok(Number(run('identify', '-format', '%k', image)) > 1, 'the app window is blank');
+    }
     // Two pictures: the window takes a moment to be drawn, and the first one tells
     // whether it was white meanwhile.
     if (process.platform === 'win32') {
       const take = (name) => `$i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${join(resolve(shots), name).replaceAll("'", "''")}')`;
       const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; ${take('app-1.png')}; Start-Sleep 1; ${take('app-2.png')}`;
-      spawnSync('powershell', ['-NoProfile', '-Command', script], { stdio: 'inherit' });
+      run('powershell', '-NoProfile', '-Command', script);
     }
+    const picture = join(shots, process.platform === 'win32' ? 'app-2.png' : 'app.png');
+    assert.ok(statSync(picture).size > 0, 'empty screenshot');
+    console.log(`ok: captured ${picture}`);
   }
   assert.equal(await send('quit'), 'ok');
   assert.equal(await ended, 0);

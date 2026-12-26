@@ -649,10 +649,12 @@ fn run_windows(
     let (crash, remote) = (shell.crash.clone(), shell.remote.clone());
     // Opt-in diagnostics for installed apps. Do not enable the dev server
     // or log page URLs, app data or the contents of the manifest.
-    let trace = (std::env::var_os("KRATE_RENDERER_TRACE").as_deref() == Some("1".as_ref()))
-        .then(|| match backend {
-            Some(b) => format!("renderer={} window={}", b.name(), renderer.window),
-            None => format!("renderer={WEBVIEW} window=system"),
+    let trace =
+        (std::env::var_os("KRATE_RENDERER_TRACE").as_deref() == Some("1".as_ref())).then(|| {
+            match backend {
+                Some(b) => format!("renderer={} window={}", b.name(), renderer.window),
+                None => format!("renderer={WEBVIEW} window=system"),
+            }
         });
     let options = Options {
         app_id: m.app_id.clone(),
