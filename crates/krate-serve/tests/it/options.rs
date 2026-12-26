@@ -235,7 +235,8 @@ fn early_hints_list_the_shell_preloads() {
     assert!(!hints.is_empty(), "{shell}");
     for h in &hints {
         assert!(
-            h.starts_with("</") && h.contains("; rel=preload; as="),
+            h.starts_with("</")
+                && (h.contains("; rel=preload; as=") || h.ends_with("; rel=modulepreload")),
             "{h}"
         );
     }

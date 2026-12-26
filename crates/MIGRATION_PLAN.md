@@ -1549,8 +1549,8 @@ Method:
     request signal aborts. Go answered the same route (budget 1 s) with
     504 after 3 ms, a Go defect; Rust answers at 1.0 s.
   - Early hints: hyper cannot send a 103, so on HTTP/2 document requests
-    to request-time pages (Go's condition) the shell's stylesheet and
-    module preloads go on the response as `Link` headers, which leave
+    to request-time pages (Go's condition) the shell's stylesheet, font
+    and module preloads go on the response as `Link` headers, which leave
     before a streamed body.
   - Request-time `generateMetadata`/`metadata` of the page and its layouts
     resolve in the sidecar with the runtime's `resolveMetadata` and merge
