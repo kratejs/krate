@@ -24,12 +24,18 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, ns_string};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSString, ns_string};
 use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
 const WINDOW: WindowRef = WindowRef(7);
 const OTHER: WindowRef = WindowRef(8);
 const PATIENCE: Duration = Duration::from_secs(20);
+
+fn hosted_intel() -> bool {
+    cfg!(target_arch = "x86_64")
+        && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("KRATE_HOSTED_INTEL_MAC").as_deref() == Ok("true")
+}
 
 struct Nobody;
 
@@ -74,6 +80,26 @@ impl Drop for Recorder {
 }
 
 impl Recorder {
+    fn observe(&self, name: &NSString, event: &'static str, send: Sender<&'static str>) {
+        let window = native(&self.window().state().title).expect("the open window");
+        let center = NSNotificationCenter::defaultCenter();
+        let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+            println!("  AppKit: {event}");
+            let _ = send.send(event);
+        });
+        // SAFETY: observe just this NSWindow on its posting thread.
+        // The block only holds a sender and a static string.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(name),
+                Some(&window),
+                None,
+                &block,
+            )
+        };
+        self.observers.borrow_mut().push(token);
+    }
+
     fn window(&self) -> Rc<dyn OsWindow> {
         self.window.borrow().clone().expect("a window")
     }
@@ -782,17 +808,34 @@ impl User {
         self.until("maximized", || state().maximized);
         tell(WindowCommand::Restore);
         self.until("restored", || !state().maximized && state().width == 420);
-        tell(WindowCommand::Minimize);
+        // Check redraw after orderOut separately. Ordering the window back
+        // in does not make it key, so refocus before asking the Dock to act.
+        tell(WindowCommand::Hide);
+        self.until("hidden", || !state().visible);
+        self.hidden_redraw();
+        tell(WindowCommand::Show);
+        self.until("shown", || state().visible);
+        tell(WindowCommand::Focus);
+        self.until("focused", || state().focused);
+
+        let minimized = self.on_app(|app| {
+            let (send, events) = channel();
+            app.observe(
+                ns_string!("NSWindowDidMiniaturizeNotification"),
+                "did minimize",
+                send,
+            );
+            app.window().command(&WindowCommand::Minimize);
+            events
+        });
         self.until("minimized", || state().minimized);
+        // isMiniaturized can change before the Dock animation finishes.
+        assert_eq!(
+            minimized.recv_timeout(Duration::from_secs(40)),
+            Ok("did minimize")
+        );
         self.tells("that it is hidden", |e| *e == WindowEvent::Visible(false));
-        // Its page may wait for a frame.
-        let drawn = self.on_app(|app| {
-            app.window().redraw();
-            app.drawn.get()
-        });
-        self.until("drawn while nobody looks", || {
-            self.on_app(|app| app.drawn.get()) > drawn
-        });
+        self.hidden_redraw();
         tell(WindowCommand::Restore);
         self.until("back", || state().visible && !state().minimized);
         tell(WindowCommand::SetTitle("Weich \u{fc}".into()));
@@ -806,13 +849,22 @@ impl User {
         });
     }
 
+    fn hidden_redraw(&self) {
+        // Its page may wait for a frame.
+        let drawn = self.on_app(|app| {
+            app.window().redraw();
+            app.drawn.get()
+        });
+        self.until("drawn while nobody looks", || {
+            self.on_app(|app| app.drawn.get()) > drawn
+        });
+    }
+
     // CloseRequested leaves the window open. Test full screen last because a
     // window in the middle of entering a Space cannot accept other commands.
     fn full_screen(&self) {
         let (send, events) = channel();
         self.on_app(move |app| {
-            let window = native(&app.window().state().title).expect("the open window");
-            let center = NSNotificationCenter::defaultCenter();
             for (name, event) in [
                 (
                     ns_string!("NSWindowWillEnterFullScreenNotification"),
@@ -827,22 +879,7 @@ impl User {
                     "did exit",
                 ),
             ] {
-                let send = send.clone();
-                let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
-                    println!("  full screen: {event}");
-                    let _ = send.send(event);
-                });
-                // SAFETY: observe just this NSWindow on its posting thread.
-                // The block only holds a sender and a static string.
-                let token = unsafe {
-                    center.addObserverForName_object_queue_usingBlock(
-                        Some(name),
-                        Some(&window),
-                        None,
-                        &block,
-                    )
-                };
-                app.observers.borrow_mut().push(token);
+                app.observe(name, event, send.clone());
             }
             app.window().command(&WindowCommand::SetFullscreen(true));
         });
@@ -852,12 +889,7 @@ impl User {
         // The style bit changes before AppKit finishes moving the window.
         // As in the platform suite, allow 40 seconds for the transition.
         let entered = events.recv_timeout(Duration::from_secs(40));
-        if entered == Err(RecvTimeoutError::Timeout)
-            && cfg!(target_arch = "x86_64")
-            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-            && std::env::var("KRATE_HOSTED_INTEL_MAC").as_deref() == Ok("true")
-            && full()
-        {
+        if entered == Err(RecvTimeoutError::Timeout) && hosted_intel() && full() {
             println!(
                 "skipped: full screen exit, hosted Intel Mac did not finish entering after 40s"
             );
