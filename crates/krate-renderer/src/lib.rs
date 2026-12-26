@@ -17,6 +17,7 @@ pub mod client;
 pub mod devmarks;
 pub mod html;
 pub mod runtime;
+pub mod table_hosts;
 
 use krate_diag::Diagnostic;
 use krate_ir::{IrContext, Module, compile_page};

@@ -143,7 +143,7 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeMap<(String, String), Needs> {
             if c.parent.is_some() || !c.hydrates() || c.function.is_async() {
                 continue;
             }
-            let needs = Needs::of(c, m.semantic.scoping());
+            let needs = Needs::of(c, m.program, m.semantic.scoping());
             if c.export == krate_ir::analysis::Export::Default {
                 out.insert((m.path.to_owned(), "default".to_owned()), needs.clone());
             }
@@ -186,7 +186,7 @@ fn local_client_components(
         if c.parent.is_none()
             && c.hydrates()
             && !c.function.is_async()
-            && Needs::of(c, m.semantic.scoping()).browser(&[])
+            && Needs::of(c, m.program, m.semantic.scoping()).browser(&[])
         {
             // A layout with state is alive on its other pages.
             let (name, why) = match c.export {
@@ -1046,7 +1046,7 @@ pub(crate) fn client_entry(
     spa: bool,
 ) -> String {
     let mut out = String::from(
-        "import { createSignal, el, hydrateRoot, krateHydrateIds, provide } from \"krate:client\";\nimport { krateProps, parseCap, setIslandEntries, startHost } from \"krate:islands\";\nimport { krateContext, scopeOf } from \"krate:context-keys\";\n",
+        "import { createSignal, el, hydrateRoot, krateHydrateIds, provide } from \"krate:client\";\nimport { krateProps, parseCap, setIslandEntries, startHost } from \"krate:islands\";\nimport { krateContext, scopeOf } from \"krate:context-keys\";\nimport { restoreHosts } from \"krate:table-hosts\";\n",
     );
     // A Krate island in a slot of a Preact island gets the context the
     // Preact tree provides there, as its own keyed contexts, following it.
@@ -1109,7 +1109,7 @@ pub(crate) fn client_entry(
         out.push_str(&crate::app::route_script(pattern));
     }
     out.push_str(&format!(
-        "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (!host.isConnected || (host.parentElement && host.parentElement.closest('krate-island'))) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
+        "setIslandEntries({{ {} }});\nrestoreHosts(document);\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (!host.isConnected || (host.parentElement && host.parentElement.closest('krate-island'))) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
         loaders.join(", ")
     ));
     if spa {
@@ -1135,7 +1135,8 @@ struct Rendered {
 /// The prerender driver after its `pages` list, as Go's prerender: each
 /// page renders in a request scope marked `prerender`, where headers(),
 /// cookies() and searchParams throw a dynamic-usage error.
-const PRERENDER_DRIVER: &str = r#"const { AsyncLocalStorage } = await import("node:async_hooks");
+const PRERENDER_DRIVER: &str = r#"globalThis.__kratePrerender = true;
+const { AsyncLocalStorage } = await import("node:async_hooks");
 const KEY = Symbol.for("krate.request.store");
 if (!globalThis[KEY]) globalThis[KEY] = new AsyncLocalStorage();
 const dynamicErr = (api) => {

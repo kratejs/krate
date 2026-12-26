@@ -1448,7 +1448,7 @@ An `<Icon name="...">` is compiled to inline SVG while the site is built. A name
 
 **Conflicting segment pages**
 
-Two files define the same role for one URL directory: 404.tsx and not-found.tsx, error.tsx and 500.tsx, or the same file name in two route groups that resolve to one directory. Krate cannot tell which one to use. Keep one file per role in a directory.
+Two files define the same role for one URL directory: 404.tsx and not-found.tsx, or error.tsx and 500.tsx. Krate cannot tell which one to use. Keep one file per role in a directory. Route groups count as directories: each can have its own.
 
 ### KR9002
 

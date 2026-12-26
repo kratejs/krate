@@ -417,7 +417,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         .and_then(crate::server_islands::AsyncIslands::krate_page_host);
     let rendered = host.as_deref().unwrap_or(&page);
     let mut out = format!(
-        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync, tableHosts }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\nconst __krateDone = (html) => (globalThis.__kratePrerender ? html : tableHosts(html));\n"
     );
     // The metadata of the layouts and the page (outermost first), resolved
     // per request with the runtime's rules.
@@ -472,7 +472,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         );
     }
     out.push_str(&format!(
-        "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n/** render() that hands slow <Suspense> boundaries to `sink` (streaming). */\nexport function renderStream(props = {{}}, sink) {{\n  return renderToStreamAsync({tree}, sink);\n}}\n"
+        "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree}).then(__krateDone);\n}}\n/** render() that hands slow <Suspense> boundaries to `sink` (streaming). */\nexport function renderStream(props = {{}}, sink) {{\n  return renderToStreamAsync({tree}, {{ defer: (id, html) => sink.defer(id, html.then(__krateDone)) }}).then(__krateDone);\n}}\n"
     ));
     if p.page.is_error_page() {
         // A layout may be what failed: the page renders again in the ones
@@ -492,7 +492,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
             around.push_str(&format!("  if (n > {at}) tree = {};\n", marked(at, layout)));
         }
         out.push_str(&format!(
-            "function __krateIn(props, n) {{\n  let tree = {};\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return await renderToStringAsync(__krateIn(props, n));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
+            "function __krateIn(props, n) {{\n  let tree = {};\n{around}  return tree;\n}}\nexport async function renderError(props) {{\n  for (let n = {}; ; n--) {{\n    try {{\n      return __krateDone(await renderToStringAsync(__krateIn(props, n)));\n    }} catch (e) {{\n      if (n === 0 || e?.__krateRedirect || String(e?.digest).startsWith(\"NEXT_REDIRECT;\")) throw e;\n    }}\n  }}\n}}\n",
             marked(p.page.layouts.len(), "jsx(Page, props)".to_owned()),
             p.page.layouts.len()
         ));
@@ -511,7 +511,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
             ));
         }
         out.push_str(&format!(
-            "const __krateHoles = {{\n{table}}};\n/** Renders one runtime component of the shell. */\nexport function renderHole(id) {{\n  const h = __krateHoles[id];\n  if (!h) throw new Error(\"unknown hole \" + id);\n  return renderToStringAsync(h());\n}}\n"
+            "const __krateHoles = {{\n{table}}};\n/** Renders one runtime component of the shell. */\nexport function renderHole(id) {{\n  const h = __krateHoles[id];\n  if (!h) throw new Error(\"unknown hole \" + id);\n  return renderToStringAsync(h()).then(__krateDone);\n}}\n"
         ));
     }
     out

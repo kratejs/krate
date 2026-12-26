@@ -3,6 +3,16 @@
 // critical path. A link followed before it arrives navigates normally.
 const script = document.querySelector('body > script[type=module][data-krate-page]');
 const mounted = import(script.dataset.kratePage).then((entry) => entry.mount());
+// The page's other modules, so that they load at once and not one import
+// level at a time. In the head these links would compete with the stylesheets
+// and hold up the first paint. The timer is for a hidden page, which has no
+// frames.
+const rest = document.querySelector('body > template[data-krate-preload]');
+if (rest) {
+  const add = () => document.head.append(rest.content);
+  requestAnimationFrame(() => setTimeout(add));
+  setTimeout(add, 300);
+}
 const events = ['pointerdown', 'mouseover', 'touchstart', 'keydown', 'focusin'];
 let started = false;
 function load(trigger) {

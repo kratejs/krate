@@ -5,6 +5,36 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Changed
+
+- A component of a `"use client"` file that only draws elements (a styled table, a card: no state, hooks, handlers,
+  components or browser globals) is markup when a server component renders it, and sends no code to the browser. With a
+  handler or a `ref` it is an island as before.
+
+### Fixed
+
+- Following a link to a page with another layout could blank the site with a `NotFoundError` from `insertBefore`: with
+  Preact 10.24, below a client provider in the layout and an `error.tsx` around the page.
+- Client components in a table that a server component renders work again. The browser moved them out of the table, so
+  their rows showed twice, did not react, and kept their old content when the query changed.
+- A Radix menu item, or another `asChild` part, that holds a `<Link>` closes its menu again: `Link` passes on the `ref`
+  it gets.
+- `useSyncExternalStore` uses its server snapshot on the server and for the render that hydrates, as React does. One
+  that read `window` left its whole island to the browser.
+- A navigation announces the title of the new page to screen readers again.
+- Two route groups can each have an `error.tsx`, `404.tsx` or another status page. It answers for the pages of its group.
+- Pages preload their web fonts again, and an `@font-face` without a `font-display` gets `swap`: the 0.7 alphas read
+  the [`fonts` config](https://krate.js.org/docs/reference/config/#fonts) and did nothing with it, so text stayed
+  invisible until its font arrived. New: a font your own `<Head>` preloads gets no second link, and `preloadLimit`
+  counts the fonts of a page, not of each stylesheet.
+- Large pages paint sooner. A page with many JavaScript modules had a `modulepreload` link for each in its head, and
+  they took the connection from the stylesheets the first paint waits for. The head now has the first six; the others
+  are added right after the first paint.
+- Over HTTP/2 the server's `Link` headers no longer make the browser download the page's first modules twice. They name
+  the page's fonts too.
+
 ## 0.7.0-alpha.7 (2026-12-25)
 
 A new JavaScript engine, Opon, for builds and native apps, which can also run server code without Node. This is a

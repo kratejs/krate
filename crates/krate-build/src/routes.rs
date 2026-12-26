@@ -51,12 +51,23 @@ pub struct RouteFile {
     pub layouts: Vec<PathBuf>,
     /// The error pages that catch what the page throws, outermost first.
     pub errors: Vec<ErrorBoundary>,
+    /// The directory of a status page with its route groups ("(app)"), when
+    /// a page of another group has the same role for the same URLs.
+    pub segment: Option<String>,
 }
 
 impl RouteFile {
     /// Whether the pattern has dynamic segments.
     pub fn is_dynamic(&self) -> bool {
         self.pattern.split('/').any(|s| segment_param(s).is_some())
+    }
+
+    /// Where a page without params is written: its URL path, or the
+    /// directory of a status page that shares it with another group's.
+    pub fn place(&self) -> String {
+        self.segment
+            .as_ref()
+            .map_or_else(|| self.pattern.clone(), |s| format!("/{s}"))
     }
 
     /// The output file of the page for a URL path ("/a/b" gives
@@ -219,14 +230,33 @@ pub fn scan(pages_dir: &Path) -> Scan {
             pattern,
             layouts,
             errors,
+            segment: None,
         });
+    }
+    // Route groups are not in the URL, but each can have its own status pages:
+    // they answer for the pages below them.
+    let mut roles: HashMap<(String, PageKind), Vec<usize>> = HashMap::new();
+    for (i, r) in out.routes.iter().enumerate() {
+        if matches!(r.kind, PageKind::Status(_)) {
+            let role = (r.pattern.clone(), r.kind);
+            roles.entry(role).or_default().push(i);
+        }
+    }
+    for same in roles.into_values().filter(|same| same.len() > 1) {
+        for i in same {
+            let r = &mut out.routes[i];
+            let dir = r.rel.rsplit_once('/').map_or("", |(d, _)| d);
+            if has_group(dir) {
+                r.segment = Some(dir.to_owned());
+            }
+        }
     }
     // Two files for one URL (index.tsx and home.tsx, about.tsx and
     // about/index.tsx): the first in path order wins, the other is an
     // error.
     let mut seen: HashMap<(String, PageKind), PathBuf> = HashMap::with_capacity(out.routes.len());
     out.routes.retain(|r| {
-        let key = (r.pattern.clone(), r.kind);
+        let key = (r.place(), r.kind);
         if let Some(first) = seen.get(&key) {
             out.diagnostics.push(
                 Diagnostic::error(format!(
@@ -245,8 +275,13 @@ pub fn scan(pages_dir: &Path) -> Scan {
     out
 }
 
+/// Whether a relative path goes through a route group.
+pub(crate) fn has_group(rel: &str) -> bool {
+    rel.split('/').any(is_group)
+}
+
 /// "/" + the segments of a relative path, route groups removed.
-fn url_of(rel: &str) -> String {
+pub(crate) fn url_of(rel: &str) -> String {
     let segs: Vec<&str> = rel
         .split('/')
         .filter(|s| !s.is_empty() && !is_group(s))
@@ -762,6 +797,40 @@ mod tests {
                 .message
                 .contains("are both the page for /about")
         );
+    }
+
+    #[test]
+    fn route_groups_have_status_pages_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in [
+            "(app)/error.tsx",
+            "(app)/x/404.tsx",
+            "(site)/error.tsx",
+            "(site)/500.tsx",
+            "(site)/x/404.tsx",
+            "(site)/y/404.tsx",
+            "error.tsx",
+        ] {
+            let p = dir.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+        }
+        let s = scan(dir.path());
+        let files: Vec<String> = s.routes.iter().map(|r| r.html_file(&r.place())).collect();
+        assert_eq!(
+            files,
+            [
+                "(app)/500.html",
+                "(app)/x/404.html",
+                "(site)/500.html",
+                "(site)/x/404.html",
+                // No other group has one there.
+                "y/404.html",
+                "500.html",
+            ]
+        );
+        // error.tsx and 500.tsx of one directory are one role.
+        assert_eq!(s.diagnostics.len(), 1, "{:?}", s.diagnostics);
     }
 
     #[test]

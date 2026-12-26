@@ -40,6 +40,7 @@ use crate::bundler::{BundleOutput, BundleRequest, Bundler, EntryPoint, Platform}
 use crate::client::{
     ClientCompiler, ISLANDS_JS, KrateTransform, StyleTransform, runtime_facade, runtime_usage,
 };
+use crate::fonts::{FontPreload, SheetFonts, shows_code, with_font_display};
 use crate::islands::{Island, island_id};
 use crate::tiers::{Tier, TierAnalyzer};
 
@@ -98,6 +99,8 @@ pub struct AppConfig {
     pub actions: Option<Arc<crate::actions::ActionRegistry>>,
     /// Host modules (`krate/content`).
     pub hosts: Option<Arc<dyn crate::sources::HostProvider>>,
+    /// The `fonts` config: `font-display` and the preloads of web fonts.
+    pub fonts: crate::fonts::FontOptions,
     /// CSS every page that renders highlighted code (`class="chroma"`)
     /// links, before its own.
     pub code_css: Option<String>,
@@ -215,6 +218,7 @@ impl AppConfig {
             module_source: None,
             actions: None,
             hosts: None,
+            fonts: Default::default(),
             code_css: None,
             compat: Default::default(),
             ua_documents: false,
@@ -375,10 +379,20 @@ pub struct Document<'d> {
     pub body: &'d str,
     /// Stylesheet URLs.
     pub stylesheets: &'d [String],
-    /// Module preload URLs.
+    /// The web fonts the page preloads.
+    pub fonts: &'d [crate::fonts::FontPreload],
+    /// Module preload URLs of the head.
     pub preloads: &'d [String],
     /// The script tags at the end of the body.
     pub scripts: &'d str,
+}
+
+/// The link that preloads a module.
+pub fn module_preload(url: &str) -> String {
+    format!(
+        "<link rel=\"modulepreload\" href=\"{}\">",
+        krate_diag::escape::html_attr(url)
+    )
 }
 
 /// The document a build writes without hooks: the head content, the
@@ -397,8 +411,13 @@ pub fn default_document(doc: &Document<'_>) -> String {
             "<link rel=\"stylesheet\" href=\"{s}\" data-krate-style>\n"
         ));
     }
+    for f in doc.fonts {
+        head.push_str(&f.link());
+        head.push('\n');
+    }
     for s in doc.preloads {
-        head.push_str(&format!("<link rel=\"modulepreload\" href=\"{s}\">\n"));
+        head.push_str(&module_preload(s));
+        head.push('\n');
     }
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n{head}</head>\n<body>\n<div id=\"root\">{}</div>\n{}</body>\n</html>\n",
@@ -1430,6 +1449,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             }
             req.virtual_modules
                 .insert("krate:islands".into(), ISLANDS_JS.into());
+            req.virtual_modules.insert(
+                "krate:table-hosts".into(),
+                include_str!("js/table-hosts.js").into(),
+            );
             if compiled.iter().any(|c| !c.errors.is_empty()) {
                 req.virtual_modules.insert(
                     ERROR_BOUNDARY.into(),
@@ -1643,10 +1666,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         .with_hint("set `tailwind: { enabled: true }` in krate.config.ts, or remove the Tailwind config and directives if you do not use it"),
                 );
                     }
+                    let css = with_font_display(cfg, sheet.css);
+                    let fonts = SheetFonts::read(&css);
                     let css = if cfg.minify {
-                        krate_css::minify(&sheet.css)
+                        krate_css::minify(&css)
                     } else {
-                        sheet.css
+                        css
                     };
                     if css.trim().is_empty() {
                         None
@@ -1663,7 +1688,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         let name =
                             format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
                         write_output(cfg, &name, css.as_bytes())?;
-                        Some(name)
+                        Some((name, fonts))
                     }
                 }
                 None => None,
@@ -1686,8 +1711,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 &client,
                 island_out.as_ref(),
                 &compiler,
-                global_css.as_deref(),
+                global_css
+                    .as_ref()
+                    .map(|(name, fonts)| (name.as_str(), fonts)),
                 &names,
+                &mut diagnostics,
             )?;
             let mut built = Vec::new();
             // Pages are written in parallel; the results keep route order.
@@ -3402,7 +3430,7 @@ fn hydration_entry(
     }
     out.push_str(" } from \"krate:client\";\n");
     if !island_entries.is_empty() {
-        out.push_str("import { setIslandEntries } from \"krate:islands\";\n");
+        out.push_str("import { setIslandEntries } from \"krate:islands\";\nimport { restoreHosts } from \"krate:table-hosts\";\n");
     }
     let mut names = Vec::new();
     for (i, l) in c.page.layouts.iter().enumerate() {
@@ -3425,7 +3453,7 @@ fn hydration_entry(
             .map(|(t, url)| format!("{}: () => import({url:?})", t.as_str()))
             .collect();
         out.push_str(&format!(
-            "setIslandEntries({{ {} }});\n",
+            "setIslandEntries({{ {} }});\nrestoreHosts(document);\n",
             loaders.join(", ")
         ));
     }
@@ -4004,6 +4032,7 @@ pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
                     "useEffectEvent",
                     "startTransition",
                     "useTransition",
+                    "useSyncExternalStore",
                 ],
                 has_discrete,
             ),
@@ -4130,6 +4159,12 @@ pub fn content_hash(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
+
+/// The module preloads a page's head has at most. A hundred of them share the
+/// connection with the stylesheets the first paint waits for, and the browser
+/// handles their responses before it paints (`fetchpriority=low` only helps
+/// with the first). The boot script adds the others after the paint.
+const HEAD_PRELOADS: usize = 6;
 
 /// What every page of a build is written with.
 #[derive(Clone, Copy)]
@@ -4283,6 +4318,15 @@ fn write_page(
     if c.page.pattern.is_some() {
         body = mark_json_placeholders(body);
     }
+    body = krate_renderer::table_hosts::table_hosts(body);
+    let shows_code = css_plan.fonts.iter().any(|f| f.mono) && shows_code(&body);
+    let fonts: Vec<FontPreload> = css_plan
+        .fonts
+        .iter()
+        .filter(|f| shows_code || !f.mono)
+        .take(cfg.fonts.limit)
+        .cloned()
+        .collect();
 
     let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {
@@ -4293,17 +4337,28 @@ fn write_page(
             .collect()
     };
     let style_urls = urls_of(&stylesheets);
-    let preloads: Vec<String> = scripts
+    let mut preloads: Vec<String> = scripts
         .iter()
         .skip(1)
         .chain(&eager)
         .map(|s| root_url(s))
         .collect();
+    // In a template the links load nothing until js/boot.js moves them.
+    let later: String = match boot {
+        Some(_) if preloads.len() > HEAD_PRELOADS => {
+            let links: String = preloads
+                .drain(HEAD_PRELOADS..)
+                .map(|s| module_preload(&s))
+                .collect();
+            format!("<template data-krate-preload>{links}</template>\n")
+        }
+        _ => String::new(),
+    };
     let script = entry.map_or_else(String::new, |e| {
         let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
-                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
+                "{later}<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
                 src(&boot.path),
                 src(&e.path),
                 // Read by js/router.js; a page the build settled has none.
@@ -4387,6 +4442,7 @@ fn write_page(
             heads: &heads,
             body: &body,
             stylesheets: sheets,
+            fonts: &fonts,
             preloads: &preloads,
             scripts: &scripts,
         };

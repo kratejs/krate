@@ -149,6 +149,9 @@ export default async function Home() {
 - A component that only puts the event handlers of its props on an element, such
   as `<Button>`, is hydrated where a prop turns a handler on (`<Button loading={..}>`).
   Elsewhere, a submit button of a form for example, it is plain HTML.
+- So is a component of a `"use client"` file that only draws elements, such as a styled
+  `<Table>` or `<Card>`: it has no state, hooks or handlers, renders no component, and
+  its file reads nothing of the browser. With a handler or a `ref` from its props it is hydrated.
 - A page that has state or event handlers itself, under an async layout, is a client
   component as a whole: the server renders it and the browser hydrates it. Its
   `metadata` and page settings apply as usual. The props its signature names are sent

@@ -645,7 +645,13 @@ pub fn build_server_bundle(
         let dir = s(&sp, "dir");
         let file = s(&sp, "file");
         let html = read(&out_dir.join(&file))?;
-        let key = dir.trim_matches('/').to_owned();
+        // Another group has one for the same URLs: the handler goes by the
+        // directory of the page it answers for.
+        let grouped = crate::routes::has_group(&file);
+        let key = match file.rsplit_once('/') {
+            Some((d, _)) if grouped => d.to_owned(),
+            _ => dir.trim_matches('/').to_owned(),
+        };
         if key.is_empty() {
             match code {
                 404 => html404 = html.clone(),
@@ -660,9 +666,14 @@ pub fn build_server_bundle(
             401 => "unauthorized",
             _ => continue,
         };
-        let e = segments
-            .entry(key.clone())
-            .or_insert_with(|| json!({ "key": key, "dir": if key.is_empty() { "/".to_owned() } else { format!("/{key}") } }));
+        let e = segments.entry(key.clone()).or_insert_with(|| {
+            let dir = dir.trim_matches('/');
+            let mut e = json!({ "key": key, "dir": format!("/{dir}") });
+            if grouped {
+                e["group"] = true.into();
+            }
+            e
+        });
         e[role] = file.clone().into();
         let route = s(&sp, "route");
         if s(&sp, "mode") != "ssg" && bundled.contains(&route) {

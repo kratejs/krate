@@ -833,3 +833,58 @@ async fn islands_see_the_context_of_a_layout_provider() {
     );
     run_script(&s, "island_context.mjs", &engines, &[]).await;
 }
+
+/// Two route groups with layouts and error pages of their own, below a
+/// client provider and a root error page.
+#[tokio::test(flavor = "multi_thread")]
+async fn layouts_of_route_groups_navigate() {
+    if !prerequisites() {
+        return;
+    }
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-layouts");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_fixture("layouts", &root);
+    link_packages(
+        &root,
+        &[
+            ("@krate/runtime", repo().join("packages/runtime")),
+            ("preact", repo().join("examples/node_modules/preact")),
+            ("radix-ui", repo().join("examples/node_modules/radix-ui")),
+        ],
+    );
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let s = Running::start(&root).await;
+    let page = async |path: &str| {
+        let r = get(&format!("http://{}{path}", s.addr), &[]).await;
+        (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    };
+    // Each page fails with the error page of its group.
+    for (path, group) in [("/broken/", "app"), ("/lost/", "site"), ("/plain/", "root")] {
+        let (status, html) = page(path).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(html.contains(&format!("{group} error")), "{path}: {html}");
+    }
+    // A component that only draws is markup, an island in a table a comment.
+    let (_, users) = page("/users/").await;
+    assert!(
+        users.contains(r#"<table id="plain"><tbody><tr><td>ada</td></tr>"#),
+        "{users}"
+    );
+    assert!(
+        users.contains(r#"<table id="live"><!--krate-host krate-island "#),
+        "{users}"
+    );
+    // The island renders on the server, with the server snapshot.
+    let (_, home) = page("/").await;
+    assert!(
+        home.contains(r#"<button id="support">server 0</button>"#),
+        "{home}"
+    );
+    if let Ok(engines) = std::env::var("KRATE_BROWSER") {
+        run_script(&s, "layouts.mjs", &engines, &[]).await;
+    }
+    s.stop().await;
+}

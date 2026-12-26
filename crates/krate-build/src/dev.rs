@@ -786,13 +786,29 @@ impl DevSession {
     /// The status page (404, 500, ...) closest to a URL path.
     pub fn status_target(&self, code: u16, path: &str) -> Option<Target> {
         let norm = normalize(path);
-        let mut best: Option<&RouteFile> = None;
         let routes = self.routes();
+        // Where groups have pages for the same URLs, the page there says
+        // which one it is (as in krate-serve's BuiltSite::status_of).
+        let grouped = routes.iter().any(|r| r.segment.is_some());
+        let owner = routes
+            .iter()
+            .filter(|r| grouped && r.kind == PageKind::Page)
+            .find(|r| match_pattern(&r.pattern, &norm).is_some());
+        let rank = |r: &RouteFile| {
+            let dir = r.source.parent();
+            if !grouped {
+                (0, r.pattern.len())
+            } else if owner.zip(dir).is_some_and(|(o, d)| o.source.starts_with(d)) {
+                (2, r.rel.len())
+            } else {
+                let grouped = crate::routes::has_group(&r.rel);
+                (usize::from(!grouped), r.pattern.len())
+            }
+        };
+        let mut best: Option<&RouteFile> = None;
         for r in routes.iter().filter(|r| r.kind == PageKind::Status(code)) {
             let dir = r.pattern.trim_end_matches('/');
-            if status_dir_matches(dir, &norm)
-                && best.is_none_or(|b| b.pattern.len() < r.pattern.len())
-            {
+            if status_dir_matches(dir, &norm) && best.is_none_or(|b| rank(b) < rank(r)) {
                 best = Some(r);
             }
         }
@@ -800,17 +816,17 @@ impl DevSession {
         let info = page_module_info(&r.source);
         let page = PlannedPage {
             page: Page {
-                route: crate::route_path(&r.pattern, r.kind),
+                route: crate::route_path(&r.place(), r.kind),
                 slug: slug_of(&r.rel, ""),
                 source: r.source.clone(),
                 layouts: r.layouts.clone(),
                 errors: r.errors.clone(),
-                html_file: r.html_file(&r.pattern),
+                html_file: r.html_file(&r.place()),
                 props: crate::error_props(r.kind),
                 pattern: None,
             },
             rank: 0,
-            path: crate::route_path(&r.pattern, r.kind),
+            path: crate::route_path(&r.place(), r.kind),
             mode: info.mode.clone(),
             kind: r.kind,
             lang: info.lang.clone(),
@@ -1984,6 +2000,7 @@ mod tests {
             pattern: p.into(),
             layouts: Vec::new(),
             errors: Vec::new(),
+            segment: None,
         };
         let mut v = vec![
             r("/blog/[slug]"),

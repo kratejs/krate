@@ -14,6 +14,7 @@ use rustc_hash::FxHashMap;
 use crate::app::{AppConfig, CompiledPage, content_hash, full_hash, prefix_css_urls, write_output};
 use crate::bundler::BundleOutput;
 use crate::client::ClientCompiler;
+use crate::fonts::{FontPreload, FontUrls, SheetFonts, page_fonts, with_font_display};
 use crate::scope_names::ScopeNames;
 use crate::tiers::Tier;
 
@@ -147,11 +148,22 @@ pub(crate) struct PlannedPageCss {
     pub(crate) variant_sheets: Option<(Vec<String>, Vec<String>)>,
     pub(crate) nojs: String,
     pub(crate) has_signals: bool,
+    /// The web fonts of its stylesheets that the site serves.
+    pub(crate) fonts: Vec<FontPreload>,
 }
+
+/// The stylesheets, their modern and legacy variants, and the fonts of the
+/// pages with the same parts.
+type SheetPlan = (
+    Vec<String>,
+    Option<(Vec<String>, Vec<String>)>,
+    Vec<FontPreload>,
+);
 
 struct PartData {
     raw: String,
     processed: String,
+    fonts: SheetFonts,
     users: PageSet,
 }
 
@@ -164,8 +176,9 @@ pub(crate) fn plan_and_write_all(
     client: &BundleOutput,
     islands: Option<&BundleOutput>,
     compiler: &ClientCompiler,
-    global_css: Option<&str>,
+    global_css: Option<(&str, &SheetFonts)>,
     names: &ScopeNames,
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<Vec<PlannedPageCss>, Vec<Diagnostic>> {
     let generated_map = compiler.signal_css.lock().expect("signal styles").clone();
     let fallback_map = compiler.signal_nojs.lock().expect("signal styles").clone();
@@ -182,6 +195,7 @@ pub(crate) fn plan_and_write_all(
         if let Some(existing) = by_raw_hash.get(&rh) {
             return *existing;
         }
+        let raw = with_font_display(cfg, raw);
         let processed = if cfg.minify {
             krate_css::minify(&raw)
         } else {
@@ -198,6 +212,7 @@ pub(crate) fn plan_and_write_all(
         } else {
             let id = parts.len();
             parts.push(PartData {
+                fonts: SheetFonts::read(&raw),
                 raw,
                 processed,
                 users: PageSet::default(),
@@ -348,18 +363,16 @@ pub(crate) fn plan_and_write_all(
         Ok(Some(name))
     };
 
-    let mut plan_cache: FxHashMap<
-        (Vec<usize>, bool),
-        (Vec<String>, Option<(Vec<String>, Vec<String>)>),
-    > = FxHashMap::default();
+    let mut plan_cache: FxHashMap<(Vec<usize>, bool), SheetPlan> = FxHashMap::default();
+    let mut font_urls = FontUrls::new(cfg, compiler);
 
     let mut out = Vec::with_capacity(page_inputs.len());
     for input in page_inputs {
         let key = (input.part_ids.clone(), input.ua_variants);
-        let (files, variant_sheets) = if let Some(cached) = plan_cache.get(&key) {
+        let (files, variant_sheets, fonts) = if let Some(cached) = plan_cache.get(&key) {
             cached.clone()
         } else {
-            let mut files: Vec<String> = global_css.iter().map(|s| (*s).to_string()).collect();
+            let mut files: Vec<String> = global_css.iter().map(|(s, _)| (*s).to_owned()).collect();
             let mut modern_files = if input.ua_variants {
                 Some(files.clone())
             } else {
@@ -437,7 +450,15 @@ pub(crate) fn plan_and_write_all(
                 }
             }
             let variant = modern_files.zip(legacy_files);
-            let res = (files, variant);
+            let fonts = if cfg.fonts.preload {
+                let sheets: Vec<&SheetFonts> = (global_css.iter().map(|(_, fonts)| *fonts))
+                    .chain(input.part_ids.iter().map(|&id| &parts[id].fonts))
+                    .collect();
+                page_fonts(&sheets, |url| font_urls.resolve(url))
+            } else {
+                Vec::new()
+            };
+            let res = (files, variant, fonts);
             plan_cache.insert(key, res.clone());
             res
         };
@@ -447,7 +468,13 @@ pub(crate) fn plan_and_write_all(
             variant_sheets,
             nojs: input.nojs,
             has_signals: input.has_signals,
+            fonts,
         });
+    }
+    for warning in font_urls.warnings {
+        if !diagnostics.contains(&warning) {
+            diagnostics.push(warning);
+        }
     }
     Ok(out)
 }

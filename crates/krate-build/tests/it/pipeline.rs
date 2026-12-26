@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use krate_build::{BuildOptions, Builder};
 
+mod fonts;
 mod warm;
 
 fn repo() -> PathBuf {
@@ -1116,7 +1117,7 @@ fn public_env_is_inlined_from_env_files() {
     write(
         &root,
         ".env",
-        "KRATE_PUBLIC_BASE_PATH=/\nKRATE_PUBLIC_LABEL=base\nSECRET_TOKEN=hidden\n",
+        "KRATE_PUBLIC_BASE_PATH=/\nKRATE_PUBLIC_LABEL=base\nSECRET_TOKEN=s3cr3t-token\n",
     );
     write(&root, ".env.production", "KRATE_PUBLIC_LABEL=prod\n");
     write(&root, ".env.local", "KRATE_PUBLIC_TAG=local\n");
@@ -1159,7 +1160,7 @@ export default function Env() {
     }
     assert!(js.contains("local"), "client bundle inlines the tag");
     assert!(!js.contains("import.meta.env"), "no env read is left");
-    assert!(!js.contains("hidden"), "non-public values stay out");
+    assert!(!js.contains("s3cr3t-token"), "non-public values stay out");
 }
 
 /// Node built-ins and the `server-only` marker in modules that only run on

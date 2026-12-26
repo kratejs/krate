@@ -619,7 +619,9 @@ intact and serve as the live compatibility oracle throughout the migration.
   the HTML and every bundle); stylesheets (CSS modules scoped by
   krate-css) are collected per page from its chunks and its islands'
   chunks and written as one hashed stylesheet. Pages are written with
-  module preloads of their static imports. Async pages (server
+  module preloads of their static imports: six in the head, the others in
+  a template whose links js/boot.js adds after the first paint. Fonts of
+  the page's stylesheets are preloaded (`fonts.rs`). Async pages (server
   components) ship no hydration entry.
 - **Server bundles** (`server.rs`): `.krate/server-bundles/<page>.server.mjs`
   for request-time pages (a render mode other than SSG, or an async
@@ -1547,8 +1549,8 @@ Method:
     request signal aborts. Go answered the same route (budget 1 s) with
     504 after 3 ms, a Go defect; Rust answers at 1.0 s.
   - Early hints: hyper cannot send a 103, so on HTTP/2 document requests
-    to request-time pages (Go's condition) the shell's stylesheet and
-    module preloads go on the response as `Link` headers, which leave
+    to request-time pages (Go's condition) the shell's stylesheet, font
+    and module preloads go on the response as `Link` headers, which leave
     before a streamed body.
   - Request-time `generateMetadata`/`metadata` of the page and its layouts
     resolve in the sidecar with the runtime's `resolveMetadata` and merge

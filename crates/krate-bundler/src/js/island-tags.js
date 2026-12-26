@@ -17,6 +17,23 @@ function basePath() {
 function markLink(el) {
   if (el) globalThis[Symbol.for("krate.router")]?.mark?.(el);
 }
+// Its own ref beside the caller's: the parts of Radix (asChild) find their
+// element by it. One function per ref, so an update does not detach it.
+var marked = new WeakMap();
+function markWith(ref) {
+  if (!ref) return markLink;
+  var both = marked.get(ref);
+  if (!both) {
+    both = function (el) {
+      markLink(el);
+      if (typeof ref !== "function") { ref.current = el; return; }
+      var undo = ref(el);
+      if (typeof undo === "function") return undo;
+    };
+    marked.set(ref, both);
+  }
+  return both;
+}
 export function Link(props) {
   var href = props.href || "";
   var out = {};
@@ -34,7 +51,7 @@ export function Link(props) {
     if (props.basePath === false) out["data-krate-no-base"] = "";
   } else {
     out["data-krate-link"] = "";
-    out.ref = markLink;
+    out.ref = markWith(props.ref);
     if (props.prefetch !== false) out["data-prefetch"] = props.prefetch === "viewport" ? "viewport" : "";
     if (props.replace) out["data-krate-replace"] = "";
     if (props.scroll === false) out["data-krate-scroll"] = "false";

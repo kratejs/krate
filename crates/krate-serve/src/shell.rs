@@ -174,8 +174,9 @@ impl Shell {
     }
 }
 
-/// Link preload values for a shell's stylesheets and module scripts, at
-/// most six (Go's extractEarlyHints, with Rust's asset names).
+/// Link header values for a shell's stylesheets, fonts and module scripts,
+/// at most six. A module needs `modulepreload` here too: browsers fetch
+/// `rel=preload; as=script` in another mode and load the module again.
 pub fn early_hints(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let head = &text[..find_ci(text, "</head").unwrap_or(text.len())];
@@ -194,9 +195,12 @@ pub fn early_hints(text: &str) -> Vec<String> {
                     .to_owned(),
             )
         };
-        let as_ = match attr("rel").as_deref() {
-            Some("stylesheet") => "style",
-            Some("modulepreload") => "script",
+        let kind = match attr("rel").as_deref() {
+            Some("stylesheet") => "rel=preload; as=style",
+            Some("modulepreload") => "rel=modulepreload",
+            Some("preload") if attr("as").as_deref() == Some("font") => {
+                "rel=preload; as=font; crossorigin"
+            }
             _ => continue,
         };
         let Some(href) = attr("href") else { continue };
@@ -206,7 +210,7 @@ pub fn early_hints(text: &str) -> Vec<String> {
         {
             continue;
         }
-        out.push(format!("<{href}>; rel=preload; as={as_}"));
+        out.push(format!("<{href}>; {kind}"));
         if out.len() >= 6 {
             break;
         }
@@ -407,6 +411,10 @@ fn head_key(tag: &str, html: &str) -> Option<(String, bool)> {
         }
         "link" if attr("rel").is_some_and(|r| r.eq_ignore_ascii_case("canonical")) => {
             Some(("canonical".into(), false))
+        }
+        // A page that preloads one of its fonts itself.
+        "link" if attr("rel").is_some_and(|r| r.eq_ignore_ascii_case("preload")) => {
+            attr("href").map(|href| (format!("preload:{href}"), false))
         }
         "base" => Some(("base".into(), false)),
         _ => None,
@@ -781,6 +789,34 @@ mod tests {
         assert!(!merged.contains("content=\"site\""), "{merged}");
         assert!(merged.contains("content=\"seven\""), "{merged}");
         assert!(merged.contains("/a.css"));
+    }
+
+    #[test]
+    fn a_preload_of_the_page_replaces_the_shells() {
+        let split = HeadSplit {
+            title: None,
+            head: "<link href=\"/a.woff2\" rel=\"preload\" as=\"font\" crossorigin>".into(),
+        };
+        let merged = merge_head(
+            "<html><head><link rel=\"preload\" as=\"font\" type=\"font/woff2\" href=\"/a.woff2\" crossorigin><link rel=\"preload\" as=\"font\" type=\"font/woff2\" href=\"/b.woff2\" crossorigin>",
+            &split,
+        );
+        assert_eq!(merged.matches("/a.woff2").count(), 1, "{merged}");
+        assert_eq!(merged.matches("/b.woff2").count(), 1, "{merged}");
+    }
+
+    #[test]
+    fn hints_load_each_file_the_way_the_page_does() {
+        assert_eq!(
+            early_hints(
+                "<head><link rel=\"icon\" href=\"/i.png\"><link rel=\"stylesheet\" href=\"/a.css\"><link rel=\"preload\" as=\"font\" type=\"font/woff2\" href=\"/a.woff2\" crossorigin><link rel=\"modulepreload\" href=\"/a.js\"></head><body><link rel=\"modulepreload\" href=\"/b.js\">"
+            ),
+            [
+                "</a.css>; rel=preload; as=style",
+                "</a.woff2>; rel=preload; as=font; crossorigin",
+                "</a.js>; rel=modulepreload",
+            ]
+        );
     }
 
     #[test]
