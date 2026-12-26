@@ -826,7 +826,7 @@ Upgrading from 0.4: see the Breaking list below and
 - `krate migrate nextjs` moves `@react-three/fiber` and `@react-three/drei` code to `@krate/three` when every
   fiber and drei API the project's modules use is provided, and adds `@krate/three` to `package.json`. The 3D
   pages then stop shipping React, react-dom and a second copy of the React libraries around the canvas (on
-  DigitalDesigns, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
+  one large app, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
   `<Environment preset>`, fiber's `reconciler`, a package built on fiber) keeps every fiber module on the
   real-React island, and the report names each blocking use.
 - `@krate/three/drei`: drei's `OrbitControls`, `Environment` (rendered from `Lightformer` children, or a `map`),
