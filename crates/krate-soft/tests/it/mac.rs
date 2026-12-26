@@ -591,10 +591,12 @@ impl User {
         });
         let items = menu(r#"[{"label": "A"}, {"kind": 3}, {"label": "B"}]"#);
         let heard = self.heard.clone();
+        let (closed, returned) = channel();
         self.starts(move |app| {
             let picked = move |n, _| drop(heard.send(Heard::Picked(n)));
             let menus = app.kit.menus().expect("menus");
             menus.popup(&*app.window(), &items, Some((30, 30)), Box::new(picked));
+            let _ = closed.send(());
         });
         rests(800);
         // The app goes on while the menu is open.
@@ -609,10 +611,20 @@ impl User {
             self.key(code, CGEventFlags::empty());
         }
         self.hears("the choice", |h| *h == Heard::Picked(1));
+        // The choice is sent from inside the tracking loop. Do not start
+        // a sheet while that loop can still process the next app turn.
+        returned.recv_timeout(PATIENCE).expect("the popup closed");
     }
 
     /// A message hangs on its window, which goes on.
     fn answers(&self) {
+        // With no visible parent AppKit would open a blocking modal alert.
+        self.until("a visible sheet parent", || {
+            self.on_app(|_| {
+                let window = native("Soft").expect("the window");
+                window.isVisible() && !window.isMiniaturized() && window.isKeyWindow()
+            })
+        });
         let heard = self.heard.clone();
         self.on_app(move |app| {
             let dialog = MessageDialog {
@@ -624,7 +636,9 @@ impl User {
             let answer = Box::new(move |p| drop(heard.send(Heard::Pressed(p))));
             let window = app.window();
             let dialogs = app.kit.dialogs().expect("dialogs");
+            println!("  presenting the sheet");
             dialogs.message(Some(&*window), &dialog, answer);
+            println!("  returned from the sheet request");
         });
         self.until("a sheet", || {
             self.on_app(|_| {
