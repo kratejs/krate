@@ -273,6 +273,7 @@ fn percent_plus_length(
 pub(crate) fn build_table_context(
     doc: &mut BaseDocument,
     table_root_node_id: NodeId,
+    out: &mut super::construct::LayoutChildren,
 ) -> (TableContext, Vec<NodeId>) {
     let mut cells: Vec<TableCell> = Vec::new();
     let mut oof_children: Vec<(NodeId, taffy::Position)> = Vec::new();
@@ -340,10 +341,35 @@ pub(crate) fn build_table_context(
         }
     };
     for order in 0..3 {
+        let mut anonymous = None;
         for child_id in children.iter().copied() {
             if row_group_order(doc, child_id) != order {
                 continue;
             }
+            // Krate patch: positioning blockifies a table section. Consecutive
+            // out-of-flow children share an anonymous cell. Its row still has
+            // border spacing or collapsed edges, and anchors the static position.
+            let child = &doc.nodes[child_id];
+            if !child.is_element() {
+                continue;
+            }
+            let positioned = child.primary_styles().is_some_and(|s| {
+                !matches!(s.clone_display().inside(), DisplayInside::None | DisplayInside::Contents)
+                    && s.clone_position().is_absolutely_positioned()
+            });
+            let child_id = if positioned {
+                if let Some(cell) = anonymous {
+                    doc.nodes[cell].children.push(child_id);
+                    continue;
+                }
+                let cell = out.allocate_anonymous_block(table_root_node_id, doc);
+                doc.nodes[cell].children.push(child_id);
+                anonymous = Some(cell);
+                cell
+            } else {
+                anonymous = None;
+                child_id
+            };
             collect_table_cells(
                 doc,
                 child_id,
@@ -889,7 +915,7 @@ fn collect_table_cells(
 ) {
     let node = &mut doc.nodes[node_id];
 
-    if !node.is_element() {
+    if !node.is_element() && !node.is_anonymous() {
         return;
     }
 

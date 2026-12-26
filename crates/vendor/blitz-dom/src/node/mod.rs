@@ -1,6 +1,7 @@
 #![allow(clippy::module_inception)]
 
 mod attributes;
+mod columns;
 #[cfg(feature = "custom-widget")]
 mod custom_widget;
 mod element;
@@ -15,6 +16,7 @@ mod svg;
 mod text;
 
 pub use attributes::{Attribute, Attributes};
+pub use columns::Columns;
 #[cfg(feature = "custom-widget")]
 pub use custom_widget::{
     ComputedStyles, CustomWidgetData, CustomWidgetStatus, ProxyRenderContext, Widget,

@@ -41,6 +41,11 @@ $BIN pixdiff c.png k.png --side side.png
 node run.mjs --bin $BIN --out out --fonts fonts.txt --list pages.txt --png
 node report.mjs out > report.md
 
+# Repeat at two device pixels per CSS pixel, keeping the same CSS viewport.
+# Both scaled viewport dimensions must be whole numbers of device pixels.
+node run.mjs --bin $BIN --out out-2x --fonts fonts.txt --list pages.txt --png --scale 2
+node report.mjs out-2x > report-2x.md
+
 # the window: needs DISPLAY
 node window.mjs --view $CARGO_TARGET_DIR/release/krate-view --doc $BIN --out win \
     --list pages.txt --fonts fonts.txt > window.md

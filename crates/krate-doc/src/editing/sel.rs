@@ -313,8 +313,7 @@ pub fn caret(doc: &mut BaseDocument) -> Option<[f64; 4]> {
     let before = state(doc)?.sel.before;
     let (flow, _, f) = positions(doc)?;
     if let Some(laid) = flow.laid(f, before) {
-        let [x, y, height] = flow::caret_box(doc, laid)?;
-        return Some([x, y, 1.0, height]);
+        return flow::caret_rect(doc, laid, 1.0);
     }
     let (_, place) = selection(doc)?;
     let node = doc.get_node(place.node)?;
@@ -346,20 +345,26 @@ pub(super) fn in_line(doc: &BaseDocument, flow: &Flow, line: usize, x: f64) -> u
     let Some((root, byte, _)) = flow.laid(from, false) else {
         return from;
     };
-    let (Some(layout), Some((left, _))) = (flow::layout_of(doc, root), flow::origin(doc, root)) else {
+    let (Some(layout), Some((left, top))) = (flow::layout_of(doc, root), flow::origin(doc, root))
+    else {
         return from;
     };
     let scale = layout.scale();
     let g = Cursor::from_byte_index(layout, byte, Affinity::Downstream).geometry(layout, 0.0);
     let y = (g.y0 + g.y1) / 2.0;
-    let cursor = Cursor::from_point(layout, (x - left) as f32 * scale, y as f32);
+    let advance = blitz_dom::node::Columns::for_root(doc, root, 1.0)
+        .map_or(x - left, |c| c.logical_point(0.0, x - top).0);
+    let cursor = Cursor::from_point(layout, advance as f32 * scale, y as f32);
     let at = flow.from_layout(root, cursor.index()).unwrap_or(from);
     at.clamp(from, to)
 }
 
 fn caret_x(doc: &BaseDocument, flow: &Flow, at: usize, before: bool) -> f64 {
-    let laid = flow.laid(at, before);
-    laid.and_then(|l| flow::caret_box(doc, l)).map_or(0.0, |b| b[0])
+    let Some(laid) = flow.laid(at, before) else {
+        return 0.0;
+    };
+    let axis = usize::from(blitz_dom::node::Columns::for_root(doc, laid.0, 1.0).is_some());
+    flow::caret_box(doc, laid).map_or(0.0, |b| b[axis])
 }
 
 /// A step from a position. The second is whether the caret belongs to the character
@@ -556,11 +561,11 @@ impl Editor<'_> {
     /// Scrolls as little as it takes to show a position.
     pub(super) fn scroll_to_caret(&mut self, flow: &Flow, at: usize) {
         let laid = flow.laid(at, true);
-        let Some([x, y, height]) = laid.and_then(|l| flow::caret_box(self.doc, l)) else {
+        let Some(rect) = laid.and_then(|l| flow::caret_rect(self.doc, l, 1.0)) else {
             return;
         };
         let node = flow.chars.get(at.saturating_sub(1)).map_or(flow.scope, |c| c.node);
-        reveal(self.doc, node, [x, y, 1.0, height]);
+        reveal(self.doc, node, rect);
     }
 
     /// Selects everything: of the field or editor with the keyboard, or of the page.

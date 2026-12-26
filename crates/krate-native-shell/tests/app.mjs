@@ -80,11 +80,16 @@ try {
   assert.equal(await query('document.title'), 'native ok');
   for (const id of Object.keys(texts)) assert.ok((await width(id)) > 10, `${id} has no width`);
   let windowId;
+  const ratio = await query('window.devicePixelRatio');
+  assert.ok(Number.isFinite(ratio) && ratio > 0, 'the page must report a positive pixel ratio');
+  console.log(`native app devicePixelRatio ${ratio}`);
   if (x11) {
+    if (process.env.KRATE_EXPECT_DPR) assert.equal(ratio, Number(process.env.KRATE_EXPECT_DPR));
     windowId = run('xdotool', 'search', '--sync', '--onlyvisible', '--name', `^${title}$`);
     assert.match(windowId, /^\d+$/, 'expected one visible app window');
     const [x, y] = await query("(() => { const r = document.getElementById('b').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2] })()");
-    run('xdotool', 'windowactivate', '--sync', windowId, 'mousemove', '--window', windowId, String(Math.round(x)), String(Math.round(y)), 'click', '1');
+    // DOM rectangles are in CSS pixels, while XTest expects physical pixels.
+    run('xdotool', 'windowactivate', '--sync', windowId, 'mousemove', '--window', windowId, String(Math.round(x * ratio)), String(Math.round(y * ratio)), 'click', '1');
     const button = () => query("document.getElementById('b').textContent");
     const deadline = Date.now() + 5000;
     while (await button() !== 'pressed' && Date.now() < deadline) await delay(50);

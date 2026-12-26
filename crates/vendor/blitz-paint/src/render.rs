@@ -514,6 +514,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         clip_rect: Rect,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
+        if node.hides_backface() {
+            return;
+        }
         if let Some(transform) = node.transform().as_deref()
             && transform.affine().is_none()
             && let Some(rasterizer) = self.rasterizer
@@ -1194,6 +1197,10 @@ impl ElementCx<'_, '_> {
         };
         let cursor = parley::Cursor::from_byte_index(&inline.layout, index, affinity);
         let rect = cursor.geometry(&inline.layout, 1.5 * self.scale as f32);
+        let transform = blitz_dom::node::Columns::for_root(self.context.dom, root, self.scale)
+            .map_or(transform, |columns| {
+                transform * columns.for_band(rect.y0, rect.y1)
+            });
         let color = self.style.get_inherited_text().color;
         let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
             ColorOrAuto::Auto => color,

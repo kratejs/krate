@@ -519,6 +519,7 @@ fn build_into_layout<B: Brush>(
         &lcx.style_table,
         &layout.data.shaped_text,
         options.quantize,
+        options.scale,
         &mut layout.data.style_metrics,
     );
 

@@ -26,6 +26,7 @@ for (const set of fs.readdirSync(runDir).sort()) {
     r.dir = `${set}/${page}`;
     r.vp = r.viewport && r.viewport.width ? `${r.viewport.width}x${r.viewport.height}` : r.viewport;
     if (onlyViewport && r.vp !== onlyViewport) continue;
+    if (r.scale && r.scale !== 1) r.vp += ` @ ${r.scale}x`;
     if (r.error) failed.push(r);
     else results.push(r);
   }

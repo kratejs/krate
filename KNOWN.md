@@ -45,7 +45,9 @@ file is the list of work.
   Preserve native Mac focus traversal and Undo shortcuts. The optional
   `--mac-shortcuts` mapping affects comparison input only. Other platforms
   retain their own shortcuts. Three drag differences still need work.
-  QuickJS also delivered a duplicate select event once under load.
+  The replay driver now spaces gestures from the previous delivered press.
+  With delayed target resolution the duplicate selection disappeared in
+  64 QuickJS trials. The five recorded exceptions remain.
 - Speed: the collection between operations costs about what it saves. A
   collector that looks at new objects only was tried and left out: better on some
   pages, worse on others.
@@ -69,9 +71,9 @@ file is the list of work.
 - Check `tools/boxdiff/repro` in `crates/krate-doc` for subgrid, fieldsets,
   broken image alternatives, details and empty inlines. Block legends are
   covered, but flex fieldsets, floating legends and implicit summary labels
-  need more work. Multi-column flow, vertical line break rectangles, mixed
-  CJK orientation and rotated text coverage can differ. Check editing and
-  hit testing in vertical flows separately. Shared 3D scenes and depth
+  need more work. Vertical breaks now have a fragment at the end of
+  their column. Mixed CJK orientation, rotated glyphs and bidirectional
+  editing still need comparison. Shared 3D scenes and depth
   sorting need a 3D painter. Skipping hidden contents does not implement
   automatic offscreen containment or intrinsic placeholders.
 - Check glyphs, text decoration, date and colour controls, thick dotted and
@@ -85,15 +87,18 @@ file is the list of work.
   origin. It can differ by a channel level on large smooth areas. Complex
   sweeps, long lists of stops and very large single rasters use the
   general gradient painter. Compare both exact and thresholded counts.
-- Perspective projects each group onto a flat surface. The renderer skips
-  groups larger than 8,192 pixels per side or 4,194,304 pixels per surface,
-  more than eight nested groups, or a combined source and target budget of
-  16,777,216 pixels per recording. Text and curved edges can blur. Hit
-  testing near the camera plane and table body positions with border
-  spacing still need comparison.
+- Perspective projects each group onto a flat surface. Large groups use
+  reduced resolution to fit 8,192 pixels per side and 4,194,304 pixels
+  per surface. Text and curved edges can blur. Groups beyond eight
+  nested projections or the recording budget of 16,777,216 pixels can
+  still be skipped. Krate accepts clicks on visible parts of a plane
+  crossing the eye where Chromium can ignore them. The 72 spaced and
+  collapsed table samples agree. Link targets can differ within one
+  CSS pixel of a fragment edge.
 - Run the strict checks in both colour schemes and compare real pages as
   well. They cover six hard-edged samples and twelve lines of text on macOS.
-  The measurements in `entries.md` cover static pages at one device scale.
+  The site measurements in `entries.md` cover static pages at 1×. Separate
+  2× probes still differ on the system UI font and on two gradient tiles.
 
 ## Libraries, compared with Chromium
 
@@ -105,13 +110,16 @@ Both on the engine and compiled, unless it says otherwise:
   area and toast of Radix, Headless UI, embla, a drag and drop page, codemirror,
   a motion page and a probe of styles. The count ran on a busy machine, before
   the animation events; some may be timing.
-- Tooltip after a click, focus return of Sonner, content of the Vaul drawer:
-  to be looked at again with the animation events, which came last.
+- The original 48-page manifest is missing. Separate tests on 19 routes
+  found differences in Sonner focus, focus after a DnD Kit pointer reorder
+  and compiled next-themes startup. Radio keys and carousel position also
+  depended on when the state was read. These tests cover different inputs.
 
 ## Animations
 
-- Animation and transition events are new. No dialog of a library with a closing
-  animation has been tried with them yet.
+- A Radix dialog received animation start and end events on close in a
+  macOS window on QuickJS and compiled pages. The panel disappeared and
+  focus returned to its trigger. Other libraries need separate checks.
 - No `ScrollTimeline`, no `pseudoElement` option of `animate`, no
   `iterationComposite`, and a CSS transition cannot be paused by a script.
 

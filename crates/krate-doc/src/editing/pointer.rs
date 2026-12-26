@@ -58,7 +58,17 @@ pub(crate) fn position_at(doc: &BaseDocument, flow: &Flow, x: f32, y: f32) -> (u
             && let Some((left, top)) = flow::origin(doc, root.id)
             && let Some(layout) = flow::layout_of(doc, root.id)
         {
-            return (in_layout(flow, root.id, layout, f64::from(x) - left, f64::from(y) - top), true);
+            return (
+                in_layout(
+                    doc,
+                    flow,
+                    root.id,
+                    layout,
+                    f64::from(x) - left,
+                    f64::from(y) - top,
+                ),
+                true,
+            );
         }
     }
     (nearest(doc, flow, f64::from(x), f64::from(y)), false)
@@ -71,7 +81,16 @@ pub fn place_at(doc: &mut BaseDocument, scope: NodeId, x: f32, y: f32) -> Option
     flow.place(doc, at, true)
 }
 
-fn in_layout(flow: &Flow, root: NodeId, layout: &parley::Layout<blitz_dom::node::TextBrush>, x: f64, y: f64) -> usize {
+fn in_layout(
+    doc: &BaseDocument,
+    flow: &Flow,
+    root: NodeId,
+    layout: &parley::Layout<blitz_dom::node::TextBrush>,
+    x: f64,
+    y: f64,
+) -> usize {
+    let (x, y) = blitz_dom::node::Columns::for_root(doc, root, 1.0)
+        .map_or((x, y), |c| c.logical_point(x, y));
     let scale = layout.scale();
     let cursor = parley::Cursor::from_point(layout, x as f32 * scale, y as f32 * scale);
     let at = flow.from_layout(root, cursor.index()).unwrap_or(0);
@@ -118,7 +137,7 @@ fn nearest(doc: &BaseDocument, flow: &Flow, x: f64, y: f64) -> usize {
         let below = doc.get_client_bounding_rect(root).is_some_and(|r| y > r.y + r.height);
         return if below { span.1 } else { span.0 };
     }
-    in_layout(flow, root, layout, x - left, y - top)
+    in_layout(doc, flow, root, layout, x - left, y - top)
 }
 
 /// What is seen of a box, from top to bottom, in those that scroll it.
@@ -297,7 +316,8 @@ impl Editor<'_> {
         self.state().press.what = Held::Page;
         if unit == Unit::Character {
             // At the end of a line that wraps the caret stays on that line.
-            let before = flow.line(self.doc, at, true) != flow.line(self.doc, at, false) && self.at_line_end(&flow, at, y);
+            let before = flow.line(self.doc, at, true) != flow.line(self.doc, at, false)
+                && self.at_line_end(&flow, at, x, y);
             self.put(&flow, at, at, true, None);
             self.state().sel.before = before || flow.laid(at, false).is_none();
             if !before && !on_text {
@@ -311,10 +331,18 @@ impl Editor<'_> {
         self.put_span(&flow, a, b, unit);
     }
 
-    fn at_line_end(&self, flow: &Flow, at: usize, y: f32) -> bool {
-        let laid = flow.laid(at, true);
-        let boxed = laid.and_then(|l| flow::caret_box(self.doc, l));
-        boxed.is_some_and(|b| f64::from(y) >= b[1] && f64::from(y) <= b[1] + b[2])
+    fn at_line_end(&self, flow: &Flow, at: usize, x: f32, y: f32) -> bool {
+        let Some(laid) = flow.laid(at, true) else {
+            return false;
+        };
+        let Some([left, top, w, h]) = flow::caret_rect(self.doc, laid, 0.0) else {
+            return false;
+        };
+        if w > 0.0 {
+            (left..=left + w).contains(&f64::from(x))
+        } else {
+            (top..=top + h).contains(&f64::from(y))
+        }
     }
 
     /// The position of the character a point is on.

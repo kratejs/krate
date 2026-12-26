@@ -88,11 +88,13 @@ public static class K {
   public static bool Ours(uint pid) { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p == pid; }
   public static void Mouse(uint flags, int data) {
     var i = new INPUT[1]; i[0].type = 0; i[0].u.mouse.flags = flags; i[0].u.mouse.data = unchecked((uint)data);
-    SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+    if (SendInput(1, i, Marshal.SizeOf(typeof(INPUT))) != 1)
+      throw new InvalidOperationException("Windows rejected mouse input");
   }
   public static void Key(ushort vk, ushort scan, uint flags) {
     var i = new INPUT[1]; i[0].type = 1; i[0].u.key.vk = vk; i[0].u.key.scan = scan; i[0].u.key.flags = flags;
-    SendInput(1, i, Marshal.SizeOf(typeof(INPUT)));
+    if (SendInput(1, i, Marshal.SizeOf(typeof(INPUT))) != 1)
+      throw new InvalidOperationException("Windows rejected keyboard input");
   }
 }
 '@
@@ -119,7 +121,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         })
       }
       'front' { [void][K]::SetForegroundWindow([IntPtr]$c.id); Start-Sleep -Milliseconds 300; $out = [K]::Ours($script:app) }
-      'move' { Ours; [void][K]::SetCursorPos($c.x, $c.y); [K]::Mouse(1, 0) }
+      'move' { Ours; if (-not [K]::SetCursorPos($c.x, $c.y)) { throw 'Windows rejected pointer movement' }; [K]::Mouse(1, 0) }
       'button' { Ours; [K]::Mouse([uint32]$c.flags, 0) }
       'wheel' { Ours; [K]::Mouse(0x800, $c.by) }
       'key' { Ours; [K]::Key([uint16]$c.vk, 0, [uint32]$c.flags) }
@@ -303,7 +305,7 @@ try {
   await eventually('a window', async () => (await ps({ do: 'windows' })).length > 0);
   [win] = await ps({ do: 'windows' });
   await rest(1000);
-  expect(await ps({ do: 'front', id: win.id }), 'the window did not come to the front; click on it and run again');
+  if (!await ps({ do: 'front', id: win.id })) throw new TestError('could not bring the test window to the front');
   await refresh();
   clipboard = await ps({ do: 'getclip' });
 

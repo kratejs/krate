@@ -2,7 +2,7 @@
 // Chromium with JavaScript disabled, in the JSON shape krate-doc writes.
 //
 //   node capture.mjs --root <dist> --page <path.html> --viewport 1280x800 \
-//     --out boxes.json [--png page.png] [--scheme light|dark] [--scroll X,Y]
+//     --out boxes.json [--png page.png] [--scheme light|dark] [--scale factor] [--scroll X,Y]
 //
 // With --scroll the viewport is scrolled there first: rectangles stay page
 // coordinates (a box fixed to the viewport moves down the page with the
@@ -165,7 +165,7 @@ export async function capturePage(browser, origin, opts) {
   const context = await browser.newContext({
     javaScriptEnabled: false,
     viewport,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: opts.scale ?? 1,
     colorScheme: scheme,
   });
   const page = await context.newPage();
@@ -216,6 +216,7 @@ export async function capturePage(browser, origin, opts) {
     engine: 'chromium',
     version: browser.version(),
     page: pagePathArg,
+    scale: opts.scale ?? 1,
     viewport,
     scheme,
     scroll: scroll || [0, 0],
@@ -226,6 +227,12 @@ export async function capturePage(browser, origin, opts) {
     screenshot_error: screenshotError,
     elements: data.elements,
   };
+}
+
+export function parseScale(value = '1') {
+  const scale = typeof value === 'string' ? Math.fround(Number(value)) : NaN;
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('expected a positive finite --scale');
+  return scale;
 }
 
 export function parseViewport(s) {
@@ -257,7 +264,7 @@ export function parseArgs(argv) {
 async function main() {
   const a = parseArgs(process.argv.slice(2));
   if (!a.root || !a.page || !a.out) {
-    console.error('usage: capture.mjs --root <dist> --page <path.html> --viewport WxH --out boxes.json [--png page.png] [--scheme light|dark] [--scroll X,Y]');
+    console.error('usage: capture.mjs --root <dist> --page <path.html> --viewport WxH --out boxes.json [--png page.png] [--scheme light|dark] [--scale factor] [--scroll X,Y]');
     process.exit(2);
   }
   const { server, port } = await serve(a.root, a['extra-css'] ? fs.readFileSync(a['extra-css'], 'utf8') : undefined);
@@ -266,6 +273,7 @@ async function main() {
     const result = await capturePage(browser, `http://127.0.0.1:${port}`, {
       page: a.page,
       viewport: parseViewport(a.viewport || '1280x800'),
+      scale: parseScale(a.scale),
       scheme: a.scheme || 'light',
       png: a.png,
       scroll: parseScroll(a.scroll),

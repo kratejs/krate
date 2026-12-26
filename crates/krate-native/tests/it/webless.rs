@@ -2,6 +2,7 @@
 
 use krate_config::native::NativeConfig;
 use krate_diag::Diagnostic;
+use krate_native::app::Build;
 use krate_native::placement::analyze;
 use krate_native::webless;
 
@@ -151,7 +152,11 @@ fn host_code_tests_and_the_config() {
     for os in ["darwin", "windows"] {
         let project = f.project();
         let found = webless::check(&project, &config, &analyze(&project), os);
-        assert_eq!(places(&found), ["KR7320 krate.config.ts:1", "KR7320 src/lib/a.go:3"], "{os}");
+        assert_eq!(
+            places(&found),
+            ["KR7320 krate.config.ts:1", "KR7320 src/lib/a.go:3"],
+            "{os}"
+        );
     }
     assert!(webless::wanted(&config) && !webless::wanted(&NativeConfig::default()));
 }
@@ -169,4 +174,80 @@ fn a_listed_code_stops_no_build() {
     let all = check(&f, &config);
     assert_eq!(places(&all), ["KR7320 src/pages/a.tsx:2"]);
     assert!(all[0].is_warning());
+}
+
+#[test]
+fn printing_stops_the_build_before_there_is_an_app() {
+    let f = files(&[(
+        "src/pages/index.tsx",
+        include_str!("data/webless/print.tsx"),
+    )])
+    .with(|c| c.native = Some(native()));
+    let options = Build::new(f.root(), "");
+    let errors = crate::app::make(&f, &options)
+        .err()
+        .expect("the native renderer cannot print");
+    assert_eq!(places(&errors), ["KR7320 src/pages/index.tsx:2"]);
+    assert!(!errors[0].is_warning() && errors[0].hint.contains("export"));
+    assert!(!options.app().exists());
+}
+
+/// The scan covers the app's scripts. The packaged boot page and the drawing
+/// library also run in scripts/native-runtime.mjs, outside the scanner.
+#[test]
+fn canvas_warns_and_the_guarded_export_and_boot_page_ship() {
+    let boot = include_str!("data/webless/public/boot.html");
+    let f = files(&[
+        ("package.json", r#"{"name":"sales","type":"module"}"#),
+        (
+            "src/pages/index.tsx",
+            include_str!("data/webless/src/pages/index.tsx"),
+        ),
+        (
+            "src/pages/log.tsx",
+            include_str!("data/webless/src/pages/log.tsx"),
+        ),
+        (
+            "src/input.ts",
+            "export const ungranted = 'unused', blocked = 'unused';",
+        ),
+        ("src/export.ts", include_str!("data/webless/src/export.ts")),
+        ("src/access.ts", include_str!("data/webless/src/access.ts")),
+        ("src/chart.ts", include_str!("data/webless/src/chart.ts")),
+        ("public/boot.html", boot),
+        (
+            "node_modules/local-plot/package.json",
+            r#"{"name":"local-plot","type":"module","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/local-plot/index.js",
+            include_str!("data/webless/dependency.js"),
+        ),
+    ])
+    .with(|c| c.native = Some(native()));
+    let warnings = check(&f, &native());
+    assert_eq!(places(&warnings), ["KR7321 src/chart.ts:2"]);
+    assert!(warnings[0].is_warning() && warnings[0].hint.contains("HTML"));
+
+    let Some(f) = crate::app::with_packages(f) else {
+        return;
+    };
+    let mut options = Build::new(f.root(), "");
+    options.pages_only = true;
+    let app = crate::app::make(&f, &options).unwrap_or_else(|e| panic!("{e:#?}"));
+    let found: Vec<_> = app
+        .warnings
+        .into_iter()
+        .filter(|d| matches!(d.code.as_str(), webless::ENGINE | webless::MISSING))
+        .collect();
+    assert_eq!(places(&found), ["KR7321 src/chart.ts:2"]);
+    assert!(found[0].is_warning());
+    assert_eq!(
+        std::fs::read_to_string(app.dir.join("dist/boot.html")).expect("HTML"),
+        boot
+    );
+    let js = crate::app::ui(&app.dir.join("dist/assets"));
+    for text in ["Sales by month", "webgl", "report.txt"] {
+        assert!(js.contains(text), "the bundled page is missing {text}");
+    }
 }

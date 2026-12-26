@@ -15,6 +15,7 @@ use style::{
 pub struct PlaneTransform {
     xy: Affine,
     w: [f64; 3],
+    pub(crate) back_facing: bool,
 }
 
 impl PlaneTransform {
@@ -22,6 +23,7 @@ impl PlaneTransform {
         Self {
             xy,
             w: [0., 0., 1.],
+            back_facing: false,
         }
     }
 
@@ -77,6 +79,7 @@ impl PlaneTransform {
                 .map(|v| v / det),
             ),
             w: [b * h - d * g, c * g - a * h, a * d - c * b].map(|v| v / det),
+            back_facing: self.back_facing,
         })
     }
 
@@ -110,6 +113,7 @@ impl PlaneTransform {
         Self {
             xy: Affine::new([a, b, c, d, x * scale, y * scale]),
             w: [g / scale, h / scale, i],
+            back_facing: self.back_facing,
         }
     }
 }
@@ -219,12 +223,19 @@ pub(crate) fn resolve_plane_transform(
     if !xy.iter().chain(&w).all(|v| v.is_finite()) {
         return Some(empty);
     }
+    // Only the original 3D matrix can distinguish a back face from a
+    // mirrored front face. CSSOM still needs both projected rectangles.
+    let back_facing = m.is_backface_visible();
     if w[0] != 0. || w[1] != 0. || w[2] <= 0. {
         return Some(PlaneTransform {
             xy: Affine::new(xy),
             w,
+            back_facing,
         });
     }
     let resolved = Affine::new(xy.map(|v| v / w[2]));
-    (resolved != Affine::IDENTITY).then_some(PlaneTransform::flat(resolved))
+    (back_facing || resolved != Affine::IDENTITY).then_some(PlaneTransform {
+        back_facing,
+        ..PlaneTransform::flat(resolved)
+    })
 }

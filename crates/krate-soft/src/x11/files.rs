@@ -127,6 +127,47 @@ async fn choose(parent: u64, dialog: FileDialog, other: Option<Program>) -> Resu
     asked.await.map_err(|e| Error::failed(e.to_string()))?
 }
 
+/// Run with scripts/check-x11-chooser.sh on a disposable Xvfb session.
+/// A program fallback would hide whether the portal actually answered.
+#[test]
+#[ignore = "requires the isolated D-Bus and X11 chooser fixture"]
+fn x11_chooser_contract() {
+    let mode = std::env::var("KRATE_TEST_CHOOSER").expect("chooser test mode");
+    assert!(matches!(mode.as_str(), "absent" | "gtk"));
+    let dir = tempfile::tempdir().expect("test directory");
+    let file = dir.path().join("a note.txt");
+    std::fs::write(&file, b"portal fixture").expect("create test note");
+    let dialog = FileDialog {
+        title: "Krate X11 chooser test".to_owned(),
+        dir: dir.path().to_str().expect("UTF-8 path").to_owned(),
+        ..Default::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let result = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(45), choose(0, dialog, None))
+            .await
+            .expect("the file chooser did not answer")
+    });
+    if mode == "absent" {
+        let Err(Error::Unsupported(reason)) = result else {
+            panic!("expected an unsupported dialog, got {result:?}");
+        };
+        assert!(reason.contains("desktop portal"), "{reason}");
+        println!("ok: no desktop portal, zenity or kdialog returned Unsupported");
+    } else {
+        let chosen = result.expect("the desktop portal");
+        assert_eq!(chosen, [file]);
+        assert_eq!(
+            std::fs::read(&chosen[0]).expect("open chosen note"),
+            b"portal fixture"
+        );
+        println!("ok: the GTK desktop portal returned the selected note");
+    }
+}
+
 impl Files {
     pub fn new(options: &Options) -> Self {
         let offered = Arc::new(OnceLock::new());

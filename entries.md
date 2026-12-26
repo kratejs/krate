@@ -7,6 +7,72 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native renderer follow-up · 26 December 2026
+
+These local checks follow the alpha candidate on Apple silicon, macOS
+27.2.1, with Chromium 161.0.8219.4. Keep their results separate from
+the hosted checks on the earlier revision.
+
+- Mixed-font case 2389 now breaks at the same word as Chromium at 253,
+  254 and 255 CSS px. All 1,200 pretty, 1,200 balanced and 420 padded
+  samples agreed. In the link probe 124 of 156 hits agreed. All 32
+  differences were within one CSS px of an edge.
+- All 72 header rectangles and inner widths matched. The same set now
+  has 72 matching body layouts, up from 18. All 648 cell hits agreed.
+  The document tests in `sprint_wrap_table.rs` cover the reduced cases.
+- On the 96 vertical samples the eight missing break fragments now
+  agree, bringing the geometry count to 270 of 270 within one CSS px.
+  The mixed Japanese and Latin probe agreed on 192 caret clicks and
+  24 selection drags. It does not cover every writing system.
+- Perspective kept 112 of 112 rectangles within 0.02 CSS px. Hidden
+  back faces no longer receive clicks. Oversized surfaces use a smaller
+  raster. Six of 182 clicks still differ when a plane crosses the eye.
+- `tools/boxdiff/run.mjs --scale 2` sets both engines to two device
+  pixels per CSS px. The 1× grid retained 490 of 540 exact variable
+  font tiles. Rounding ascent, descent and leading on the CSS grid
+  raised 2× matches from 194 to 486, retaining every prior match. All
+  288 coverage samples agreed at both scales. The remaining variable
+  font differences are in the system UI face.
+- The 47 gradient tiles and 144 ramps stayed within one channel level
+  at 1×. At 2×, two pixels differed by 255 on a repeating conic edge
+  and nine by two on a transparent radial overlay. Phone transitions
+  gradient interiors differed by at most one level at 0, 1, 127, 384
+  and 700 CSS px of scroll in both schemes. Each engine preserved its
+  own pattern at matching document coordinates.
+- QuickJS and compiled editing each matched 247 of 252 unchanged
+  recordings with Mac shortcuts. Measuring the interval from the last
+  delivered press fixed duplicate selection during slow target lookup.
+  With eight workers and injected delays, QuickJS duplicates fell from
+  48 of 64 trials to zero. The compiled run had none in 32 trials.
+  The two editor drops, link drag, Tab traversal and raw undo keys
+  remain different. Run `node --test crates/krate-script/tools/scriptdiff/editing/press.test.mjs`
+  to check the driver independently.
+- On the Mac, `KRATE_EXAMPLE_CHROMIUM=1 KRATE_SMOKE_SHOTS=<dir> node scripts/native-example-input.mjs`
+  checked 41 hydrated states in Tasks, Files and Views. All nine Tasks
+  snapshots also matched Chromium. The installed note checked ten states
+  across save, restart and the default webview on the local alpha package.
+  The checks rejected a missing focus transition, console error, empty
+  host reply and missing saved note. The file drop uses an app-private
+  pasteboard. A manual Finder drop is still outstanding.
+- The desktop CPU benchmark now records process memory, first content,
+  scroll frames and the time from synthetic DOM input to a presented
+  frame. The packaged arm64 alpha completed 50 individual events and a
+  separate burst of 200. These timings exclude OS input delivery.
+- The note, table, error and modal fixtures matched Chromium in 17 focus
+  steps on Apple silicon. Each step checks the blue focus indicator and
+  inspects the native accessibility adapter. Screen reader testing is
+  still open.
+- In both packaged launch modes, the log view could neither read nor
+  write the note. The ungranted file stayed unchanged and the blocked
+  URL received no request. The main view exported and reopened the
+  accessible table when printing and Canvas were unavailable.
+- Six strict paint and text captures were exact and a one-level pixel
+  change was rejected. The final replay matched all 607 prior native PNGs
+  after narrowing the inline rounding fix. All boxes stayed within one CSS
+  px of Chromium in 572 of 600 site views. There were 4,082,895 unequal
+  pixels, including 485,209 over 16. Of 249 CSS tiles, 108 were exact.
+  None of these site views were pixel-identical to Chromium.
+
 ## Native renderer internal alpha 1 · 26 December 2026
 
 The integration combines `rust-native` at `6c403f8fc` with `rust` at

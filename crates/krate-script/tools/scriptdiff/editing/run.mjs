@@ -20,6 +20,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { press } from './press.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const a = {};
@@ -184,8 +185,6 @@ async function textsOf(s) {
   const texts = [];
   const fake = {
     dry: true,
-    get clicked() { return 0; },
-    set clicked(_) {},
     async eval(source) {
       if (!texts.includes(source)) texts.push(source);
       return source.startsWith('__point') ? [0, 0] : null;
@@ -223,43 +222,16 @@ async function act(e, step, at) {
     if (!p) throw new Error(`no place for ${JSON.stringify(t)}`);
     return p;
   };
-  const click = async (t, count, mods = 0, button = 0) => {
-    // A click of its own, not one more of the last ones.
-    const since = Date.now() - (e.clicked || 0);
-    if (since < 700) await new Promise((r) => setTimeout(r, 700 - since));
-    e.clicked = Date.now();
-    const [x, y] = await point(t);
-    at.x = x;
-    at.y = y;
-    await e.mouse('move', x, y, 0, mods, 1);
-    for (let i = 1; i <= count; i++) {
-      await e.mouse('down', x, y, button, mods, i, true);
-      await e.mouse('up', x, y, button, mods, i, true);
-    }
-  };
+  const target = () => point(args[0]);
   switch (kind) {
     case 'click':
-      return click(args[0], 1, args[1], args[2]);
+      return press(e, at, target, 1, args[1], args[2]);
     case 'double':
-      return click(args[0], 2, args[1]);
+      return press(e, at, target, 2, args[1]);
     case 'triple':
-      return click(args[0], 3, args[1]);
-    case 'press': {
-      // A press with a click count, which stays down.
-      const [x, y] = await point(args[0]);
-      at.x = x;
-      at.y = y;
-      const count = args[1] || 1;
-      const since = Date.now() - (e.clicked || 0);
-      if (since < 700) await new Promise((r) => setTimeout(r, 700 - since));
-      e.clicked = Date.now();
-      await e.mouse('move', x, y, 0, 0, 1);
-      for (let i = 1; i <= count; i++) {
-        await e.mouse('down', x, y, 0, args[2] || 0, i);
-        if (i < count) await e.mouse('up', x, y, 0, args[2] || 0, i);
-      }
-      return;
-    }
+      return press(e, at, target, 3, args[1]);
+    case 'press':
+      return press(e, at, target, args[1] || 1, args[2], 0, true);
     case 'move': {
       // In steps, as a hand does.
       const [x, y] = await point(args[0]);

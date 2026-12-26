@@ -3701,6 +3701,7 @@ version = "0.6.0"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
+ "accesskit_consumer",
  "accesskit_macos",
  "accesskit_unix",
  "accesskit_windows",

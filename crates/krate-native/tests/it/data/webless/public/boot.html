@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sales</title>
+<canvas></canvas>
+<p id="total">Sales: 12</p>
+<script>
+  // Only run the print probe on the native renderer, where it has no effect.
+  if (navigator.userAgent.includes('KrateNative/')) {
+    window.print();
+    const text = document.querySelector('canvas').getContext('2d') === null
+      ? document.getElementById('total').textContent : 'canvas';
+    location.replace('/?summary=' + encodeURIComponent(text));
+  }
+</script>

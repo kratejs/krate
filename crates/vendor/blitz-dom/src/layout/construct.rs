@@ -128,6 +128,17 @@ impl LayoutChildren {
     }
 
     fn create_anonymous_block(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) {
+        let node_id = self.allocate_anonymous_block(container_node_id, doc);
+        self.children.push(node_id);
+        self.anonymous_block_id = Some(node_id);
+    }
+
+    /// Tables place the anonymous box in grid order alongside real cells.
+    pub(super) fn allocate_anonymous_block(
+        &mut self,
+        container_node_id: NodeId,
+        doc: &mut BaseDocument,
+    ) -> NodeId {
         use style::selector_parser::PseudoElement;
 
         const NAME: QualName = QualName {
@@ -173,9 +184,8 @@ impl LayoutChildren {
             .layout_parent
             .set(Some(container_node_id));
 
-        self.children.push(node_id);
-        self.anonymous_block_id = Some(node_id);
         self.anonymous_blocks.push(node_id);
+        node_id
     }
 }
 
@@ -627,7 +637,7 @@ fn collect_layout_children_with_wrap(
         }
 
         DisplayInside::Table => {
-            let (table_context, tlayout_children) = build_table_context(doc, container_node_id);
+            let (table_context, tlayout_children) = build_table_context(doc, container_node_id, out);
             #[allow(clippy::arc_with_non_send_sync)]
             let data = SpecialElementData::TableRoot(Arc::new(table_context));
             doc.nodes[container_node_id]

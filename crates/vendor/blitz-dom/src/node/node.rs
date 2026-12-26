@@ -496,6 +496,15 @@ impl Node {
         transform
     }
 
+    /// A back face hidden by CSS takes its entire flat subtree with it.
+    pub fn hides_backface(&self) -> bool {
+        self.transform().as_deref().is_some_and(|t| t.back_facing)
+            && self.primary_styles().is_some_and(|style| {
+                style.get_box().backface_visibility
+                    == style::values::computed::BackfaceVisibility::Hidden
+            })
+    }
+
     pub fn pe_by_index(&self, index: usize) -> Option<NodeId> {
         match index {
             0 => self.after(),
@@ -1851,6 +1860,9 @@ impl Node {
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
 
         if let Some(t) = self.transform().as_deref() {
+            if self.hides_backface() {
+                return None;
+            }
             let p = t.inverse()?.project(kurbo::Point::new(x as f64 * scale, y as f64 * scale))?;
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
@@ -2058,11 +2070,11 @@ impl Node {
             if let Some(ild) = element_data.inline_layout_data.as_ref() {
                 let layout = &ild.layout;
                 let scale = layout.scale();
-                let y = y - ild.block_offset;
+                let (advance, block) = self.text_point(x, y, ild);
 
                 if !clips_point
                     && let Some((cluster, _side)) =
-                        Cluster::from_point_exact(layout, x * scale, y * scale)
+                        Cluster::from_point_exact(layout, advance * scale, block * scale)
                 {
                     let node_id = cluster.style().brush.id;
                     if let Some(text_node) = self.tree().get(node_id)
@@ -2109,6 +2121,15 @@ impl Node {
         }
     }
 
+    fn text_point(&self, x: f32, y: f32, inline: &super::TextLayout) -> (f32, f32) {
+        let y = y - inline.block_offset;
+        let Some(columns) = super::Columns::for_node(self, 1.0) else {
+            return (x, y);
+        };
+        let (advance, block) = columns.logical_point(f64::from(x), f64::from(y));
+        (advance as f32, block as f32)
+    }
+
     /// Get the text byte offset at a given point, using coordinates already transformed
     /// to be relative to this inline root's content box.
     /// Returns Some(byte_offset) if the point hits text, None otherwise.
@@ -2121,7 +2142,7 @@ impl Node {
         let inline_layout = element_data.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let scale = layout.scale();
-        let y = y - inline_layout.block_offset;
+        let (x, y) = self.text_point(x, y, inline_layout);
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
         let (cluster, side) = Cluster::from_point(layout, x * scale, y * scale)?;
@@ -2398,10 +2419,40 @@ impl Node {
             (padding.top + border.top, padding.bottom + border.bottom)
         };
 
+        // A forced break contributes a newline to the layout but has no
+        // painted glyph. Its fragment is the end of the line it terminated.
+        let break_byte = if self.data.is_element_with_tag_name(&local_name!("br")) {
+            inline_layout
+                .sources
+                .iter()
+                .find(|(_, id)| *id == self.id)
+                .map(|(byte, _)| *byte as usize)
+        } else {
+            None
+        };
+
         // One rect per line box: the union of all of the target's fragments on that line
         Some(layout.lines().filter_map(move |line| {
             let line_metrics = line.metrics();
             let mut line_rect: Option<taffy::Rect<f32>> = None;
+            if let Some(byte) = break_byte {
+                if !line.text_range().contains(&byte) {
+                    return None;
+                }
+                let start = line_metrics.inline_min_coord + line_metrics.offset;
+                let x = start
+                    + if layout.is_rtl() {
+                        line_metrics.hanging_advance
+                    } else {
+                        line_metrics.advance - line_metrics.hanging_advance
+                    };
+                line_rect = Some(taffy::Rect {
+                    left: x,
+                    right: x,
+                    top: line_metrics.content_block_min_coord,
+                    bottom: line_metrics.content_block_max_coord,
+                });
+            }
             // Baseline, ascent and descent of the box's text on this line, and
             // whether they come from its own text (not a descendant's).
             let mut content_area: Option<(f32, f32, f32, bool)> = None;

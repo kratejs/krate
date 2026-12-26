@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Desktop note</title>
+<style>
+  body { margin: 24px; font: 16px/20px sans-serif }
+  button, input { padding: 6px; margin: 8px }
+  :focus-visible { outline: 3px solid #154cdb; outline-offset: 2px }
+</style>
+<main>
+  <h1>Desktop note</h1>
+  <label for="text">Note</label>
+  <input id="text" value="Café 🦀">
+  <button id="save">Save</button>
+  <p role="status" id="saved"></p>
+</main>
+<script>
+  document.getElementById('save').onclick = () => {
+    document.getElementById('saved').textContent = 'Saved ' + document.getElementById('text').value;
+  };
+</script>
+</html>

@@ -143,6 +143,43 @@ pub fn get(url: &str, headers: &str) -> String {
 }
 
 #[test]
+fn a_distributed_directory_runs_only_its_own_production_app() {
+    let dir = tempfile::tempdir().expect("a distribution");
+    let exe = dir
+        .path()
+        .join(format!("Log{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_krate-shell"), &exe).expect("the shell");
+    let own = dir.path().join("app");
+    std::fs::create_dir(&own).expect("app");
+    let manifest = r#"{"appId":"dev.krate.log","productName":"Log","version":"1.2.3"}"#;
+    std::fs::write(own.join("app.json"), manifest).expect("manifest");
+    let other = app(r#"{"appId":"dev.krate.other","productName":"Other","debug":true}"#);
+    let other = other.path().to_str().expect("utf-8");
+    // Even on a regression, --version stops before opening a window.
+    let run =
+        |args: &[&str]| unless_busy(|| Command::new(&exe).arg("--version").args(args).output());
+    for (args, reason) in [
+        (&["--dev"][..], "--dev is not available"),
+        (
+            &["--pages", "http://127.0.0.1:3000/"],
+            "--pages needs --dev",
+        ),
+        (&[other], "not another app directory"),
+    ] {
+        let out = run(args);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {error}");
+        assert!(
+            error.contains(reason) && out.stdout.is_empty(),
+            "{args:?}: {error}"
+        );
+    }
+    let out = run(&[own.to_str().expect("utf-8")]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Log 1.2.3");
+}
+
+#[test]
 fn browser_mode_and_the_control_channel() {
     let app = app(r#"{"appId":"dev.krate.bin","hostjs":{"bundle":"host.js"}}"#);
     let bundle = |js: &str| std::fs::write(app.path().join("host.js"), js).expect("bundle");

@@ -210,6 +210,19 @@ of the system covers it. Updates replace it together with the shell.
 - `krate native dev` with hot reload, style sheets swapped in place and a plain
   error overlay; `krate native test` and the [driver](/docs/native/testing/).
 
+## Text and transformed controls
+
+The renderer lays out lines in CSS pixels. At higher display densities it
+rounds font metrics on that grid before mapping the line to the display.
+System font selection and smoothing can still change how text looks. Check
+links near line breaks and test text selection in the writing modes you use.
+
+Perspective transforms apply to a flat group. Back faces hidden with
+`backface-visibility: hidden` receive no clicks. Very large groups can use
+a lower-resolution image, and the window has a limit on nested projections
+and total raster size. Keep essential controls clear of the camera plane.
+The clickable part of a control crossing it can differ from Chromium.
+
 ## Scrollbars
 
 Scrollbars are those of the system. On Windows they are always there and take

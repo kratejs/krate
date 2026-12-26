@@ -115,12 +115,16 @@ impl LineHeight {
     /// With `quantize`, the font's ascent, descent and leading are each rounded to whole pixels
     /// before being summed for [`MetricsRelative`](Self::MetricsRelative), as browsers do for
     /// `line-height: normal`, so that such lines are a whole number of pixels tall.
-    pub(crate) fn resolve(self, font_size: f32, metrics: &FontMetrics, quantize: bool) -> f32 {
+    pub(crate) fn resolve(self, font_size: f32, metrics: &FontMetrics, quantize: bool, scale: f32) -> f32 {
         match self {
             Self::Absolute(value) => value,
             Self::FontSizeRelative(value) => value * font_size,
             Self::MetricsRelative(value) if quantize => {
-                (metrics.ascent.round() + metrics.descent.round() + metrics.leading.round()) * value
+                // Match the span and fallback boxes' CSS-pixel grid.
+                ((metrics.ascent / scale).round()
+                    + (metrics.descent / scale).round()
+                    + (metrics.leading / scale).round())
+                    * scale * value
             }
             Self::MetricsRelative(value) => {
                 (metrics.ascent + metrics.descent + metrics.leading) * value

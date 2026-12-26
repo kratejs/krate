@@ -61,12 +61,13 @@ pub(crate) fn run_box_metrics<B: Brush>(
     style: &Style<B>,
     shaped_run: &ShapedRun,
     quantize: bool,
+    scale: f32,
 ) -> Option<BoxMetrics> {
     match style.line_height {
         LineHeight::MetricsRelative(_) => {
             let (size, metrics) = (shaped_run.font_size, &shaped_run.font_metrics);
-            let line_height = style.line_height.resolve(size, metrics, quantize);
-            Some(BoxMetrics::from_font(metrics, line_height, quantize))
+            let line_height = style.line_height.resolve(size, metrics, quantize, scale);
+            Some(BoxMetrics::from_font(metrics, line_height, quantize, scale))
         }
         LineHeight::FontSizeRelative(_) | LineHeight::Absolute(_) => None,
     }
@@ -464,6 +465,7 @@ impl<B: Brush> LayoutData<B> {
             shaped_run.font_size,
             &shaped_run.font_metrics,
             self.quantize,
+            self.scale,
         );
 
         // The run's box metrics, if it's uniform across all the styles within the run. A run's box
@@ -482,6 +484,7 @@ impl<B: Brush> LayoutData<B> {
                     &self.styles[usize::from(first_style)],
                     shaped_run,
                     self.quantize,
+                    self.scale,
                 )
             } else {
                 None

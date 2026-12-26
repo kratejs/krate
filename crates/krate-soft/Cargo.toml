@@ -149,11 +149,14 @@ windows = { version = "0.62", features = [
 # The macro that makes COM objects names it.
 windows-core = "0.62"
 
+[dev-dependencies]
+accesskit_consumer = "0.39"
+serde_json.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 http = "1"
 krate-native-renderer = { workspace = true, features = ["script"] }
 serde.workspace = true
-serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 tempfile = "3"
 x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
@@ -169,7 +172,6 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
     "CGRemoteOperation",
 ] }
 png = "0.18"
-serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 # The loop of winit needs the main thread, which the test harness keeps for

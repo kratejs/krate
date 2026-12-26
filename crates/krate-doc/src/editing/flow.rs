@@ -4,7 +4,7 @@
 
 use super::words;
 use blitz_dom::live::Place;
-use blitz_dom::node::TextBrush;
+use blitz_dom::node::{Columns, TextBrush};
 use blitz_dom::{local_name, BaseDocument, CopyStyleGetters, Node, NodeId};
 use parley::{Affinity, Cursor, Layout};
 use std::collections::HashMap;
@@ -814,7 +814,7 @@ pub fn layout_of(doc: &BaseDocument, root: NodeId) -> Option<&Layout<TextBrush>>
 pub fn origin(doc: &BaseDocument, root: NodeId) -> Option<(f64, f64)> {
     let r = doc.get_client_bounding_rect(root)?;
     let node = doc.get_node(root)?;
-    let l = node.unrounded_layout();
+    let l = if node.writing_mode().is_vertical() { node.final_layout() } else { node.unrounded_layout() };
     let block = node.element_data()?.inline_layout_data.as_ref()?.block_offset;
     Some((
         r.x + f64::from(l.padding.left + l.border.left),
@@ -822,14 +822,33 @@ pub fn origin(doc: &BaseDocument, root: NodeId) -> Option<(f64, f64)> {
     ))
 }
 
-/// Where the caret at a place of a layout is in the viewport: x, y and height.
-pub fn caret_box(doc: &BaseDocument, (root, byte, up): (NodeId, usize, bool)) -> Option<[f64; 3]> {
+/// The physical box of a caret, including the horizontal caret of a vertical column.
+pub(super) fn caret_rect(
+    doc: &BaseDocument,
+    (root, byte, up): (NodeId, usize, bool),
+    thickness: f64,
+) -> Option<[f64; 4]> {
     let layout = layout_of(doc, root)?;
     let scale = f64::from(layout.scale());
     let affinity = if up { Affinity::Upstream } else { Affinity::Downstream };
     let g = Cursor::from_byte_index(layout, byte, affinity).geometry(layout, 0.0);
     let (x, y) = origin(doc, root)?;
-    Some([x + g.x0 / scale, y + g.y0 / scale, (g.y1 - g.y0) / scale])
+    let rect = kurbo::Rect::new(g.x0, g.y0, g.x0 + thickness * scale, g.y1);
+    let rect = Columns::for_root(doc, root, scale).map_or(rect, |columns| {
+        columns.for_band(g.y0, g.y1).transform_rect_bbox(rect)
+    });
+    Some([
+        x + rect.x0 / scale,
+        y + rect.y0 / scale,
+        rect.width() / scale,
+        rect.height() / scale,
+    ])
+}
+
+/// Where the caret at a place of a layout is in the viewport: x, y and extent.
+pub fn caret_box(doc: &BaseDocument, laid: (NodeId, usize, bool)) -> Option<[f64; 3]> {
+    let [x, y, w, h] = caret_rect(doc, laid, 0.0)?;
+    Some([x, y, w.max(h)])
 }
 
 /// The rectangles of a part of a layout in the viewport, one for each line.
@@ -840,17 +859,22 @@ pub fn boxes(doc: &BaseDocument, root: NodeId, from: usize, to: usize) -> Vec<[f
     let scale = f64::from(layout.scale());
     let a = Cursor::from_byte_index(layout, from, Affinity::Downstream);
     let b = Cursor::from_byte_index(layout, to, Affinity::Upstream);
+    let columns = Columns::for_root(doc, root, scale);
     let mut out = Vec::new();
     parley::Selection::new(a, b).geometry_with(layout, |r, line| {
         // The space a line wraps at is not part of it.
         let m = layout.get(line).map(|l| (l.text_range().end, *l.metrics()));
         let hangs = m.filter(|(end, _)| *end <= to && line + 1 < layout.len());
         let space = hangs.map_or(0.0, |(_, m)| f64::from(m.hanging_advance));
+        let rect = kurbo::Rect::new(r.x0, r.y0, (r.x1 - space).max(r.x0), r.y1);
+        let rect = columns
+            .and_then(|c| layout.get(line).map(|l| c.transform(&l)))
+            .map_or(rect, |t| t.transform_rect_bbox(rect));
         out.push([
-            x + r.x0 / scale,
-            y + r.y0 / scale,
-            ((r.x1 - r.x0 - space) / scale).max(0.0),
-            (r.y1 - r.y0) / scale,
+            x + rect.x0 / scale,
+            y + rect.y0 / scale,
+            rect.width() / scale,
+            rect.height() / scale,
         ]);
     });
     out

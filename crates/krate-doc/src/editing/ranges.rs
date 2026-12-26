@@ -252,21 +252,44 @@ fn text_rects(doc: &BaseDocument, flow: &super::flow::Flow, from: usize, to: usi
     if from == to {
         let laid = flow.laid(from, from > 0);
         let Some((root, byte, up)) = laid else { return };
-        let Some([x, y, height]) = super::flow::caret_box(doc, (root, byte, up)) else { return };
-        let (top, tall) = font_box(doc, flow, from.saturating_sub(usize::from(up)), y, height);
-        out.push([x, top, 0.0, tall]);
+        let Some(rect) = super::flow::caret_rect(doc, (root, byte, up), 0.0) else {
+            return;
+        };
+        out.push(font_box(
+            doc,
+            flow,
+            root,
+            from.saturating_sub(usize::from(up)),
+            rect,
+        ));
         return;
     }
     for (root, a, b) in flow.laid_parts(from, to) {
-        for [x, y, width, height] in super::flow::boxes(doc, root, a, b) {
-            let (top, tall) = font_box(doc, flow, from, y, height);
-            out.push([x, top, width, tall]);
+        for rect in super::flow::boxes(doc, root, a, b) {
+            out.push(font_box(doc, flow, root, from, rect));
         }
     }
 }
 
-/// The height of the font in a line, whole pixels as Blink has it, in its middle.
-fn font_box(doc: &BaseDocument, flow: &super::flow::Flow, at: usize, y: f64, height: f64) -> (f64, f64) {
-    let tall = flow.font_height(doc, at).unwrap_or(height);
-    (y + ((height - tall) / 2.0).floor(), tall)
+/// Centre the font on the physical block axis of the line.
+fn font_box(
+    doc: &BaseDocument,
+    flow: &super::flow::Flow,
+    root: NodeId,
+    at: usize,
+    mut rect: [f64; 4],
+) -> [f64; 4] {
+    let Some(node) = doc.get_node(root) else {
+        return rect;
+    };
+    let mode = node.writing_mode();
+    let axis = usize::from(!mode.is_vertical());
+    let extent = rect[axis + 2];
+    let tall = flow.font_height(doc, at).unwrap_or(extent);
+    let gap = (extent - tall) / 2.0;
+    let reverse = mode.is_vertical()
+        && !mode.contains(style::logical_geometry::WritingMode::WRITING_MODE_SIDEWAYS_LR);
+    rect[axis] += if reverse { gap.ceil() } else { gap.floor() };
+    rect[axis + 2] = tall;
+    rect
 }

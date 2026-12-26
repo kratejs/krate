@@ -106,6 +106,8 @@ pub struct PaperWindow {
     /// What a screen reader would see.
     pub tree: RefCell<Option<accesskit_consumer::Tree>>,
     pub updates: Cell<usize>,
+    /// Optional copy of each update for replay through a platform adapter.
+    pub access_log: RefCell<Option<Vec<Access>>>,
     /// What had the focus after each of them.
     pub focuses: RefCell<Vec<String>>,
 }
@@ -155,6 +157,9 @@ impl OsWindow for PaperWindow {
         self.caret.set(caret);
     }
     fn access(&self, access: Access) {
+        if let Some(log) = self.access_log.borrow_mut().as_mut() {
+            log.push(access.clone());
+        }
         self.updates.set(self.updates.get() + 1);
         let mut tree = self.tree.borrow_mut();
         match &mut *tree {
@@ -304,6 +309,7 @@ impl Toolkit for Kit {
             least: Cell::default(),
             tree: RefCell::default(),
             updates: Cell::default(),
+            access_log: RefCell::default(),
             focuses: RefCell::default(),
         });
         self.windows.borrow_mut().push(Rc::downgrade(&window));

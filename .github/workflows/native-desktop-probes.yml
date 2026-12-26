@@ -1,0 +1,140 @@
+name: Native desktop probes
+on:
+  push:
+    branches: [qa/native-desktop-probes]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-26, macos-26-intel]
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_NET_RETRY: "10"
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/icons
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native-desktop
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Identify the build
+        run: |
+          mkdir -p desktop-evidence
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee desktop-evidence/build.txt
+
+      - name: Install X11, fonts and the GTK portal
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y \
+            xvfb xauth x11-utils openbox xdotool imagemagick libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 \
+            at-spi2-core dbus-daemon locales fonts-dejavu-core fonts-liberation fonts-noto-core fonts-noto-cjk \
+            fonts-noto-color-emoji xdg-desktop-portal xdg-desktop-portal-gtk'
+          sudo locale-gen en_US.UTF-8
+          registry=$(dpkg-query -L at-spi2-core | grep '/at-spi2-registryd$')
+          test -x "$registry"
+          echo "KRATE_ATSPI_REGISTRYD=$registry" >> "$GITHUB_ENV"
+
+      - name: Build the desktop workload
+        run: |
+          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
+          pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+          node scripts/sync-krate-docs.mjs
+
+      - name: Build the Rust CLI and native shell
+        id: build
+        run: |
+          bash scripts/ci-fetch.sh cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          cargo build --locked -p krate-cli -p krate-native-shell
+
+      - name: Capture a native CPU workload
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          python crates/krate-native-shell/tools/bench/test_desktop.py
+          $display python crates/krate-native-shell/tools/bench/desktop.py --bin target/debug --sha "$GITHUB_SHA" \
+            --times 1 --ms 1500 --out desktop-evidence/benchmark.json
+
+      - name: Check real Windows input in the isolated runner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
+        timeout-minutes: 6
+        run: node crates/krate-native-shell/tests/windows-input.mjs target/debug/krate-shell-native.exe desktop-evidence/windows-input.txt
+
+      - name: Capture the app and report display scale
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 5
+        run: |
+          node crates/krate-native-shell/tests/app.mjs target/debug/krate-shell-native${{ runner.os == 'Windows' && '.exe' || '' }} desktop-evidence | tee desktop-evidence/app.log
+
+      - name: Exercise X11 scaling and pointer input
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 5
+        run: |
+          for scale in 1 2; do
+            WINIT_X11_SCALE_FACTOR="$scale" KRATE_EXPECT_DPR="$scale" KRATE_ON_DISPLAY=1 \
+              xvfb-run -a -s "-screen 0 2304x1800x24" crates/krate-native-platform/tests/on-display.sh \
+              node crates/krate-native-shell/tests/app.mjs target/debug/krate-shell-native "desktop-evidence/x11-$scale" \
+              | tee "desktop-evidence/x11-$scale.log"
+          done
+
+      - name: Open a note through the GTK portal and test an absent chooser
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 15
+        run: |
+          bash scripts/check-x11-chooser.sh 2>&1 | tee desktop-evidence/chooser.log
+          grep -Fq 'ok: no desktop portal, zenity or kdialog returned Unsupported' desktop-evidence/chooser.log
+          grep -Fq 'ok: the GTK desktop portal returned the selected note' desktop-evidence/chooser.log
+
+      - name: Compare native accessibility adapters with Chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          bash scripts/ci-fetch.sh node node_modules/playwright/cli.js install --only-shell chromium
+          node crates/krate-doc/tools/axdiff/check.mjs desktop-evidence/axdiff
+
+      - name: Exercise packaged API diagnostics
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          KRATE_REQUIRE_E2E: "1"
+        run: |
+          cargo test --locked -p krate-native --test it webless:: | tee desktop-evidence/diagnostics.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' desktop-evidence/diagnostics.log
+
+      - uses: ./.github/actions/icons-check
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-${{ matrix.os }}-${{ github.run_attempt }}
+          path: desktop-evidence/
+          if-no-files-found: error
+          retention-days: 14

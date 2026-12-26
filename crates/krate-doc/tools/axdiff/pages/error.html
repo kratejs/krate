@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Rename note</title>
+<style>
+  body { margin: 24px; font: 16px/20px sans-serif }
+  button, input { padding: 6px; margin: 8px }
+  :focus-visible { outline: 3px solid #154cdb; outline-offset: 2px }
+</style>
+<form aria-label="Rename note" novalidate>
+  <label for="title">Title</label>
+  <input id="title" required aria-describedby="error">
+  <button id="rename">Rename</button>
+  <p role="alert" id="error"></p>
+</form>
+<script>
+  const field = document.getElementById('title');
+  const message = document.getElementById('error');
+  document.querySelector('form').onsubmit = (event) => {
+    event.preventDefault();
+    if (!field.value) {
+      message.textContent = 'Enter a title';
+      field.setAttribute('aria-invalid', 'true');
+      field.focus();
+    }
+  };
+  field.oninput = () => {
+    message.textContent = '';
+    field.removeAttribute('aria-invalid');
+  };
+</script>
+</html>

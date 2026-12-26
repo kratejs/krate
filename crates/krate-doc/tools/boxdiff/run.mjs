@@ -1,6 +1,6 @@
 // Runs krate-doc and Chromium over a list of pages and compares them.
 //
-//   node run.mjs --bin <krate-doc> --out <dir> --fonts fonts.txt --list pages.txt [--png] [--only substring]
+//   node run.mjs --bin <krate-doc> --out <dir> --fonts fonts.txt --list pages.txt [--png] [--scale factor] [--only substring]
 //
 // pages.txt: one page per line, `<set> <dist dir> <page path> <viewport>
 // [<scroll>]`, for example `web /path/to/dist docs/intro/index.html 1280x800`
@@ -16,11 +16,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { capturePage, launch, parseArgs, parseScroll, parseViewport, serve } from './capture.mjs';
+import { capturePage, launch, parseArgs, parseScale, parseScroll, parseViewport, serve } from './capture.mjs';
 import { comparePage } from './compare.mjs';
 
 const a = parseArgs(process.argv.slice(2));
 const scheme = a.scheme ?? 'light';
+const scale = parseScale(a.scale);
 if (!['light', 'dark'].includes(scheme)) throw new Error('expected --scheme light or dark');
 if (a.exact) {
   // A gate must see both current images. An old result or an incomplete
@@ -30,7 +31,7 @@ if (a.exact) {
   a.force = true;
 }
 if (!a.bin || !a.out || !a.list) {
-  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--scheme light|dark] [--exact] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
+  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--scheme light|dark] [--scale factor] [--exact] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
   process.exit(2);
 }
 const jobs = fs
@@ -45,6 +46,12 @@ const jobs = fs
   .filter((j) => !a.only || `${j.set}/${j.page}`.includes(a.only));
 
 if (a.exact && !jobs.length) throw new Error('no pages selected for --exact');
+for (const job of jobs) {
+  const { width, height } = parseViewport(job.viewport);
+  if (![width, height].every(n => Number.isInteger(Math.fround(n * scale)))) {
+    throw new Error(`expected a whole number of device pixels for ${job.viewport} at ${scale}x`);
+  }
+}
 
 const CAPTURE_LIMIT_MS = 240000;
 
@@ -55,7 +62,7 @@ let browser = null;
 let failures = 0;
 try {
   for (const j of jobs) {
-    const key = slug(j) + (scheme === 'dark' ? '+dark' : '');
+    const key = slug(j) + (scheme === 'dark' ? '+dark' : '') + (scale === 1 ? '' : `+${scale}x`);
     const dir = path.join(a.out, j.set, key);
     fs.mkdirSync(dir, { recursive: true });
     const resultFile = path.join(dir, 'result.json');
@@ -67,6 +74,7 @@ try {
     const args = ['layout', '--root', j.root, '--page', j.page, '--viewport', j.viewport, '--out', kJson, '--scheme', scheme];
     if (process.env.BOXDIFF_SCROLLBARS === 'classic') args.push('--scrollbars', 'classic');
     if (j.scroll) args.push('--scroll', j.scroll);
+    if (scale !== 1) args.push('--scale', String(scale));
     if (a.fonts) args.push('--fonts', a.fonts);
     if (a['extra-css']) args.push('--extra-css', a['extra-css']);
     if (a.png) args.push('--png', path.join(dir, 'k.png'));
@@ -75,7 +83,7 @@ try {
     if (run.status !== 0) {
       failures++;
       const why = run.signal ? `signal ${run.signal}` : `exit ${run.status}`;
-      fs.writeFileSync(resultFile, JSON.stringify({ page: j.page, set: j.set, viewport: j.viewport, error: `krate-doc ${why}`, stderr: (run.stderr || '').slice(-2000) }));
+      fs.writeFileSync(resultFile, JSON.stringify({ page: j.page, set: j.set, viewport: j.viewport, scale, error: `krate-doc ${why}`, stderr: (run.stderr || '').slice(-2000) }));
       console.log(`${j.set} ${j.page} @${j.viewport}: krate-doc FAILED (${why})`);
       continue;
     }
@@ -97,7 +105,7 @@ try {
           timer = setTimeout(() => reject(new Error('capture timed out')), CAPTURE_LIMIT_MS);
         });
         try {
-          c = await Promise.race([capturePage(browser, origin, { scheme, page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
+          c = await Promise.race([capturePage(browser, origin, { scheme, scale, page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
         } catch (e) {
           console.log(`${j.set} ${j.page} @${j.viewport}: ${e.message}${png ? ', retrying without a screenshot' : ''}`);
           await browser.close().catch(() => {});
@@ -116,7 +124,11 @@ try {
     }
     fs.writeFileSync(path.join(dir, 'c.json'), JSON.stringify(c));
     const k = JSON.parse(fs.readFileSync(kJson, 'utf8'));
+    if ((c.scale ?? 1) !== scale || Math.fround(k.scale ?? 1) !== scale) {
+      throw new Error(`scale mismatch for ${key}, expected ${scale}x from both engines`);
+    }
     const r = comparePage(c, k);
+    if (scale !== 1) r.scale = scale;
     r.set = j.set;
     r.scheme = scheme;
     r.chromium_version = c.version;

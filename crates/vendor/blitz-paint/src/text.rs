@@ -14,50 +14,7 @@ use crate::text_decorations::{
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
-/// Parley measures along the inline axis. A sideways-lr line starts at the
-/// bottom. In vertical-lr the columns progress to the right, but Latin text
-/// still runs downwards, so turn each line within its own block extent.
-#[derive(Clone, Copy)]
-struct Columns {
-    mode: style::logical_geometry::WritingMode,
-    width: f64,
-    height: f64,
-    block_offset: f64,
-}
-
-impl Columns {
-    fn for_root(doc: &BaseDocument, id: NodeId, scale: f64) -> Option<Self> {
-        let node = doc.get_node(id)?;
-        let mode = node.primary_styles()?.writing_mode;
-        if !mode.is_vertical() {
-            return None;
-        }
-        let layout = node.final_layout();
-        let inline = node.element_data()?.inline_layout_data.as_ref()?;
-        Some(Self {
-            mode,
-            width: f64::from(layout.content_box_width()) * scale,
-            height: f64::from(layout.content_box_height()) * scale,
-            block_offset: f64::from(inline.block_offset) * scale,
-        })
-    }
-
-    fn transform(self, line: &Line<'_, TextBrush>) -> Affine {
-        use style::logical_geometry::WritingMode;
-        let offset = self.block_offset;
-        // The supplied transform already accounts for the block offset in Y.
-        if self.mode.contains(WritingMode::WRITING_MODE_SIDEWAYS_LR) {
-            Affine::new([0.0, -1.0, 1.0, 0.0, offset, self.height - offset])
-        } else {
-            let right = if self.mode.is_vertical_lr() {
-                f64::from(line.metrics().block_min_coord + line.metrics().block_max_coord) + offset
-            } else {
-                self.width - offset
-            };
-            Affine::new([0.0, 1.0, -1.0, 0.0, right, -offset])
-        }
-    }
-}
+use blitz_dom::node::Columns;
 
 /// One inline box's part of a line: what the box covers there and the font
 /// its content area is measured with.

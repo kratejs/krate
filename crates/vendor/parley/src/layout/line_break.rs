@@ -63,6 +63,10 @@ impl LineLayout {
 #[derive(Clone, Default)]
 struct LineState {
     x: f32,
+    // Krate patch: a text fragment reserves whole CSS layout units when
+    // fitting the line. Keep that rounding separate from glyph placement.
+    fit_extra: f32,
+    fit_style: Option<u16>,
     items: Range<usize>,
     /// The line's shaped clusters, as a range into [`parley_engine::ShapedText::shaped_clusters`].
     /// The bounds are atom-aligned.
@@ -90,6 +94,8 @@ impl LineState {
     /// Reset the per-line running state in preparation for building a new line.
     fn reset(&mut self) {
         self.x = 0.0;
+        self.fit_extra = 0.0;
+        self.fit_style = None;
         self.box_metrics.reset();
         self.num_word_separators = 0;
     }
@@ -465,7 +471,7 @@ impl LineBoxMetrics {
         let shaped_run = &data.shaped_text.runs()[run_idx];
         if let Some(run_box) = data.runs[run_idx]
             .run_box
-            .or_else(|| run_box_metrics(&data.styles[style], shaped_run, data.quantize))
+            .or_else(|| run_box_metrics(&data.styles[style], shaped_run, data.quantize, data.scale))
         {
             let (baseline_offset, aligned_subtree_root) = data
                 .style_metrics
@@ -1096,7 +1102,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let max_advance = self.state.line_max_advance - line_indent;
         // Krate patch: Chromium tolerates one CSS layout unit at the
         // wrap boundary. Keep the actual width for alignment and metrics.
-        let wrap_limit = max_advance + self.layout.data.scale / 64.0;
+        let unit = self.layout.data.scale / 64.0;
+        let wrap_limit = max_advance + unit;
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
@@ -1238,8 +1245,23 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             spacing.atom_advance(&atom)
                         };
 
-                        // Compute the x position of the content being currently processed
-                        let next_x = self.state.line.x + advance;
+                        // Krate patch: only round between adjacent text spans.
+                        // Inline objects (including padding) already contribute
+                        // their own measured width. Carrying the adjustment
+                        // across them can split a max-content line.
+                        let line = &mut self.state.line;
+                        if first_cluster.is_inline_object() {
+                            line.fit_extra = 0.0;
+                            line.fit_style = None;
+                        } else if !first_cluster.is_default_ignorable() {
+                            if line.fit_style.is_some_and(|prev| prev != style_index) {
+                                let used = (line.x + line.fit_extra) / unit;
+                                line.fit_extra = used.next_down().ceil() * unit - line.x;
+                            }
+                            line.fit_style = Some(style_index);
+                        }
+                        let wrap_limit = wrap_limit - line.fit_extra;
+                        let next_x = line.x + advance;
 
                         if next_x <= wrap_limit {
                             if max_height_exceeded {

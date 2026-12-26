@@ -113,6 +113,7 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     styles: &[ResolvedStyle<B>],
     shaped_text: &ShapedText,
     quantize: bool,
+    scale: f32,
     out: &mut Vec<StyleMetrics>,
 ) {
     out.clear();
@@ -131,9 +132,9 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
 
         let line_height = style
             .line_height
-            .resolve(style.font_size, &font_metrics, quantize);
+            .resolve(style.font_size, &font_metrics, quantize, scale);
 
-        let mut metrics = StyleMetrics::from_font(&font_metrics, line_height, quantize);
+        let mut metrics = StyleMetrics::from_font(&font_metrics, line_height, quantize, scale);
         metrics.font_size = style.font_size;
 
         if index == 0 {
@@ -229,15 +230,20 @@ impl BoxMetrics {
     /// The half-leading is distributed as in CSS 2 §10.8.1. With `quantize`, ascent and descent
     /// are rounded to whole pixels and the leading above the baseline is floored, mirroring how
     /// text runs are placed.
-    pub(crate) fn from_font(font: &FontMetrics, line_height: f32, quantize: bool) -> Self {
+    pub(crate) fn from_font(font: &FontMetrics, line_height: f32, quantize: bool, scale: f32) -> Self {
         let (ascent, descent) = if quantize {
-            (font.ascent.round(), font.descent.round())
+            // Krate patch: Blink rounds these metrics in CSS pixels. Doing
+            // it after scaling shifts many 2x baselines by a device pixel.
+            (
+                (font.ascent / scale).round() * scale,
+                (font.descent / scale).round() * scale,
+            )
         } else {
             (font.ascent, font.descent)
         };
         let half_leading = (line_height - (ascent + descent)) / 2.;
         let over = if quantize {
-            ascent + half_leading.floor()
+            ascent + (half_leading / scale).floor() * scale
         } else {
             ascent + half_leading
         };
@@ -263,8 +269,8 @@ impl StyleMetrics {
     /// The font-derived metrics of a span box: its [`BoxMetrics`] and x-height. The remaining
     /// fields describe the box's place in the style tree and are filled in by
     /// [`resolve_style_metrics`].
-    fn from_font(font: &FontMetrics, line_height: f32, quantize: bool) -> Self {
-        let box_metrics = BoxMetrics::from_font(font, line_height, quantize);
+    fn from_font(font: &FontMetrics, line_height: f32, quantize: bool, scale: f32) -> Self {
+        let box_metrics = BoxMetrics::from_font(font, line_height, quantize, scale);
         // Fonts without an `OS/2.sxHeight` get the same estimate Gecko and Blink use
         // (`DEFAULT_XHEIGHT_FACTOR`); css-inline-3 §A.2 suggests measuring the `x` glyph or
         // `0.5em` instead, but this keeps us in line with browsers.

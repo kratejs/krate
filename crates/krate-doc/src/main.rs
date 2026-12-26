@@ -2,7 +2,7 @@
 //!
 //!   krate-doc layout --root <dist> --page <path.html> --viewport 1280x800
 //!       --out boxes.json [--png page.png] [--scheme light|dark] [--fonts map.txt]
-//!       [--scroll X,Y]
+//!       [--scroll X,Y] [--scale FACTOR]
 //!   krate-doc pixdiff <a.png> <b.png> [--tolerance 16] [--side out.png]
 
 mod csscheck;
@@ -20,7 +20,7 @@ use std::time::Instant;
 const USAGE: &str = "usage:
   krate-doc layout --root <dist dir> --page <path.html> --viewport WxH --out boxes.json
                    [--png page.png] [--scheme light|dark] [--fonts map.txt] [--extra-css file.css]
-                   [--scroll X,Y]
+                   [--scroll X,Y] [--scale FACTOR]
   krate-doc pixdiff <a.png> <b.png> [--tolerance N] [--side out.png]
   krate-doc bench --root <dist dir> --page <path.html> [--viewport WxH] [--fonts map.txt] [--selector CSS]
   krate-doc scene --root <dist dir> --page <path.html> [--viewport WxH] [--scroll Y]
@@ -62,11 +62,22 @@ pub fn parse_flags(args: &[String]) -> Result<(HashMap<String, String>, Vec<Stri
     Ok((flags, rest))
 }
 
+fn display_scale(value: &str) -> Result<f32, String> {
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .ok_or_else(|| format!("bad --scale {value}, want a positive finite number"))
+}
+
 fn layout(args: &[String]) -> Result<(), String> {
     let (flags, _) = parse_flags(args)?;
     let need = |name: &str| flags.get(name).ok_or(format!("missing --{name}\n{USAGE}"));
     let mut opts = Options::new(need("root")?, need("page")?.as_str());
     let out = need("out")?;
+    if let Some(value) = flags.get("scale") {
+        opts.scale = display_scale(value)?;
+    }
     if let Some(v) = flags.get("viewport") {
         opts.viewport = v
             .split_once('x')
@@ -138,6 +149,7 @@ fn layout(args: &[String]) -> Result<(), String> {
     let mut json = String::with_capacity(boxes.len() * 600);
     json.push_str("{\"engine\":\"krate-doc\",\"page\":");
     krate_doc::json_str(&opts.page, &mut json);
+    json.push_str(&format!(",\"scale\":{}", opts.scale));
     json.push_str(&format!(
         ",\"viewport\":{{\"width\":{},\"height\":{}}},\"scheme\":\"{}\",\"document\":{{\"width\":{page_w},\"height\":{page_h}}}",
         opts.viewport.0,
@@ -371,6 +383,15 @@ fn peak_rss_kb() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_scale_is_positive_and_finite() {
+        assert_eq!(display_scale("1.25").unwrap(), 1.25);
+        assert_eq!(display_scale("2").unwrap(), 2.0);
+        for bad in ["", "0", "-1", "NaN", "inf", "1e90"] {
+            assert!(display_scale(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn font_map() {

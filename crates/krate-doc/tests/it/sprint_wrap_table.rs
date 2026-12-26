@@ -1,0 +1,167 @@
+//! Chromium 161 comparisons for fractional inline advances and table fixup.
+
+use krate_doc::{Doc, Options};
+
+fn page(html: &str) -> Doc {
+    scaled_page(html, 1.0)
+}
+
+fn scaled_page(html: &str, scale: f32) -> Doc {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/base-docs-theme/src");
+    let mut options = Options::new(root, "index.html");
+    options.viewport = (900, 800);
+    options.scale = scale;
+    let mut doc = Doc::load(html, &options);
+    doc.settle();
+    assert!(doc.net_log().missing.is_empty());
+    doc
+}
+
+fn rect(doc: &Doc, selector: &str) -> [f64; 4] {
+    doc.rect(doc.select(selector).unwrap()).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn fractional_spans_reserve_whole_layout_units_before_wrapping() {
+    // Reduced from mixed-font case 2389. A single run fits in 254px.
+    // Spans make the same text occupy two more layout units (1/64 px).
+    let html = "<!doctype html><style>\
+       @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
+       body{margin:0;font:20px/32px Inter} div{width:254px;text-wrap:pretty}\
+       </style><div><span>fycydz</span> <span>gvcvbrsf</span> <span>ywyr</span> <span>xzxe</span></div>\
+       <div id=plain>fycydz gvcvbrsf ywyr xzxe</div>";
+    for scale in [1.0, 2.0] {
+        let doc = scaled_page(html, scale);
+        assert_eq!(rect(&doc, "div")[3], 64.0);
+        assert_eq!(rect(&doc, "#plain")[3], 32.0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn measured_padding_does_not_force_an_extra_line() {
+    // From the native getting-started guide. Rounding across the code
+    // element's padding used to move the final word to a second line.
+    let html = "<!doctype html><style>\
+       @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
+       @font-face{font-family:Mono;src:url(/fonts/jetbrains-mono.woff2);font-weight:100 800}\
+       body{margin:0;font:17px/1.7 Inter} p{margin:0;width:608px;text-wrap:pretty}\
+       code{font:450 .875em/1.7 Mono;padding:.15em .35em}\
+       </style><p><code>doctor</code> reads the config and reports what the app needs and what is there:</p>";
+    for scale in [1.0, 2.0] {
+        let doc = scaled_page(html, scale);
+        assert!((rect(&doc, "p")[3] - 28.890625).abs() < 0.01);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn link_and_closing_padding_follow_the_reflowed_word() {
+    for width in [253, 254, 255] {
+        for pad in [0, 3] {
+            let doc = page(&format!(
+                "<!doctype html><style>\
+             @font-face{{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}}\
+             body{{margin:0;font:20px/32px Inter}} div{{width:{width}px;text-wrap:pretty}}\
+             a{{font-weight:600;padding-inline-end:{pad}px}}\
+             </style><div><span>ytdf</span> <span><a href='#first'>fsvvdxd</a></span> <span>dtbzwbda</span> \
+             <span>fycydz</span> <span>gvcvbrsf</span> <span>ywyr</span> <span id=word>xzxe</span> \
+             <span><a id=link href='#second'>ufasxatfr</a></span> <span>zg</span> <span>ts</span> \
+             <span>dxrsdux</span> <span>rxubwucdas</span></div>"
+            ));
+            let (x, top) = if width == 255 {
+                (0.0, 36.0)
+            } else {
+                (49.71875, 68.0)
+            };
+            assert_eq!(rect(&doc, "#word")[1], top);
+            let [left, y, w, _] = rect(&doc, "#link");
+            let expected = 87.15625 + f64::from(pad);
+            assert!(
+                (left - x).abs() < 0.02 && y == 68.0 && (w - expected).abs() < 0.02,
+                "{width} {pad}: {left} {y} {w}"
+            );
+            let link = doc.select("#link").unwrap();
+            let hit = |at: f64| doc.inner().element_from_point(at as f32, 80.0) == Some(link);
+            for at in [x + 2.0, x + expected / 2.0, x + expected - 2.0] {
+                assert!(hit(at), "{width} {pad} at {at}");
+            }
+            assert!(!hit(x - 2.0) && !hit(x + expected + 2.0));
+        }
+    }
+}
+
+#[test]
+fn positioned_header_reserves_anonymous_row_edges_above_the_body() {
+    for (borders, x, y, width, height, table_height) in [
+        ("separate", 11.0, 16.0, 278.0, 28.0, 55.0),
+        ("collapse", 1.5, 3.0, 297.0, 29.5, 34.0),
+    ] {
+        for side in ["top", "bottom", "none"] {
+            let caption = match side {
+                "none" => String::new(),
+                _ => format!(
+                    "<caption style='caption-side:{side};height:30px;margin:4px'>Cap</caption>"
+                ),
+            };
+            let doc = page(&format!(
+                "<!doctype html><style>body{{margin:0;font:14px/28px sans-serif}}\
+                 table{{width:300px;position:relative;border:3px solid;padding:3px;\
+                 border-spacing:5px;border-collapse:{borders}}}\
+                 thead{{position:absolute;overflow:hidden;width:120px;height:1px}} td,th{{padding:0}}\
+                 </style><table>{caption}<thead><tr><th>Header</th></tr></thead>\
+                 <tbody><tr><td>cell</td></tr></tbody></table>"
+            ));
+            let top = y + if side == "top" { 38.0 } else { 0.0 };
+            let total = table_height + if side == "none" { 0.0 } else { 38.0 };
+            assert_eq!(rect(&doc, "table"), [0.0, 0.0, 300.0, total]);
+            for selector in ["tbody", "tbody tr", "td"] {
+                assert_eq!(
+                    rect(&doc, selector),
+                    [x, top, width, height],
+                    "{borders} {side} {selector}"
+                );
+            }
+            let target = doc.select("td");
+            for at in [top + 2.0, top + height / 2.0, top + height - 2.0] {
+                assert_eq!(
+                    doc.inner().element_from_point(150.0, at as f32),
+                    target,
+                    "{borders} {side} {at}"
+                );
+            }
+            assert_ne!(
+                doc.inner().element_from_point(150.0, (top - 2.0) as f32),
+                target
+            );
+        }
+    }
+}
+
+#[test]
+fn returning_a_header_to_normal_flow_rebuilds_the_table() {
+    let mut doc = page(
+        "<!doctype html><style>body{margin:0;font:14px/28px sans-serif}\
+         table{width:300px;border-spacing:5px}th,td{padding:0}\
+         </style><table><thead><tr><th>Header</th></tr></thead>\
+         <tbody><tr><td>A</td></tr><tr><td id=last>B</td></tr></tbody></table>",
+    );
+    let head = doc.select("thead").unwrap();
+    for _ in 0..3 {
+        assert_eq!(rect(&doc, "tbody"), [5.0, 38.0, 290.0, 61.0]);
+        assert_eq!(rect(&doc, "#last"), [5.0, 71.0, 290.0, 28.0]);
+        doc.set_attribute(
+            head,
+            "style",
+            "position:absolute;overflow:hidden;height:1px",
+        );
+        doc.resolve();
+        assert_eq!(rect(&doc, "tbody"), [5.0, 10.0, 290.0, 61.0]);
+        assert_eq!(rect(&doc, "#last"), [5.0, 43.0, 290.0, 28.0]);
+        doc.set_attribute(head, "style", "");
+        doc.resolve();
+    }
+    assert_eq!(rect(&doc, "tbody"), [5.0, 38.0, 290.0, 61.0]);
+}

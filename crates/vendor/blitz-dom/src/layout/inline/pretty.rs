@@ -150,6 +150,8 @@ fn candidates<B: Brush>(
 ) -> Option<(Vec<Boundary>, Boundary)> {
     let mut boundaries = vec![Boundary::default()];
     let mut pos = Boundary::default();
+    let unit = layout.scale() / 64.0;
+    let mut style = None;
     let mut edges = layout
         .inline_boxes()
         .filter(|b| super::strut::decode_box_id(b.id).1.is_some())
@@ -164,6 +166,16 @@ fn candidates<B: Brush>(
             }
             for cluster in run.clusters() {
                 let content = text.get(cluster.text_range())?;
+                // Match the space Parley reserves for completed spans. If
+                // we use raw glyph advances the chosen line can wrap early.
+                if content == "\u{fffc}" {
+                    style = None;
+                } else if content != super::strut::JOINER_STR {
+                    if style.is_some_and(|prev| prev != cluster.style_index()) {
+                        pos.start = (pos.start / unit).next_down().ceil() * unit;
+                    }
+                    style = Some(cluster.style_index());
+                }
                 if content == "\t" {
                     // Its advance depends on the chosen line.
                     return None;

@@ -61,6 +61,35 @@ fn a_page_hears_the_pointer_and_the_keys() {
 }
 
 #[test]
+fn a_double_click_selects_once_and_replacing_the_word_commits_once() {
+    let page = r#"<input id=f value=word><input id=g><script>
+        globalThis.events = [];
+        const f = el('f');
+        for (const type of ['select', 'input', 'change', 'blur'])
+            f.addEventListener(type, () => events.push(type + ':' + f.value));
+    </script>"#;
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let field = s.middle(v, "#f");
+        s.click(w, field, Button::Main);
+        s.click(w, field, Button::Main);
+        s.until("the queued select event", || {
+            s.query(v, "events.length > 0").as_deref() == Ok("true")
+        });
+        assert_eq!(
+            s.query(v, "[f.selectionStart, f.selectionEnd]").as_deref(),
+            Ok("[0,4]")
+        );
+        s.key(w, "b", 0);
+        s.click(w, s.middle(v, "#g"), Button::Main);
+        assert_eq!(
+            s.query(v, "events").as_deref(),
+            Ok(r#"["select:word","input:b","change:b","blur:b"]"#)
+        );
+    });
+}
+
+#[test]
 fn a_divider_is_dragged_and_each_view_has_its_input() {
     let page = "<body style='height:100%' onclick='globalThis.at = [event.clientX, event.clientY]'><div style='height:300px'>x</div>";
     play(&[("/", page)], |s| {

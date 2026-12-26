@@ -10,7 +10,8 @@ import { nativeShell, programs } from './platform-package.mjs';
 
 const json = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const hash = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-const expected = 'Café 🦀 abc';
+const initial = 'Café 🦀 ';
+const expected = initial + 'abc';
 const mac = process.platform === 'darwin';
 const native = ['--renderer', 'native', '--window', 'cpu'];
 
@@ -74,7 +75,8 @@ export async function installedNote(app, target, version) {
     }
     writeFileSync(join(evidence, 'installed.json'), JSON.stringify(report, null, 2) + '\n');
   }
-  console.log('smoke-install: native CPU and default releases, missing shell KR7323', JSON.stringify(report));
+  console.log('smoke-install: native CPU and default releases, missing shell KR7323',
+    JSON.stringify(report, (k, v) => k === 'steps' ? v.length : v));
 }
 
 function jsonDoctor(shell, cwd) {
@@ -109,9 +111,24 @@ async function launch(program, phase, dir, evidence) {
     const backend = phase === 'default' ? 'renderer=webview window=system' : 'renderer=native window=cpu';
     await wait(() => log.includes(backend) && observed());
     const startupMs = Math.round(performance.now() - start);
-    const first = observed();
-    assert.equal(/KrateNative\/.*QuickJS/.test(first.agent), phase !== 'default', first.agent);
-    assert.equal(first.displayed, phase === 'save' ? '' : expected);
+    const steps = [];
+    const check = async (action, focus, value, displayed) => {
+      let state;
+      await wait(() => {
+        state = observed();
+        return state?.action === action;
+      });
+      steps.push(state);
+      assert.equal(/KrateNative\/.*QuickJS/.test(state.agent), phase !== 'default', state.agent);
+      assert.equal(state.location, '/');
+      assert.equal(state.focus, focus, action);
+      assert.equal(state.value, value, action);
+      assert.equal(state.displayed, displayed, action);
+      assert.deepEqual(state.errors, [], action);
+      assert.match(state.dom, /<h1>Desktop note<\/h1>/);
+      if (action === 'ArrowRight') assert.deepEqual(state.selection, [value.length, value.length]);
+    };
+    await check('loaded', 'body', initial, phase === 'save' ? '' : expected);
     await delay(1000);
     const idleRssKiB = Number(tool('ps', '-o', 'rss=', '-p', pid));
     assert.ok(idleRssKiB > 0);
@@ -121,10 +138,19 @@ async function launch(program, phase, dir, evidence) {
     assert.match(id, /^\d+$/);
     if (!mac) x('windowactivate', '--sync', id);
     if (phase === 'save') {
-      // Tab into the field, move past the prefilled Unicode, type abc, activate Save.
-      if (mac) key('48', '124', '0', '11', '8', '48', '49');
-      else x('key', '--delay', '90', 'Tab', 'Right', 'a', 'b', 'c', 'Tab', 'space');
-      await wait(() => observed()?.displayed === expected);
+      // Acknowledge each key in the child before issuing the next one.
+      const press = async (code, sym, action, focus, value, displayed = '') => {
+        if (mac) key(code);
+        else x('key', sym);
+        await check(action, focus, value, displayed);
+      };
+      await press('48', 'Tab', 'Tab', 'text', initial);
+      await press('124', 'Right', 'ArrowRight', 'text', initial);
+      await press('0', 'a', 'a', 'text', initial + 'a');
+      await press('11', 'b', 'b', 'text', initial + 'ab');
+      await press('8', 'c', 'c', 'text', expected);
+      await press('48', 'Tab', 'Tab', 'save', expected);
+      await press('49', 'space', 'saved', 'save', expected, expected);
     }
     assert.deepEqual(readFileSync(note), Buffer.from(expected));
     assert.equal(observed().displayed, expected);
@@ -136,7 +162,8 @@ async function launch(program, phase, dir, evidence) {
     else x('key', 'alt+F4');
     await wait(() => child.exitCode !== null);
     assert.equal(child.exitCode, 0, log);
-    return { phase, backend, startupMs, idleRssKiB, ...observed(), sha256: hash(file) };
+    const { agent, displayed } = steps.at(-1);
+    return { phase, backend, startupMs, idleRssKiB, agent, displayed, steps, sha256: hash(file) };
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
     writeFileSync(join(evidence, phase + '.log'), log);

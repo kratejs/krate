@@ -1249,12 +1249,16 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - `blitz-dom/src/stylo_to_kurbo.rs` composes the 3D matrix and reduces the
   flat element to a projective map. Bounds and hit testing retain the
   homogeneous divisor. The parent perspective and its origin participate
-  in the projection.
+  in the projection. Keep the facing direction of the full 3D matrix
+  so both drawing and hit testing respect `backface-visibility`, including
+  when the projected transform is affine.
 - `blitz-paint/src/render/perspective.rs` records the subtree in local
   coordinates, passes it to the document rasterizer and samples the
   premultiplied result through the inverse map. Ordinary affine transforms
-  keep their original paint path. Depth sorting across groups is unsupported.
-  See `KNOWN.md` for surface limits and `default_css.rs` for tests.
+  keep their original paint path. Oversized surfaces use smaller rasters
+  with the same projected bounds. Depth sorting across groups is unsupported.
+  See `KNOWN.md` for limits and `default_css.rs` and `projected_controls.rs`
+  for tests.
 
 ### 81. Variable fonts, wrapping and table geometry
 
@@ -1266,6 +1270,11 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   emergency breaks. Positioned table sections start after top captions and
   account for collapsed borders. The isolated row fallback in `stylo_taffy`
   preserves space between cells. See `paint_css.rs` and `chromium_css.rs`.
+- Parley and `inline/pretty.rs` reserve complete 1/64 CSS pixel units
+  at span boundaries when fitting a line. Glyph placement keeps the
+  fractional advances. Table construction gives adjacent out-of-flow
+  children an anonymous cell so their row contributes border spacing
+  and collapsed edges. See `sprint_wrap_table.rs`.
 
 ### 82. Vertical and sideways flow
 
@@ -1273,6 +1282,10 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   preserves viewport positioning through incremental layout. Parley
   exposes cluster advances for upright text. The painter uses Unicode
   vertical orientation to distinguish upright and sideways glyphs.
+- `blitz-dom/src/node/columns.rs` maps text, pointer coordinates, selections
+  and carets between Parley and each physical column. Break fragments use
+  their newline's source offset and line metrics. See `vertical_columns.rs`
+  for pointer selection and break positions at the ends of columns.
 - See `generated_css.rs` for logical sizes, column directions and a live
   change of text orientation. Rotated masks and mixed scripts can differ.
 
@@ -1360,6 +1373,15 @@ changelog. Used by `accesskit_unix` in `../krate-soft`.
 0.13.0, https://github.com/linebender/parley, Apache-2.0 OR MIT (licence files in
 each directory), the published contents without `README.md`. Vendored for the
 memory of text layouts: a page keeps one for each of its paragraphs.
+
+### Text metrics at display scale
+
+The builder passes its device scale through the style and fallback run
+metrics. In `layout/style_metrics.rs`, `layout/data.rs`, `layout/line_break.rs`
+and `style/mod.rs`, quantized ascent, descent and normal line height use
+CSS pixels. The half-leading above a baseline is floored on that same
+grid. The layout still stores positions in device units. See the native
+document test `tests/display_scale.rs` and the `--scale` option in boxdiff.
 
 ### P1. Characters and clusters are smaller
 

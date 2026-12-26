@@ -120,6 +120,37 @@
       bench.times = null;
       requestAnimationFrame(step);
     },
+    // Process-local inputs for desktop.py. The timestamp lives on the same
+    // clock as the frame log and excludes the control channel round trip.
+    input(name) {
+      const at = () => performance.timeOrigin + performance.now();
+      const click = (id, check) => {
+        const button = $(id);
+        const start = at();
+        button.click();
+        return { start, ok: check() };
+      };
+      switch (name) {
+        case 'click': {
+          const next = Number($('counted').textContent) + 1;
+          return click('count', () => Number($('counted').textContent) === next && Number($('seen').textContent) === 2 * next);
+        }
+        case 'menu': return click('more', () => !!$('menu'));
+        case 'dismiss': return click('more', () => !$('menu'));
+        case 'dialog': return click('open', () => $('dialog').open);
+        case 'close': return click('close', () => !$('dialog').open);
+        case 'key':
+        case 'burst200': {
+          const field = $('field');
+          const count = name === 'key' ? 1 : 200;
+          const expected = field.value + 'a'.repeat(count);
+          const start = at();
+          for (let i = 0; i < count; i++) type(field, 'a');
+          return { start, ok: field.value === expected && $('typed').textContent === expected };
+        }
+        default: throw new Error('unknown input: ' + name);
+      }
+    },
     watch(count) {
       bench.reached = 0;
       $('field').addEventListener('input', () => {

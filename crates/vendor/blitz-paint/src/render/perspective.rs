@@ -16,13 +16,25 @@ const MAX_PIXELS: usize = 4 * 1024 * 1024;
 const FRAME_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_DEPTH: u8 = 8;
 
-fn dimensions(area: Rect) -> Option<(u32, u32, usize)> {
+/// Rasterize a large visible plane at a reduced resolution. Dropping it
+/// entirely would leave an invisible but interactive control. The mapping
+/// preserves both ends of each axis after rounding to integral dimensions.
+fn dimensions(area: Rect, budget: usize) -> Option<(u32, u32, Affine)> {
     let (w, h) = (area.width(), area.height());
-    if !area.is_finite() || w < 1. || h < 1. || w > MAX_SIDE || h > MAX_SIDE {
+    if !area.is_finite() || !(w * h).is_finite() || w < 1. || h < 1. || budget == 0 {
         return None;
     }
-    let count = w as usize * h as usize;
-    (count <= MAX_PIXELS).then_some((w as u32, h as u32, count))
+    let budget = budget.min(MAX_PIXELS);
+    let ratio = 1.0f64
+        .min(MAX_SIDE / w.max(h))
+        .min((budget as f64 / (w * h)).sqrt());
+    let width = (w * ratio).floor().clamp(1., MAX_SIDE.min(budget as f64));
+    let height = (h * ratio).floor().clamp(1., MAX_SIDE.min((budget as f64 / width).floor()));
+    Some((
+        width as u32,
+        height as u32,
+        Affine::scale_non_uniform(width / w, height / h),
+    ))
 }
 
 impl BlitzDomPainter<'_, '_> {
@@ -71,16 +83,18 @@ impl BlitzDomPainter<'_, '_> {
             .transform_rect_bbox(source)
             .intersect(visible)
             .expand();
-        let Some((w, h, source_count)) = dimensions(source) else {
+        let remaining = FRAME_PIXELS.saturating_sub(self.surface_pixels.get());
+        let Some((w, h, shrink)) = dimensions(source, remaining / 2) else {
             return;
         };
-        let Some((tw, th, target_count)) = dimensions(target) else {
+        let source_count = w as usize * h as usize;
+        let Some((tw, th, target_scale)) = dimensions(target, remaining - source_count) else {
             return;
         };
+        let target_count = tw as usize * th as usize;
+        let expand = target_scale.inverse();
         let reserved = self.surface_pixels.get() + source_count + target_count;
-        if reserved > FRAME_PIXELS {
-            return;
-        }
+        debug_assert!(reserved <= FRAME_PIXELS);
         self.surface_pixels.set(reserved);
         self.surface_depth.set(depth + 1);
         let mut local = Scene::new();
@@ -89,7 +103,7 @@ impl BlitzDomPainter<'_, '_> {
         self.render_flat_element(
             &mut local,
             node.id,
-            Affine::translate(-at - source.origin().to_vec2()),
+            shrink * Affine::translate(-at - source.origin().to_vec2()),
             Rect::new(0., 0., w as f64, h as f64) - initial,
         );
         self.surface_depth.set(depth);
@@ -101,7 +115,7 @@ impl BlitzDomPainter<'_, '_> {
         // at the boundary of a single solid polygon, without resampling.
         if let [RenderCommand::Fill(fill)] = local.commands.as_slice()
             && let Paint::Solid(color) = fill.brush
-            && let Some(path) = polygon(&fill.shape, fill.transform, source, projection)
+            && let Some(path) = polygon(&fill.shape, shrink.inverse() * fill.transform, source, projection)
         {
             scene.fill(fill.fill, placement, color, None, &path, fill.anti_aliasing);
             return;
@@ -113,10 +127,11 @@ impl BlitzDomPainter<'_, '_> {
         }
         let mut out = vec![0; target_count * 4];
         for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
-            let x = target.x0 + (i % tw as usize) as f64 + 0.5;
-            let y = target.y0 + (i / tw as usize) as f64 + 0.5;
-            if let Some(p) = inverse.project(Point::new(x, y)) {
-                let p = p - source.origin().to_vec2();
+            let x = (i % tw as usize) as f64 + 0.5;
+            let y = (i / tw as usize) as f64 + 0.5;
+            let point = expand * Point::new(x, y) + target.origin().to_vec2();
+            if let Some(p) = inverse.project(point) {
+                let p = shrink * (p - source.origin().to_vec2());
                 if p.x >= 0. && p.y >= 0. && p.x < w as f64 && p.y < h as f64 {
                     sample(&pixels, w as usize, h as usize, p, pixel);
                 }
@@ -132,7 +147,7 @@ impl BlitzDomPainter<'_, '_> {
         .with_quality(ImageQuality::Low);
         scene.draw_image(
             image.as_ref(),
-            placement * Affine::translate(target.origin().to_vec2()),
+            placement * Affine::translate(target.origin().to_vec2()) * expand,
         );
     }
 }
