@@ -1,6 +1,6 @@
 name: CI
 
-# Pull requests run a fast set; pushes to dev and main, the nightly schedule
+# Pull requests run a fast set; pushes to dev and main
 # and manual runs are full runs. Each Krate Native job runs
 # .github/scripts/ci-scope.mjs as its first step to decide whether a pull
 # request reaches it (it path-filters them). What a pull request skips, and
@@ -9,7 +9,7 @@ name: CI
 #     Flatpak and snap builds, the docs site as a native app: full runs.
 #   - the Wayland GUI pass, the native size and memory budgets, the memory
 #     reports, the native plugin tests on macOS and Windows: full runs.
-#   - the repeated GUI pass (a flake check): nightly and manual runs.
+#   - the repeated GUI pass (a flake check): manual runs.
 #   - the two arm64 native runners run a thin smoke set on pull requests and
 #     everything on full runs.
 #   - the Go tests run in shards (.github/scripts/go-test-shards.mjs), so test
@@ -28,13 +28,11 @@ on:
     branches:
       - main
       - dev
-  schedule:
-    - cron: "37 2 * * *"
   workflow_dispatch:
 
 # A new commit cancels the run in progress (and any queued one) of a pull
 # request or of dev, so a burst of merges into dev runs CI once, on the
-# latest commit, which holds them all. Pushes to main, the nightly run and
+# latest commit, which holds them all. Pushes to main and
 # manual runs are never cancelled. A release of a dev commit whose run was
 # cancelled gets a fresh full run from scripts/release-ci-gate.mjs.
 concurrency:
@@ -750,7 +748,7 @@ jobs:
       KRATE_OPTIONAL_TOOLS: ${{ matrix.optional_tools }}
       ROLE: ${{ matrix.role }}
       FULL: ${{ github.event_name != 'pull_request' }}
-      NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+      NIGHTLY: ${{ github.event_name == 'workflow_dispatch' }}
       # The snaps the snap smoke test builds with, bases first. Changing the list
       # changes the cache key, so the next full run downloads them again.
       SNAPS: core22 core24 snapcraft gnome-46-2404 gnome-46-2404-sdk mesa-2404 gtk-common-themes
@@ -929,7 +927,7 @@ jobs:
 
       # A flake check: the Linux request-body crash (a body stream read off the
       # main thread) showed up in about 1 of 100 runs, so the packages that
-      # exercise it run three more times. Nightly and manual runs only. ./shell
+      # exercise it run three more times. Manual runs only. ./shell
       # is not repeated: its GUI tests walk one page load in order, so a second
       # pass in the same process cannot work.
       - name: GUI tests repeated (Linux, platform/linux, sdk/guitest)
