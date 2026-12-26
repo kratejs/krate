@@ -5,22 +5,16 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## 0.7.0-alpha.9 (2026-12-26)
+## 0.7.0-alpha.8 (2026-12-26)
 
-A security fix for pages cached with `revalidate`, and API routes on scriptc. Update if a page of yours is cached and
-reads cookies or the query.
+A security fix for pages cached with `revalidate`, API routes on scriptc, and fixes for what 0.7.0-alpha.7 did worse than
+0.5 in a large app: blank pages, dead table rows, open menus and a late first paint.
 
 ### Security
 
 - **Cached pages.** `krate start` could show one visitor's content to others: a page with `revalidate` was cached when a
   part inside `<Suspense>` read `cookies()` or `headers()` after the rest of the page was done. Such a page is now
   rendered for each visitor. Only the 0.7 alphas had this, and only with `krate start` and `krate serve`.
-
-### Fixed
-
-- **Query strings.** A page with `revalidate` that reads `searchParams` or `useSearchParams()` is rendered per request, as
-  in Next.js. Everyone got the page of the first visitor's query.
-- **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
 
 ### Added
 
@@ -34,19 +28,14 @@ reads cookies or the query.
 
 - **Settings that did nothing.** The build warns about `ssr.rendererPort` and `ssr.nodeHeapLimit`: 0.7 does not use them.
 - **Error codes.** The explanations of codes about Go components and native plugins say what 0.7 does.
-
-## 0.7.0-alpha.8 (2026-12-26)
-
-Fixes for what 0.7.0-alpha.7 did worse than 0.5 in a large app: blank pages, dead table rows, open menus and a late first
-paint.
-
-### Changed
-
 - **Less JavaScript.** A component of a `"use client"` file that only draws elements (no state, hooks, handlers,
   components or browser globals) is markup when a server component renders it, and sends no code to the browser.
 
 ### Fixed
 
+- **Query strings.** A page with `revalidate` that reads `searchParams` or `useSearchParams()` is rendered per request, as
+  in Next.js. Everyone got the page of the first visitor's query.
+- **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
 - **Navigation.** A link to a page with another layout no longer blanks the site with a `NotFoundError` from
   `insertBefore`. The title of the new page is announced to screen readers again.
 - **Tables.** Client components in a table that a server component renders work again. Their rows showed twice, did not
