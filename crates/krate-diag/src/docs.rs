@@ -95,8 +95,8 @@ description: Every stable KRxxxx diagnostic code the Krate compiler reports, wit
 order: 5\n\
 ---\n\
 \n\
-<!-- Generated from internal/diag by TestDiagnosticsDocUpToDate. Do not edit by hand; run\n     \
-KRATE_DIAG_DOCS_UPDATE=1 go test ./internal/diag from packages/compiler. -->\n\
+<!-- Generated from crates/krate-diag/src/codes_table.rs. Do not edit by hand; run\n     \
+KRATE_UPDATE_DOCS=1 cargo test -p krate-diag docs_page -->\n\
 \n\
 # Diagnostic Codes\n\
 \n\

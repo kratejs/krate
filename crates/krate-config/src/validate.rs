@@ -708,12 +708,6 @@ impl Config {
             }
         }
         let ssr = &self.ssr;
-        if ssr.renderer_port < 0 || ssr.renderer_port > 65535 {
-            return Err(format!(
-                "ssr.rendererPort must be between 0 and 65535, got {}",
-                ssr.renderer_port
-            ));
-        }
         if ssr.timeout < 0 {
             return Err(format!("ssr.timeout must be >= 0, got {}", ssr.timeout));
         }
@@ -746,36 +740,22 @@ impl Config {
                 ssr.max_cache_size
             ));
         }
-        if ssr.node_heap_limit < -1 || ssr.node_heap_limit > 1 << 20 {
-            return Err(format!(
-                "ssr.nodeHeapLimit must be -1 (off), 0 (from the container limit) or a size in MB, got {}",
-                ssr.node_heap_limit
-            ));
-        }
         if ssr.cache_memory < 0 || ssr.cache_memory > 1 << 20 {
             return Err(format!(
                 "ssr.cacheMemory must be between 0 and 1048576 (MB), got {}",
                 ssr.cache_memory
             ));
         }
-        if !matches!(
-            ssr.api_runtime.to_lowercase().as_str(),
-            "" | "opon" | "quickjs" | "node" | "bun" | "deno" | "scriptc"
-        ) {
-            return Err(format!(
-                "ssr.apiRuntime must be \"opon\", \"node\", \"bun\", \"deno\" or \"scriptc\", got {}\n  hint: use one of those values, or remove ssr.apiRuntime for Node (\"opon\" runs routes inside the server, without a Node process)",
-                go_quote(&ssr.api_runtime)
-            ));
-        }
-        if ssr.middleware_runtime.eq_ignore_ascii_case("scriptc") {
-            return Err(
-                "ssr.middlewareRuntime \"scriptc\" is not supported; only ssr.apiRuntime can be \"scriptc\"".into(),
-            );
-        }
         for (key, value) in [
+            ("apiRuntime", &ssr.api_runtime),
             ("middlewareRuntime", &ssr.middleware_runtime),
             ("ssrRuntime", &ssr.ssr_runtime),
         ] {
+            if value.trim().eq_ignore_ascii_case("scriptc") {
+                return Err(format!(
+                    "ssr.{key} \"scriptc\" is not in Krate 0.7\n  hint: use \"node\", \"bun\", \"deno\", or \"opon\", which runs inside the server without a Node process"
+                ));
+            }
             if !matches!(
                 value.trim().to_lowercase().as_str(),
                 "" | "opon" | "quickjs" | "node" | "bun" | "deno"
@@ -795,10 +775,14 @@ impl Config {
                 go_quote(&self.cache.adapter)
             ));
         }
-        if ssr.scriptc_strict && !ssr.api_runtime.eq_ignore_ascii_case("scriptc") {
-            warnings.push(
-                "ssr.scriptcStrict has no effect unless ssr.apiRuntime is \"scriptc\"".into(),
-            );
+        for (key, set) in [
+            ("rendererPort", ssr.renderer_port != 0),
+            ("nodeHeapLimit", ssr.node_heap_limit != 0),
+            ("scriptcStrict", ssr.scriptc_strict),
+        ] {
+            if set {
+                warnings.push(format!("ssr.{key} does nothing since Krate 0.7; remove it"));
+            }
         }
         if ssr.api_workers < 0 {
             return Err(format!(
@@ -893,9 +877,6 @@ impl Config {
 
         warnings.extend(self.auth.validate()?);
 
-        if ssr.renderer_port != 0 && ssr.renderer_port == self.dev_server.port {
-            warnings.push("ssr.rendererPort equals devServer.port; choose a distinct port".into());
-        }
         for name in &self.server_external_packages {
             if name.is_empty()
                 || name.starts_with('.')

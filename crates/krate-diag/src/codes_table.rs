@@ -546,7 +546,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7183",
         title: "Import from a .go file is not host code",
-        explanation: "In a native build a UI import from a `.go` file must name either a Go component (a function in a `*.server.go` / `*.runtime.go` file or marked `//krate:component`) or exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.",
+        explanation: "In a native build a UI import from a `.go` file must name exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.",
     },
     CodeInfo {
         code: "KR7184",
@@ -626,7 +626,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7211",
         title: "Release executable failed to compile",
-        explanation: "`krate native build --release` links the platform layer, the SDK, the app's Go host code and the UI assets into one executable with `go build`. The output of the Go command is shown. Check that the Go host packages compile for the target (`CGO_ENABLED=0`, so cgo packages cannot be used), and run `go mod tidy` in the project.",
+        explanation: "Krate no longer reports this. Up to 0.6, `krate native build --release` compiled the shell and the app's Go code into one executable with `go build`. Since 0.7 the shell is prebuilt, and only Go host code is compiled, as a program of its own.",
     },
     CodeInfo {
         code: "KR7212",
@@ -636,7 +636,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7213",
         title: "Cannot determine the native module version",
-        explanation: "A release build of an app without Go code generates a small Go module that requires `github.com/kratejs/krate/packages/native`. Outside the Krate monorepo it needs the module version that matches this compiler. A development build of the compiler has none: set `KRATE_NATIVE_VERSION` (for example `v0.5.0`), or build from a release of `krate`.",
+        explanation: "Krate no longer reports this. Up to 0.6, a release build generated a Go module that required `github.com/kratejs/krate/packages/native` at the version of the compiler. Since 0.7 the shell is prebuilt, so an app without Go code needs no Go module.",
     },
     CodeInfo {
         code: "KR7214",
@@ -741,7 +741,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7238",
         title: "API route cannot be compiled by scriptc",
-        explanation: "With `ssr.apiRuntime` set to `\"scriptc\"` (experimental), each TypeScript API route that scriptc accepts is compiled into one native server executable. A route scriptc rejects, or one that cannot be compiled on its own (a default export, `export *`, no HTTP method export, a `runtime = \"nodejs\"` route), is reported here and keeps running on the default runtime. The message carries scriptc's own diagnostic code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. `scriptc coverage <entry> --fail-on=blockers` reports the same blockers by hand.",
+        explanation: "Krate no longer reports this. Up to 0.6, `ssr.apiRuntime: \"scriptc\"` compiled TypeScript API routes into a native executable, and this named the routes scriptc rejected. Krate 0.7 does not have that runtime. Use \"node\", \"bun\", \"deno\" or \"opon\", which runs routes inside the server, or write the route in Go or Rust. See [API Routes](/docs/features/api-routes/).",
     },
     CodeInfo {
         code: "KR7240",
@@ -776,42 +776,42 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7250",
         title: "Plugin has no krate-plugin.json",
-        explanation: "Every entry of `native.plugins` names a directory, an npm package or a Go module that contains a `krate-plugin.json` next to its Go package. The compiler could not find one at the resolved location. Check the path or package name, install the package (npm i), or create the manifest with `krate native plugin init <name>`.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7251",
         title: "Invalid plugin manifest",
-        explanation: "`krate-plugin.json` must be valid JSON with a `name` (lowercase words joined by hyphens, 2 to 40 characters), a `go` import path, optional `version`, `krate` (the minimum Krate version), `ts`, `permissions` (a list of `{name, description}`) and `ops` (a list of `{name, go, permission, manual}`). Op names are lowerCamel like the SDK ops (`info`, `cpuLoad`; the Go function is the name with its first letter upper-cased, or the op's `go` field); permission names are lowerCamel too, and an op's `permission` must be one the manifest declares. The message names the field.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7252",
         title: "Duplicate plugin, op or permission",
-        explanation: "Plugin names, the ops of one plugin and the permissions of one plugin must each be unique, because an op is the host id `plugin/<name>.<op>` and a permission is `plugin:<name>.<permission>`. Rename one of the two, or remove the plugin that is listed twice in `native.plugins`.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7253",
         title: "Plugin Go import path does not resolve",
-        explanation: "The `go` field of `krate-plugin.json` must be the import path of the plugin's Go package: the module path from the nearest `go.mod` plus the package's directory inside that module. The plugin also has to live in a Go module (its own `go.mod`, or the app's). For a `go:` plugin the module has to be downloadable (`go mod download`); give the version after an `@` or require it in the app's go.mod.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7254",
         title: "Plugin needs a newer Krate",
-        explanation: "The plugin's `krate` field names the oldest Krate version it works with, and this compiler is older. Upgrade Krate (`npm i @krate/core@latest`) or use an older release of the plugin.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7255",
         title: "Unknown or disallowed plugin permission",
-        explanation: "A plugin permission is written `plugin:<plugin>.<permission>` and has to be declared by an enabled plugin. It appears in `native.permissions` or `native.window.permissions` without such a plugin or declaration. A build derives the plugin permissions the code needs; list them in `native.permissions` only to restrict the app.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7256",
         title: "Could not build the shell for the app's plugins",
-        explanation: "An app with native plugins runs under a shell that is built for it with the Go toolchain, because plugins are Go code linked into the shell process. The Go command failed or is missing. The output of `go build` is shown; the plugin's package has to compile for the target with CGO_ENABLED=0, and its module has to be resolvable (`go mod download`).",
+        explanation: "`native.plugins` lists a plugin. A native plugin was a Go package linked into the shell, and since 0.7 the shell is prebuilt and links no Go code. Move the plugin's code into Go host code of the app and remove `native.plugins`. [Native plugins](/docs/native/plugins/) has the steps.",
     },
     CodeInfo {
         code: "KR7257",
         title: "Plugin op cannot be bound",
-        explanation: "Each op in `krate-plugin.json` (not marked `manual`) must be an exported function or an exported `*krate.Signal[T]` variable of the plugin's Go package, with a signature the host-call bindings support (see Go host code). The Go error is shown with the position in the plugin.",
+        explanation: "Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.",
     },
     CodeInfo {
         code: "KR7260",
@@ -1036,7 +1036,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR8350",
         title: "outDir would delete project sources",
-        explanation: "The build empties outDir before it writes the site, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: \"..\"`, `\".\"`, `\"src\"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a dedicated directory such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine. Setting KRATE_ALLOW_UNSAFE_OUTDIR=1 skips this check.",
+        explanation: "A build replaces the output directory, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: \"..\"`, `\".\"`, `\"src\"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a directory of its own such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine.",
     },
     CodeInfo {
         code: "KR8351",

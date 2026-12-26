@@ -4,8 +4,8 @@ description: Every stable KRxxxx diagnostic code the Krate compiler reports, wit
 order: 5
 ---
 
-<!-- Generated from internal/diag by TestDiagnosticsDocUpToDate. Do not edit by hand; run
-     KRATE_DIAG_DOCS_UPDATE=1 go test ./internal/diag from packages/compiler. -->
+<!-- Generated from crates/krate-diag/src/codes_table.rs. Do not edit by hand; run
+     KRATE_UPDATE_DOCS=1 cargo test -p krate-diag docs_page -->
 
 # Diagnostic Codes
 
@@ -688,7 +688,7 @@ The compiler type-checks the Go package behind a `.go` import with the Go toolch
 
 **Import from a .go file is not host code**
 
-In a native build a UI import from a `.go` file must name either a Go component (a function in a `*.server.go` / `*.runtime.go` file or marked `//krate:component`) or exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.
+In a native build a UI import from a `.go` file must name exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.
 
 ### KR7184
 
@@ -784,7 +784,7 @@ A native build works out the SDK permissions the app needs from the code (import
 
 **Release executable failed to compile**
 
-`krate native build --release` links the platform layer, the SDK, the app's Go host code and the UI assets into one executable with `go build`. The output of the Go command is shown. Check that the Go host packages compile for the target (`CGO_ENABLED=0`, so cgo packages cannot be used), and run `go mod tidy` in the project.
+Krate no longer reports this. Up to 0.6, `krate native build --release` compiled the shell and the app's Go code into one executable with `go build`. Since 0.7 the shell is prebuilt, and only Go host code is compiled, as a program of its own.
 
 ### KR7212
 
@@ -796,7 +796,7 @@ Apps with Go host code always need `go` on PATH to build: the code is type-check
 
 **Cannot determine the native module version**
 
-A release build of an app without Go code generates a small Go module that requires `github.com/kratejs/krate/packages/native`. Outside the Krate monorepo it needs the module version that matches this compiler. A development build of the compiler has none: set `KRATE_NATIVE_VERSION` (for example `v0.5.0`), or build from a release of `krate`.
+Krate no longer reports this. Up to 0.6, a release build generated a Go module that required `github.com/kratejs/krate/packages/native` at the version of the compiler. Since 0.7 the shell is prebuilt, so an app without Go code needs no Go module.
 
 ### KR7214
 
@@ -922,7 +922,7 @@ The host code compiled, but scriptc rejected a line of the Krate host child runt
 
 **API route cannot be compiled by scriptc**
 
-With `ssr.apiRuntime` set to `"scriptc"` (experimental), each TypeScript API route that scriptc accepts is compiled into one native server executable. A route scriptc rejects, or one that cannot be compiled on its own (a default export, `export *`, no HTTP method export, a `runtime = "nodejs"` route), is reported here and keeps running on the default runtime. The message carries scriptc's own diagnostic code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. `scriptc coverage <entry> --fail-on=blockers` reports the same blockers by hand.
+Krate no longer reports this. Up to 0.6, `ssr.apiRuntime: "scriptc"` compiled TypeScript API routes into a native executable, and this named the routes scriptc rejected. Krate 0.7 does not have that runtime. Use "node", "bun", "deno" or "opon", which runs routes inside the server, or write the route in Go or Rust. See [API Routes](/docs/features/api-routes/).
 
 ### KR7240
 
@@ -964,49 +964,49 @@ The value a build function returned is embedded in the app, so it has to be plai
 
 **Plugin has no krate-plugin.json**
 
-Every entry of `native.plugins` names a directory, an npm package or a Go module that contains a `krate-plugin.json` next to its Go package. The compiler could not find one at the resolved location. Check the path or package name, install the package (npm i), or create the manifest with `krate native plugin init <name>`.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7251
 
 **Invalid plugin manifest**
 
-`krate-plugin.json` must be valid JSON with a `name` (lowercase words joined by hyphens, 2 to 40 characters), a `go` import path, optional `version`, `krate` (the minimum Krate version), `ts`, `permissions` (a list of `{name, description}`) and `ops` (a list of `{name, go, permission, manual}`). Op names are lowerCamel like the SDK ops (`info`, `cpuLoad`; the Go function is the name with its first letter upper-cased, or the op's `go` field); permission names are lowerCamel too, and an op's `permission` must be one the manifest declares. The message names the field.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7252
 
 **Duplicate plugin, op or permission**
 
-Plugin names, the ops of one plugin and the permissions of one plugin must each be unique, because an op is the host id `plugin/<name>.<op>` and a permission is `plugin:<name>.<permission>`. Rename one of the two, or remove the plugin that is listed twice in `native.plugins`.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7253
 
 **Plugin Go import path does not resolve**
 
-The `go` field of `krate-plugin.json` must be the import path of the plugin's Go package: the module path from the nearest `go.mod` plus the package's directory inside that module. The plugin also has to live in a Go module (its own `go.mod`, or the app's). For a `go:` plugin the module has to be downloadable (`go mod download`); give the version after an `@` or require it in the app's go.mod.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7254
 
 **Plugin needs a newer Krate**
 
-The plugin's `krate` field names the oldest Krate version it works with, and this compiler is older. Upgrade Krate (`npm i @krate/core@latest`) or use an older release of the plugin.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7255
 
 **Unknown or disallowed plugin permission**
 
-A plugin permission is written `plugin:<plugin>.<permission>` and has to be declared by an enabled plugin. It appears in `native.permissions` or `native.window.permissions` without such a plugin or declaration. A build derives the plugin permissions the code needs; list them in `native.permissions` only to restrict the app.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7256
 
 **Could not build the shell for the app's plugins**
 
-An app with native plugins runs under a shell that is built for it with the Go toolchain, because plugins are Go code linked into the shell process. The Go command failed or is missing. The output of `go build` is shown; the plugin's package has to compile for the target with CGO_ENABLED=0, and its module has to be resolvable (`go mod download`).
+`native.plugins` lists a plugin. A native plugin was a Go package linked into the shell, and since 0.7 the shell is prebuilt and links no Go code. Move the plugin's code into Go host code of the app and remove `native.plugins`. [Native plugins](/docs/native/plugins/) has the steps.
 
 ### KR7257
 
 **Plugin op cannot be bound**
 
-Each op in `krate-plugin.json` (not marked `manual`) must be an exported function or an exported `*krate.Signal[T]` variable of the plugin's Go package, with a signature the host-call bindings support (see Go host code). The Go error is shown with the position in the plugin.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7260
 
@@ -1278,7 +1278,7 @@ The state of a CSS signal lives in the page (hidden inputs and :has() selectors)
 
 **outDir would delete project sources**
 
-The build empties outDir before it writes the site, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: ".."`, `"."`, `"src"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a dedicated directory such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine. Setting KRATE_ALLOW_UNSAFE_OUTDIR=1 skips this check.
+A build replaces the output directory, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: ".."`, `"."`, `"src"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a directory of its own such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine.
 
 ### KR8351
 

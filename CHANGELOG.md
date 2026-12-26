@@ -5,6 +5,28 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## 0.7.0-alpha.9 (unreleased)
+
+Two fixes for pages cached with `revalidate`. Update if a page of yours is cached and reads cookies or the query.
+
+### Security
+
+- **Cached pages.** `krate start` could show one visitor's content to others: a page with `revalidate` was cached when a
+  part inside `<Suspense>` read `cookies()` or `headers()` after the rest of the page was done. Such a page is now
+  rendered for each visitor. Only the 0.7 alphas had this, and only with `krate start` and `krate serve`.
+
+### Fixed
+
+- **Query strings.** A page with `revalidate` that reads `searchParams` or `useSearchParams()` is rendered per request, as
+  in Next.js. Everyone got the page of the first visitor's query.
+- **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
+
+### Changed
+
+- **Settings that did nothing.** `ssr.apiRuntime: "scriptc"` is an error that names the other runtimes. The build warns
+  about `ssr.rendererPort`, `ssr.nodeHeapLimit` and `ssr.scriptcStrict`: 0.7 does not use them.
+- **Error codes.** The explanations of codes about Go components, native plugins and scriptc routes say what 0.7 does.
+
 ## 0.7.0-alpha.8 (2026-12-26)
 
 Fixes for what 0.7.0-alpha.7 did worse than 0.5 in a large app: blank pages, dead table rows, open menus and a late first

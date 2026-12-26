@@ -201,6 +201,29 @@ async fn ssr_renders_per_request_with_the_request(way: Way) {
     s.stop().await;
 }
 
+/// A cached page that looked at the request is this visitor's alone: with
+/// revalidate too, the next one gets a render of their own.
+async fn isr_keeps_no_render_that_read_the_request(way: Way) {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start(fixture_for(way)).await;
+    for page in ["isr-query", "isr-hook", "isr-title", "isr-late"] {
+        for who in ["ann", "bob"] {
+            let url = s.url(&format!("/{page}/?q={who}"));
+            let r = get(&url, &[("cookie", &format!("q={who}"))]).await;
+            assert_eq!(r.status, StatusCode::OK, "{page}: {}", r.text());
+            assert!(r.text().contains(who), "{page} for {who}: {}", r.text());
+            assert_eq!(r.header("cache-control"), "private, no-store", "{page}");
+        }
+    }
+    let url = s.url("/isr-unread/?q=ann");
+    assert_eq!(get(&url, &[]).await.header("x-krate-cache"), "MISS");
+    let hit = get(&url, &[]).await;
+    assert_eq!(hit.header("x-krate-cache"), "HIT", "{}", hit.text());
+    s.stop().await;
+}
+
 async fn isr_caches_refreshes_and_revalidates(way: Way) {
     if !prerequisites() {
         return;
@@ -527,6 +550,7 @@ async fn a_burst_keeps_each_render_bound_to_its_request(way: Way) {
 both_ways!(
     ssr_renders_per_request_with_the_request,
     isr_caches_refreshes_and_revalidates,
+    isr_keeps_no_render_that_read_the_request,
     dynamic_routes_head_not_found_and_redirect,
     streaming_flushes_the_shell_before_slow_holes,
     middleware_redirect_has_one_location,
