@@ -29,6 +29,9 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   the [`fonts` config](https://krate.js.org/docs/reference/config/#fonts) and did nothing with it, so text stayed
   invisible until its font arrived. New: a font your own `<Head>` preloads gets no second link, and `preloadLimit`
   counts the fonts of a page, not of each stylesheet.
+- Large pages paint sooner. A page with many JavaScript modules had a `modulepreload` link for each in its head, and
+  they took the connection from the stylesheets the first paint waits for. The head now has the first six; the others
+  are added right after the first paint.
 
 ## 0.7.0-alpha.7 (2026-12-25)
 

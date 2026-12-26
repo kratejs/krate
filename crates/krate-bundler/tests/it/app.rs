@@ -1148,3 +1148,78 @@ export default function P() {
     );
     assert!(out.diagnostics.iter().all(|d| d.is_warning()));
 }
+
+/// The head preloads the page's entry and its first modules; the boot script
+/// adds the links of the others after the first paint.
+#[test]
+fn many_module_preloads_wait_for_the_first_paint() {
+    if !runtime_built() {
+        eprintln!("skipped: the runtime is not built");
+        return;
+    }
+    let root = project("many-preloads");
+    // Each module is shared by its own set of pages, so each is a chunk.
+    let pages = 5;
+    let modules: Vec<u32> = (1..1 << pages).collect();
+    for i in &modules {
+        write(
+            &root,
+            &format!("src/M{i}.tsx"),
+            &format!(
+                "import {{ createSignal }} from '@krate/runtime';\nexport default function M{i}() {{ const [n, setN] = createSignal({i}); return <button onClick={{() => setN(n() + 1)}}>{{n()}}</button>; }}"
+            ),
+        );
+    }
+    let page = |of: Vec<&u32>| {
+        let imports: String = of
+            .iter()
+            .map(|i| format!("import M{i} from '../M{i}';\n"))
+            .collect();
+        let tags: String = of.iter().map(|i| format!("<M{i} />")).collect();
+        format!("{imports}export default function P() {{ return <main>{tags}</main>; }}")
+    };
+    write(
+        &root,
+        "src/pages/index.tsx",
+        &page(modules.iter().collect()),
+    );
+    for p in 0..pages {
+        let of = modules.iter().filter(|i| *i >> p & 1 == 1).collect();
+        write(&root, &format!("src/pages/p{p}.tsx"), &page(of));
+    }
+    write(&root, "src/pages/one.tsx", &page(vec![&1]));
+    let mut cfg = config(&root);
+    cfg.base_path = "/docs".into();
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+
+    let html = read(&cfg.out_dir, "index.html");
+    let (head, body) = html.split_once("</head>").unwrap();
+    let (_, rest) = body
+        .split_once("<template data-krate-preload>")
+        .unwrap_or_else(|| panic!("{body}"));
+    let (rest, after) = rest.split_once("</template>").unwrap();
+    assert!(
+        after.trim_start().starts_with("<script type=\"module\""),
+        "the boot script reads the template: {after}"
+    );
+    let links = |html: &str| -> Vec<String> {
+        html.split("<link rel=\"modulepreload\" href=\"")
+            .skip(1)
+            .map(|l| l[..l.find('"').unwrap()].to_owned())
+            .collect()
+    };
+    let entry = after.split("data-krate-page=\"").nth(1).unwrap();
+    let entry = &entry[..entry.find('"').unwrap()];
+    let (first, rest) = (links(head), links(rest));
+    assert_eq!(first.len(), 6, "{head}");
+    assert!(first.iter().any(|l| l == entry), "{head}");
+    // Together they are what the page loads besides the boot script.
+    let scripts = &out.pages.iter().find(|p| p.route == "/").unwrap().scripts;
+    let all: Vec<String> = first.into_iter().chain(rest).collect();
+    let want: Vec<String> = scripts[1..].iter().map(|s| format!("/docs/{s}")).collect();
+    assert_eq!(all, want);
+
+    let small = read(&cfg.out_dir, "one/index.html");
+    assert!(!small.contains("data-krate-preload"), "{small}");
+    assert!(small.contains("modulepreload"), "{small}");
+}

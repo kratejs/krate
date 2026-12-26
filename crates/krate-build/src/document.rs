@@ -455,11 +455,8 @@ impl Shell {
             out.push('\n');
         }
         for s in doc.preloads {
-            let _ = writeln!(
-                out,
-                "<link rel=\"modulepreload\" href=\"{}\">",
-                escape::html_attr(s)
-            );
+            out.push_str(&krate_bundler::app::module_preload(s));
+            out.push('\n');
         }
         out.push_str("</head>\n<body");
         let mut merged_body: std::collections::BTreeMap<String, String> =

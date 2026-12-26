@@ -381,10 +381,18 @@ pub struct Document<'d> {
     pub stylesheets: &'d [String],
     /// The web fonts the page preloads.
     pub fonts: &'d [crate::fonts::FontPreload],
-    /// Module preload URLs.
+    /// Module preload URLs of the head.
     pub preloads: &'d [String],
     /// The script tags at the end of the body.
     pub scripts: &'d str,
+}
+
+/// The link that preloads a module.
+pub fn module_preload(url: &str) -> String {
+    format!(
+        "<link rel=\"modulepreload\" href=\"{}\">",
+        krate_diag::escape::html_attr(url)
+    )
 }
 
 /// The document a build writes without hooks: the head content, the
@@ -408,7 +416,8 @@ pub fn default_document(doc: &Document<'_>) -> String {
         head.push('\n');
     }
     for s in doc.preloads {
-        head.push_str(&format!("<link rel=\"modulepreload\" href=\"{s}\">\n"));
+        head.push_str(&module_preload(s));
+        head.push('\n');
     }
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n{head}</head>\n<body>\n<div id=\"root\">{}</div>\n{}</body>\n</html>\n",
@@ -4151,6 +4160,12 @@ pub fn content_hash(bytes: &[u8]) -> String {
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+/// The module preloads a page's head has at most. A hundred of them share the
+/// connection with the stylesheets the first paint waits for, and the browser
+/// handles their responses before it paints (`fetchpriority=low` only helps
+/// with the first). The boot script adds the others after the paint.
+const HEAD_PRELOADS: usize = 6;
+
 /// What every page of a build is written with.
 #[derive(Clone, Copy)]
 struct PageWriter<'a> {
@@ -4322,17 +4337,28 @@ fn write_page(
             .collect()
     };
     let style_urls = urls_of(&stylesheets);
-    let preloads: Vec<String> = scripts
+    let mut preloads: Vec<String> = scripts
         .iter()
         .skip(1)
         .chain(&eager)
         .map(|s| root_url(s))
         .collect();
+    // In a template the links load nothing until js/boot.js moves them.
+    let later: String = match boot {
+        Some(_) if preloads.len() > HEAD_PRELOADS => {
+            let links: String = preloads
+                .drain(HEAD_PRELOADS..)
+                .map(|s| module_preload(&s))
+                .collect();
+            format!("<template data-krate-preload>{links}</template>\n")
+        }
+        _ => String::new(),
+    };
     let script = entry.map_or_else(String::new, |e| {
         let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
-                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
+                "{later}<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"{}></script>\n",
                 src(&boot.path),
                 src(&e.path),
                 // Read by js/router.js; a page the build settled has none.
