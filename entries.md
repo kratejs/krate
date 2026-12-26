@@ -71,6 +71,18 @@ the hosted checks on the earlier revision.
   both modes, including five Alt+T paths. Shift+T stays inactive.
   The historical 48-page roster remains unavailable. Keep these probes
   separate.
+- Window visibility now reaches both script engines. QuickJS and
+  compiled pages each emitted one visibilitychange per transition,
+  stayed hidden during a navigation and remained visible on focus loss
+  alone in the renderer tests. The original Windows test timed out on
+  the first hidden transition.
+- The Windows input run on 253473ffe passed 16 checks and failed six.
+  A Unicode packet could insert a replacement character before an emoji.
+  The keyboard driver now leaves those packets to the UTF-16 decoder
+  and recovers missing scan codes from the current layout. The input
+  probe targets a focused edit field for both context menus and verifies
+  the cursor on the test window's input queue when the desktop gives
+  no identifiable shape.
 - The note, table, error and modal fixtures matched Chromium in 17 focus
   steps on Apple silicon. Each step checks the blue focus indicator and
   inspects the native accessibility adapter. Screen reader testing is

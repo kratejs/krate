@@ -40,6 +40,16 @@ fn minimizing_and_restoring_notify_the_document_once_per_transition() {
             s.query(v, state).as_deref(),
             Ok(r#"["visible",false,[["hidden",true,true,true,true,false],["visible",false,true,true,true,false]]]"#)
         );
+        // A new document starts hidden without a spurious change event.
+        s.send(w, WindowEvent::Visible(false));
+        s.desktop(move |d| d.navigate(v, "/?next")).expect("navigate");
+        s.hears("Navigated v1 /?next");
+        assert_eq!(s.query(v, state).as_deref(), Ok(r#"["hidden",true,[]]"#));
+        s.send(w, WindowEvent::Visible(true));
+        assert_eq!(
+            s.query(v, state).as_deref(),
+            Ok(r#"["visible",false,[["visible",false,true,true,true,false]]]"#)
+        );
     });
 }
 

@@ -530,6 +530,7 @@ impl Page {
     /// Hiding or minimizing a window changes every document in it, even
     /// when a new document starts while the window is still hidden.
     pub fn set_visible(&mut self, visible: bool) {
+        self.hear();
         self.net.hidden.set(!visible);
         let Some(doc) = &mut self.doc else { return };
         self.script.environment_changed(doc, false);

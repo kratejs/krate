@@ -1299,6 +1299,7 @@ impl Host for Bridge {
             f64::from(u8::from(self.0.dark.get())),
             krate_doc::preference_bits(),
             krate_doc::pointer_code(),
+            f64::from(u8::from(self.0.net.hidden.get())),
         ]
     }
     fn scroll_to(&self, x: f64, y: f64) {

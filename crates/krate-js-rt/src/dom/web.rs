@@ -583,8 +583,16 @@ impl<'g> Ctx<'g> {
         !dm.frames.borrow().is_empty() || dm.hooks.wanted.get() || dm.hooks.observing.get()
     }
 
-    /// The size or the colour scheme of the viewport changed.
+    /// The size, visibility or colour scheme of the viewport changed.
     pub fn environment_changed(&'g self, resized: bool) {
+        let hidden = page_hidden(host(self));
+        if dom(self).hidden.replace(hidden) != hidden {
+            let document = node(self, host(self).document());
+            let kind = self.atom("visibilitychange");
+            let event = make_event(self, H::Event, kind, true, false, V::Undef);
+            let _ = event.and_then(|ev| dispatch(self, document, trust(self, ev)?));
+            self.run_jobs();
+        }
         if resized {
             let window = V::Obj(self.global());
             let _ = fire(self, window, H::UiEvent, "resize", false);

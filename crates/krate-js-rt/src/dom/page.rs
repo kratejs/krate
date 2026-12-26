@@ -33,6 +33,7 @@ impl<'g> Ctx<'g> {
         late: &'static [Late],
     ) {
         let _ = self.dom.set(Box::new(Dom {
+            hidden: Cell::new(page_hidden(&*over)),
             host: over,
             wrappers: RefCell::default(),
             listeners: RefCell::default(),

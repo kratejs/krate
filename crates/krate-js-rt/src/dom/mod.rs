@@ -265,6 +265,8 @@ pub struct Dom<'g> {
     /// The fingers that are down: identifier, what it went down on, place, force.
     fingers: RefCell<Vec<(u64, NodeId, f64, f64, f64)>>,
     ready: Cell<&'static str>,
+    /// Last visibility reported to the document.
+    hidden: Cell<bool>,
     /// The names of the handler properties of events.
     on: RefCell<FastMap<Atom, Atom>>,
     hooks: web::Hooks<'g>,

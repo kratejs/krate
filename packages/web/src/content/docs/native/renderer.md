@@ -174,15 +174,20 @@ of the system covers it. Updates replace it together with the shell.
   own.
 - Screen readers: roles, names, states, live regions and text of the pages, the menu
   bar, and the menus and dialogs the renderer draws, over AT-SPI on Linux, UI
-  Automation on Windows and the accessibility API of macOS. Checked with a client of
-  AT-SPI and against the tree of Chromium; no screen reader has been tried, and the
-  Windows and macOS sides have not run yet.
+  Automation on Windows and the accessibility API of macOS. The note, table,
+  error and modal fixtures check names, roles, state and focus against
+  Chromium and inspect each native adapter. Screen reader checks remain open.
 - Input methods in `input` and `textarea`: the text is underlined while it is
   composed, and the page hears the events in the order of Chromium. Dead keys and
   compose sequences. On Linux the method of the X server (XIM), which IBus and
   fcitx offer.
 - Files dropped onto a view from another program, with their paths.
 - Global shortcuts, the theme and the screens.
+- On a visibility change reported by the window, the document updates
+  `hidden` and `visibilityState` and sends `visibilitychange`. Minimizing
+  and restoring are separate transitions. Moving keyboard focus alone does
+  not hide the page. Rebuild compiled pages to include this behavior and
+  the correction to the Shift and Alt flags in input events.
 - On Windows a pen and fingers: `pointerType` and pressure, scrolling by finger
   with a fling and `touch-action`, the events of a tap in the order of Chromium,
   the context menu, text selection and drag and drop for a finger that rests,

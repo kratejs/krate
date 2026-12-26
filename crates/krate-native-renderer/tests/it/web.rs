@@ -53,10 +53,40 @@ const PAGE: &str = r#"<style>#pop{top:150px}#editor{height:20px}</style>
 <button id=fill>fill</button> <button id=into>into</button> <button id=prefill>prefill</button>
 <input id=filled> <input id=typed> <input id=masked> <input id=again> <input id=undone> <input id=prefilled>
 <button id=twice>twice</button><p id=changes></p><p id=presses></p>
-<p id=toggles></p><p id=chosen></p><p id=records></p>"#;
+<p id=toggles></p><p id=chosen></p><p id=records></p><p id=visibility></p>"#;
 
 fn entry() -> Entry {
     user
+}
+
+#[test]
+fn minimizing_and_restoring_reach_the_compiled_page() {
+    use krate_native_renderer::window::WindowEvent;
+
+    let dir = app_of("visibility", Some(entry()), r#""index.html":"compiled""#);
+    play_in(dir, false, &[("/", PAGE)], |s| {
+        let (w, v) = s.open("/");
+        text(s, v, "visibility", "visible false;");
+        let read = "document.getElementById('visibility').textContent";
+        s.send(w, WindowEvent::Visible(false));
+        s.send(w, WindowEvent::Visible(false));
+        assert_eq!(
+            s.query(v, read).as_deref(),
+            Ok(r#""visible false;hidden true;""#)
+        );
+        s.send(w, WindowEvent::Visible(true));
+        s.send(w, WindowEvent::Visible(true));
+        assert_eq!(
+            s.query(v, read).as_deref(),
+            Ok(r#""visible false;hidden true;visible false;""#)
+        );
+        s.send(w, WindowEvent::Visible(false));
+        s.desktop(move |d| d.navigate(v, "/?next")).expect("navigate");
+        s.hears("Navigated v1 /?next");
+        text(s, v, "visibility", "hidden true;");
+        s.send(w, WindowEvent::Visible(true));
+        text(s, v, "visibility", "hidden true;visible false;");
+    });
 }
 
 #[test]

@@ -3,6 +3,11 @@
 const say = (id, text) => {
   document.getElementById(id).textContent += text + ';';
 };
+const visibility = () => document.visibilityState + ' ' + document.hidden;
+say('visibility', visibility());
+document.addEventListener('visibilitychange', (e) => {
+  if (e.target === document && e.isTrusted && e.bubbles && !e.cancelable) say('visibility', visibility());
+});
 for (const id of ['pop', 'inner']) {
   document.getElementById(id).addEventListener('toggle', (e) => say('toggles', id + ' ' + e.newState));
 }

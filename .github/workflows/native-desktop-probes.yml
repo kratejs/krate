@@ -138,6 +138,17 @@ jobs:
           cargo test --locked -p krate-native --test it webless:: | tee desktop-evidence/diagnostics.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' desktop-evidence/diagnostics.log
 
+      - name: Recheck SVG labels, focus, modifiers, menus and document visibility
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
+          grep -Fq '8 passed; 0 failed' desktop-evidence/document.log
+          cargo test --locked -p krate-js-rt --features doc --test it user_events_preserve_document_modifiers | tee desktop-evidence/modifiers.log
+          grep -Fq '1 passed; 0 failed' desktop-evidence/modifiers.log
+          cargo test --locked -p krate-native-renderer --test it -- minimizing_and_restoring_ a_right_click_and_a_long_press_ | tee desktop-evidence/pages.log
+          grep -Fq '3 passed; 0 failed' desktop-evidence/pages.log
+
       - uses: ./.github/actions/icons-check
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4

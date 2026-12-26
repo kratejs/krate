@@ -290,7 +290,7 @@ const eventually = async (what, ask) => {
   throw new Error(`${what}; last: ${JSON.stringify(last)}`);
 };
 
-const VK = { Back: 8, Tab: 9, Enter: 13, Shift: 0xa0, Control: 17, Escape: 27, Delete: 46 };
+const VK = { Back: 8, Tab: 9, Enter: 13, Shift: 0xA0, Control: 17, Escape: 27, Delete: 46 };
 const vk = (key) => VK[key] ?? key.toUpperCase().charCodeAt(0);
 const press = async (key, ...held) => {
   for (const h of held) await ps({ do: 'key', vk: vk(h), flags: 0 });
