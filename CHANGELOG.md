@@ -48,6 +48,8 @@ A security fix for pages cached with `revalidate`, API routes on scriptc, and fi
   no second link, and `preloadLimit` counts the fonts of a page, not of each stylesheet.
 - **Error pages.** Each route group can have its own `error.tsx`, `404.tsx` or other status page.
 - **Hydration.** `useSyncExternalStore` uses its server snapshot on the server and for the first render, as React does.
+- **`krate dev`.** An edit that lands while a not-found page is made no longer answers with a bare "404 page not found",
+  and pages built by `--eager` stay when the system tells late of files that did not change, as macOS does.
 - **Mac disk images.** Packaging an app as a `.dmg` no longer fails now and then with "No space left on device".
 
 ## 0.7.0-alpha.7 (2026-12-25)

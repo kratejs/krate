@@ -560,6 +560,26 @@ async fn eager_builds_every_page_before_serving() {
     dev.stop().await;
 }
 
+/// The system may tell of the files late that were written before the server
+/// started: no page is dropped for one its build has read as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_news_of_unchanged_files_drops_no_page() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start(dir.path(), true).await;
+    let files = ["index.tsx", "about.tsx", "404.tsx", "blog/[slug].tsx"];
+    for file in files {
+        let path = dev.root.join("src/pages").join(file);
+        assert!(path.is_file(), "{file}");
+        dev.site.inner().changed([path].into(), false).await;
+        let st = dev.state().await;
+        assert_eq!(st["pages"].as_array().unwrap().len(), 5, "{file}: {st}");
+    }
+    dev.stop().await;
+}
+
 /// Alternating saves, as an editor's autosave makes them: after the last
 /// one the next reads see it, and an open tab's last event names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1678,6 +1698,14 @@ async fn an_edit_between_build_and_render_leaves_the_page() {
     assert!(dev.get("/").await.body.contains("late"));
     dev.site.inner().drop_all().await;
     assert!(dev.site.page("/").is_some());
+    dev.stop().await;
+
+    // The page for a missing URL too.
+    let dir = site();
+    let dev = Dev::start(dir.path(), false).await;
+    dev.site.prepare_status(404, "/none/").await;
+    dev.site.inner().drop_all().await;
+    assert!(dev.site.status_page(404, "/none/").is_some());
     dev.stop().await;
 }
 

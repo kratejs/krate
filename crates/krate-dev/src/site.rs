@@ -63,6 +63,24 @@ fn written_at(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::symlink_metadata(p).ok()?.modified().ok()
 }
 
+/// The sources of pages that are built together: their digests and when they
+/// were written, by [`source_as_built`] for the page.
+type Sources = HashMap<PathBuf, (blake3::Hash, std::time::SystemTime)>;
+
+fn sources(targets: &[Target]) -> Sources {
+    let files: BTreeSet<&PathBuf> = targets.iter().map(|t| &t.route.source).collect();
+    files
+        .into_iter()
+        .filter_map(|p| Some((p.clone(), script_digest(p).zip(written_at(p))?)))
+        .collect()
+}
+
+/// A page's source as it was before its build, unless it was written since.
+fn source_as_built(all: &Sources, source: &Path) -> Option<(blake3::Hash, std::time::SystemTime)> {
+    let was = *all.get(source)?;
+    (written_at(source) == Some(was.1)).then_some(was)
+}
+
 fn batch_scripts(files: &[PathBuf]) -> HashMap<&PathBuf, blake3::Hash> {
     if files.len() > 64 {
         return HashMap::new();
@@ -153,6 +171,8 @@ pub struct Inner {
     /// before the same request renders it, and the file in the output is only
     /// the page's shell.
     prepared: Mutex<HashMap<String, Arc<Page>>>,
+    /// The same for status pages, by their key.
+    prepared_status: Mutex<HashMap<String, Arc<Ready>>>,
     pub session: Arc<DevSession>,
     pub hub: Arc<Hub>,
     sched: Scheduler,
@@ -243,6 +263,7 @@ impl DevSite {
             edited: Mutex::default(),
             broken: Mutex::default(),
             prepared: Mutex::default(),
+            prepared_status: Mutex::default(),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
             started_at: crate::hub::now_ms(),
@@ -1767,7 +1788,23 @@ impl Inner {
         else {
             return;
         };
-        let _ = self.ensure(t, HIGH).await;
+        let key = t.key.clone();
+        let built = self.ensure(t, HIGH).await;
+        let mut all = self.prepared_status.lock().expect("prepared status");
+        match built {
+            Ok(r) => all.insert(key, r),
+            Err(_) => all.remove(&key),
+        };
+    }
+
+    /// The status page for a path, as [`Inner::ensure_status`] left it: an
+    /// edit since may have dropped its entry.
+    fn status_ready(&self, code: u16, path: &str) -> Option<Arc<Ready>> {
+        let t = self.session.status_target(code, path)?;
+        self.ready(&t.key).or_else(|| {
+            let all = self.prepared_status.lock().expect("prepared status");
+            all.get(&t.key).cloned()
+        })
     }
 
     /// Writes the site files (and the Pagefind index) for the current
@@ -1935,25 +1972,27 @@ impl Inner {
             let batch_len = pending.len();
             self.note_written(&pending);
             let session = self.session.clone();
-            let (built_targets, results, digests) = tokio::task::spawn_blocking(move || {
-                let results = session.build_set(&pending);
-                let files: BTreeSet<PathBuf> = results
-                    .iter()
-                    .filter_map(|r| r.as_ref().ok())
-                    .flat_map(|b| b.inputs.iter().cloned())
-                    .collect();
-                use rayon::prelude::*;
-                let digests: HashMap<PathBuf, Option<blake3::Hash>> = files
-                    .into_par_iter()
-                    .map(|p| {
-                        let d = std::fs::read(&p).ok().map(|b| blake3::hash(&b));
-                        (p, d)
-                    })
-                    .collect();
-                (pending, results, digests)
-            })
-            .await
-            .unwrap_or_default();
+            let (built_targets, results, digests, sources) =
+                tokio::task::spawn_blocking(move || {
+                    let sources = sources(&pending);
+                    let results = session.build_set(&pending);
+                    let files: BTreeSet<PathBuf> = results
+                        .iter()
+                        .filter_map(|r| r.as_ref().ok())
+                        .flat_map(|b| b.inputs.iter().cloned())
+                        .collect();
+                    use rayon::prelude::*;
+                    let digests: HashMap<PathBuf, Option<blake3::Hash>> = files
+                        .into_par_iter()
+                        .map(|p| {
+                            let d = std::fs::read(&p).ok().map(|b| blake3::hash(&b));
+                            (p, d)
+                        })
+                        .collect();
+                    (pending, results, digests, sources)
+                })
+                .await
+                .unwrap_or_default();
             let mut ok = 0usize;
             let mut e = self.entries.lock().expect("entries");
             for (t, r) in built_targets.into_iter().zip(results) {
@@ -1972,7 +2011,7 @@ impl Inner {
                         let page = request_time_page(&self.out, &built);
                         State::Ready(Arc::new(Ready {
                             built,
-                            source: None,
+                            source: source_as_built(&sources, &t.route.source),
                             page,
                             digests,
                         }))
@@ -2005,10 +2044,11 @@ impl Inner {
     /// what `krate dev` in Go does at startup).
     pub async fn build_eagerly(self: &Arc<Self>) -> (usize, usize) {
         let session = self.session.clone();
-        let (targets, results, digests) = tokio::task::spawn_blocking(move || {
+        let (targets, results, digests, sources) = tokio::task::spawn_blocking(move || {
             let t0 = Instant::now();
             let targets = session.all_targets();
             let t1 = Instant::now();
+            let sources = sources(&targets);
             let results = session.build_set_in(&targets, true);
             let t2 = Instant::now();
             // Pages share most inputs: read each file once.
@@ -2033,7 +2073,7 @@ impl Inner {
                     t2.elapsed()
                 );
             }
-            (targets, results, digests)
+            (targets, results, digests, sources)
         })
         .await
         .expect("eager build");
@@ -2053,7 +2093,7 @@ impl Inner {
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,
-                        source: None,
+                        source: source_as_built(&sources, &t.route.source),
                         page,
                         digests,
                     }))
@@ -2408,28 +2448,26 @@ impl Site for DevSite {
     }
 
     fn status_page(&self, code: u16, path: &str) -> Option<PathBuf> {
-        let t = self.0.session.status_target(code, path)?;
-        let r = self.0.ready(&t.key)?;
+        let r = self.0.status_ready(code, path)?;
         Some(self.0.out.join(&r.built.html_file))
     }
 
     fn status_ssr_page(&self, code: u16, path: &str) -> Option<Arc<Page>> {
-        let t = self.0.session.status_target(code, path)?;
-        let r = self.0.ready(&t.key)?;
-        r.page.clone()
+        self.0.status_ready(code, path)?.page.clone()
     }
 
     fn prepare_status<'a>(&'a self, code: u16, path: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.0.ensure_status(code, path).await;
+            let ready = self.0.status_ready(code, path);
+            let page = ready.and_then(|r| r.page.clone());
             if let Some(t) = self.0.session.status_target(code, path)
-                && (t.mode != "ssg" || self.0.ready(&t.key).is_some_and(|r| r.page.is_some()))
+                && (t.mode != "ssg" || page.is_some())
             {
                 let why = format!(
                     "{} renders per request",
                     self.0.session.rel(&t.route.source)
                 );
-                let page = self.0.ready(&t.key).and_then(|r| r.page.clone());
                 self.0.start_sidecar_for(page.as_ref(), &why);
             }
         })
