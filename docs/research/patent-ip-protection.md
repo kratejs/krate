@@ -2,6 +2,9 @@
 
 Research date: 30 November 2026. Based on `origin/dev` at `e1e56c1e`.
 
+Compiler paths and features below refer to that historical Go revision.
+The 0.7 compiler lives in `crates/` and no longer supports Go components.
+
 **This is research, not legal advice.** I am not a patent attorney or solicitor.
 Section 7 lists the points where a UK patent attorney or IP solicitor should be
 consulted before money is spent or a deadline is relied on. Items marked

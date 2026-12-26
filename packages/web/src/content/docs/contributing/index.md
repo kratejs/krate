@@ -11,87 +11,34 @@ sidebar:
 
 # Contributing
 
-Krate is built in the open. Contributions are welcome!
-
-This section covers the development workflow and how Krate works internally. If
-you just want to build a site, start with [Getting Started](/docs/getting-started/).
-
-| Page | What it covers |
-|------|----------------|
-| [Architecture](/docs/contributing/architecture/) | The compiler pipeline, markdown, CSS, search, and typed-routes internals |
-| [Rendering internals](/docs/contributing/rendering/) | Static shells, regions, and the SSR/ISR sidecar |
-| [Writing docs](/docs/contributing/docs/) | Authoring, frontmatter, and style conventions for this site |
-
 ## Repository layout
 
-```
-packages/
-  compiler/      Go compiler (lexer, parser, bundler, renderer, build pipeline)
-  runtime/       Client runtime - signals, hydration, SPA router, resources, context
-  components/    Built-in UI components (shadcn/ui-style)
-  core/          npm CLI wrapper (@krate/core)
-  web/           This documentation website
-  core-*/        Per-platform binaries (built in CI, published to npm)
-examples/        Docs + feature demo site (also used by the integration tests)
-scripts/         Build tooling (platform packages, docfind WASM, versioning)
-```
+The Rust workspace in `crates/` contains the compiler, CLI, server and desktop
+shell. See [Architecture](/docs/contributing/architecture/). The npm wrapper is
+in `packages/core`. Browser code lives in `packages/runtime` and the documentation
+site in `packages/web`. The Go compiler in `packages/compiler` is deprecated.
 
 ## Development workflow
 
-Build the compiler:
+Use Rust 1.98 or later and the pnpm version listed in `package.json`.
+From the repository root, build the packages before compiling the CLI.
 
 ```sh
-cd packages/compiler
-go build -o krate.exe ./cmd/krate
-```
-
-Run the example site in dev mode:
-
-```sh
-pnpm dev    # runs krate dev against examples/
+pnpm install --frozen-lockfile
+pnpm build
+cargo build -p krate-cli
+./target/debug/krate-rs build examples
 ```
 
 ## Testing
 
-```sh
-go test ./...                              # all unit + integration tests
-go test ./internal/build/ -v               # full project build integration test
-go vet ./...
-```
-
-Test suites of note:
-
-- `internal/lexer/lexer_test.go` - lexer unit tests
-- `internal/parser/parser_test.go` - parser unit tests + edge cases
-- `internal/renderer/renderer_test.go` - renderer unit tests
-- `internal/css/*` - CSS DCE, minification, and `@import` tests
-- `internal/build/build_test.go` - full project build integration test
-- `internal/plugin/jsplugin_test.go` - JS community plugin runtime (QuickJS)
-- `internal/docfind/docfind_test.go` - in-process WASM index build + search
-- `internal/gohost/*_test.go` - Go host (API routes + components) build, scan, and render tests
+Run `cargo test --workspace` for Rust and `pnpm test:js` for JavaScript.
+For a focused run, use `cargo test -p krate-serve --test it streaming::`.
+Add integration tests as modules of the crate's `tests/it/main.rs`.
+They share a process, so leave the environment and working directory unchanged.
 
 ## CI/CD
 
-- `.github/workflows/ci.yml` - docs, version and release checks, type-check and
-  Vitest, and the install smoke tests on Ubuntu, Windows, macOS and Alpine.
-- `.github/workflows/rust-ci.yml` - the Rust compiler's tests and a real site
-  built, served, edited and deployed on Ubuntu, Windows and macOS, plus the
-  browser, Node and Preact versions. The Go compiler's tests no longer run in CI.
-- `.github/workflows/release.yml` - builds per-platform binary packages via
-  `scripts/build-platform-packages.mjs` and publishes them to npm.
-  It is started by hand and makes the `v*` tag itself.
-
-## Updating the vendored docfind WASM
-
-Krate's dev-mode docs search (and the MCP `search_docs` tool) is backed by a
-vendored copy of Microsoft's docfind (`packages/compiler/third_party/docfind`)
-compiled to WASM. Production docs builds use Pagefind by default, but docfind
-remains in use. If you change it:
-
-```sh
-rustup target add wasm32-unknown-unknown
-node scripts/build-docfind.mjs
-```
-
-Commit the regenerated `internal/docfind/embedded/*.wasm` artifacts so the repo
-builds without a Rust toolchain.
+Rust CI runs compiler tests on Linux, macOS and Windows. CI checks the JS
+packages, install process and documentation. Run `pnpm sync:docs` and
+`pnpm check:docs` after editing the [docs](/docs/contributing/docs/).
