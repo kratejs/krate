@@ -558,10 +558,9 @@ runtime: "node",              // "node" | "bun" | "deno"
 ssr: {
   streaming: false,           // force all *static* pages to streaming SSR
   ssrRuntime: "node",         // renders pages and runs actions: opon | node | bun | deno
-  rendererPort: 0,            // renderer sidecar port (0 = default)
-  timeout: 5000,              // max render time (ms)
+  timeout: 60000,             // wait for sidecar readiness in ms (minimum 5 seconds)
   maxCacheSize: 512,          // ISR in-memory cache entries
-  cacheMemory: 64,            // MB for the in-memory render and data caches, per process
+  cacheMemory: 64,            // MiB for the Rust server ISR cache
 
   middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
   apiRuntime: "node",           // API routes: opon | node | bun | deno
@@ -1272,18 +1271,20 @@ it at the same path. See [Deployment](/docs/guides/deployment/#sub-paths-and-cus
 server: {
   host: "",             // bind address for `krate serve` (default: all interfaces, for containers)
   port: 3000,           // falls back to devServer.port, then 3000
-  maxBodySize: 1048576, // request body cap in bytes (0 = defaults)
+  maxBodySize: 10485760, // request body cap in bytes (0 = defaults)
   trustProxy: false,    // honor X-Forwarded-Proto/Host/For from a reverse proxy
   trustedProxies: 1,    // reverse proxies in front of Krate (with trustProxy)
-  shutdownTimeout: 15,  // seconds in-flight requests get to finish on SIGTERM
+  shutdownTimeout: 10,  // seconds in-flight requests get to finish on SIGTERM
 },
 ```
 
 The port comes from `--port`, then the `KRATE_SERVE_PORT` and `PORT`
 environment variables (serve/start only), then `server.port` (or
 `devServer.port`); `--host` overrides `server.host` the same way
-(`KRATE_SERVE_HOST` for serve/start). Request bodies are capped
-(1 MiB for pages/middleware, 25 MiB for API routes by default). `GET /healthz`
+(`KRATE_SERVE_HOST` for serve/start). The Rust server defaults to a 10 MiB request body limit.
+The dev proxy defaults to 1 MiB. Portable deployments default to 1 MiB for
+general requests and 25 MiB for API requests. A positive `server.maxBodySize`
+overrides those defaults in bytes. `GET /healthz`
 is a liveness probe; `GET /readyz` is readiness (fails while an expected SSR
 sidecar is down). Both stay reachable at the root even under a `basePath`.
 
@@ -1303,7 +1304,7 @@ proxy of yours, `false` trusts none. See
 [Proxy trust on the serverless targets](/docs/guides/deployment/#proxy-trust-on-the-serverless-targets).
 
 On `SIGINT`/`SIGTERM`/`SIGHUP` the server stops accepting connections, lets in-flight
-requests finish for `shutdownTimeout` seconds (default 15), then stops its
+requests finish for `shutdownTimeout` seconds (default 10), then stops its
 sidecars and exits with status 0. A second signal (more than half a second
 after the first) exits immediately.
 
@@ -1382,7 +1383,7 @@ Preflight `OPTIONS` requests are answered automatically when enabled.
 ## API sidecar
 
 Forward `/api/*` to your own HTTP service. Requests are forwarded first, and a
-`404` falls through to Krate's built-in Go and TypeScript routes, so the sidecar can
+`404` falls through to Krate's built-in API routes, so the sidecar can
 own exactly the routes it wants (including dynamic segments like
 `/users/[id]`) with no route declarations.
 

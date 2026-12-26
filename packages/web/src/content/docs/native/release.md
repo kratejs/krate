@@ -230,7 +230,7 @@ profile elsewhere (`--memory` measures memory instead; see
 [Measuring memory](#measuring-memory)).
 
 Later release builds pass the profile to the Go compiler with `-pgo`.
-The profile applies only to Go host code. Without it, `krate native profile`
+The profile applies only to Go host code. In an app without Go host code, `krate native profile`
 stops with `KR7214`. A configured profile file that does not exist produces
 a note and the release build continues without it.
 

@@ -212,7 +212,8 @@ reach the page.
 ## Error pages
 
 Create `404.tsx` / `not-found.tsx` and `error.tsx` / `500.tsx` in `src/pages`
-or in any directory below it. They are ordinary components, wrapped in the
+or a nested directory. Route groups can each supply their own status pages.
+These are ordinary components, wrapped in the
 directory's layouts and written next to it (`dist/404.html`,
 `dist/blog/404.html`, `dist/blog/500.html`):
 

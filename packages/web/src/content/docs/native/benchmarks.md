@@ -49,7 +49,7 @@ paint. Versions: Krate Native at commit `eecdafa0` with WebKitGTK 2.54 (Debian
 13 packages), Electron 45.3.1 (Chromium 156) packaged with electron-builder
 26.18.0, Go 1.26.1. Tauri is not in this table: the machine has no WebKitGTK
 development files, so the Tauri app could only be type-checked here (against the
-Windows target); CI builds and measures it.
+Windows target).
 
 | App | Cold start, median (range) | Idle memory, PSS, median (range) | Processes | Installer | On disk |
 |-----|---------------------------|----------------------------------|-----------|-----------|---------|
@@ -111,7 +111,7 @@ What this does and does not say:
 node packages/benchmark/native/bench.mjs --runs 5 --idle 5
 ```
 
-It builds the `krate` CLI and `krate-memtree`, then builds, packages and runs
+The historical harness builds the Go CLI and `krate-memtree`, then builds, packages and runs
 each app, and writes `results/native-bench-<os>-<arch>.json` and `.md`. Useful
 flags: `--apps krate,electron,tauri`, `--out <dir>`, `--skip-build`,
 `--no-package`.

@@ -101,9 +101,8 @@ Set a different port:
 devServer: { port: 3210 }
 ```
 
-In `krate dev` the SSR renderer and the other sidecars listen on free loopback ports the OS
-picks, so dev servers on neighbouring ports do not collide (`ssr.rendererPort` pins the renderer).
-`krate serve` and `krate start` derive them from the server port (`port + 10` for the renderer).
+The JavaScript sidecar asks the OS for a free loopback port in `krate dev`,
+`krate serve` and `krate start`. You only need to choose the public port.
 
 ## Generated JS is larger than expected
 

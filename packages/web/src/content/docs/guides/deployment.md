@@ -543,7 +543,7 @@ CMD ["krate", "start"]
 
 `krate start` reads the port from `KRATE_SERVE_PORT` or `PORT` (platforms such
 as Heroku and Cloud Run set `PORT`). It handles `SIGTERM` by draining in-flight
-requests (15 seconds by default, `server.shutdownTimeout`), stopping its
+requests (10 seconds by default, `server.shutdownTimeout`), stopping its
 sidecars and exiting 0, so rolling deploys do not cut requests off.
 
 Behind a load balancer or reverse proxy that terminates TLS or rewrites `Host`,

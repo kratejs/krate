@@ -279,33 +279,18 @@ repository root).
 |---|---|---|
 | the server (HTTP, static files, routing), with the engines of code set to `"opon"` | always | 1 |
 | Node (or Bun, Deno), for pages rendered per request, API routes, middleware and actions | something is built for it: the settings `ssr.ssrRuntime`, `ssr.apiRuntime` and `ssr.middlewareRuntime` leave it to Node, or a file exports `runtime = "nodejs"` | 1, or the largest of `ssr.rendererWorkers`, `ssr.nodeWorkers` and `ssr.apiWorkers` (node cluster) |
-| Go API sidecar | the project has Go API routes | 1, over a Unix socket |
-| Rust API host | the project has Rust API routes | 1, over a Unix socket |
+| Go API sidecar | the project has Go API routes | 1, over a Unix socket or loopback TCP |
+| Rust API host | the project has Rust API routes | 1, over a Unix socket or loopback TCP |
 
-Only the host listens on a public port. The sidecars listen on `127.0.0.1` on
-ports derived from it (`port + 1` for the API sidecar, `port + 10` for the
-renderer; `ssr.rendererPort` pins the renderer). When that port is taken, or
-lies in the OS ephemeral port range (where outgoing connections could take it
-before the sidecar binds), a free port below that range is used instead, so two
-instances on one machine do not collide. `krate dev` skips the derived ports and always
-takes a free port below that range. Sidecars are restarted with a growing
-delay if they crash, and they exit with the host.
+Only the host listens on a public port. The JavaScript sidecar binds to
+`127.0.0.1:0` and reports the port the OS assigned. The supervisor restarts
+a crashed sidecar with an increasing delay.
 
 ### Memory
 
-The Node processes are sized to stay flat under load:
-
-- The API sidecar is one process unless `ssr.nodeWorkers` asks for more. Each
-  worker would hold its own copy of the routes, their packages and their
-  connection pools.
-- In a production build, the page server bundles and the Node API route
-  bundles import the app modules they share from chunks
-  (`.krate/server-bundles/_chunks/`, `.krate/api-node/_chunks/`), so each
-  process loads a shared module once and every page or route sees the same
-  instance of it (one database pool, one module-level cache), as in Next.js.
-  `krate dev` keeps self-contained bundles so a rebuild touches one file.
-- The Rust server limits its ISR page cache to 64 MiB by default.
-  Change `ssr.cacheMemory` to adjust the budget.
+Each Node worker has its own modules, caches and connection pools. Account
+for these copies when increasing the worker count. The Rust server limits
+its ISR page cache to 64 MiB by default. Change `ssr.cacheMemory` to adjust it.
 
 The node target is a single Node process: pages, API routes, actions and
 middleware all run in it, with no cluster. Run several instances (a systemd
@@ -403,7 +388,7 @@ is not set; `krate migrate nextjs` folds `=== "nodejs"` to `true` and `=== "edge
 ## Signals, shutdown and health
 
 - **Shutdown.** `SIGTERM` and `SIGINT` (and `SIGHUP` on `krate start`) stop accepting connections, let in-flight
-  requests finish for `server.shutdownTimeout` seconds (default 15), then exit
+  requests finish for `server.shutdownTimeout` seconds (10 by default for `krate start`, 15 for `server.mjs`), then exit
   `0` (`krate start` also stops its sidecars first). The npm `krate` launcher
   forwards these signals to the native binary. A second signal exits
   immediately. This holds for `krate start` and for `server.mjs`.
@@ -458,7 +443,7 @@ ExecStart=/usr/bin/node dist/.krate/server/server.mjs
 Environment=NODE_ENV=production PORT=3000 HOST=127.0.0.1
 EnvironmentFile=/etc/myapp.env
 Restart=on-failure
-# server.shutdownTimeout (15 s) plus a margin: systemd sends SIGTERM first.
+# server.shutdownTimeout (10 s for krate start) plus a margin: systemd sends SIGTERM first.
 TimeoutStopSec=25
 
 [Install]

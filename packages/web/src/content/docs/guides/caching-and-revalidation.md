@@ -227,8 +227,8 @@ only forwards `/__krate/ssr/health` without it.
 
 By default each `krate start` process (and each serverless instance) keeps its
 own caches. Several instances behind a load balancer then render every page once
-each, and `revalidateTag` on one leaves the others serving the old page. A shared
-cache fixes both:
+each, and `revalidateTag` on one leaves the others serving the old page. Redis can share data and distribute invalidations. Each Rust server
+still renders its own ISR pages.
 
 ```ts
 // krate.config.ts

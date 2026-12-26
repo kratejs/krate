@@ -82,8 +82,7 @@ krate native doctor [dir] [--shell <path>] [--json]
 
 - **Rust** (cargo 1.88 or newer): required only for
   [Rust host code](/docs/native/rust-host/).
-- the **Go toolchain**: required only for Go host code. Everything else, a
-  release too, needs no toolchain;
+- the **Go toolchain**: required for Go host code and Go build functions.
 - the **shell binary** and where it is (see
   [Finding the shell](/docs/native/dev/#finding-the-shell));
 - the **system webview**, asked of the shell itself (`krate-shell --doctor`

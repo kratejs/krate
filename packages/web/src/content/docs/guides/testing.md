@@ -33,7 +33,7 @@ DOM. Extract logic into modules and test with **Vitest**:
 npm i -D vitest
 ```
 
-`npx create-krate-app@latest add vitest` installs it with a config that knows the
+`npx create-krate-app@alpha add vitest` installs it with a config that knows the
 `@/` alias, a `test` script and an example test.
 
 ```ts

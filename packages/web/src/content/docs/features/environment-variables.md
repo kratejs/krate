@@ -98,8 +98,7 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 - **Plugins** - JavaScript and TypeScript plugins running in
   Opon.
 - **SSR / ISR / streaming pages** - the renderer, in Node or on Opon.
-- **`generateStaticParams`** - the embedded or bundled-runtime evaluation that
-  computes statically generated params.
+- **`generateStaticParams`** - Opon computes the route parameters at build time.
 
 In every case, on every runtime (Opon, Node, Bun, Deno) and in both
 `krate dev` and `krate serve`, `process.env` holds the shell environment plus the
@@ -167,10 +166,10 @@ limits. All are optional.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `KRATE_API_TIMEOUT` | `30s` | How long a JS/TS API route may take to return its response before it is answered with 504. A route's `export const maxDuration` overrides it. See [API routes](/docs/features/api-routes/#timeouts). |
+| `KRATE_API_TIMEOUT_MS` | `30000` | How long a JS/TS API route may take to return its response before it is answered with 504. A route's `export const maxDuration` overrides it. See [API routes](/docs/features/api-routes/#timeouts). |
 | `KRATE_GOAPI_TIMEOUT` | `15m` | Timeout for `go build` of the Go API sidecar. |
 | `KRATE_GOAPI_TIDY_TIMEOUT` | `10m` | Timeout for `go mod tidy` when `go.tidy` is enabled. |
-| `KRATE_GIT_TIMEOUT` | `60s` | Timeout for `git` reads used by `lastUpdated`/sitemap. |
+| `KRATE_GIT_TIMEOUT` | `30s` | Timeout for MCP history queries to Git. |
 | `KRATE_ICON_CACHE_DIR` | unset | Directory of fetched `<Icon>` SVGs shared by every project on the machine, read before the Iconify API is asked and written beside the project's `.krate/cache/icons`. See [`<Icon>`](/docs/features/built-in-components/). |
 | `KRATE_INSTALL_TIMEOUT` | `30m` | Timeout for `krate plugin add` package installs. |
 | `KRATE_JS_ENGINES` | CPUs, at most 8 | The most engines that run server code inside the server (`ssr.apiRuntime: "opon"` and the like). See [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon). |
@@ -179,9 +178,8 @@ limits. All are optional.
 | `OPON_JIT` | on | `0` keeps the Opon engine from compiling hot code to machine code. `krate build`, `check` and `deploy` turn it off by themselves, as their scripts are short. |
 | `KRATE_PLUGIN_MAX_FILES` | `10000` | Max files a single plugin hook may emit. |
 | `KRATE_PLUGIN_MAX_FILE_BYTES` | `67108864` | Max size of a single plugin-emitted file. |
-| `KRATE_ALLOW_UNSAFE_OUTDIR` | unset | Allow an `outDir` that is a filesystem root or the project root (normally refused). |
 
-Set a timeout to `0` (or `off`) to disable it. Other operational variables
+Other operational variables
 include `KRATE_NO_BUILD_CACHE` (skip the disk build cache) and
 `KRATE_REQUIRE_E2E=1` (turn environment-missing test skips into failures).
 

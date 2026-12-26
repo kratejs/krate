@@ -14,6 +14,9 @@ Krate ships as several packages that must stay on the same minor:
 
 ## Upgrading a project
 
+For the Rust prerelease, use the [0.7 instructions](#from-06-to-07).
+The following command installs the stable channel.
+
 ```sh
 npm install @krate/core@latest @krate/runtime@latest @krate/components@latest
 ```
@@ -41,6 +44,11 @@ npx krate build
 npx krate check --no-build
 ```
 
+- Check dynamic routes that transform a path parameter or look it up in a
+  collection. URLs outside `generateStaticParams` may need request-time
+  rendering. Review warnings before deploying to a static host.
+- Move Node built-ins out of browser modules (`KR8009`). Use `krate build --table`
+  to compare page sizes with the previous build.
 - Replace `.server.go` and `.runtime.go` components with [TSX components](/docs/features/go-components/).
   Remove `go.componentDirs`. Keep Go API routes and their helper imports.
 - Move compiler plugins with `runtime: "go"` to [JavaScript or TypeScript](/docs/guides/creating-plugins/).
@@ -533,10 +541,10 @@ Plain `<a href="/x">` and `<img src="/x">` are not rewritten. They now give a
 
 ## Prereleases
 
-Prereleases are published under a dist-tag (e.g. `beta`):
+Prereleases are published under a dist-tag such as `alpha`:
 
 ```sh
-npm install @krate/core@beta
+npm install @krate/core@alpha
 ```
 
 Pin exact versions in production. Prereleases may change config or output

@@ -20,7 +20,7 @@ A tour of the features that ship with Krate beyond the core compiler.
 | [Image Optimization](/docs/features/image-optimization/) | Compile-time WebP-first `<picture>` pipeline |
 | [Data Fetching](/docs/features/data-fetching/) | Component tiers, ISR/SSR page data, `generateStaticParams`, `createResource`, API routes |
 | [Async Server Components](/docs/features/server-components/) | `async` components that fetch per request, request APIs, `"use client"` boundaries |
-| [API Routes](/docs/features/api-routes/) | TypeScript and Go endpoints in one namespace |
+| [API Routes](/docs/features/api-routes/) | TypeScript, Go and Rust endpoints in one namespace |
 | [Go Components](/docs/features/go-components/) | Migrate removed Go components to TSX |
 | [Plugin System](/docs/features/plugins/) | JavaScript and TypeScript plugins that run in Opon, typed with `@krate/plugin` |
 | [Search](/docs/features/search/) | Docs search bar: Pagefind or JSON |

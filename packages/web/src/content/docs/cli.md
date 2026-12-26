@@ -53,7 +53,7 @@ and delegates to the same release channel as the running core package.
 krate init my-app
 krate create my-app            # alias
 krate init my-app --template krate
-npx create-krate-app@latest my-app
+npx create-krate-app@alpha my-app
 ```
 
 | Flag | Description |
@@ -96,7 +96,7 @@ light and dark theme. It is written like the `react` starter, with
 [`@krate/auth`](/docs/features/authentication/).
 
 ```sh
-npx create-krate-app@latest my-app --template dashboard
+npx create-krate-app@alpha my-app --template dashboard
 ```
 
 It runs without any service. The scaffolder makes a password and a secret for this
@@ -108,8 +108,8 @@ from Settings. The project's README says how to add sign-in providers and deploy
 ### Add-ons
 
 ```sh
-npx create-krate-app@latest my-app --with auth,drizzle   # a new project
-cd existing-app && npx create-krate-app@latest add vitest # an existing one
+npx create-krate-app@alpha my-app --with auth,drizzle   # a new project
+cd existing-app && npx create-krate-app@alpha add vitest # an existing one
 ```
 
 | Add-on | What it adds |
@@ -132,11 +132,10 @@ variables for `.env`, lines for `.gitignore`).
 
 ## `krate build`
 
-Builds the site into `outDir` (default `dist`). The build empties `outDir` first,
-so it stops with `KR8350`, before deleting anything, when `outDir` is, or
-contains, the project root, `pagesDir` or `publicDir` (for example `outDir: ".."`
-or `"."`). A directory outside the project that holds none of those, such as
-`../site-dist`, is fine.
+Builds the site into `outDir` (default `dist`). Use a dedicated output
+directory. Krate stages files before publication and checks whether the
+existing output belongs to a Krate build. It preserves unrelated files
+such as `CNAME` in a previous build.
 
 ```sh
 krate build
@@ -609,7 +608,7 @@ the packages never drift apart:
 
 ```sh
 krate upgrade                 # the newest version of your channel (see below)
-krate upgrade 0.5.1           # a specific version
+krate upgrade 0.7.0-alpha.8           # a specific version
 krate upgrade next            # a dist-tag
 krate upgrade --dry-run       # show the plan and the commands, change nothing
 krate upgrade --global        # upgrade the globally installed CLI instead
@@ -640,7 +639,7 @@ Passing a directory (`krate upgrade ./site`) targets another project. See
 ## `krate info`
 
 Prints a Markdown report to paste into a bug report: the krate version, OS and
-architecture, Go and Node versions, the package manager and its version, the
+architecture, Node version, the package manager and its version, the
 installed `@krate/*` package versions, and a short config summary (output mode,
 runtime, directories, base path, plugin names).
 
@@ -722,7 +721,7 @@ user-authored workspace. See
 
 ## `krate version`
 
-Prints the version of the native compiler binary (`krate v<version>`), which is
+Prints the version of the native compiler binary (`krate v<version> (rust)`), which is
 the code that actually runs. `krate --version` and `krate -v` do the same. When
 it differs from the `@krate/core` npm package, a warning goes to stderr; reinstall
 to get the matching platform package.
