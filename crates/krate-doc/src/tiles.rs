@@ -6,7 +6,7 @@
 use crate::filter::{self, Step};
 use crate::glyphs::{self, Text};
 use anyrender::recording::RenderCommand;
-use anyrender::{ImageRenderer, Paint, PaintScene, Scene};
+use anyrender::{ImageRenderer, MaskMode, Paint, PaintScene, Scene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use fearless_simd::{dispatch, Level, Simd};
@@ -19,6 +19,7 @@ use std::mem::discriminant;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod gradient;
 mod patch;
 mod rows;
 pub use patch::Since;
@@ -248,10 +249,24 @@ impl Frame {
                 }
             }
             item.hash.hash(&mut h);
+            if let RenderCommand::Fill(c) = &self.scene.commands[i as usize]
+                && matches!(c.brush, Paint::Gradient(_))
+            {
+                let (x, y) = gradient::anchor(self, i);
+                (x + origin.0 as i64, y + origin.1 as i64).hash(&mut h);
+            }
             if let Some(steps) = item.backdrop.as_ref().filter(|_| !item.composited) {
                 // What lies under the layer within the filter's reach
                 // shows through it, also from other layers of the frame.
                 if let Some((x, y, w, hh)) = self.backdrop_area(i, origin, size, steps) {
+                    // Scrolling can change the sampled part of a page tile.
+                    (
+                        quantize(f64::from(x) - origin.0),
+                        quantize(f64::from(y) - origin.1),
+                        w,
+                        hh,
+                    )
+                        .hash(&mut h);
                     let mut under = Vec::new();
                     self.layer_commands_in(
                         0..i,
@@ -300,10 +315,20 @@ impl Frame {
             return None;
         }
         let reach = filter::reach(steps) as f64;
-        let x0 = (shown.x0 - reach).floor() as i32;
-        let y0 = (shown.y0 - reach).floor() as i32;
-        let x1 = (shown.x1 + reach).ceil() as i32;
-        let y1 = (shown.y1 + reach).ceil() as i32;
+        // As for a composited backdrop, extend the viewport edge pixels.
+        // Sampling outside the canvas would blur white into dark pages.
+        let viewport = Rect::from_origin_size(
+            (f64::from(self.origin.0), f64::from(self.origin.1)),
+            (f64::from(self.width), f64::from(self.height)),
+        );
+        let area = shown.inflate(reach, reach).intersect(viewport);
+        if area.width() <= 0.0 || area.height() <= 0.0 {
+            return None;
+        }
+        let x0 = area.x0.floor() as i32;
+        let y0 = area.y0.floor() as i32;
+        let x1 = area.x1.ceil() as i32;
+        let y1 = area.y1.ceil() as i32;
         Some((x0, y0, (x1 - x0) as u32, (y1 - y0) as u32))
     }
 }
@@ -1605,6 +1630,37 @@ fn raster(
                 continue;
             }
             let item = &frame.items[i as usize];
+            // The CPU backend treats luminance as alpha. Convert the
+            // composited mask on this tile before applying it to the layer.
+            if let RenderCommand::PushMaskLayer(mask) = &frame.scene.commands[i as usize]
+                && mask.mode == MaskMode::Luminance
+            {
+                let list: Vec<_> = (i + 1..item.pair).collect();
+                let mut pixels = Vec::new();
+                raster(
+                    renderer,
+                    frame,
+                    &list,
+                    origin,
+                    size,
+                    depth + 1,
+                    false,
+                    &mut pixels,
+                );
+                // The channels are already multiplied by alpha.
+                for pixel in pixels.chunks_exact_mut(4) {
+                    let luma = (2126 * u32::from(pixel[0])
+                        + 7152 * u32::from(pixel[1])
+                        + 722 * u32::from(pixel[2])
+                        + 5000)
+                        / 10000;
+                    pixel.fill(luma as u8);
+                }
+                let image = picture(pixels, size.0, size.1, (0.0, 0.0));
+                pictures.insert(i, (None, Some(image)));
+                skip_to = item.pair + 1;
+                continue;
+            }
             if item.filter.is_none() && (item.backdrop.is_none() || item.composited) {
                 continue;
             }
@@ -1714,6 +1770,25 @@ fn raster(
                     continue;
                 }
                 let cmd = &frame.scene.commands[i as usize];
+                if let RenderCommand::Fill(fill) = cmd
+                    && gradient::fill(painter, fill, frame, i, origin, size)
+                {
+                    continue;
+                }
+                if let RenderCommand::PushMaskLayer(mask) = cmd
+                    && let Some((_, Some(image))) = pictures.get(&i)
+                {
+                    painter.push_mask_layer(
+                        mask.fill,
+                        MaskMode::Alpha,
+                        shift * mask.transform,
+                        &mask.clip,
+                    );
+                    painter.draw_image(image.image.as_ref(), Affine::IDENTITY);
+                    painter.pop_layer();
+                    skip_to = frame.items[i as usize].pair + 1;
+                    continue;
+                }
                 let RenderCommand::PushLayer(c) = cmd else {
                     if !text.as_ref().is_some_and(|text| text.draw(painter, i)) {
                         replay(painter, cmd, shift);
@@ -1770,7 +1845,14 @@ fn raster(
 }
 
 /// A recorded scene in one raster, its text drawn as that of tiles is.
-pub(crate) fn raster_scene(scene: Scene, width: u32, height: u32, scale: f64) -> Vec<u8> {
+pub(crate) fn raster_scene(
+    mut scene: Scene,
+    width: u32,
+    height: u32,
+    scale: f64,
+    page_origin: (i64, i64),
+) -> Vec<u8> {
+    let layers = split_layers(&mut scene);
     let items = describe(&scene, (width, height), scale);
     let commands: Vec<u32> = (0..items.len() as u32).collect();
     let frame = Frame {
@@ -1781,9 +1863,9 @@ pub(crate) fn raster_scene(scene: Scene, width: u32, height: u32, scale: f64) ->
         clear: false,
         origin: (0, 0),
         region: (width, height),
-        page_origin: (0, 0),
+        page_origin,
         scale,
-        layers: Vec::new(),
+        layers,
     };
     let mut renderer = VelloCpuImageRenderer::new(width, height);
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);

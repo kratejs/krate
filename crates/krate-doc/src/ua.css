@@ -12,10 +12,11 @@ input,
 select,
 button,
 textarea {
+    appearance: auto;
     font-size: 13.3333px;
     font-weight: normal;
     font-style: normal;
-    font-family: sans-serif;
+    font-family: Arial, sans-serif;
     color: FieldText;
     text-align: start;
     margin: 0;
@@ -26,22 +27,36 @@ textarea {
     display: inline-block;
 }
 
+fieldset {
+    border-color: light-dark(#efefef, #6b6b6b);
+}
+
+fieldset > legend:first-of-type {
+    inline-size: fit-content;
+}
+
 /* The closed state: sized and drawn by the engine. */
 select {
     display: inline-block;
-    appearance: auto;
     box-sizing: border-box;
     border: 1px solid light-dark(#767676, #858585);
     padding: 0;
-    background-color: Field;
+    background-color: light-dark(#fff, #3b3b3b);
     white-space: pre;
     overflow: clip;
+}
+
+/* A closed select draws just its label. Options still have computed styles. */
+select option,
+select optgroup {
+    display: block;
 }
 
 /* Sized as in browsers; the bar, the track and the thumb are drawn by the
    engine. */
 progress,
 meter {
+    appearance: auto;
     display: inline-block;
     box-sizing: border-box;
     block-size: 1em;
@@ -56,13 +71,29 @@ meter {
     inline-size: 5em;
 }
 
+input[type="search"] {
+    box-sizing: border-box;
+}
+
+input[type="color" i] {
+    box-sizing: border-box;
+    width: 50px;
+    height: 27px;
+    color: ButtonText;
+    background-color: light-dark(#efefef, #6b6b6b);
+    border: 1px solid light-dark(#000, #fff);
+    overflow: clip;
+    cursor: default;
+}
+
 input[type="range"] {
     width: 129px;
     height: 16px;
     margin: 2px;
     padding: 0;
     border: 0;
-    background-color: transparent;
+    color: light-dark(#101010, #fff);
+    background-color: light-dark(#fff, #3b3b3b);
 }
 
 button,
@@ -71,6 +102,7 @@ input[type="reset"],
 input[type="button"] {
     box-sizing: border-box;
     color: ButtonText;
+    background-color: light-dark(#efefef, #6b6b6b);
     border: 2px outset ButtonBorder;
     border-radius: 0;
     padding: 1px 6px;
@@ -79,21 +111,25 @@ input[type="button"] {
 
 input,
 textarea {
-    border: 2px inset;
+    border: 2px inset light-dark(#767676, #858585);
+    background-color: light-dark(#fff, #3b3b3b);
     padding: 1px 2px;
 }
 
 textarea {
     padding: 2px;
     border-width: 1px;
+    border-style: solid;
+    overflow: auto;
+    resize: both;
 }
 
 input[type="checkbox"],
 input[type="radio"] {
-    /* Drawn by the engine, which then ignores author padding and borders. */
-    appearance: auto;
-    width: 13px;
-    height: 13px;
+    /* Intrinsic dimensions come from the native widget, if present. */
+    width: auto;
+    height: auto;
+    box-sizing: border-box;
     padding: 0;
     border: 0;
     background-color: transparent;
@@ -105,9 +141,40 @@ input[type="radio"] {
     margin: 3px 3px 0 5px;
 }
 
-input[type="file"] {
+input[type="file"],
+input[type="image"] {
+    appearance: none;
+    background-color: transparent;
     border: none;
     padding: 0;
+}
+
+input:disabled,
+textarea:disabled {
+    color: light-dark(#545454, #aaa);
+    border-color: rgb(118 118 118 / 30%);
+}
+
+input:disabled:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="image"])),
+textarea:disabled {
+    background-color: light-dark(rgb(239 239 239 / 30%), rgb(59 59 59 / 30%));
+}
+
+input[type="range"]:disabled {
+    background-color: transparent;
+    color: #c5c5c5;
+}
+
+button:disabled,
+input:is([type="button"], [type="submit"], [type="reset"], [type="color" i]):disabled {
+    color: light-dark(rgb(16 16 16 / 30%), rgb(255 255 255 / 30%));
+    background-color: light-dark(rgb(239 239 239 / 30%), rgb(19 1 1 / 30%));
+    border-color: light-dark(rgb(118 118 118 / 30%), rgb(195 195 195 / 30%));
+}
+
+select:disabled {
+    color: light-dark(#808080, #aaa);
+    border-color: rgb(118 118 118 / 30%);
 }
 
 /* A dialog opened with showModal(): Chromium's sheet. The top layer is

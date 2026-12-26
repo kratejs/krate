@@ -46,6 +46,18 @@ impl Rounding {
     }
 }
 
+impl crate::node::Node {
+    /// Krate patch: offset of the unsnapped border-box origin. A shared
+    /// table border must be centred before rounding its own outer edges.
+    pub fn border_box_subpixel_offset(&self) -> Point<f32> {
+        let own = self.layout_data().rounding.own;
+        if !own.x.is_finite() || !own.y.is_finite() {
+            return Point::ZERO;
+        }
+        Point { x: own.x - round(own.x), y: own.y - round(own.y) }
+    }
+}
+
 fn round(value: f32) -> f32 {
     (value + 0.5).floor()
 }
@@ -181,6 +193,25 @@ impl LayoutPassState<'_> {
             own: at,
             current: true,
         };
+        // Krate patch: the ordinary (horizontal) rounding pass must also
+        // preserve the fractional origin of text, as writing_mode.rs does.
+        let offset = Point {
+            x: at.x + unrounded.border.left + unrounded.padding.left
+                - (round(at.x) + layout.border.left + layout.padding.left),
+            y: at.y + unrounded.border.top + unrounded.padding.top
+                - (round(at.y) + layout.border.top + layout.padding.top),
+        };
+        if let Some(element) = node.element_data_mut() {
+            if let Some(inline) = element.inline_layout_data.as_mut() {
+                inline.content_box_subpixel_offset = offset;
+            }
+            if let Some(marker) = element.list_item_data.as_mut() {
+                marker.content_box_subpixel_offset = offset;
+            }
+            if let Some(editor) = element.text_input_data_mut() {
+                editor.content_box_subpixel_offset = offset;
+            }
+        }
         self.doc.nodes.work.rounded.add(1);
         if changed && !is_sticky {
             self.doc.forget_place_in_parent(id);

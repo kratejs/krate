@@ -11,7 +11,11 @@ use crate::style::Brush;
 use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
 use core::ops::Range;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
+#[cfg(feature = "libm")]
+#[allow(unused_imports)]
+use core_maths::CoreFloat;
 use parlance::BidiLevel;
 use parley_engine::shape::Whitespace;
 use parley_engine::{ShapedRun, ShapedSlice, ShapedText};
@@ -186,6 +190,36 @@ pub(crate) struct LayoutItem {
     pub(crate) bidi_level: BidiLevel,
 }
 
+// Krate patch: the block's zero glyph determines the minimum advance.
+// Each span can override the interval. Only layouts with tabs allocate this.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TabStops {
+    pub(crate) unit: f32,
+    pub(crate) minimum: f32,
+    pub(crate) intervals: Vec<f32>,
+}
+
+impl TabStops {
+    pub(crate) fn advance(&self, style: u16, x: f32) -> f32 {
+        let interval = self.intervals[style as usize];
+        if interval <= 0.0 || !interval.is_finite() {
+            return 0.0;
+        }
+        // Chromium starts a preserved tab at the first layout unit at
+        // or after the preceding text. Its interval remains fractional.
+        // A single rounding error in the accumulated glyph advances can
+        // put a grid-aligned position one float above its intended value.
+        let start = (x / self.unit).next_down().ceil() * self.unit;
+        let offset = start % interval;
+        let mut advance = if offset < 0.0 { -offset } else { interval - offset };
+        // Go one more stop when less than 0.5ch remains.
+        if advance < self.minimum {
+            advance += interval;
+        }
+        advance + (start - x)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutData<B: Brush> {
     // General settings (directly from the "builder")
@@ -205,6 +239,7 @@ pub(crate) struct LayoutData<B: Brush> {
 
     // Output of shaping (input to line breaking)
     pub(crate) shaped_text: ShapedText,
+    pub(crate) tabs: Option<Box<TabStops>>,
     pub(crate) runs: Vec<RunData>,
     pub(crate) items: Vec<LayoutItem>,
 
@@ -258,6 +293,7 @@ impl<B: Brush> Default for LayoutData<B> {
             style_metrics: Vec::new(),
             inline_boxes: Vec::new(),
             shaped_text: ShapedText::new(),
+            tabs: None,
             runs: Vec::new(),
             items: Vec::new(),
             lines: Vec::new(),
@@ -293,6 +329,7 @@ impl<B: Brush> LayoutData<B> {
         self.style_metrics.clear();
         self.inline_boxes.clear();
         self.shaped_text.clear();
+        self.tabs = None;
         self.runs.clear();
         self.items.clear();
         self.lines.clear();
@@ -316,6 +353,7 @@ impl<B: Brush> LayoutData<B> {
             style_metrics,
             inline_boxes,
             shaped_text,
+            tabs,
             runs,
             items,
             alignment_setting,
@@ -341,6 +379,7 @@ impl<B: Brush> LayoutData<B> {
         settle(style_metrics, &mut to.style_metrics);
         settle(inline_boxes, &mut to.inline_boxes);
         shaped_text.settle_into(&mut to.shaped_text);
+        to.tabs = tabs.take();
         settle(runs, &mut to.runs);
         settle(items, &mut to.items);
         to.alignment_setting = *alignment_setting;
@@ -602,7 +641,7 @@ impl ContentWidthsMeasurer {
 
                     if run_spacing.is_zero() {
                         self.measure_text_run::<B, false>(
-                            &layout_data.styles,
+                            layout_data,
                             slice,
                             run_spacing,
                             can_hang,
@@ -610,7 +649,7 @@ impl ContentWidthsMeasurer {
                         );
                     } else {
                         self.measure_text_run::<B, true>(
-                            &layout_data.styles,
+                            layout_data,
                             slice,
                             run_spacing,
                             can_hang,
@@ -655,12 +694,13 @@ impl ContentWidthsMeasurer {
     #[inline(always)]
     fn measure_text_run<B: Brush, const SPACED: bool>(
         &mut self,
-        styles: &[Style<B>],
+        layout: &LayoutData<B>,
         slice: ShapedSlice<'_>,
         spacing: Spacing,
         can_hang: bool,
         is_rtl: bool,
     ) {
+        let styles = &layout.styles;
         let clusters = slice.shaped_clusters();
         let characters = slice.characters_in(slice.char_range());
         let characters_start = slice.char_range().start;
@@ -694,9 +734,8 @@ impl ContentWidthsMeasurer {
                     continue;
                 }
                 if SPACED {
-                    gap = spacing
-                        .gaps(whitespace, cluster.is_default_ignorable())
-                        .after;
+                    // Krate patch: use the same inline object rule as wrapping.
+                    gap = spacing.gaps(cluster).after;
                 }
             } else if skip_atom {
                 // The next line starts after the whole newline atom.
@@ -717,8 +756,14 @@ impl ContentWidthsMeasurer {
                     advance += gap;
                 }
             }
+            // Krate patch: tab stops are relative to each line's origin.
+            if whitespace == Whitespace::Tab && let Some(tabs) = &layout.tabs {
+                advance = tabs.advance(character.style_index, self.running_min_width);
+                self.running_max_width += tabs.advance(character.style_index, self.running_max_width);
+            } else {
+                self.running_max_width += advance;
+            }
             self.running_min_width += advance;
-            self.running_max_width += advance;
 
             // A cluster hangs if all of its characters hang. Its first character is checked via the
             // cached flags so the common case never touches `characters`.

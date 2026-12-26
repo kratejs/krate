@@ -155,6 +155,22 @@ impl LineWidth {
         Self::Length(NonNegativeLength::zero())
     }
 
+    /// Krate patch: Chromium scales text-stroke keywords with the font
+    /// size. Keep ordinary borders on their fixed CSS pixel widths.
+    pub fn parse_text_stroke_width(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Self, ParseError> {
+        use crate::values::specified::length::NoCalcLength;
+        let units = match Self::parse(context, input)? {
+            Self::Thin => 1.0,
+            Self::Medium => 3.0,
+            Self::Thick => 5.0,
+            width @ Self::Length(_) => return Ok(width),
+        };
+        Ok(Self::Length(NoCalcLength::from_em(units / 48.0).into()))
+    }
+
     fn parse_quirky(
         context: &ParserContext,
         input: &mut Parser,

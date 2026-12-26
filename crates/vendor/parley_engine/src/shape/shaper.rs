@@ -364,7 +364,10 @@ fn shape_segment(
             // with `char_indices`, push each char individually via `.chars` with a cluster index
             // that matches its `infos` counterpart. This allows us to lookup `infos` via cluster
             // index in `data.rs`.
-            buffer.push(ch.into(), i as u32);
+            // Krate patch: give a preserved tab an invisible space glyph.
+            // Keep the tab in the input for selection, wrapping and tab stops.
+            let glyph_char = if ch == '\t' { ' ' } else { ch };
+            buffer.push(glyph_char.into(), i as u32);
         }
 
         buffer.set_pre_context(&text[..range.byte_range.start]);

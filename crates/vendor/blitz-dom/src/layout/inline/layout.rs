@@ -25,6 +25,60 @@ use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
 use crate::stylo_to_parley;
 
+// Krate patch: rebreak short paragraphs without reshaping. Keep the number
+// of lines, available space for alignment and the original CSS box width.
+// Leave forced breaks and float-shaped lines to the normal pass.
+fn wrap_paragraph(
+    layout: &mut parley::Layout<impl parley::style::Brush>,
+    text: &str,
+    width: f32,
+    style: style::values::computed::TextWrapStyle,
+) -> bool {
+    use style::values::computed::TextWrapStyle::{Balance, Pretty};
+    let count = layout.len();
+    if !matches!(style, Balance | Pretty)
+        || count < 2
+        || count > if style == Balance { 6 } else { 64 }
+        || !width.is_finite() || width <= 0.0
+        // Atomic inlines have already been sized. Floats need a separate
+        // placement pass which a paragraph rebreak cannot perform.
+        || layout.inline_boxes().any(|b| b.kind == parley::InlineBoxKind::CustomOutOfFlow)
+        || layout.lines().any(|l| {
+            let m = l.metrics();
+            m.inline_min_coord != 0.0 || (m.inline_max_coord - width).abs() > 0.01
+                || matches!(l.break_reason(), BreakReason::Explicit | BreakReason::Emergency)
+        })
+    {
+        return false;
+    }
+
+    if style == Pretty {
+        if !super::pretty::reflow(layout, text, width) {
+            return false;
+        }
+    } else {
+        // Find the smallest measure that still fits. Cap the work even
+        // for extreme CSS widths, where a float may stop getting smaller.
+        let mut low = 0.0;
+        let mut high = width;
+        for _ in 0..16 {
+            if high - low <= 1.0 / 64.0 {
+                break;
+            }
+            let mid = (high + low) * 0.5;
+            layout.break_all_lines(Some(mid));
+            if layout.len() == count && !layout.lines().any(|l| l.break_reason() == BreakReason::Emergency) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        layout.break_all_lines(Some(high));
+    }
+    layout.align_to_width(width);
+    true
+}
+
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
 /// Taffy's convention is that the parent subtracts a child's margins from the available space
 /// before passing it to the child, and that the child does not subtract them again.
@@ -551,6 +605,7 @@ impl LayoutPassState<'_> {
                     style.effective_display().inside(),
                     DisplayInside::Flow | DisplayInside::FlowRoot
                 );
+                let is_flex = style.effective_display().inside() == DisplayInside::Flex;
                 let baseline_source = box_style.slow_clone_baseline_source();
                 let uses_last_baseline = match baseline_source {
                     BaselineSource::Auto => is_flow,
@@ -623,6 +678,14 @@ impl LayoutPassState<'_> {
                             } else {
                                 baseline
                             };
+                            // Krate patch: centering an inline flex item can leave
+                            // half a layout unit in its exported baseline. Drop
+                            // the remainder before it contributes to line height.
+                            let baseline = if is_flex {
+                                (baseline * 64.0).trunc() / 64.0
+                            } else {
+                                baseline
+                            };
                             (margin.top + baseline) * scale
                         })
                     } else {
@@ -675,7 +738,11 @@ impl LayoutPassState<'_> {
                 let min_content_width = if available_space.width == AvailableSpace::MaxContent {
                     content_sizes.min
                 } else {
-                    super::strut::min_content_in_boxes(&mut inline_layout.layout, content_sizes.min)
+                    super::strut::min_content_in_boxes(
+                        &mut inline_layout.layout,
+                        &inline_layout.text,
+                        content_sizes.min,
+                    )
                 };
                 let max_content_width = content_sizes.max;
 
@@ -1080,6 +1147,18 @@ impl LayoutPassState<'_> {
                 }
             }
             breaker.finish();
+        }
+
+        // Krate patch: the previous line bottoms belong to the greedy
+        // layout. The rebroken lines have no floats, so their own height
+        // already includes all of the space they consume.
+        if inline_layout.layout.len() > 1
+            && let Some(s) = self.nodes[node_id].primary_styles()
+            && s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
+            && wrap_paragraph(&mut inline_layout.layout, &inline_layout.text, max_advance, s.get_inherited_text().text_wrap_style)
+        {
+            #[cfg(feature = "floats")]
+            { line_count_so_far = 0; }
         }
 
         // Propagate the height consumed by floats placed within this container to the

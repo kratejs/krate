@@ -1,9 +1,11 @@
-use super::ElementCx;
-use kurbo::{BezPath, Circle, Ellipse, Point, Rect, Shape, SvgArc, Vec2};
+use super::{ElementCx, insets_from_taffy_rect};
+use crate::kurbo_css::{CssBox, NonUniformRoundedRectRadii};
+use kurbo::{Affine, BezPath, Circle, Ellipse, Insets, Point, Rect, Shape, SvgArc, Vec2};
+use peniko::Fill;
 use style::values::computed::basic_shape::{BasicShape, ClipPath};
-use style::values::computed::{Angle, CSSPixelLength, LengthPercentage};
+use style::values::computed::{Angle, BorderCornerRadius, CSSPixelLength, LengthPercentage};
 use style::values::generics::basic_shape::{
-    ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
+    ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference, FillRule,
     GenericBasicShape, GenericPathOrShapeFunction, GenericShapeCommand, GenericShapeRadius,
     ShapeBox, ShapeGeometryBox,
 };
@@ -41,97 +43,109 @@ impl ElementCx<'_, '_> {
         Some(Rect::new(x0, y0, x1.max(x0), y1.max(y0)))
     }
 
-    /// Compute the clip-path BezPath (if any) for this element.
-    /// Returns `None` if clip-path is `none` or unsupported.
-    pub(super) fn clip_path_shape(&self) -> Option<BezPath> {
+    /// Krate patch: return the path in device pixels, with its own fill rule.
+    /// A geometry box alone follows the curved edges of the box, whereas a
+    /// shape uses its rectangle as the origin and percentage basis.
+    pub(super) fn clip_path_shape(&self) -> Option<(BezPath, Fill)> {
         match self.style.get_clip_path() {
-            ClipPath::None => None,
-            ClipPath::Url(_) => {
-                // URL references (e.g. `clip-path: url(#myClip)`) are not yet supported
-                None
-            }
-            ClipPath::Shape(basic_shape, geometry_box) => {
-                let reference_box = self.resolve_geometry_box(geometry_box);
-                self.basic_shape_to_path(basic_shape, reference_box)
+            ClipPath::None | ClipPath::Url(_) => None,
+            ClipPath::Shape(shape, geometry_box) => {
+                let fill = match shape.as_ref() {
+                    GenericBasicShape::Polygon(polygon) => polygon.fill,
+                    GenericBasicShape::PathOrShape(GenericPathOrShapeFunction::Path(path)) => {
+                        path.fill
+                    }
+                    GenericBasicShape::PathOrShape(GenericPathOrShapeFunction::Shape(shape)) => {
+                        shape.fill
+                    }
+                    _ => FillRule::Nonzero,
+                };
+                let reference = self
+                    .reference_rect(geometry_box)
+                    .scale_from_origin(1.0 / self.scale);
+                let mut path = self.basic_shape_to_path(shape, reference)?;
+                path.apply_affine(Affine::scale(self.scale));
+                Some((
+                    path,
+                    if fill == FillRule::Evenodd {
+                        Fill::EvenOdd
+                    } else {
+                        Fill::NonZero
+                    },
+                ))
             }
             ClipPath::Box(geometry_box) => {
-                let reference_box = self.resolve_geometry_box(geometry_box);
-                Some(Rect::from(reference_box).into_path(0.1))
+                let path = match geometry_box {
+                    ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => {
+                        self.frame.padding_box_path()
+                    }
+                    ShapeGeometryBox::FillBox
+                    | ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) => {
+                        self.frame.content_box_path()
+                    }
+                    ShapeGeometryBox::ShapeBox(ShapeBox::MarginBox) => {
+                        self.reference_rect(geometry_box).into_path(0.1)
+                    }
+                    _ => self.frame.border_box_path(),
+                };
+                Some((path, Fill::NonZero))
             }
         }
     }
 
-    /// Resolve a ShapeGeometryBox to a concrete rectangle (x, y, width, height) in scaled pixels
-    ///
-    /// For SVG elements without associated CSS layout box, the used value for content-box and padding-box is fill-box and for border-box and margin-box is stroke-box.
-    /// For elements with associated CSS layout box, the used value for fill-box is content-box and for stroke-box and view-box is border-box.
-    fn resolve_geometry_box(&self, geometry_box: &ShapeGeometryBox) -> ReferenceBox {
+    fn reference_rect(&self, geometry_box: &ShapeGeometryBox) -> Rect {
         match geometry_box {
-            ShapeGeometryBox::ElementDependent
-            | ShapeGeometryBox::StrokeBox
-            | ShapeGeometryBox::ViewBox
-            | ShapeGeometryBox::ShapeBox(ShapeBox::BorderBox) => ReferenceBox {
-                x: 0.0,
-                y: 0.0,
-                width: self.frame.border_box.width() / self.scale,
-                height: self.frame.border_box.height() / self.scale,
-            },
-            ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => {
-                let padding_box = self.frame.padding_box();
-                ReferenceBox {
-                    x: self.frame.border_width.x0 / self.scale,
-                    y: self.frame.border_width.y0 / self.scale,
-                    width: padding_box.width() / self.scale,
-                    height: padding_box.height() / self.scale,
-                }
-            }
+            ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => self.frame.padding_box(),
             ShapeGeometryBox::FillBox | ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) => {
-                let content_box = self.frame.content_box();
-                ReferenceBox {
-                    x: (self.frame.border_width.x0 + self.frame.padding_width.x0) / self.scale,
-                    y: (self.frame.border_width.y0 + self.frame.padding_width.y0) / self.scale,
-                    width: content_box.width() / self.scale,
-                    height: content_box.height() / self.scale,
-                }
+                self.frame.content_box()
             }
             ShapeGeometryBox::ShapeBox(ShapeBox::MarginBox) => {
-                // Margin box is not tracked in CssBox, fall back to border box
-                ReferenceBox {
-                    x: 0.0,
-                    y: 0.0,
-                    width: self.frame.border_box.width() / self.scale,
-                    height: self.frame.border_box.height() / self.scale,
-                }
+                let margin = self
+                    .node
+                    .final_layout()
+                    .margin
+                    .map(|m| f64::from(m) * self.scale);
+                self.frame.border_box + insets_from_taffy_rect(margin)
             }
+            _ => self.frame.border_box,
         }
     }
 
     /// Convert a CSS basic-shape to a kurbo BezPath
-    fn basic_shape_to_path(
-        &self,
-        shape: &BasicShape,
-        reference_box: ReferenceBox,
-    ) -> Option<BezPath> {
-        let w = reference_box.width;
-        let h = reference_box.height;
-        let ox = reference_box.x;
-        let oy = reference_box.y;
+    fn basic_shape_to_path(&self, shape: &BasicShape, reference_box: Rect) -> Option<BezPath> {
+        let w = reference_box.width();
+        let h = reference_box.height();
+        let ox = reference_box.x0;
+        let oy = reference_box.y0;
 
         match shape {
             GenericBasicShape::Circle(circle) => {
                 let (cx, cy) = resolve_position(&circle.position, w, h, ox, oy);
-                let r = resolve_shape_radius(&circle.radius, w, h, cx - ox, cy - oy);
+                // A circle percentage is relative to the normalized diagonal.
+                let r = match &circle.radius {
+                    GenericShapeRadius::Length(lp) => {
+                        resolve_lp(&lp.0, w.hypot(h) / std::f64::consts::SQRT_2)
+                    }
+                    radius => {
+                        let x = axis_radius(radius, w, cx - ox);
+                        let y = axis_radius(radius, h, cy - oy);
+                        match radius {
+                            GenericShapeRadius::ClosestSide => x.min(y),
+                            GenericShapeRadius::FarthestSide => x.max(y),
+                            _ => x.hypot(y),
+                        }
+                    }
+                };
                 Some(Circle::new(Point::new(cx, cy), r).into_path(0.1))
             }
             GenericBasicShape::Ellipse(ellipse) => {
                 let (cx, cy) = resolve_position(&ellipse.position, w, h, ox, oy);
-                let rx = resolve_shape_radius(&ellipse.semiaxis_x, w, h, cx - ox, cy - oy);
-                let ry = resolve_shape_radius(&ellipse.semiaxis_y, h, w, cy - oy, cx - ox);
+                let rx = axis_radius(&ellipse.semiaxis_x, w, cx - ox);
+                let ry = axis_radius(&ellipse.semiaxis_y, h, cy - oy);
                 Some(Ellipse::new(Point::new(cx, cy), (rx, ry), 0.0).into_path(0.1))
             }
             GenericBasicShape::Polygon(polygon) => {
                 let mut path = BezPath::new();
-                let _fill = &polygon.fill;
                 let coords = &polygon.coordinates;
 
                 if coords.is_empty() {
@@ -165,8 +179,20 @@ impl ElementCx<'_, '_> {
                 let x1 = (ox + w - right).max(x0);
                 let y1 = (oy + h - bottom).max(y0);
 
-                // TODO: Support border-radius on inset()
-                Some(kurbo::Rect::new(x0, y0, x1, y1).into_path(0.1))
+                // Chromium resolves percentages in "round" against the
+                // reference box, then fits the corners to the inset rectangle.
+                let rect = Rect::new(x0, y0, x1, y1);
+                let radius = |r: &BorderCornerRadius| {
+                    Vec2::new(resolve_lp(&r.0.width.0, w), resolve_lp(&r.0.height.0, h))
+                };
+                let round = &inset_rect.round;
+                let radii = NonUniformRoundedRectRadii {
+                    top_left: radius(&round.top_left),
+                    top_right: radius(&round.top_right),
+                    bottom_right: radius(&round.bottom_right),
+                    bottom_left: radius(&round.bottom_left),
+                };
+                Some(CssBox::new(rect, Insets::ZERO, Insets::ZERO, 0.0, radii).border_box_path())
             }
             GenericBasicShape::PathOrShape(path_or_shape) => match path_or_shape {
                 GenericPathOrShapeFunction::Path(path) => svg_path_to_bezpath(
@@ -198,27 +224,7 @@ impl ElementCx<'_, '_> {
     }
 }
 
-/// A resolved reference box in scaled pixel coordinates
-#[derive(Clone, Copy)]
-struct ReferenceBox {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-impl From<ReferenceBox> for kurbo::Rect {
-    fn from(reference_box: ReferenceBox) -> Self {
-        kurbo::Rect::new(
-            reference_box.x,
-            reference_box.y,
-            reference_box.x + reference_box.width,
-            reference_box.y + reference_box.height,
-        )
-    }
-}
-
-/// Resolve a LengthPercentage value against a basis length (already scaled)
+/// Resolve a length or percentage in CSS pixels.
 fn resolve_lp(lp: &LengthPercentage, basis: f64) -> f64 {
     let basis_css = CSSPixelLength::new(basis as f32);
     lp.resolve(basis_css).px() as f64
@@ -242,40 +248,14 @@ fn resolve_position(
     }
 }
 
-/// Resolve a shape radius keyword or length value
-fn resolve_shape_radius(
-    radius: &GenericShapeRadius<LengthPercentage>,
-    primary_size: f64,
-    secondary_size: f64,
-    center_offset_primary: f64,
-    center_offset_secondary: f64,
-) -> f64 {
+/// An ellipse resolves each keyword against the two sides on that axis.
+fn axis_radius(radius: &GenericShapeRadius<LengthPercentage>, size: f64, center: f64) -> f64 {
+    let a = center.abs();
+    let b = (size - center).abs();
     match radius {
-        GenericShapeRadius::Length(lp) => resolve_lp(&lp.0, primary_size),
-        GenericShapeRadius::ClosestSide => center_offset_primary
-            .min(primary_size - center_offset_primary)
-            .min(center_offset_secondary)
-            .min(secondary_size - center_offset_secondary)
-            .max(0.0),
-        GenericShapeRadius::FarthestSide => center_offset_primary
-            .max(primary_size - center_offset_primary)
-            .max(center_offset_secondary)
-            .max(secondary_size - center_offset_secondary),
-
-        GenericShapeRadius::FarthestCorner => {
-            let dp = center_offset_primary.max(primary_size - center_offset_primary);
-            let ds = center_offset_secondary.max(secondary_size - center_offset_secondary);
-            dp.hypot(ds)
-        }
-        GenericShapeRadius::ClosestCorner => {
-            let dp = center_offset_primary
-                .min(primary_size - center_offset_primary)
-                .max(0.0);
-            let ds = center_offset_secondary
-                .min(secondary_size - center_offset_secondary)
-                .max(0.0);
-            dp.hypot(ds)
-        }
+        GenericShapeRadius::Length(lp) => resolve_lp(&lp.0, size),
+        GenericShapeRadius::ClosestSide | GenericShapeRadius::ClosestCorner => a.min(b),
+        GenericShapeRadius::FarthestSide | GenericShapeRadius::FarthestCorner => a.max(b),
     }
 }
 
@@ -371,7 +351,6 @@ fn svg_path_to_bezpath<Angle: Copy, N>(
                 arc_size,
                 rotate,
             } => {
-                // SVG arc commands are complex; approximate as a line for now
                 let p = resolve_endpoint(point, cur, &resolve_x, &resolve_y);
                 let svg_arc = SvgArc {
                     from: cur,
@@ -380,20 +359,15 @@ fn svg_path_to_bezpath<Angle: Copy, N>(
                         x: resolve_x(&radii.rx),
                         y: resolve_y(radii.ry.as_ref().unwrap_or(&radii.rx)),
                     },
-                    x_rotation: resolve_angle(rotate),
-                    large_arc: match arc_size {
-                        ArcSize::Large => true,
-                        ArcSize::Small => false,
-                    },
-                    // TODO: check mapping is correct
-                    sweep: match arc_sweep {
-                        ArcSweep::Ccw => true,
-                        ArcSweep::Cw => false,
-                    },
+                    x_rotation: resolve_angle(rotate).to_radians(),
+                    large_arc: matches!(arc_size, ArcSize::Large),
+                    sweep: matches!(arc_sweep, ArcSweep::Cw),
                 };
-                let arc = kurbo::Arc::from_svg_arc(&svg_arc)?;
-                for el in arc.append_iter(0.1) {
-                    bez.push(el);
+                if let Some(arc) = kurbo::Arc::from_svg_arc(&svg_arc) {
+                    bez.extend(arc.append_iter(0.1));
+                } else if p != cur {
+                    // Zero radii draw a line, without discarding the clip.
+                    bez.line_to(p);
                 }
                 last_control = None;
                 cur = p;

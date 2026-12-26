@@ -552,9 +552,28 @@ impl Node {
                 .is_some_and(|data| data.final_layout != taffy::Layout::new())
     }
 
+    // Krate patch: skip descendants of a hidden formatting context. A
+    // non-atomic inline and display:contents cannot contain their contents.
+    pub(crate) fn skips_contents(&self) -> bool {
+        self.primary_styles().is_some_and(|style| {
+            if style.get_box().content_visibility != style::values::computed::ContentVisibility::Hidden {
+                return false;
+            }
+            let display = style.clone_display();
+            match display.inside() {
+                DisplayInside::Flow => display.outside() == DisplayOutside::Block,
+                DisplayInside::FlowRoot | DisplayInside::Flex | DisplayInside::Grid => true,
+                _ => false,
+            }
+        })
+    }
+
     /// Krate patch: what is in this element gets no box: it is drawn as one
     /// thing.
     pub(crate) fn holds_no_boxes(&self) -> bool {
+        if self.skips_contents() {
+            return true;
+        }
         // One with `display: contents` hands what is in it to the box it is in.
         let contents = self.display_style();
         if contents.is_some_and(|display| display.inside() == DisplayInside::Contents) {
@@ -1376,7 +1395,10 @@ impl Node {
 
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
-            if crate::layout::replaced::is_replaced_element(&el.name.local) {
+            // Form controls keep their intrinsic width when blockified.
+            if crate::layout::replaced::is_replaced_element(&el.name.local)
+                || matches!(el.name.local, local_name!("input") | local_name!("textarea") | local_name!("select"))
+            {
                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
             }
             if el.name.local == local_name!("button") {
@@ -1803,6 +1825,10 @@ impl Node {
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
 
         if let Some(t) = self.transform().as_deref() {
+            // Krate patch: singular transforms have no visible hit region.
+            if t.determinant() == 0.0 {
+                return None;
+            }
             let p = t.inverse() * kurbo::Point::new(x as f64 * scale, y as f64 * scale);
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
@@ -2438,6 +2464,16 @@ impl Node {
             }
 
             line_rect.map(|mut rect| {
+                // Krate patch: an inline with only descendants on this line
+                // still uses its own font metrics and vertical alignment. A
+                // smaller child or an inline-block cannot shrink the box.
+                if content_area.is_none_or(|area| !area.3)
+                    && let Some(index) = layout.styles().iter().position(|s| s.brush.id == self.id)
+                    && let Ok(index) = u16::try_from(index)
+                    && let Some((baseline, metrics)) = line.span_geometry(index)
+                {
+                    content_area = Some((baseline, metrics.ascent, metrics.descent, true));
+                }
                 if let Some((baseline, ascent, descent, _)) = content_area {
                     // Blink rounds a font's ascent and descent to whole CSS
                     // pixels for this box.

@@ -2,7 +2,7 @@
 
 use std::ops::{Index, IndexMut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use blitz_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
@@ -51,6 +51,8 @@ pub struct NodeTree {
     pub(crate) sticky: Mutex<Vec<NodeId>>,
     /// Krate patch: see `crate::shadow`. Never goes back to false.
     pub(crate) has_shadow_roots: bool,
+    /// Krate patch: a pseudo-element has used counters or quotes.
+    pub(crate) has_counted_content: AtomicBool,
     /// Krate patch: see `marks`.
     pub(crate) marks: Marks,
     /// Krate patch: see `layout::block_runs`.
@@ -76,6 +78,7 @@ impl NodeTree {
             verified: 0,
             sticky: Mutex::default(),
             has_shadow_roots: false,
+            has_counted_content: AtomicBool::new(false),
             marks: Marks::default(),
             block_runs: Default::default(),
             float_keys: Default::default(),

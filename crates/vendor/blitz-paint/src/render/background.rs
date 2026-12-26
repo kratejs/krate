@@ -137,6 +137,24 @@ impl ElementCx<'_, '_> {
         let last_clip = *get_cyclic(&bg_styles.background_clip.0, layer_count - 1);
         let background_clip: BoxModelBox = last_clip.into();
 
+        // Krate patch: background images blend with the lower layers and
+        // color of this element, never with the page behind it.
+        let blends = &bg_styles.background_blend_mode.0;
+        // Stylo shares this type with mix-blend-mode. Plus-lighter is
+        // only valid for mix-blend-mode, so ignore such a background list.
+        let blend_images = !blends.contains(&crate::blend::StyloBlendMode::PlusLighter)
+            && blends.iter().take(layer_count).any(|b| *b != crate::blend::StyloBlendMode::Normal);
+        let isolated = self.context.layer_manager.maybe_push_layer(
+            scene,
+            blend_images && self.context.canvas_background_node_id != Some(self.node.id),
+            BlendMode::default(),
+            ALMOST_OPAQUE,
+            self.transform,
+            &self.frame.border_box,
+            None,
+            None,
+        );
+
         // Draw background color (if any)
         let mut text_run = last_clip == StyloBackgroundClip::Text;
         if text_run {
@@ -165,7 +183,11 @@ impl ElementCx<'_, '_> {
             self.context.layer_manager.maybe_with_layer(
                 scene,
                 true,
-                peniko::BlendMode::default(),
+                if blend_images {
+                    crate::blend::convert_blend_mode(*get_cyclic(blends, idx))
+                } else {
+                    BlendMode::default()
+                },
                 1.0,
                 self.transform,
                 &background_clip_path,
@@ -179,6 +201,7 @@ impl ElementCx<'_, '_> {
         if text_run {
             self.end_text_clip_group(scene);
         }
+        self.context.layer_manager.maybe_pop_layer(scene, isolated);
     }
 
     /// Starts an isolated group for `background-clip: text` layers; layers drawn
@@ -653,29 +676,23 @@ impl ElementCx<'_, '_> {
         }
 
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
-        let bounding_box = self.frame.border_box.bounding_box();
         let current_color = self.style.clone_color();
 
         let (gradient, gradient_transform) = to_peniko_gradient(
             gradient,
             tile_rect,
-            bounding_box,
             self.scale,
             &current_color,
         );
         let brush = anyrender::Paint::Gradient(&gradient);
 
-        let transform = base_transform.then_translate(Vec2 {
-            x: x.translate,
-            y: y.translate,
-        });
-
         for hc in 0..y.count {
             for wc in 0..x.count {
-                let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.stride,
-                    y: hc as f64 * y.stride,
-                });
+                // Krate patch: offsets are in the element's coordinate system.
+                let transform = base_transform * Affine::translate((
+                    x.translate + wc as f64 * x.stride,
+                    y.translate + hc as f64 * y.stride,
+                ));
 
                 scene.fill(
                     peniko::Fill::NonZero,
@@ -985,7 +1002,8 @@ fn gradient_axis_tiling(
             }
         }
         NoRepeat => AxisTiling {
-            translate: origin_start + bg_pos,
+            // Krate patch: a single gradient tile starts on a device pixel.
+            translate: (origin_start + bg_pos).round(),
             rect_len: tile_len,
             count: 1,
             stride: 0.0,

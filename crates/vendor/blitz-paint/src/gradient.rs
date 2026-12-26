@@ -1,5 +1,6 @@
-use crate::color::{Color, ToColorColor};
-use color::DynamicColor;
+use crate::color::ToColorColor;
+use color::{ColorSpaceTag, DynamicColor, HueDirection};
+use style::color::mix::{ColorInterpolationMethod, HueInterpolationMethod};
 use kurbo::{self, Affine, Point, Rect, Vec2};
 use peniko::{self, ColorStop, Gradient, LinearGradientPosition, SweepGradientPosition};
 use style::color::AbsoluteColor;
@@ -48,7 +49,6 @@ type ConicGradient<'a> = (
 pub(crate) fn to_peniko_gradient(
     gradient: &StyloGradient,
     origin_rect: Rect,
-    bounding_box: Rect,
     scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
@@ -58,12 +58,13 @@ pub(crate) fn to_peniko_gradient(
             direction,
             items,
             flags,
+            color_interpolation_method,
             // compat_mode,
             ..
         } => linear_gradient(
             (direction, items, *flags),
             origin_rect,
-            bounding_box,
+            *color_interpolation_method,
             scale,
             current_color,
         ),
@@ -72,29 +73,32 @@ pub(crate) fn to_peniko_gradient(
             position,
             items,
             flags,
+            color_interpolation_method,
             // compat_mode,
             ..
-        } => radial_gradient((shape, position, items, *flags), origin_rect, current_color),
+        } => radial_gradient((shape, position, items, *flags), origin_rect, *color_interpolation_method, scale, current_color),
         GenericGradient::Conic {
             angle,
             position,
             items,
             flags,
+            color_interpolation_method,
             ..
-        } => conic_gradient((angle, position, items, *flags), origin_rect, current_color),
+        } => conic_gradient((angle, position, items, *flags), origin_rect, *color_interpolation_method, current_color),
     }
 }
 
 fn linear_gradient(
     gradient: LinearGradient,
     rect: Rect,
-    bounding_box: Rect,
+    method: ColorInterpolationMethod,
     scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (direction, items, flags) = gradient;
 
-    let center = bounding_box.center();
+    // Krate patch: each tile has its own gradient line.
+    let center = rect.center();
     let (start, end) = match direction {
         LineDirection::Angle(angle) => {
             let angle = -angle.radians64() + std::f64::consts::PI;
@@ -128,7 +132,12 @@ fn linear_gradient(
                 VerticalPositionKeyword::Top => (rect.y1, rect.y0),
                 VerticalPositionKeyword::Bottom => (rect.y0, rect.y1),
             };
-            (Point::new(start_x, start_y), Point::new(end_x, end_y))
+            // The line is perpendicular to the diagonal between the
+            // other two corners. The named corner projects to the end.
+            let w = end_x - start_x;
+            let h = end_y - start_y;
+            let half = Vec2::new(h, w) * (w * h / (w * w + h * h).max(f64::MIN_POSITIVE));
+            (center - half, center + half)
         }
     };
 
@@ -141,6 +150,7 @@ fn linear_gradient(
         peniko::Extend::Pad
     });
 
+    set_interpolation(&mut gradient, method);
     let (first_offset, last_offset) = resolve_length_color_stops(
         current_color,
         items,
@@ -161,6 +171,8 @@ fn linear_gradient(
 fn radial_gradient(
     gradient: RadialGradient,
     rect: Rect,
+    method: ColorInterpolationMethod,
+    scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (shape, position, items, flags) = gradient;
@@ -172,98 +184,79 @@ fn radial_gradient(
         peniko::Extend::Pad
     });
 
-    let (width_px, height_px) = (
-        resolve_gradient_length(&position.horizontal, rect.width()),
-        resolve_gradient_length(&position.vertical, rect.height()),
-    );
-
-    let gradient_scale: Option<Vec2> = match shape {
+    // Krate patch: resolve lengths in CSS pixels. Circular corner
+    // distances use the hypotenuse, even for off-center gradients.
+    let width = rect.width() / scale;
+    let height = rect.height() / scale;
+    let x = resolve_gradient_length(&position.horizontal, width);
+    let y = resolve_gradient_length(&position.vertical, height);
+    let extent = |kind: ShapeExtent| {
+        let near = matches!(kind, ShapeExtent::ClosestSide | ShapeExtent::ClosestCorner | ShapeExtent::Contain);
+        let corner = matches!(kind, ShapeExtent::FarthestCorner | ShapeExtent::ClosestCorner | ShapeExtent::Cover);
+        let distance = |p: f64, size: f64| {
+            let (a, b) = (p.abs(), (size - p).abs());
+            if near { a.min(b) } else { a.max(b) }
+        };
+        (distance(x, width), distance(y, height), near, corner)
+    };
+    let (rx, ry) = match shape {
         GenericEndingShape::Circle(circle) => {
-            let scale = match circle {
-                GenericCircle::Extent(extent) => match extent {
-                    ShapeExtent::FarthestSide => width_px
-                        .max(rect.width() - width_px)
-                        .max(height_px.max(rect.height() - height_px)),
-                    ShapeExtent::ClosestSide => width_px
-                        .min(rect.width() - width_px)
-                        .min(height_px.min(rect.height() - height_px)),
-                    ShapeExtent::FarthestCorner => {
-                        (width_px.max(rect.width() - width_px)
-                            + height_px.max(rect.height() - height_px))
-                            * 0.5_f64.sqrt()
-                    }
-                    ShapeExtent::ClosestCorner => {
-                        (width_px.min(rect.width() - width_px)
-                            + height_px.min(rect.height() - height_px))
-                            * 0.5_f64.sqrt()
-                    }
-                    _ => 0.0,
-                },
+            let r = match circle {
                 GenericCircle::Radius(radius) => radius.0.px() as f64,
-            };
-            Some(Vec2::new(scale, scale))
-        }
-        GenericEndingShape::Ellipse(ellipse) => match ellipse {
-            GenericEllipse::Extent(extent) => match extent {
-                ShapeExtent::FarthestCorner | ShapeExtent::FarthestSide => {
-                    let mut scale = Vec2::new(
-                        width_px.max(rect.width() - width_px),
-                        height_px.max(rect.height() - height_px),
-                    );
-                    if *extent == ShapeExtent::FarthestCorner {
-                        scale *= 2.0_f64.sqrt();
-                    }
-                    Some(scale)
+                GenericCircle::Extent(kind) => {
+                    let (a, b, near, corner) = extent(*kind);
+                    if corner { a.hypot(b) } else if near { a.min(b) } else { a.max(b) }
                 }
-                ShapeExtent::ClosestCorner | ShapeExtent::ClosestSide => {
-                    let mut scale = Vec2::new(
-                        width_px.min(rect.width() - width_px),
-                        height_px.min(rect.height() - height_px),
-                    );
-                    if *extent == ShapeExtent::ClosestCorner {
-                        scale *= 2.0_f64.sqrt();
-                    }
-                    Some(scale)
-                }
-                _ => None,
-            },
-            GenericEllipse::Radii(x, y) => Some(Vec2::new(
-                resolve_gradient_length(&x.0, rect.width()),
-                resolve_gradient_length(&y.0, rect.height()),
-            )),
-        },
-    };
-
-    let gradient_transform = {
-        // If the gradient has no valid scale, we don't need to calculate the color stops
-        if let Some(gradient_scale) = gradient_scale {
-            let (first_offset, last_offset) = resolve_length_color_stops(
-                current_color,
-                items,
-                CSSPixelLength::new(gradient_scale.x as f32),
-                &mut gradient,
-                repeating,
-            );
-            let scale = if repeating && gradient.stops.len() >= 2 {
-                (last_offset - first_offset) as f64
-            } else {
-                1.0
             };
-            Some(
-                Affine::scale_non_uniform(gradient_scale.x * scale, gradient_scale.y * scale)
-                    .then_translate(get_translation(position, rect)),
-            )
-        } else {
-            None
+            (r, r)
         }
+        GenericEndingShape::Ellipse(GenericEllipse::Extent(kind)) => {
+            let (a, b, _, corner) = extent(*kind);
+            let factor = if corner { std::f64::consts::SQRT_2 } else { 1.0 };
+            (a * factor, b * factor)
+        }
+        GenericEndingShape::Ellipse(GenericEllipse::Radii(a, b)) => (
+            resolve_gradient_length(&a.0, width),
+            resolve_gradient_length(&b.0, height),
+        ),
     };
-
-    (gradient, gradient_transform)
+    set_interpolation(&mut gradient, method);
+    let (first, last) = resolve_length_color_stops(
+        current_color, items, CSSPixelLength::new(rx.max(1e-6) as f32), &mut gradient, repeating,
+    );
+    if rx <= 0.0 || ry <= 0.0 {
+        if let Some(stop) = gradient.stops.last().copied() {
+            gradient.stops.clear();
+            gradient.stops.push(stop);
+        }
+        return (gradient, None);
+    }
+    let period = last - first;
+    if repeating && first != 0.0 && gradient.stops.len() > 1 {
+        // Radius zero may fall inside a repetition. Split there and move
+        // the earlier stops to the end, keeping the seam a hard stop.
+        let shift = (-first / period).rem_euclid(1.0);
+        if shift > 0.0 && shift < 1.0 {
+            let middle = sample(&gradient, shift);
+            let split = gradient.stops.partition_point(|s| s.offset < shift);
+            gradient.stops.rotate_left(split);
+            for stop in gradient.stops.iter_mut() {
+                stop.offset = (stop.offset - shift).rem_euclid(1.0);
+            }
+            gradient.stops.insert(0, ColorStop { color: middle, offset: 0.0 });
+            gradient.stops.push(ColorStop { color: middle, offset: 1.0 });
+        }
+    }
+    let factor = scale * f64::from(period);
+    let transform = Affine::scale_non_uniform(rx * factor, ry * factor)
+        .then_translate(Vec2::new(rect.x0 + scale * x, rect.y0 + scale * y));
+    (gradient, Some(transform))
 }
 
 fn conic_gradient(
     gradient: ConicGradient,
     rect: Rect,
+    method: ColorInterpolationMethod,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (angle, position, items, flags) = gradient;
@@ -276,6 +269,7 @@ fn conic_gradient(
             peniko::Extend::Pad
         });
 
+    set_interpolation(&mut gradient, method);
     let (first_offset, last_offset) = resolve_angle_color_stops(
         current_color,
         items,
@@ -330,141 +324,133 @@ fn resolve_color_stops<T>(
     repeating: bool,
     item_resolver: impl Fn(CSSPixelLength, &T) -> Option<f32>,
 ) -> (f32, f32) {
-    let mut hint: Option<f32> = None;
+    // Krate patch: CSS stop fixup. Clamp specified positions in source
+    // order and distribute each run of omissions between its two anchors.
+    // A hint participates in positioning but is not a color stop.
+    let mut positions = smallvec::SmallVec::<[f32; 8]>::new();
+    let mut anchor = 0;
+    for (i, item) in items.iter().enumerate() {
+        let pos = match item {
+            GenericGradientItem::SimpleColorStop(_) if i == 0 => Some(0.0),
+            GenericGradientItem::SimpleColorStop(_) if i + 1 == items.len() => Some(1.0),
+            GenericGradientItem::SimpleColorStop(_) => None,
+            GenericGradientItem::ComplexColorStop { position, .. }
+            | GenericGradientItem::InterpolationHint(position) => item_resolver(gradient_length, position),
+        };
+        positions.push(0.0);
+        if let Some(end) = pos {
+            if i == 0 {
+                positions[0] = end;
+                continue;
+            }
+            let start = positions[anchor];
+            let end = end.max(start);
+            for j in anchor + 1..i {
+                positions[j] = start + (end - start) * ((j - anchor) as f32 / (i - anchor) as f32);
+            }
+            positions[i] = end;
+            anchor = i;
+        }
+    }
 
-    for (idx, item) in items.iter().enumerate() {
-        let (color, offset) = match item {
-            GenericGradientItem::SimpleColorStop(color) => {
-                let step = 1.0 / (items.len() as f32 - 1.0);
-                (
-                    color.resolve_to_absolute(current_color).as_dynamic_color(),
-                    step * idx as f32,
-                )
-            }
-            GenericGradientItem::ComplexColorStop { color, position } => {
-                let offset = item_resolver(gradient_length, position);
-                if let Some(offset) = offset {
-                    (
-                        color.resolve_to_absolute(current_color).as_dynamic_color(),
-                        offset,
-                    )
-                } else {
-                    continue;
-                }
-            }
-            GenericGradientItem::InterpolationHint(position) => {
-                hint = item_resolver(gradient_length, position);
+    let mut hint = None;
+    for (item, offset) in items.iter().zip(positions) {
+        let color = match item {
+            GenericGradientItem::SimpleColorStop(color)
+            | GenericGradientItem::ComplexColorStop { color, .. } =>
+                color.resolve_to_absolute(current_color).as_dynamic_color(),
+            GenericGradientItem::InterpolationHint(_) => {
+                hint = Some(offset);
                 continue;
             }
         };
-
-        if idx == 0 && !repeating && offset != 0.0 {
-            gradient
-                .stops
-                .push(peniko::ColorStop { color, offset: 0.0 });
-        }
-
-        match hint {
-            None => gradient.stops.push(peniko::ColorStop { color, offset }),
-            Some(hint) => {
-                let &last_stop = gradient.stops.last().unwrap();
-
-                if hint <= last_stop.offset {
-                    // Upstream code has a bug here, so we're going to do something different
-                    match gradient.stops.len() {
-                        0 => (),
-                        1 => {
-                            gradient.stops.pop();
-                        }
-                        _ => {
-                            let prev_stop = gradient.stops[gradient.stops.len() - 2];
-                            if prev_stop.offset == hint {
-                                gradient.stops.pop();
-                            }
-                        }
-                    }
-                    gradient.stops.push(peniko::ColorStop {
-                        color,
-                        offset: hint,
+        if let Some(h) = hint.take()
+            && let Some(&prev) = gradient.stops.last()
+            && offset > prev.offset
+        {
+            let t = (h - prev.offset) / (offset - prev.offset);
+            if t <= 0.0 {
+                gradient.stops.push(ColorStop { color, offset: prev.offset });
+            } else if t >= 1.0 {
+                gradient.stops.push(ColorStop { color: prev.color, offset });
+            } else if t != 0.5 {
+                // Sample the midpoint transfer curve on both sides of the hint.
+                let mix = prev.color.interpolate(color, gradient.interpolation_cs, gradient.hue_direction);
+                let exponent = 0.5_f32.log(t);
+                for i in 1..16 {
+                    let f = if i <= 8 { t * i as f32 / 8.0 } else { t + (1.0 - t) * (i - 8) as f32 / 8.0 };
+                    gradient.stops.push(ColorStop {
+                        color: mix.eval(f.powf(exponent)),
+                        offset: prev.offset + (offset - prev.offset) * f,
                     });
-                } else if hint >= offset {
-                    gradient.stops.push(peniko::ColorStop {
-                        color: last_stop.color,
-                        offset: hint,
-                    });
-                    gradient.stops.push(peniko::ColorStop {
-                        color,
-                        offset: last_stop.offset,
-                    });
-                } else if hint == (last_stop.offset + offset) / 2.0 {
-                    gradient.stops.push(peniko::ColorStop { color, offset });
-                } else {
-                    let mid_point = (hint - last_stop.offset) / (offset - last_stop.offset);
-                    let mut interpolate_stop = |cur_offset: f32| {
-                        let relative_offset =
-                            (cur_offset - last_stop.offset) / (offset - last_stop.offset);
-                        let multiplier = relative_offset.powf(0.5f32.log(mid_point));
-                        let [last_r, last_g, last_b, last_a] = last_stop.color.components;
-                        let [r, g, b, a] = color.components;
-
-                        let color = Color::new([
-                            (last_r + multiplier * (r - last_r)),
-                            (last_g + multiplier * (g - last_g)),
-                            (last_b + multiplier * (b - last_b)),
-                            (last_a + multiplier * (a - last_a)),
-                        ]);
-                        gradient.stops.push(peniko::ColorStop {
-                            color: DynamicColor::from_alpha_color(color),
-                            offset: cur_offset,
-                        });
-                    };
-                    if mid_point > 0.5 {
-                        for i in 0..7 {
-                            interpolate_stop(
-                                last_stop.offset
-                                    + (hint - last_stop.offset) * (7.0 + i as f32) / 13.0,
-                            );
-                        }
-                        interpolate_stop(hint + (offset - hint) / 3.0);
-                        interpolate_stop(hint + (offset - hint) * 2.0 / 3.0);
-                    } else {
-                        interpolate_stop(last_stop.offset + (hint - last_stop.offset) / 3.0);
-                        interpolate_stop(last_stop.offset + (hint - last_stop.offset) * 2.0 / 3.0);
-                        for i in 0..7 {
-                            interpolate_stop(hint + (offset - hint) * (i as f32) / 13.0);
-                        }
-                    }
-                    gradient.stops.push(peniko::ColorStop { color, offset });
                 }
             }
         }
+        gradient.stops.push(ColorStop { color, offset });
     }
+    let Some(&first) = gradient.stops.first() else { return (0.0, 1.0) };
+    let last = *gradient.stops.last().unwrap();
+    if repeating {
+        let span = last.offset - first.offset;
+        if span <= 0.0 || !span.is_finite() {
+            gradient.stops.clear();
+            gradient.stops.push(ColorStop { color: last.color, offset: 0.0 });
+            return (0.0, 1.0);
+        }
+        for stop in gradient.stops.iter_mut() {
+            stop.offset = (stop.offset - first.offset) / span;
+        }
+        return (first.offset, last.offset);
+    }
+    // Vello rejects out-of-range stops. Clip the ramp, not the individual
+    // positions, preserving the colors at both edges and any hard stops.
+    let start = sample(gradient, 0.0);
+    let end = sample(gradient, 1.0);
+    gradient.stops.retain(|s| (0.0..=1.0).contains(&s.offset));
+    if gradient.stops.first().is_none_or(|s| s.offset > 0.0) {
+        gradient.stops.insert(0, ColorStop { color: start, offset: 0.0 });
+    }
+    if gradient.stops.last().unwrap().offset < 1.0 {
+        gradient.stops.push(ColorStop { color: end, offset: 1.0 });
+    }
+    (0.0, 1.0)
+}
 
-    // Post-process the stops for repeating gradients
-    if repeating && gradient.stops.len() > 1 {
-        let first_offset = gradient.stops.first().unwrap().offset;
-        let last_offset = gradient.stops.last().unwrap().offset;
-        if first_offset != 0.0 || last_offset != 1.0 {
-            let scale_inv = 1e-7_f32.max(1.0 / (last_offset - first_offset));
-            for stop in &mut *gradient.stops {
-                stop.offset = (stop.offset - first_offset) * scale_inv;
-            }
-        }
-        (first_offset, last_offset)
-    } else {
-        // Ensure that the gradient ends at offset 1.0
-        if gradient.stops.len() > 1 {
-            let last_stop = &gradient.stops.last().unwrap();
-            if last_stop.offset < 1.0 {
-                let last_stop = ColorStop {
-                    offset: 1.0,
-                    ..(**last_stop)
-                };
-                gradient.stops.push(last_stop);
-            }
-        }
-        (0.0, 1.0)
-    }
+fn sample(gradient: &Gradient, at: f32) -> DynamicColor {
+    let i = gradient.stops.partition_point(|s| s.offset < at);
+    let Some(a) = i.checked_sub(1).map(|i| gradient.stops[i]) else {
+        return gradient.stops[0].color;
+    };
+    let Some(b) = gradient.stops.get(i) else { return a.color };
+    if b.offset == at { return b.color; }
+    a.color.interpolate(b.color, gradient.interpolation_cs, gradient.hue_direction)
+        .eval((at - a.offset) / (b.offset - a.offset))
+}
+
+fn set_interpolation(gradient: &mut Gradient, method: ColorInterpolationMethod) {
+    use style::color::ColorSpace as Css;
+    gradient.interpolation_cs = match method.space {
+        Css::Srgb => ColorSpaceTag::Srgb,
+        Css::SrgbLinear | Css::DisplayP3Linear => ColorSpaceTag::LinearSrgb,
+        Css::DisplayP3 => ColorSpaceTag::DisplayP3,
+        Css::A98Rgb => ColorSpaceTag::A98Rgb,
+        Css::ProphotoRgb => ColorSpaceTag::ProphotoRgb,
+        Css::Rec2020 => ColorSpaceTag::Rec2020,
+        Css::XyzD50 => ColorSpaceTag::XyzD50,
+        Css::XyzD65 => ColorSpaceTag::XyzD65,
+        Css::Hsl => ColorSpaceTag::Hsl,
+        Css::Hwb => ColorSpaceTag::Hwb,
+        Css::Lab => ColorSpaceTag::Lab,
+        Css::Lch => ColorSpaceTag::Lch,
+        Css::Oklab => ColorSpaceTag::Oklab,
+        Css::Oklch => ColorSpaceTag::Oklch,
+    };
+    gradient.hue_direction = match method.hue {
+        HueInterpolationMethod::Shorter | HueInterpolationMethod::Specified => HueDirection::Shorter,
+        HueInterpolationMethod::Longer => HueDirection::Longer,
+        HueInterpolationMethod::Increasing => HueDirection::Increasing,
+        HueInterpolationMethod::Decreasing => HueDirection::Decreasing,
+    };
 }
 
 #[inline]

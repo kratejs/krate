@@ -80,6 +80,7 @@ pub(crate) fn size(
 /// one thread, when no box in it has to be laid out for that.
 pub(crate) fn measure<B: parley::Brush>(
     layout: &mut parley::Layout<B>,
+    text: &str,
     nodes: &crate::NodeTree,
     root: NodeId,
     scale: f32,
@@ -100,21 +101,27 @@ pub(crate) fn measure<B: parley::Brush>(
     let is_cell = (nodes[root].primary_styles())
         .is_some_and(|s| s.clone_display() == style::values::computed::Display::TableCell);
     if is_cell {
-        min_content_in_boxes(layout, widths.min);
+        min_content_in_boxes(layout, text, widths.min);
     }
 }
 
-/// Chromium's min-content width of text in inline boxes: a word that is
-/// neither first nor last in a box still counts the box's end side. A table
-/// column of inline code is that much wider than its longest word.
+/// Chromium counts the final inline box's end padding in the min-content
+/// width of its longest interior word. With further text in the paragraph
+/// that padding only affects the last fragment, already included in `min`.
 pub(crate) fn min_content_in_boxes<B: parley::Brush>(
     layout: &mut parley::Layout<B>,
+    text: &str,
     min: f32,
 ) -> f32 {
+    let end = text.trim_end_matches([' ', JOINER]).len();
     let ends: Vec<(NodeId, f32)> = layout
         .inline_boxes()
         .filter_map(|ibox| match decode_box_id(ibox.id) {
-            (node, Some(StrutEdge::End)) if ibox.width > 0.0 => Some((node, ibox.width)),
+            (node, Some(StrutEdge::End)) if ibox.width > 0.0
+                && ibox.index + INLINE_BOX_CHAR.len_utf8() == end =>
+            {
+                Some((node, ibox.width))
+            }
             _ => None,
         })
         .collect();

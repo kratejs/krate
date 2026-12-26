@@ -916,6 +916,8 @@ pub struct BreakLines<'a, B: Brush> {
     layout: &'a mut Layout<B>,
     lines: LineLayout,
     state: BreakerState,
+    // Krate patch: the shaped slice is read-only until this line ends.
+    tab_advances: Vec<(u32, f32)>,
     done: bool,
 }
 
@@ -935,6 +937,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             layout,
             lines,
             state: BreakerState::default(),
+            tab_advances: Vec::new(),
             done: false,
         };
         this.reset_line();
@@ -965,6 +968,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         max_advance: f32,
         line_indent: f32,
     ) -> Option<YieldData> {
+        // Record tab advances before positioning glyphs and measuring trailing
+        // whitespace. A tab beyond a soft break will be measured again.
+        for (index, advance) in self.tab_advances.drain(..) {
+            self.layout.data.shaped_text.set_tab_advance(index, advance);
+        }
         commit_line(
             self.layout,
             &mut self.lines,
@@ -1086,6 +1094,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let line_indent = self.resolve_indent();
 
         let max_advance = self.state.line_max_advance - line_indent;
+        // Krate patch: Chromium tolerates one CSS layout unit at the
+        // wrap boundary. Keep the actual width for alignment and metrics.
+        let wrap_limit = max_advance + self.layout.data.scale / 64.0;
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
@@ -1205,15 +1216,21 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                         // Breaking an atom requires reshaping, which we don't do here, so it is
                         // consumed as a whole (this includes all clusters of a ligature).
-                        let advance = spacing.atom_advance(&atom);
+                        let advance = if whitespace == Whitespace::Tab
+                            && let Some(tabs) = &self.layout.data.tabs
+                        {
+                            let x = self.state.line.x + line_indent;
+                            let advance = tabs.advance(atom.characters()[0].style_index, x);
+                            self.tab_advances.push((atom.shaped_clusters_range().start, advance));
+                            advance
+                        } else {
+                            spacing.atom_advance(&atom)
+                        };
 
                         // Compute the x position of the content being currently processed
                         let next_x = self.state.line.x + advance;
 
-                        // If the content fits (the x position does NOT exceed max_advance)
-                        //
-                        // We simply append the atom to the current line
-                        if next_x <= max_advance {
+                        if next_x <= wrap_limit {
                             if max_height_exceeded {
                                 return self.max_height_break_data(line_height);
                             }
@@ -1241,7 +1258,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 spacing,
                                 item.bidi_level.is_rtl(),
                             );
-                            if all_hang || next_x - hanging <= max_advance {
+                            if all_hang || next_x - hanging <= wrap_limit {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }
@@ -1363,7 +1380,16 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         let is_separator = is_word_separator(whitespace);
-                        let advance = spacing.atom_advance(&atom);
+                        let advance = if whitespace == Whitespace::Tab
+                            && let Some(tabs) = &self.layout.data.tabs
+                        {
+                            let x = self.state.line.x + line_indent;
+                            let advance = tabs.advance(atom.characters()[0].style_index, x);
+                            self.tab_advances.push((atom.shaped_clusters_range().start, advance));
+                            advance
+                        } else {
+                            spacing.atom_advance(&atom)
+                        };
 
                         // Compute the x position.
                         // Newlines don't contribute to line width (matching break_next behavior).
@@ -1584,24 +1610,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             );
         }
 
-        let top = if quantize {
-            self.state.line_y.round() as f32
-        } else {
-            self.state.line_y as f32
-        };
+        // Krate patch: keep the entire line box in layout coordinates.
+        // Its font metrics were quantized above, but the block origin can
+        // still be fractional. Snap only after adding the page origin when
+        // painting, so successive lines and inline boxes stay aligned.
+        let top = self.state.line_y as f32;
         line.metrics.baseline = top + line_box_extents.over;
         line.metrics.block_min_coord = top;
-        line.metrics.block_max_coord = if quantize {
-            // TODO: perhaps this should be something like the following, to ensure quantized line
-            // boxes tile exactly without gaps or overlap. However, that would cause some
-            // line height asserts to fail in the tests.
-            // ```
-            // (self.state.line_y as f32 + self.state.line.box_metrics.line_height()).round()
-            // ```
-            (line.metrics.baseline + line_box_extents.under).round()
-        } else {
-            line.metrics.baseline + line_box_extents.under
-        };
+        line.metrics.block_max_coord = line.metrics.baseline + line_box_extents.under;
         line.metrics.content_block_min_coord = line.metrics.baseline - content_box_extents.over;
         line.metrics.content_block_max_coord = line.metrics.baseline + content_box_extents.under;
 
@@ -1762,7 +1778,9 @@ fn commit_line<B: Brush>(
             }
         }
     }
-    // let end_run_idx = lines.line_items.last().map(|item| item.index).unwrap_or(0);
+    if needs_reorder {
+        reset_trailing_whitespace(layout, &mut lines.line_items, start_item_idx);
+    }
     let end_item_idx = lines.line_items.len();
 
     // Trailing whitespace under `WhiteSpaceCollapse::Preserve` directly preceding a forced break
@@ -1830,6 +1848,65 @@ fn commit_line<B: Brush>(
     };
 }
 
+/// Krate patch: UAX #9 L1 resets trailing whitespace to the paragraph
+/// level on each line. A wrapped English run in an RTL paragraph otherwise
+/// keeps a space at its right edge, pushing the last visible glyph left.
+#[expect(clippy::cast_possible_truncation, reason = "run indices fit in u32")]
+fn reset_trailing_whitespace<B: Brush>(
+    layout: &Layout<B>,
+    items: &mut Vec<LineItemData>,
+    first: usize,
+) {
+    let base = layout.data.base_level;
+    for index in (first..items.len()).rev() {
+        let item = &mut items[index];
+        if item.kind == LayoutItemKind::OutOfFlowBox || item.shaped_cluster_range.is_empty() {
+            continue;
+        }
+        let slice = layout
+            .data
+            .shaped_text
+            .run_slice(item.index as u32)
+            .narrow(item.shaped_cluster_range.clone());
+        let mut suffix = None;
+        for atom in slice.atoms_end().rev() {
+            if !atom.characters().iter().all(|c| {
+                matches!(
+                    c.whitespace,
+                    Whitespace::Space
+                        | Whitespace::IdeographicSpace
+                        | Whitespace::Tab
+                        | Whitespace::Newline
+                        | Whitespace::OtherSpaceSeparator
+                )
+            }) {
+                break;
+            }
+            suffix = Some((atom.shaped_clusters_range().start, atom.char_range().start));
+        }
+        let Some((cut, char_start)) = suffix else {
+            break;
+        };
+        if cut == item.shaped_cluster_range.start {
+            item.bidi_level = base;
+            continue;
+        }
+        if item.bidi_level != base {
+            // Split only this line's view of the run, leaving shaping and
+            // the next line's range in the source text unchanged.
+            let split = slice.text_byte_at(char_start);
+            let mut spaces = item.clone();
+            spaces.bidi_level = base;
+            spaces.shaped_cluster_range.start = cut;
+            spaces.text_range.start = split;
+            item.shaped_cluster_range.end = cut;
+            item.text_range.end = split;
+            items.insert(index + 1, spaces);
+        }
+        break;
+    }
+}
+
 /// Returns the advance of the whitespace hanging past the end of the line made up of `line_items`,
 /// the index one past its logically last shaped cluster that's eligible for justification (see
 /// [`Justification::justification_end_cluster`]), and the number of justification opportunities
@@ -1877,10 +1954,7 @@ fn hanging_whitespace<B: Brush>(
             // Out-of-flow boxes take up no space.
             LayoutItemKind::OutOfFlowBox => {}
             LayoutItemKind::TextRun => {
-                // Trailing whitespace can only hang if it ends up at the line's end edge after bidi
-                // reordering. We don't currently apply UAX #9 L1 (resetting trailing whitespace to
-                // paragraph level), so only logically-last items that match the paragraph level are
-                // guaranteed to be at that edge.
+                // Only whitespace on the paragraph's end edge can hang.
                 if line_item.bidi_level != layout.data.base_level {
                     break;
                 }

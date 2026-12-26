@@ -9,7 +9,8 @@
 // reports), result.json (the comparison), and with --png c.png, k.png and
 // pix.json. --extra-css adds the same CSS to the page in both engines (for
 // experiments such as taking one known gap out of the picture). Nothing is
-// recomputed for a page whose result.json exists. --reuse <run dir> takes the
+// recomputed for a page whose result.json exists unless --force or --exact
+// is passed. --reuse <run dir> takes the
 // Chromium report (and screenshot) of a page from an earlier run of the same
 // pages instead of capturing it again; only krate-doc and the comparison run.
 import fs from 'node:fs';
@@ -19,8 +20,17 @@ import { capturePage, launch, parseArgs, parseScroll, parseViewport, serve } fro
 import { comparePage } from './compare.mjs';
 
 const a = parseArgs(process.argv.slice(2));
+const scheme = a.scheme ?? 'light';
+if (!['light', 'dark'].includes(scheme)) throw new Error('expected --scheme light or dark');
+if (a.exact) {
+  // A gate must see both current images. An old result or an incomplete
+  // capture cannot establish that there are zero differing pixels.
+  if (a.reuse) throw new Error('--exact requires a fresh Chromium reference');
+  a.png = true;
+  a.force = true;
+}
 if (!a.bin || !a.out || !a.list) {
-  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
+  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--scheme light|dark] [--exact] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
   process.exit(2);
 }
 const jobs = fs
@@ -34,6 +44,8 @@ const jobs = fs
   })
   .filter((j) => !a.only || `${j.set}/${j.page}`.includes(a.only));
 
+if (a.exact && !jobs.length) throw new Error('no pages selected for --exact');
+
 const CAPTURE_LIMIT_MS = 240000;
 
 export const slug = (j) => `${j.page.replace(/\/?index\.html$/, '').replace(/[^\w.-]+/g, '_') || 'index'}@${j.viewport}${j.scroll ? `+${j.scroll}` : ''}`;
@@ -43,12 +55,16 @@ let browser = null;
 let failures = 0;
 try {
   for (const j of jobs) {
-    const dir = path.join(a.out, j.set, slug(j));
+    const key = slug(j) + (scheme === 'dark' ? '+dark' : '');
+    const dir = path.join(a.out, j.set, key);
     fs.mkdirSync(dir, { recursive: true });
     const resultFile = path.join(dir, 'result.json');
     if (fs.existsSync(resultFile) && !a.force) continue;
+    if (a.exact) {
+      for (const file of ['c.png', 'k.png', 'c.json', 'k.json', 'result.json']) fs.rmSync(path.join(dir, file), { force: true });
+    }
     const kJson = path.join(dir, 'k.json');
-    const args = ['layout', '--root', j.root, '--page', j.page, '--viewport', j.viewport, '--out', kJson];
+    const args = ['layout', '--root', j.root, '--page', j.page, '--viewport', j.viewport, '--out', kJson, '--scheme', scheme];
     if (process.env.BOXDIFF_SCROLLBARS === 'classic') args.push('--scrollbars', 'classic');
     if (j.scroll) args.push('--scroll', j.scroll);
     if (a.fonts) args.push('--fonts', a.fonts);
@@ -63,7 +79,7 @@ try {
       console.log(`${j.set} ${j.page} @${j.viewport}: krate-doc FAILED (${why})`);
       continue;
     }
-    const reused = a.reuse ? path.join(a.reuse, j.set, slug(j)) : null;
+    const reused = a.reuse ? path.join(a.reuse, j.set, key) : null;
     let c;
     if (reused && fs.existsSync(path.join(reused, 'c.json'))) {
       c = JSON.parse(fs.readFileSync(path.join(reused, 'c.json'), 'utf8'));
@@ -81,7 +97,7 @@ try {
           timer = setTimeout(() => reject(new Error('capture timed out')), CAPTURE_LIMIT_MS);
         });
         try {
-          c = await Promise.race([capturePage(browser, origin, { page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
+          c = await Promise.race([capturePage(browser, origin, { scheme, page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
         } catch (e) {
           console.log(`${j.set} ${j.page} @${j.viewport}: ${e.message}${png ? ', retrying without a screenshot' : ''}`);
           await browser.close().catch(() => {});
@@ -102,16 +118,33 @@ try {
     const k = JSON.parse(fs.readFileSync(kJson, 'utf8'));
     const r = comparePage(c, k);
     r.set = j.set;
+    r.scheme = scheme;
+    r.chromium_version = c.version;
     r.timing = k.timing;
     r.krate_missing = k.missing;
     r.krate_blocked = k.blocked;
     r.png_truncated = k.png_truncated;
     if (a.png && fs.existsSync(path.join(dir, 'c.png'))) {
-      const pix = spawnSync(a.bin, ['pixdiff', path.join(dir, 'c.png'), path.join(dir, 'k.png')], { encoding: 'utf8' });
+      const args = ['pixdiff', path.join(dir, 'c.png'), path.join(dir, 'k.png')];
+      if (a.exact) args.push('--tolerance', '0');
+      const pix = spawnSync(a.bin, args, { encoding: 'utf8' });
       try {
+        if (pix.status !== 0) throw new Error('pixel comparison failed');
         r.pixels = JSON.parse(pix.stdout);
       } catch {
         r.pixels = { error: (pix.stderr || '').trim() };
+      }
+    }
+    if (a.exact) {
+      const reasons = [];
+      if (c.screenshot_error || !r.pixels || r.pixels.error || r.pixels.tolerance !== 0) reasons.push('incomplete image comparison');
+      else if (r.pixels.differing !== 0) reasons.push(`${r.pixels.differing} different pixels`);
+      if (k.png_truncated) reasons.push('native image truncated');
+      if (c.failed_requests.length || k.missing.length || k.blocked.length) reasons.push('resource load failed');
+      r.exact = { pass: !reasons.length, reasons };
+      if (reasons.length) {
+        failures++;
+        console.error(`${j.page} @${j.viewport}: ${reasons.join(', ')}`);
       }
     }
     fs.writeFileSync(resultFile, JSON.stringify(r, null, 1));
@@ -123,4 +156,7 @@ try {
   if (browser) await browser.close();
   for (const s of servers.values()) s.server.close();
 }
-if (failures) console.log(`${failures} page(s) failed in krate-doc`);
+if (failures) {
+  console.error(`${failures} page comparison(s) failed`);
+  if (a.exact) process.exitCode = 1;
+}

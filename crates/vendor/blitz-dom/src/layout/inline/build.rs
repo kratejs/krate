@@ -84,6 +84,17 @@ pub(crate) fn build_inline_layout_into(
             Marker::Char(char) => {
                 let mut marker_style = parley_style.clone();
                 marker_style.font_family = BULLET_FONT_FAMILY.into();
+                if matches!(char, '▸' | '▾') {
+                    // A disclosure marker takes 0.66em and a 0.4em gap.
+                    // Do not let the bullet font change the line's ascent.
+                    let em = marker_style.font_size;
+                    let width = |fraction: f32| (fraction * em * 64.0).floor() / 64.0;
+                    marker_style.line_height = parley::LineHeight::Absolute(0.0);
+                    marker_style.letter_spacing = 0.0;
+                    // Both disclosure glyphs and the following space in
+                    // the bundled font together advance 902 units per 1024.
+                    marker_style.word_spacing = width(0.66) + width(0.4) - em * (902.0 / 1024.0);
+                }
                 builder.push_style_span(marker_style);
                 builder.push_text(&format!("{char} "));
                 builder.pop_style_span();
@@ -127,6 +138,46 @@ pub(crate) fn build_inline_layout_into(
     }
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    // Krate patch: a preserved tab advances to a stop measured in the
+    // block's font, even when its inline span uses a different font.
+    if text_layout.text.contains('\t') {
+        use style::values::computed::NonNegativeLengthOrNumber;
+        let mut space_style = parley_style;
+        space_style.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        // Measure both through the normal shaper. Numeric intervals include
+        // spacing on the space, while the minimum advance uses bare 0.5ch.
+        let spacing = (space_style.letter_spacing + space_style.word_spacing) * scale;
+        space_style.letter_spacing = 0.0;
+        space_style.word_spacing = 0.0;
+        let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &space_style);
+        builder.push_text("0\n ");
+        let (mut sample, _) = builder.build();
+        sample.break_all_lines(None);
+        let advance = |i| {
+            let width = sample.get(i).map_or(0.0, |line| line.metrics().advance);
+            #[cfg(target_os = "macos")]
+            {
+                let em = space_style.font_size * scale;
+                if em > 0.0 {
+                    return crate::font_metrics::css_advance(width / em, em);
+                }
+            }
+            width
+        };
+        let minimum = 0.5 * advance(0);
+        let space = advance(1) + spacing;
+        text_layout.layout.set_tab_stops(minimum, |brush| {
+            let tab_size = nodes[brush.id]
+                .primary_styles()
+                .map(|s| s.get_inherited_text().tab_size)
+                .or_else(|| root_node_style.as_ref().map(|s| s.get_inherited_text().tab_size));
+            match tab_size {
+                Some(NonNegativeLengthOrNumber::Number(n)) => n.0 * space,
+                Some(NonNegativeLengthOrNumber::Length(l)) => l.0.px() * scale,
+                None => space * 8.0,
+            }
+        });
+    }
     text_layout.sources = sources;
     return;
 

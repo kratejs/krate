@@ -8,7 +8,7 @@ use style::{
 use stylo_taffy::CopyStyleGetters;
 
 use crate::{
-    BaseDocument,
+    BaseDocument, Node,
     layout::damage::{ALL_DAMAGE, shapes_alike},
     marks::{LIST_ITEM, MARKER, NUMBERED, TOUCHED},
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
@@ -17,10 +17,39 @@ use crate::{
 
 pub(super) const BULLET_FONT_FAMILY: &str = "Bullet, monospace, sans-serif";
 
-pub(super) fn collect_list_item_children(
+/// Krate patch: reversed is a boolean HTML attribute. Its value, even
+/// the string "false", does not affect whether the list counts down.
+pub(crate) fn list_start(node: &Node) -> (Option<i32>, i32) {
+    if !node.data.is_element_with_tag_name(&local_name!("ol")) {
+        return (None, 1);
+    }
+    let start = node.attr(local_name!("start"))
+        .and_then(|v| style::servo::attr::parse_integer(v.chars()).ok());
+    let step = if node.attr(local_name!("reversed")).is_some() { -1 } else { 1 };
+    (start, step)
+}
+
+pub(super) fn collect_list_item_children(doc: &mut BaseDocument, node_id: NodeId) {
+    let node = &doc.nodes[node_id];
+    let (start, step) = list_start(node);
+    let first = start.unwrap_or_else(|| {
+        if step > 0 {
+            return 1;
+        }
+        let items = node.flat_children().iter()
+            .filter(|id| doc.nodes.marks.of(**id) & LIST_ITEM != 0)
+            .count();
+        i32::try_from(items).unwrap_or(i32::MAX)
+    });
+    // The number before the first item can be just outside the range of i32.
+    let mut previous = i64::from(first) - i64::from(step);
+    collect_items(doc, &mut previous, step, node_id);
+}
+
+fn collect_items(
     doc: &mut BaseDocument,
-    index: &mut usize,
-    reversed: bool,
+    previous: &mut i64,
+    step: i32,
     node_id: NodeId,
 ) {
     // Krate patch: most boxes have no list items.
@@ -28,10 +57,7 @@ pub(super) fn collect_list_item_children(
     if doc.nodes[node_id].flat_children().iter().all(|id| is_other(*id)) {
         return;
     }
-    let mut children = doc.nodes[node_id].flat_children().clone();
-    if reversed {
-        children.reverse();
-    }
+    let children = doc.nodes[node_id].flat_children().clone();
     let mut last: Option<ListItemLayout> = None;
     for child in children.into_iter() {
         let mark = doc.nodes.marks.of(child);
@@ -42,25 +68,23 @@ pub(super) fn collect_list_item_children(
         // a list of their own, count from the first one again when it is constructed.
         let is_clean = mark & TOUCHED == 0;
         if is_clean && mark & NUMBERED == 0 && mark & LIST_ITEM != 0 {
-            *index += usize::from(mark & MARKER != 0);
+            // Even list-style-type: none consumes a number.
+            *previous = advance(*previous, step).into();
             continue;
         }
-        if let Some(layout) = node_list_item_child(doc, child, *index, last.as_ref()) {
+        if let Some(layout) = node_list_item_child(doc, child, previous, step, last.as_ref()) {
             if let ListItem::New(layout) = layout {
                 // Krate patch: a marker inside is a part of the text of the item.
                 if matches!(layout.position, ListItemLayoutPosition::Inside) {
                     doc.nodes[child].insert_damage(ALL_DAMAGE);
                 }
-                let is_numbered = matches!(layout.marker, Marker::String(_));
-                doc.nodes.marks.put(child, NUMBERED, is_numbered);
                 let node = &mut doc.nodes[child];
                 node.element_data_mut().unwrap().list_item_data = Some(Box::new(layout.clone()));
                 doc.nodes.marks.set(child, MARKER);
                 last = Some(layout);
             }
-            *index += 1;
             if !is_clean {
-                collect_list_item_children(doc, index, reversed, child);
+                collect_items(doc, previous, step, child);
             }
         } else {
             // Unset marker in case it was previously set
@@ -72,26 +96,58 @@ pub(super) fn collect_list_item_children(
                 }
             }
             if node.element_data().is_some() {
-                doc.nodes.marks.unset(child, MARKER | NUMBERED);
+                doc.nodes.marks.unset(child, MARKER);
+                if mark & LIST_ITEM == 0 {
+                    doc.nodes.marks.unset(child, NUMBERED);
+                }
             }
         }
     }
+}
+
+fn advance(previous: i64, step: i32) -> i32 {
+    (previous + i64::from(step)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// Overrides affect following ordinals even when the item has no marker.
+fn overridden_ordinal(
+    node: &Node,
+    style: &style::properties::ComputedValues,
+    previous: i64,
+) -> Option<i32> {
+    let counters = style.get_counters();
+    if let Some(pair) = counters.counter_set.0.0.iter().rev().find(|p| &*p.name.0 == "list-item") {
+        return Some(pair.value);
+    }
+    if node.data.is_element_with_tag_name(&local_name!("li"))
+        && let Some(value) = node.attr(local_name!("value"))
+        && let Ok(number) = style::servo::attr::parse_integer(value.chars())
+    {
+        return Some(number);
+    }
+    let increment = counters.counter_increment.0.0.iter()
+        .filter(|pair| &*pair.name.0 == "list-item")
+        .map(|pair| pair.value)
+        .reduce(i32::saturating_add)?;
+    let reset = counters.counter_reset.0.0.iter()
+        .rev().find(|pair| &*pair.name.0 == "list-item")
+        .map_or(0, |pair| pair.value);
+    Some(advance(previous, reset.saturating_add(increment)))
 }
 
 // Return a child node which is of display: list-item
 fn node_list_item_child(
     doc: &mut BaseDocument,
     child_id: NodeId,
-    index: usize,
+    previous: &mut i64,
+    step: i32,
     last: Option<&ListItemLayout>,
 ) -> Option<ListItem> {
     let node = &doc.nodes[child_id];
 
     // We only care about elements with display: list-item (li's have this automatically)
-    if !node
-        .primary_styles()
-        .is_some_and(|style| style.get_box().display.is_list_item())
-    {
+    let styles = node.primary_styles()?;
+    if !styles.get_box().display.is_list_item() {
         return None;
     }
 
@@ -109,10 +165,15 @@ fn node_list_item_child(
         return None;
     };
 
-    let styles = node.primary_styles().unwrap();
     let list_style_type = styles.get_list_style_type();
     let list_style_position = styles.clone_list_style_position();
-    let marker = marker_for_style(list_style_type, index)?;
+    let explicit = overridden_ordinal(node, &styles, *previous);
+    let ordinal = explicit.unwrap_or_else(|| advance(*previous, step));
+    *previous = ordinal.into();
+    let marker = marker_for_style(list_style_type, ordinal);
+    let numbered = explicit.is_some() || matches!(marker, Some(Marker::String(_)));
+    doc.nodes.marks.put(child_id, NUMBERED, numbered);
+    let marker = marker?;
 
     // Krate patch: the marker it has is shaped with the same style. Every change
     // among the items of a list comes here for all of them.
@@ -191,64 +252,32 @@ enum ListItem {
 }
 
 // Determine the marker to render for a given list style type
-fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Marker> {
+fn marker_for_style(list_style_type: &ListStyleType, ordinal: i32) -> Option<Marker> {
     Some(match &list_style_type.0 {
         CounterStyle::None => return None,
         CounterStyle::Name(name) => match &*name.0 {
-            "lower-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index, &mut marker);
-                Marker::String(format!("{marker}. "))
-            }
-            "upper-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index, &mut marker);
-                Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
-            }
-            "decimal" => Marker::String(format!("{}. ", index + 1)),
-            "cjk-decimal" => Marker::String(cjk_decimal_marker(index + 1)),
             "disc" => Marker::Char('•'),
             "circle" => Marker::Char('◦'),
             "square" => Marker::Char('▪'),
             "disclosure-open" => Marker::Char('▾'),
             "disclosure-closed" => Marker::Char('▸'),
-            _ => Marker::Char('□'),
+            _ => {
+                // Use the same numbering as counter() for letters, Roman
+                // numerals, padded decimal and the decimal fallback.
+                let mut text = String::new();
+                crate::counters::format(ordinal, &list_style_type.0, &mut text);
+                text.push_str(if &*name.0 == "cjk-decimal" { "、" } else { ". " });
+                Marker::String(text)
+            }
         },
         CounterStyle::String(atom_string) => Marker::String(atom_string.as_ref().to_string()),
-        CounterStyle::Symbols { symbols, .. } => {
-            // Use symbols from counter-style definition
-            let syms = &symbols.0;
-            let len = syms.len();
-            if len == 0 {
-                Marker::Char('•')
-            } else {
-                // Cycle through symbols based on index: 1st, 2nd, 1st, 2nd, etc.
-                let idx = if len > 1 { index % len } else { 0 };
-                // Symbol is String or Ident variant, extract the string value
-                let sym = &syms[idx];
-                let marker_str = match sym {
-                    style::counter_style::Symbol::String(s) => s.to_string(),
-                    style::counter_style::Symbol::Ident(id) => id.0.to_string(),
-                };
-                Marker::String(marker_str)
-            }
+        CounterStyle::Symbols { .. } => {
+            let mut text = String::new();
+            crate::counters::format(ordinal, &list_style_type.0, &mut text);
+            text.push(' ');
+            Marker::String(text)
         }
     })
-}
-
-fn cjk_decimal_marker(ordinal: usize) -> String {
-    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-
-    let exponent = ordinal.checked_ilog10().unwrap_or(0);
-    // The digits and suffix each occupy three UTF-8 bytes.
-    let mut marker = String::with_capacity(3 * (exponent as usize + 2));
-    let mut divisor = 10usize.pow(exponent);
-    while divisor != 0 {
-        marker.push(DIGITS[(ordinal / divisor) % 10]);
-        divisor /= 10;
-    }
-    marker.push('、');
-    marker
 }
 
 // Override the font to our specific bullet font when rendering bullets
@@ -258,22 +287,6 @@ fn font_for_bullet_style(list_style_type: &ListStyleType) -> Option<FontFamily<'
     }
 
     None
-}
-
-const ALPHABET: [char; 26] = [
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's',
-    't', 'u', 'v', 'w', 'x', 'y', 'z',
-];
-
-// Construct alphanumeric marker from index, appending characters when index exceeds powers of 26
-fn build_alpha_marker(index: usize, str: &mut String) {
-    let rem = index % 26;
-    let sym = ALPHABET[rem];
-    str.insert(0, sym);
-    let rest = (index - rem) as i64 / 26 - 1;
-    if rest >= 0 {
-        build_alpha_marker(rest as usize, str);
-    }
 }
 
 #[cfg(test)]
@@ -293,24 +306,24 @@ mod tests {
 
     #[test]
     fn test_marker_for_disc() {
-        let result = marker_for_style(&ListStyleType::disc(), 0);
+        let result = marker_for_style(&ListStyleType::disc(), 1);
         assert_eq!(result, Some(Marker::Char('•')));
     }
 
     #[test]
     fn test_marker_for_decimal() {
-        let result_1 = marker_for_style(&list_style("decimal"), 0);
-        let result_2 = marker_for_style(&list_style("decimal"), 1);
+        let result_1 = marker_for_style(&list_style("decimal"), 1);
+        let result_2 = marker_for_style(&list_style("decimal"), 2);
         assert_eq!(result_1, Some(Marker::String("1. ".to_string())));
         assert_eq!(result_2, Some(Marker::String("2. ".to_string())));
     }
 
     #[test]
     fn test_marker_for_lower_alpha() {
-        let result_1 = marker_for_style(&list_style("lower-alpha"), 0);
-        let result_2 = marker_for_style(&list_style("lower-alpha"), 1);
-        let result_extended_1 = marker_for_style(&list_style("lower-alpha"), 26);
-        let result_extended_2 = marker_for_style(&list_style("lower-alpha"), 27);
+        let result_1 = marker_for_style(&list_style("lower-alpha"), 1);
+        let result_2 = marker_for_style(&list_style("lower-alpha"), 2);
+        let result_extended_1 = marker_for_style(&list_style("lower-alpha"), 27);
+        let result_extended_2 = marker_for_style(&list_style("lower-alpha"), 28);
         assert_eq!(result_1, Some(Marker::String("a. ".to_string())));
         assert_eq!(result_2, Some(Marker::String("b. ".to_string())));
         assert_eq!(result_extended_1, Some(Marker::String("aa. ".to_string())));
@@ -319,10 +332,10 @@ mod tests {
 
     #[test]
     fn test_marker_for_upper_alpha() {
-        let result_1 = marker_for_style(&list_style("upper-alpha"), 0);
-        let result_2 = marker_for_style(&list_style("upper-alpha"), 1);
-        let result_extended_1 = marker_for_style(&list_style("upper-alpha"), 26);
-        let result_extended_2 = marker_for_style(&list_style("upper-alpha"), 27);
+        let result_1 = marker_for_style(&list_style("upper-alpha"), 1);
+        let result_2 = marker_for_style(&list_style("upper-alpha"), 2);
+        let result_extended_1 = marker_for_style(&list_style("upper-alpha"), 27);
+        let result_extended_2 = marker_for_style(&list_style("upper-alpha"), 28);
         assert_eq!(result_1, Some(Marker::String("A. ".to_string())));
         assert_eq!(result_2, Some(Marker::String("B. ".to_string())));
         assert_eq!(result_extended_1, Some(Marker::String("AA. ".to_string())));

@@ -168,6 +168,27 @@ fn opts() -> ParseOpts {
     }
 }
 
+/// Build the live page as HTML. Blitz sniffs the whole first line for
+/// "xhtml", including links such as "#indexhtml" in a minified HTML page.
+/// XML parsing there loses HTML namespaces, browser defaults and templates.
+pub(crate) fn page(html: &str, config: blitz_dom::DocumentConfig, path: &str) -> BaseDocument {
+    if path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("xhtml") || ext.eq_ignore_ascii_case("xht")
+    }) {
+        return blitz_html::HtmlDocument::from_xml(html, config).into_inner();
+    }
+    let mut doc = BaseDocument::new(config);
+    {
+        let mut mutator = doc.mutate();
+        let sink = blitz_html::DocumentHtmlParser::new(&mut mutator);
+        let mut options = opts();
+        // Match the live page's existing handling of noscript.
+        options.tree_builder.scripting_enabled = false;
+        html5ever::parse_document(sink, options).one(html);
+    }
+    doc
+}
+
 /// Parses `html` as the children of an element like `context` and returns a
 /// new detached fragment node that holds them.
 pub fn fragment(doc: &mut BaseDocument, context: Option<NodeId>, html: &str) -> NodeId {

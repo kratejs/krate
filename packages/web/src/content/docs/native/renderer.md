@@ -346,6 +346,35 @@ help
 The commands run scripts in the page through the control channel of `--dev`, so
 they work with the webview too. Nothing of the inspector is in a built app.
 
+## Checking the appearance of a page
+
+The native renderer lays out and paints CSS itself. It supports short balanced
+headings, basic `text-wrap: pretty` wrapping, tab stops, quotes and counters,
+`accent-color` on common controls, gradient backgrounds, background blending
+and luminance masks. A gradient can also paint a border with stretched
+slices. Use `text-decoration-skip-ink: none` for an uninterrupted underline
+through letters such as g and y. To outline a heading, use
+`-webkit-text-stroke: 1px currentColor`. With a contrasting stroke colour,
+`paint-order: stroke fill` keeps the fill visible over the inside edge of
+the outline.
+
+`content-visibility: hidden` can hide the contents of a
+block, flex or grid box while keeping the box and its background.
+
+On macOS the native renderer uses Core Text for ordinary grayscale text.
+Use `-webkit-font-smoothing: antialiased` to turn off extra smoothing on
+that text. The property inherits, so it can be set on a parent. Synthetic
+bold or slanted text may use the fallback rasterizer.
+
+For a consistent layout, ship the same fonts and weights with your app and
+check both light and dark mode at the widths your readers use. Text edges,
+line breaks near the end of a line, form controls, rounded dotted borders
+and shadows can differ from Chromium. Check pages using subgrid, columns,
+vertical writing or perspective separately. A flat element can rotate
+around the x or y axis. A perspective transform that turns a rectangle
+into a trapezoid needs a different projection and is unsupported. The
+resize grip on a textarea is visual only.
+
 ## Known defects
 
 - Screen readers on Linux read a line with a link in it in pieces, and have no

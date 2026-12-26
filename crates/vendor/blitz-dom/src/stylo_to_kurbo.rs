@@ -26,104 +26,81 @@ pub fn resolve_2d_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
 ) -> Option<Affine> {
-    let translate = match &box_styles.translate {
-        Translate::None => None,
-        Translate::Translate(x, y, _z) => Some(Vec2 {
-            x: x.resolve(reference_box.width()).px() as f64,
-            y: y.resolve(reference_box.height()).px() as f64,
-        }),
-    };
+    use euclid::default::Transform3D;
+    use style::values::generics::transform::get_normalized_vector_and_angle;
 
-    let rotate = match &box_styles.rotate {
-        Rotate::None => None,
-        Rotate::Rotate(angle) => Some(angle.radians64()),
-        // A rotation about the z axis stays in the plane; the sign of the
-        // axis component decides the direction, its magnitude cancels out.
-        Rotate::Rotate3D(x, y, z, angle) if *x == 0.0 && *y == 0.0 && *z != 0.0 => {
-            Some(angle.radians64() * z.signum() as f64)
+    // Krate patch: compose in 3D first. A flat element can use an exact
+    // affine projection whenever its homogeneous divisor is constant.
+    // In particular, rotations about X or Y change the visible extent,
+    // and one rotation can bring depth from an earlier operation back
+    // into view. Projecting the individual functions would lose that.
+    let mut m = if box_styles.transform.0.is_empty() {
+        if matches!(box_styles.translate, Translate::None)
+            && matches!(box_styles.rotate, Rotate::None)
+            && matches!(box_styles.scale, Scale::None)
+        {
+            return None;
         }
-        // TODO: support 3D transforms
-        Rotate::Rotate3D(_, _, _, _) => None,
-    };
-
-    let scale_transform = match &box_styles.scale {
-        Scale::None => None,
-        Scale::Scale(x, y, _z) => Some(Vec2 {
-            x: *x as f64,
-            y: *y as f64,
-        }),
-    };
-
-    let transform = if box_styles.transform.0.is_empty() {
-        None
+        Transform3D::<f64>::identity()
     } else {
-        box_styles
-            .transform
-            .to_transform_3d_matrix(Some(&reference_box))
-            .ok()
-            // The `has_3d` flag means a 3d function appeared in the list, not that the
-            // matrix needs 3d: `translate3d(x, y, 0)` sets it while resolving to a
-            // plain 2d translation.
-            //
-            // TODO: support 3D transforms. Outside a 3d rendering context the spec
-            // still applies the transform as a painting effect -- its own example
-            // paints `rotateY(50deg)` narrower -- so dropping one is wrong. `is_2d()`
-            // is closer than the flag, not the rule.
-            // See: https://drafts.csswg.org/css-transforms-2/#3d-transform-rendering
-            .filter(|(t, _has_3d)| t.is_2d())
-            .map(|(t, _)| {
-                // See: https://drafts.csswg.org/css-transforms-2/#two-dimensional-subset
-                // And https://docs.rs/kurbo/latest/kurbo/struct.Affine.html#method.new
-                Affine::new([t.m11, t.m12, t.m21, t.m22, t.m41, t.m42].map(|v| v as f64))
-            })
+        let (matrix, _) = box_styles.transform.to_transform_3d_matrix_f64(Some(&reference_box)).ok()?;
+        if !matrix.is_invertible() {
+            return Some(Affine::scale(0.));
+        }
+        if matrix.m14 != 0. || matrix.m24 != 0. {
+            // Keep independent translate, rotate and scale properties even
+            // when the transform list requires a projective renderer.
+            Transform3D::identity()
+        } else if matrix.is_2d() {
+            matrix.cast::<f32>().cast::<f64>()
+        } else {
+            matrix
+        }
     };
+    if let Scale::Scale(x, y, z) = box_styles.scale {
+        m = m.then(&Transform3D::scale(x as f64, y as f64, z as f64));
+    }
+    let axis = match box_styles.rotate {
+        Rotate::None => None,
+        Rotate::Rotate(angle) => Some((0., 0., 1., angle.radians64())),
+        Rotate::Rotate3D(x, y, z, angle) => {
+            Some(get_normalized_vector_and_angle(x, y, z, angle.radians64()))
+        }
+    };
+    if let Some((x, y, z, radians)) = axis {
+        m = m.then(&Transform3D::rotation(
+            x as f64,
+            y as f64,
+            z as f64,
+            euclid::Angle::radians(radians),
+        ));
+    }
+    if let Translate::Translate(x, y, z) = &box_styles.translate {
+        m = m.then(&Transform3D::translation(
+            x.resolve(reference_box.width()).px() as f64,
+            y.resolve(reference_box.height()).px() as f64,
+            z.px() as f64,
+        ));
+    }
 
-    // TODO: support the "offset" property
-    // <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/offset>
-
-    if translate.is_none() && rotate.is_none() && scale_transform.is_none() && transform.is_none() {
+    let origin = &box_styles.transform_origin;
+    let z = origin.depth.px() as f64;
+    let w = m.m44 - m.m34 * z;
+    // The whole plane lies on or behind the viewer, or has no inverse.
+    // An absent transform means identity, so return an empty projection.
+    if w <= 0. || !m.is_invertible() {
+        return Some(Affine::scale(0.));
+    }
+    let coefficients = [
+        m.m11, m.m12, m.m21, m.m22, m.m41 - z * m.m31, m.m42 - z * m.m32,
+    ].map(|v| v / w);
+    if !coefficients.iter().all(|v| v.is_finite()) {
         return None;
     }
-
-    // Apply the transform origin by:
-    //   - Translating by the origin offset
-    //   - Applying our transform
-    //   - Translating by the inverse of the origin offset
-    let transform_origin = &box_styles.transform_origin;
-    let origin_translation = Affine::translate(Vec2 {
-        x: transform_origin
-            .horizontal
-            .resolve(reference_box.width())
-            .px() as f64,
-        y: transform_origin
-            .vertical
-            .resolve(reference_box.height())
-            .px() as f64,
-    });
-
-    let mut resolved = Affine::IDENTITY;
-
-    if let Some(translation) = translate {
-        resolved *= Affine::translate(translation)
-    }
-
-    if let Some(rotation) = rotate {
-        resolved *= Affine::rotate(rotation)
-    }
-
-    if let Some(scale_transform) = scale_transform {
-        resolved *= Affine::scale_non_uniform(scale_transform.x, scale_transform.y)
-    }
-
-    if let Some(transform) = transform {
-        resolved *= transform;
-    }
-
-    resolved = origin_translation * resolved * origin_translation.inverse();
-
-    if resolved != Affine::IDENTITY {
-        Some(resolved)
-    } else {
-        None
-    }
+    let offset = Affine::translate(Vec2::new(
+        origin.horizontal.resolve(reference_box.width()).px() as f64,
+        origin.vertical.resolve(reference_box.height()).px() as f64,
+    ));
+    let resolved = offset * Affine::new(coefficients) * offset.inverse();
+    (resolved != Affine::IDENTITY).then_some(resolved)
 }

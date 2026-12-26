@@ -2,19 +2,19 @@ use anyrender::filters::{Filter, FilterEffect};
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::{BaseDocument, NodeId, node::TextBrush, util::ToColorColor};
-use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Circle, Rect, Shape, Stroke, Vec2};
 use parley::Line;
 use peniko::{Fill, Mix};
 use std::collections::HashMap;
 use std::sync::Arc;
 use style::properties::generated::longhands::text_decoration_style::computed_value::T as TextDecorationStyle;
 use style::values::computed::{
-    Length, LengthPercentage, TextDecorationLength, TextDecorationLine, TextUnderlinePosition,
+    Length, LengthPercentage, TextDecorationLength, TextDecorationLine, TextDecorationSkipInk, TextUnderlinePosition,
 };
 use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
 
 use crate::color::{Color, ToColorColor as _};
-use crate::text::{RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs};
+use crate::text::{RunRecord, TextPaintOptions, glyph_run_rect, glyph_runs, paint_glyph_run};
 
 /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
 /// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
@@ -106,10 +106,20 @@ impl ResolvedDecoration {
     }
 }
 
+/// CSS `-webkit-text-stroke`, resolved to the run's device pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct TextStroke {
+    pub(crate) width: f64,
+    pub(crate) color: Color,
+    pub(crate) first: bool,
+}
+
 /// An element on the current ancestor path (inline root -> run node), caching the
 /// values resolved from its computed style so descending into the same node across
 /// consecutive runs doesn't re-resolve them.
 pub(crate) struct DecorationStackEntry {
+    pub(crate) stroke: Option<TextStroke>,
+    skip_ink: TextDecorationSkipInk,
     pub(crate) node_id: NodeId,
     /// This node's (inherited) text fill colour, used for the glyphs of runs whose
     /// innermost node is this one.
@@ -120,6 +130,22 @@ pub(crate) struct DecorationStackEntry {
     /// Shared (via `Arc`) with the per-run records and decorating boxes so that
     /// consecutive runs with the same shadow can be batched by pointer equality.
     pub(crate) text_shadows: Option<Arc<[ResolvedTextShadow]>>,
+}
+
+impl DecorationStackEntry {
+    /// With `auto`, Chromium leaves lines continuous under East Asian
+    /// ideographs, kana and Hangul. `all` still clips to the glyphs.
+    pub(crate) fn skips_ink(&self, run_text: &str) -> bool {
+        match self.skip_ink {
+            TextDecorationSkipInk::None => false,
+            TextDecorationSkipInk::All => true,
+            TextDecorationSkipInk::Auto => !run_text.chars().any(|c| matches!(c as u32,
+                0x1100..=0x11ff | 0x2e80..=0x2fff | 0x3000..=0x31ff |
+                0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af |
+                0xf900..=0xfaff | 0xff01..=0xffef | 0x20000..=0x323af
+            )),
+        }
+    }
 }
 
 /// One `text-shadow` layer with all lengths resolved to device pixels.
@@ -146,6 +172,8 @@ pub(crate) fn resolve_decoration_entry(
 ) -> DecorationStackEntry {
     let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
         return DecorationStackEntry {
+            stroke: None,
+            skip_ink: TextDecorationSkipInk::Auto,
             node_id,
             fill_color: Color::BLACK,
             decoration: None,
@@ -222,7 +250,23 @@ pub(crate) fn resolve_decoration_entry(
         }
     });
 
+    let width = itext._webkit_text_stroke_width.to_f64_px() * scale;
+    let stroke = (width > 0.0).then(|| {
+        use style::values::specified::svg::PaintOrder;
+        // Ignore the SVG markers component for text. Omitted components
+        // are already appended in their default order by Stylo.
+        let order = styles.get_inherited_svg().paint_order;
+        let first = (0..3).map(|i| order.order_at(i)).find(|&v| v != PaintOrder::Markers);
+        TextStroke {
+            width,
+            color: itext._webkit_text_stroke_color.resolve_to_absolute(&itext.color).as_srgb_color(),
+            first: first == Some(PaintOrder::Stroke),
+        }
+    });
+
     DecorationStackEntry {
+        stroke,
+        skip_ink: itext.text_decoration_skip_ink,
         node_id,
         fill_color,
         decoration,
@@ -266,184 +310,342 @@ pub(crate) struct LineDecoration {
     pub(crate) first: Option<DecorationRunGeometry>,
 }
 
-/// Resolve the CSS `text-decoration-thickness` to a device-pixel size.
-///
-/// - Percentages are resolved against the font size,
-/// - `from-font` uses the metrics from Parley,
-/// - `auto` uses a thickness of `font-size / 10` (minimum: 1px).
-///
-/// The result is floored to a whole number of device pixels (minimum 1), matching
-/// browsers, which snap decoration thickness to whole pixels.
+/// Blink rounds explicit lengths in CSS pixels, before device scaling.
+/// Keep fractional automatic thicknesses for the dash and wave geometry.
 fn decoration_size(
     thickness: &TextDecorationLength,
     metric_size: f32,
     css_font_size: f64,
     scale: f64,
-) -> f32 {
+) -> f64 {
     (match thickness {
         GenericTextDecorationLength::LengthPercentage(lp) => {
-            lp.resolve(Length::new(css_font_size as f32)).px() as f64 * scale
+            lp.resolve(Length::new(css_font_size as f32)).px().round() as f64
         }
-        GenericTextDecorationLength::FromFont => metric_size as f64,
-        GenericTextDecorationLength::Auto => (css_font_size / 10.0).max(1.0) * scale,
+        GenericTextDecorationLength::FromFont => f64::from(metric_size) / scale,
+        GenericTextDecorationLength::Auto => css_font_size / 10.0,
     })
-    .floor()
-    .max(1.0) as f32
+    .max(1.0)
 }
 
-/// Draws a single decoration line of the given `text-decoration-style` spanning
-/// `[x0, x0 + width]`. `baseline` is the line's baseline and `offset` positions the line
-/// relative to it (`y = baseline - offset + size / 2`, growing downward). Geometry is built
-/// explicitly (rather than relying on backend dash support) so it renders consistently
-/// across renderers.
-///
-/// `double_dir` points away from the text (`+1` = down, `-1` = up) and is used to place the
-/// second line of a `double` decoration.
+/// A glyph's outline in font coordinates (positive y points up).
+#[derive(Default)]
+pub(crate) struct InkPath(pub(crate) BezPath);
+
+impl skrifa::outline::OutlinePen for InkPath {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((f64::from(x), f64::from(y)));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((f64::from(x), f64::from(y)));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.0.quad_to((f64::from(cx), f64::from(cy)), (f64::from(x), f64::from(y)));
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.0.curve_to(
+            (f64::from(ax), f64::from(ay)),
+            (f64::from(bx), f64::from(by)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+    fn close(&mut self) {
+        self.0.close_path();
+    }
+}
+
+impl InkPath {
+    /// Project only the portion of the outline inside the decoration
+    /// stripe. The bowl of a "p" shouldn't widen the gap at its stem.
+    fn intercept(&self, low: f64, high: f64, skew: f64) -> Option<(f64, f64)> {
+        use kurbo::{ParamCurve, ParamCurveExtrema};
+        let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut include = |point: kurbo::Point| {
+            let x = point.x + point.y * skew;
+            left = left.min(x);
+            right = right.max(x);
+        };
+        for segment in self.0.segments() {
+            let rect = ParamCurveExtrema::bounding_box(&segment);
+            if rect.y0 > high || rect.y1 < low {
+                continue;
+            }
+            for t in [0.0, 1.0].into_iter().chain(segment.extrema()) {
+                let pt = segment.eval(t);
+                if (low..=high).contains(&pt.y) {
+                    include(pt);
+                }
+            }
+            for y in [low, high] {
+                let edge = kurbo::Line::new((rect.x0 - 1.0, y), (rect.x1 + 1.0, y));
+                for hit in segment.intersect_line(edge) {
+                    include(segment.eval(hit.segment_t));
+                }
+            }
+        }
+        (left < right).then_some((left, right))
+    }
+}
+
+/// Build a single clip from the surviving parts of the decoration, so
+/// dashes and waves keep their phase across descenders and inline spans.
+fn ink_clip(
+    line: &Line<'_, TextBrush>,
+    records: &[RunRecord],
+    scale: f64,
+    stripe: Rect,
+    thickness: f64,
+) -> Option<BezPath> {
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::DrawSettings;
+    use skrifa::{FontRef, GlyphId, MetadataProvider};
+
+    let mut gaps = Vec::new();
+    let mut path = InkPath::default();
+    let padding = thickness.min(13.0);
+    for (glyphs, record) in glyph_runs(line).zip(records) {
+        if !record.skip_ink
+            || f64::from(glyphs.offset()) / scale >= stripe.x1
+            || f64::from(glyphs.offset() + glyphs.advance()) / scale <= stripe.x0
+        {
+            continue;
+        }
+        let run = glyphs.run();
+        let face = run.font();
+        let Ok(font) = FontRef::from_index(face.data.as_ref(), face.index) else {
+            continue;
+        };
+        let size = Size::new((f64::from(run.font_size()) / scale) as f32);
+        let location = LocationRef::new(bytemuck::cast_slice(run.normalized_coords()));
+        let metrics = font.glyph_metrics(size, location);
+        let outlines = font.outline_glyphs();
+        let skew = f64::from(run.synthesis().skew().unwrap_or_default().to_radians().tan());
+        // Reuse intercepts for repeated glyphs on the same baseline.
+        // A run shares its font, size, variations and synthesis.
+        let mut intercepts = HashMap::new();
+        for glyph in glyphs.positioned_glyphs() {
+            let id = GlyphId::new(glyph.id as u32);
+            let span = intercepts.entry((id, glyph.y.to_bits())).or_insert_with(|| {
+                let baseline = f64::from(glyph.y) / scale;
+                // A one-pixel stroke samples the centre of its pixel row.
+                let low = baseline - stripe.y1 + 0.5;
+                let high = baseline - stripe.y0 - 0.5;
+                if metrics.bounds(id).is_some_and(|r| {
+                    f64::from(r.y_min) > high || f64::from(r.y_max) < low
+                }) {
+                    return None;
+                }
+                path.0.truncate(0);
+                let settings = DrawSettings::unhinted(size, location);
+                outlines.get(id)?.draw(settings, &mut path).ok()?;
+                path.intercept(low, high, skew)
+            });
+            if let Some((left, right)) = *span {
+                let x = f64::from(glyph.x) / scale;
+                gaps.push(((x + left - padding).round(), (x + right + padding).round()));
+            }
+        }
+    }
+    if gaps.is_empty() {
+        return None;
+    }
+    gaps.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut clip = BezPath::new();
+    let mut start = stripe.x0.floor();
+    let end = stripe.x1.ceil();
+    for (a, b) in gaps.into_iter().chain([(end, end)]) {
+        if a > start {
+            let rect = Rect::new(start, stripe.y0 - 2.0, a.min(end), stripe.y1 + 2.0);
+            clip.extend(rect.path_elements(0.1));
+        }
+        start = start.max(b);
+        if start >= end {
+            break;
+        }
+    }
+    Some(clip)
+}
+
+/// Paint one decoration in CSS pixels. Construct the lines explicitly so
+/// all backends use the same dashes, dots and wave phase.
 #[allow(clippy::too_many_arguments)]
 fn draw_decoration_line(
     scene: &mut impl PaintScene,
     transform: Affine,
-    scale: f64,
-    x0: f64,
-    width: f64,
-    baseline: f32,
-    offset: f32,
-    size: f32,
+    x: f64,
+    w: f64,
+    top: f64,
+    baseline: f64,
+    size: f64,
     brush: &anyrender::Paint,
-    double_dir: f64,
+    line: TextDecorationLine,
     deco_style: TextDecorationStyle,
-    inset_start: f64,
-    inset_end: f64,
+    text_line: &Line<'_, TextBrush>,
+    records: &[RunRecord],
+    scale: f64,
 ) {
-    // Inset the line from the box's start/end edges (assumes LTR: start is the left edge).
-    // Negative insets extend the line past the text.
-    let x = x0 + inset_start;
-    let w = width - inset_start - inset_end;
-    if w <= 0.0 {
+    if !w.is_finite() || w <= 0.0 || !size.is_finite() {
         return;
     }
-    let y = (baseline - offset + size / 2.0) as f64;
-    let size = size as f64;
-    let butt_stroke = Stroke::new(size).with_caps(Cap::Butt);
-
-    // A solid line is whole pixels, its edges too, as Blink snaps it: the top
-    // is rounded, the thickness already is. Without this a line between two
-    // rows of pixels comes out two rows high and pale.
-    if deco_style == TextDecorationStyle::Solid {
-        let top = (f64::from(baseline - offset) + 0.5).floor();
-        let rect = kurbo::Rect::new((x + 0.5).floor(), top, (x + w + 0.5).floor(), top + size);
-        scene.fill(
-            Fill::NonZero,
-            transform,
-            brush,
-            None,
-            &rect,
-            AntiAliasing::Enabled,
-        );
-        return;
+    // Krate patch: a fractional text origin must not spread a thin
+    // decoration over two rows. Snap the baseline and the decoration
+    // offset independently, keeping local geometry for glyph intercepts.
+    let local_baseline = (baseline + 0.5).floor();
+    let snapped_top = local_baseline + (top - baseline + 0.5).floor();
+    let (transform, phase) = match transform.as_coeffs() {
+        [a, 0., 0., d, tx, ty] if a == scale && d == scale => {
+            let target = (ty + scale * baseline + 0.5).floor();
+            (Affine::new([a, 0., 0., d, tx, target - scale * local_baseline]), tx / scale)
+        }
+        _ => (transform, 0.0),
+    };
+    // A double line extends away from the text by its thickness plus
+    // one CSS pixel. Strike-through rounds the distance down.
+    let distance = match line {
+        TextDecorationLine::OVERLINE => (-size - 1.0 + 0.5).floor(),
+        TextDecorationLine::LINE_THROUGH => (size + 1.0).floor(),
+        _ => (size + 1.0 + 0.5).floor(),
+    };
+    let clip = if line != TextDecorationLine::LINE_THROUGH && !records.is_empty() {
+        let (y0, y1) = match deco_style {
+            TextDecorationStyle::Double => (
+                snapped_top + distance.min(0.0),
+                snapped_top + distance.max(0.0) + size,
+            ),
+            TextDecorationStyle::Wavy => {
+                let centre = snapped_top + distance + 0.5;
+                let radius = ((3.0 * size).floor() + 1.5) / 12.0_f64.sqrt() + size / 2.0;
+                (centre - radius, centre + radius)
+            }
+            _ => (snapped_top, snapped_top + size),
+        };
+        ink_clip(text_line, records, scale, Rect::new(x, y0, x + w, y1), size)
+    } else {
+        None
+    };
+    if let Some(clip) = &clip {
+        if clip.elements().is_empty() {
+            return;
+        }
+        scene.push_clip_layer(Fill::NonZero, transform, clip);
     }
+    let fill = |scene: &mut _, rect: Rect| {
+        PaintScene::fill(scene, Fill::NonZero, transform, brush, None, &rect, AntiAliasing::Enabled);
+    };
 
     match deco_style {
-        TextDecorationStyle::None => {
-            // no line. Equivalent to `text-decoration-line: none`
-        }
-        // Drawn above.
-        TextDecorationStyle::Solid => {}
-        // Two lines, each `size` thick, separated by a 1px (CSS) gap. This
-        // matches Chrome, where the second line is offset by `thickness + 1px`
-        // and sits further from the text (below for underline, above for
-        // overline).
-        TextDecorationStyle::Double => {
-            let one_css_px = scale;
-            for cy in [y, y + double_dir * (size + one_css_px)] {
-                let line = kurbo::Line::new((x, cy), (x + w, cy));
-                scene.stroke(
-                    &butt_stroke,
-                    transform,
-                    brush,
-                    None,
-                    &line,
-                    AntiAliasing::Enabled,
-                );
-            }
-        }
-        // Round dots (diameter = line thickness) spaced one dot apart.
-        TextDecorationStyle::Dotted => {
-            let radius = size / 2.0;
-            let step = 2.0 * size;
-            let mut cx = x + radius;
-            while cx <= x + w - radius {
-                let dot = Circle::new((cx, y), radius);
-                scene.fill(
-                    Fill::NonZero,
-                    transform,
-                    brush,
-                    None,
-                    &dot,
-                    AntiAliasing::Enabled,
-                );
-                cx += step;
-            }
-        }
-        // Dashes as filled rectangles. Dash/gap lengths are relative to the
-        // thickness (matching Blink): thinner lines use proportionally longer
-        // dashes and gaps so they don't read as dotted or solid.
-        TextDecorationStyle::Dashed => {
-            let (dash_ratio, gap_ratio) = if size >= 3.0 { (2.0, 1.0) } else { (3.0, 2.0) };
-            let dash = size * dash_ratio;
-            let nominal_gap = size * gap_ratio;
-            // Nudge the gap so a whole number of dashes fits the run evenly.
-            let gap = if w > 2.0 * dash {
-                select_best_dash_gap(w, dash, nominal_gap)
+        TextDecorationStyle::None => {}
+        TextDecorationStyle::Solid | TextDecorationStyle::Double => {
+            // Solid underlines stay snapped to whole columns. The two
+            // strokes of a double line can end on a fractional advance.
+            let (left, right) = if deco_style == TextDecorationStyle::Solid {
+                ((x + phase + 0.5).floor() - phase, (x + phase + w + 0.5).floor() - phase)
             } else {
-                nominal_gap
+                (x, x + w)
             };
-            let mut dx = x;
-            while dx < x + w {
-                let end = (dx + dash).min(x + w);
-                let rect = Rect::new(dx, y - size / 2.0, end, y + size / 2.0);
-                scene.fill(
-                    Fill::NonZero,
-                    transform,
-                    brush,
-                    None,
-                    &rect,
-                    AntiAliasing::Enabled,
-                );
-                dx += dash + gap;
+            let rect = Rect::new(left, snapped_top, right, snapped_top + size.floor());
+            fill(scene, rect);
+            if deco_style == TextDecorationStyle::Double {
+                fill(scene, rect + Vec2::new(0.0, distance));
             }
         }
-        // A squiggle built from alternating quadratic Béziers.
-        TextDecorationStyle::Wavy => {
-            let amplitude = size;
-            let half_wave = (2.0 * size).max(1.0);
-            let mut path = BezPath::new();
-            path.move_to((x, y));
-            let mut px = x;
-            let mut up = true;
-            while px < x + w {
-                let nx = (px + half_wave).min(x + w);
-                // A quad Bézier reaches half the control-point offset at its
-                // midpoint, so use `2 * amplitude` to hit the target peak.
-                let ctrl_y = if up {
-                    y - 2.0 * amplitude
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+            // The stroke retains its thickness, but the dash pattern and
+            // length are in whole pixels. Only thick dots have round caps.
+            let dotted = deco_style == TextDecorationStyle::Dotted;
+            let unit = size.round();
+            // Chromium rasterizes dashed strokes on a quarter-pixel
+            // coverage grid about their centre.
+            let thickness = if dotted {
+                size
+            } else {
+                (size * 2.0 * scale).round() / (2.0 * scale)
+            };
+            let y = (top + size / 2.0).floor() + (unit % 2.0) * 0.5;
+            let x = if size <= 3.0 { (x + phase + 0.5).floor() - phase } else { x };
+            let w = w.floor();
+            let (dash, gap) = if dotted {
+                (unit, unit)
+            } else if unit >= 3.0 {
+                (2.0 * unit, unit)
+            } else {
+                (3.0 * unit, 2.0 * unit)
+            };
+            // If there isn't room for two dashes, Blink draws a
+            // continuous stroke, or a single dot for a round pattern.
+            // A short pair scales to fit. Dots retain their diameter.
+            let round = dotted && unit > 3.0;
+            let pair = 2.0 * dash + gap;
+            let (dash, gap) = if !round && w <= 2.0 * dash {
+                (w, gap)
+            } else if w < pair {
+                if dotted {
+                    (dash, (w - 2.0 * dash).max(0.0))
                 } else {
-                    y + 2.0 * amplitude
-                };
-                path.quad_to(((px + nx) / 2.0, ctrl_y), (nx, y));
-                px = nx;
-                up = !up;
+                    (dash * w / pair, gap * w / pair)
+                }
+            } else if dotted && !round {
+                (dash, gap)
+            } else {
+                (dash, select_best_dash_gap(w, dash, gap))
+            };
+            let count = if round && w < 2.0 * dash {
+                1
+            } else {
+                (w / (dash + gap)).ceil() as usize
+            };
+            for i in 0..count {
+                let dx = x + i as f64 * (dash + gap);
+                if round {
+                    let dot = Circle::new((dx + unit / 2.0, y), size / 2.0);
+                    scene.fill(Fill::NonZero, transform, brush, None, &dot, AntiAliasing::Enabled);
+                } else {
+                    let end = (dx + dash).min(x + w);
+                    fill(scene, Rect::new(dx, y - thickness / 2.0, end, y + thickness / 2.0));
+                }
             }
-            let stroke = Stroke::new(size).with_caps(Cap::Round);
+        }
+        TextDecorationStyle::Wavy => {
+            // One cubic per period, centred on the second stroke of a
+            // double decoration except for strike-through. Paint beyond
+            // the ends and clip, so partial waves keep their wavelength.
+            let y = if line == TextDecorationLine::LINE_THROUGH {
+                snapped_top + 0.5
+            } else {
+                snapped_top + 0.5 + distance
+            };
+            let period = 2.0 * (2.0 * size).floor() + 3.0;
+            let control = (3.0 * size).floor() + 1.5;
+            let mut path = BezPath::new();
+            path.move_to((x - period, y));
+            for i in 0..=(w / period + 1.0).ceil() as usize {
+                let right = x + i as f64 * period;
+                let mid = right - period / 2.0;
+                path.curve_to((mid, y + control), (mid, y - control), (right, y));
+            }
+            let clip = Rect::new(x, y - control, x + w, y + control);
+            scene.push_clip_layer(Fill::NonZero, transform, &clip);
+            // A one-device-pixel Skia hairline has roughly one pixel
+            // of coverage per column. A geometric stroke on the wave's
+            // diagonals would otherwise gain a factor of sqrt(2).
+            let stroke_width = if size * scale <= 1.0 {
+                size * std::f64::consts::FRAC_1_SQRT_2
+            } else {
+                size
+            };
             scene.stroke(
-                &stroke,
+                &Stroke::new(stroke_width),
                 transform,
                 brush,
                 None,
                 &path,
                 AntiAliasing::Enabled,
             );
+            scene.pop_layer();
         }
+    }
+    if clip.is_some() {
+        scene.pop_layer();
     }
 }
 
@@ -460,7 +662,8 @@ pub(crate) fn flush_line_decorations(
     deco_boxes: &[LineDecoration],
     win_ascent_ratios: &mut WinAscentCache,
     inline_root_id: NodeId,
-    line_baseline: f32,
+    text_line: &Line<'_, TextBrush>,
+    run_records: &[RunRecord],
     shadow: Option<(&ResolvedTextShadow, Rect)>,
 ) {
     let TextPaintOptions {
@@ -495,7 +698,7 @@ pub(crate) fn flush_line_decorations(
                 // decoration is positioned from the decorating box's own baseline. For the
                 // inline root that is the line's baseline.
                 if acc.node_id == inline_root_id {
-                    geom.baseline = line_baseline;
+                    geom.baseline = text_line.metrics().baseline;
                 }
                 geom
             }
@@ -512,20 +715,35 @@ pub(crate) fn flush_line_decorations(
         }
         let brush = anyrender::Paint::from(brush_override.unwrap_or(deco.color));
 
-        // `text-decoration-inset` shortens (or, when negative, extends) the line from the
-        // inline-start/end edges. Percentages resolve against the decoration line length
-        // (the box's total advance on this line); `auto` is no inset.
+        // Resolve the inset, offsets and stroke patterns in CSS pixels,
+        // then scale the entire decoration into the line's device space.
+        let width = width / scale;
         let (inset_start, inset_end) = match &deco.inset {
             GenericTextDecorationInset::LengthPercentage { start, end } => {
-                // The extent is in device pixels; convert to CSS pixels so the resolved
-                // result can be scaled back.
-                let line_length = Length::new((width / scale) as f32);
+                let line_length = Length::new(width as f32);
                 (
-                    start.resolve(line_length).px() as f64 * scale,
-                    end.resolve(line_length).px() as f64 * scale,
+                    start.resolve(line_length).px() as f64,
+                    end.resolve(line_length).px() as f64,
                 )
             }
             GenericTextDecorationInset::Auto => (0.0, 0.0),
+        };
+        let mut draw_line = |line, offset: f64, size| {
+            draw_decoration_line(
+                scene,
+                transform * Affine::scale(scale),
+                acc.min_x / scale + inset_start,
+                width - inset_start - inset_end,
+                f64::from(geom.baseline) / scale - offset,
+                f64::from(geom.baseline) / scale,
+                size,
+                &brush,
+                line,
+                deco.style,
+                text_line,
+                run_records,
+                scale,
+            );
         };
 
         if deco.line.contains(TextDecorationLine::UNDERLINE) {
@@ -542,7 +760,7 @@ pub(crate) fn flush_line_decorations(
             let extra_underline_offset = deco
                 .underline_offset
                 .as_ref()
-                .map(|lp| lp.resolve(Length::new(geom.css_font_size as f32)).px() as f64 * scale)
+                .map(|lp| lp.resolve(Length::new(geom.css_font_size as f32)).px() as f64)
                 .unwrap_or(0.0);
 
             // `text-underline-position: under` places the underline below the glyph box
@@ -554,69 +772,44 @@ pub(crate) fn flush_line_decorations(
             // one Chrome leaves a gap of half the thickness, at least a pixel.
             let mut extra_underline_offset = extra_underline_offset;
             let base_offset = if deco.underline_under {
-                -geom.descent
+                -f64::from(geom.descent) / scale
             } else if deco.underline_from_font {
-                geom.underline_offset
+                f64::from(geom.underline_offset) / scale
             } else if deco.underline_offset.is_some() {
                 extra_underline_offset = extra_underline_offset.round();
                 0.0
             } else {
                 -(size / 2.0).ceil().max(1.0)
             };
-            let offset = base_offset - extra_underline_offset as f32;
+            let offset = base_offset - extra_underline_offset;
 
             // A `double` underline extends downward, away from the text.
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-            );
+            draw_line(TextDecorationLine::UNDERLINE, offset, size);
         }
+        // Core Text uses the face ascent. Elsewhere keep the Windows
+        // metric, falling back to the run ascent for fonts without OS/2.
+        let mut ascent = || {
+            let height = if cfg!(target_os = "macos") {
+                geom.ascent
+            } else {
+                win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent)
+            };
+            (f64::from(height) / scale).round()
+        };
         if deco.line.contains(TextDecorationLine::OVERLINE) {
             // Fonts don't provide a dedicated overline metric, so reuse the underline
             // thickness. The line sits at the top of the "em box": its lower edge rests on
             // the ascent so it clears the glyphs, and it extends upward from there.
-            //
-            // Browsers use the OS/2 `usWinAscent` for this edge, which is taller than the
-            // hhea-based ascent Parley reports; using the smaller value would draw the
-            // overline too low. Fall back to Parley's ascent for fonts without a usable
-            // OS/2 table.
             let size = decoration_size(
                 &deco.thickness,
                 geom.underline_size,
                 geom.css_font_size,
                 scale,
             );
-            let ascent =
-                win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-            let offset = ascent + size;
+            let offset = ascent() + size.floor();
 
             // A `double` overline extends upward, away from the text.
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                -1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-            );
+            draw_line(TextDecorationLine::OVERLINE, offset, size);
         }
         if deco.line.contains(TextDecorationLine::LINE_THROUGH) {
             let size = decoration_size(
@@ -630,25 +823,9 @@ pub(crate) fn flush_line_decorations(
             // Chrome (which places it `2/3 * ascent` below the text-top). Parley's
             // `strikethrough_offset` (the font's `yStrikeoutPosition`) sits lower and would
             // draw the line too close to the baseline.
-            let ascent =
-                win_ascent(win_ascent_ratios, &geom.font, geom.font_size).unwrap_or(geom.ascent);
-            let offset = ascent / 3.0 + size / 2.0;
+            let offset = ascent() / 3.0 + size / 2.0;
 
-            draw_decoration_line(
-                scene,
-                transform,
-                scale,
-                acc.min_x,
-                width,
-                geom.baseline,
-                offset,
-                size,
-                &brush,
-                1.0,
-                deco.style,
-                inset_start,
-                inset_end,
-            );
+            draw_line(TextDecorationLine::LINE_THROUGH, offset, size);
         }
         if clip.is_some() {
             scene.pop_layer();
@@ -676,7 +853,6 @@ pub(crate) fn draw_line_text_shadows(
     inline_root_id: NodeId,
 ) {
     let line_metrics = line.metrics();
-    let line_baseline = line_metrics.baseline;
     let line_height = (line_metrics.block_max_coord - line_metrics.block_min_coord) as f64;
 
     let mut start = 0;
@@ -744,8 +920,9 @@ pub(crate) fn draw_line_text_shadows(
             }
 
             let shadow_transform = transform * Affine::translate(shadow.offset);
-            for run in batch() {
-                draw_glyph_run(scene, &run, shadow.color, shadow_transform);
+            // Krate patch: use the same text mask for the shadow.
+            for (run, record) in batch().zip(&run_records[start..end]) {
+                paint_glyph_run(scene, &run, record, shadow_transform, Some(shadow.color));
             }
             if has_decorations {
                 flush_line_decorations(
@@ -755,7 +932,8 @@ pub(crate) fn draw_line_text_shadows(
                     deco_boxes,
                     win_ascent_ratios,
                     inline_root_id,
-                    line_baseline,
+                    line,
+                    run_records,
                     Some((shadow, deco_clip)),
                 );
             }

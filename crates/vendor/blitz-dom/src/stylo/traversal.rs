@@ -330,6 +330,10 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
             if was_displayed && data.styles.is_display_none() {
                 self.newly_hidden_nodes.lock().unwrap().push(el.id);
             }
+            // Krate patch: count only in trees with content that needs it.
+            if !data.styles.pseudos.is_empty() {
+                crate::counters::note_pseudos(el.tree(), &data.styles.pseudos);
+            }
             sync_pseudo_element_styles(
                 el.0,
                 &data,

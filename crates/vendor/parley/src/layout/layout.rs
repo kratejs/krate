@@ -86,6 +86,18 @@ impl<B: Brush> Layout<B> {
         self.data.scale
     }
 
+    /// Krate patch: set the block's minimum tab advance and each span's interval
+    /// in layout units. Must be called after shaping, before breaking lines.
+    pub fn set_tab_stops(&mut self, minimum: f32, interval: impl Fn(&B) -> f32) {
+        self.data.tabs = Some(alloc::boxed::Box::new(super::data::TabStops {
+            unit: self.data.scale / 64.0,
+            minimum,
+            intervals: self.data.styles.iter().map(|s| interval(&s.brush)).collect(),
+        }));
+        self.data.content_widths = None;
+        self.data.min_width = None;
+    }
+
     /// Returns the style collection for the layout.
     pub fn styles(&self) -> &[Style<B>] {
         &self.data.styles
@@ -353,6 +365,17 @@ impl<B: Brush> Layout<B> {
     pub fn break_all_lines(&mut self, max_advance: Option<f32>) {
         self.break_lines()
             .break_remaining(max_advance.unwrap_or(f32::MAX));
+    }
+
+    /// Krate patch: keep the chosen breaks but align against the full
+    /// containing block after balancing a paragraph without floats.
+    pub fn align_to_width(&mut self, width: f32) {
+        self.data.layout_max_advance = width;
+        for line in &mut self.data.lines {
+            line.max_advance = width - line.metrics.indent;
+            line.metrics.inline_max_coord = width;
+        }
+        crate::layout::alignment::align(&mut self.data);
     }
 
     /// Returns the index and `Line` object for the line containing the

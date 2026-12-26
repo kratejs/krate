@@ -1,5 +1,6 @@
 mod background;
 mod border;
+mod border_image;
 mod box_shadow;
 mod clip_path;
 mod form_controls;
@@ -570,11 +571,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Don't render things that are out of view
         let overflow = *node.scrollable_overflow();
         let transform = self.node_transform(node, parent_style_transform);
+        // Krate patch: singular transforms have no painted subtree. A
+        // border image can intersect the viewport outside the border box.
+        if transform.determinant() == 0.0 {
+            return;
+        }
+        let paint_box = border_image::area(
+            &styles, border_box,
+            insets_from_taffy_rect(border.map(|v| v as f64 * self.scale)), self.scale,
+        );
         let screen_transform = Affine::translate(Vec2 {
             x: -self.initial_x,
             y: -self.initial_y,
         }) * transform;
-        let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
+        let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(paint_box));
 
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
@@ -636,13 +646,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             clip_rect
         };
 
-        // Compute clip-path (if any) and wrap all rendering in a clip layer
-        let clip_path_shape = cx.clip_path_shape();
-        let has_clip_path = clip_path_shape.is_some();
-        // Krate patch: without one no path is made, here and below.
-        let mut clip_path_for_layer = clip_path_shape.unwrap_or_default();
-        clip_path_for_layer.apply_affine(Affine::scale(self.scale));
-
         // CSS 2 `clip` property (absolutely positioned elements only). Applies to the whole of
         // the element's rendering (including outlines and shadows), so it is the outermost layer.
         let css_clip_rect = cx.css_clip_rect();
@@ -682,21 +685,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let paints_own_box = !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
-        if paints_own_box {
-            cx.draw_outset_box_shadow(scene);
-        }
-
-        // clip-path clip ayer
-        self.layer_manager.maybe_with_layer(
+        // Krate patch: clipping also applies to shadows and outlines.
+        self.layer_manager.with_clip_path(
             scene,
-            has_clip_path,
-            BlendMode::default(),
-            1.0,
             cx.transform,
-            &clip_path_for_layer,
-            None,
-            None,
+            cx.clip_path_shape(),
             |scene| {
                 // If the element has a CSS `mask`, then push an isolation layer for the
                 // masked content. The mask is applied when the layer is popped below.
@@ -706,9 +699,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let unscrolled_transform = cx.transform;
 
                 let border_box = cx.frame.border_box;
-                let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
+                // Krate patch: an omitted drop-shadow color is currentColor.
+                let color = styles.clone_color();
+                let filter = convert_filters(&effects.filter.0, border_box, &color).map(Arc::new);
                 let backdrop_filter =
-                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
+                    convert_filters(&effects.backdrop_filter.0, border_box, &color).map(Arc::new);
 
                 // Adjust effect layer clip by filter expansion area
                 //
@@ -723,14 +718,35 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .map(|f| f.expansion_rect())
                     .unwrap_or(Rect::ZERO);
 
+                // The opacity group must include visible overflow and decorations.
+                // The backdrop filter itself samples only inside the border box.
                 let mut effect_layer_clip = border_box;
+                if (has_opacity || filter.is_some()) && backdrop_filter.is_none() {
+                    effect_layer_clip = paint_box.union(overflow);
+                    let outline = styles.get_outline();
+                    if !outline.outline_style.none_or_hidden() {
+                        let reach = cx.frame.outline_width + outline.outline_offset.to_f64_px() * self.scale;
+                        effect_layer_clip = effect_layer_clip.union(border_box.inset(reach.max(0.0)));
+                    }
+                    for shadow in effects.box_shadow.0.iter().filter(|s| !s.inset) {
+                        let base = &shadow.base;
+                        let offset = Vec2::new(base.horizontal.px() as f64, base.vertical.px() as f64);
+                        let reach = shadow.spread.px() as f64 + 1.5 * base.blur.px() as f64;
+                        let bounds = border_box.inset(reach.max(0.0) * self.scale) + offset * self.scale;
+                        effect_layer_clip = effect_layer_clip.union(bounds);
+                    }
+                }
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
-                // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
+                // A backdrop layer is bounded by the border box. Keep the
+                // decorations that extend outside it in the enclosing clip.
+                let backdrop = backdrop_filter.is_some();
+                if backdrop && paints_own_box {
+                    cx.draw_outset_box_shadow(scene);
+                }
                 self.layer_manager.maybe_with_layer(
                     scene,
                     has_opacity || filter.is_some() || backdrop_filter.is_some(),
@@ -741,20 +757,31 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     filter,
                     backdrop_filter,
                     |scene| {
+                        let native = paints_own_box && cx.has_native_frame();
                         if paints_own_box {
-                            cx.draw_background(scene);
+                            if !backdrop {
+                                cx.draw_outset_box_shadow(scene);
+                            }
+                            if native {
+                                cx.draw_native_frame(scene);
+                            } else {
+                                cx.draw_background(scene);
+                            }
                             cx.draw_inset_box_shadow(scene);
                         }
                         cx.draw_table_row_backgrounds(scene);
                         cx.draw_table_borders(scene);
                         if cx.has_collapsed_borders() {
                             cx.draw_collapsed_cell_borders(scene);
-                        } else if paints_own_box {
-                            cx.draw_border(scene);
+                        } else if paints_own_box && !native {
+                            if let Some(legend) = self.dom.fieldset_legend(node) {
+                                cx.draw_fieldset_border(scene, legend);
+                            } else {
+                                cx.draw_border(scene);
+                            }
                         }
                         cx.stroke_devtools(scene);
 
-                        // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
                             &cx.frame.text_input_clip_shape()
                         } else {
@@ -795,13 +822,19 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
+                        cx.transform = unscrolled_transform;
                         #[cfg(feature = "scrollbars")]
-                        {
-                            cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
+                        cx.draw_scrollbars(scene);
+                        cx.draw_resize_grip(scene);
+                        // Negative outline offsets overlap the element's own paint.
+                        if !backdrop {
+                            cx.draw_outline(scene);
                         }
                     },
                 );
+                if backdrop {
+                    cx.draw_outline(scene);
+                }
 
                 // Apply the CSS `mask` (if any) to the content drawn above
                 cx.transform = unscrolled_transform;
@@ -870,7 +903,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // todo: maybe cache this so we don't need to constantly be figuring it out
         // It is quite a bit of math to calculate during render/traverse
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
-        let frame = create_css_rect(&style, &layout, scale);
+        let mut frame = create_css_rect(&style, &layout, scale);
+        if let Some(legend) = self.dom.fieldset_legend(node) {
+            let height = f64::from(legend.final_layout().size.height) * scale;
+            frame.border_box.y0 = ((height - frame.border_width.y0) / 2.0)
+                .round().clamp(0.0, frame.border_box.y1.max(0.0));
+        }
 
         let element = node.element_data().unwrap();
 
@@ -1159,8 +1197,17 @@ impl ElementCx<'_, '_> {
             // within the content box of it's node.
             let y_offset = self.node.text_input_v_centering_offset(self.scale);
             let subpixel_offset = input_data.content_box_subpixel_offset;
-            // Krate patch: the label of a native select is inset by 4px.
-            let x_inset = if self.is_native_select() { 4.0 } else { 0.0 };
+            // Krate patch: leave 4px by the label and 16px by the arrow.
+            let native_select = self.is_native_select();
+            let ltr = self.style.writing_mode.is_bidi_ltr();
+            let x_inset = if !native_select {
+                0.0
+            } else if ltr {
+                4.0
+            } else {
+                let width = input_data.editor.try_layout().map_or(0.0, |l| l.width()) as f64;
+                (self.frame.content_box().width() - width) / self.scale - 4.0
+            };
             let pos = Point {
                 x: pos.x + subpixel_offset.x as f64 + x_inset,
                 y: pos.y + subpixel_offset.y as f64 + y_offset,
@@ -1238,6 +1285,15 @@ impl ElementCx<'_, '_> {
             let Some(layout) = input_data.editor.try_layout() else {
                 return;
             };
+            if native_select {
+                let mut clip = self.frame.content_box();
+                if clip.width() <= 20.0 * self.scale {
+                    return;
+                }
+                clip.x0 += if ltr { 4.0 } else { 16.0 } * self.scale;
+                clip.x1 -= if ltr { 16.0 } else { 4.0 } * self.scale;
+                scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
+            }
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
@@ -1252,6 +1308,9 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 &mut draw_text_context,
             );
+            if native_select {
+                scene.pop_layer();
+            }
         }
     }
 

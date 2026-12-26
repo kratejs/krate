@@ -3,7 +3,10 @@
 
 //! Additional advance applied on top of shaped advance.
 
-use parley_engine::{Atom, Grapheme, ShapedSlice, shape::Whitespace};
+use parley_engine::{
+    Atom, Grapheme, ShapedSlice,
+    shape::{ShapedCluster, Whitespace},
+};
 
 /// Whether the whitespace is a word separator.
 ///
@@ -96,9 +99,7 @@ impl Spacing {
         self.word == 0. && self.letter == 0.
     }
 
-    /// The gaps around an atom whose first character:
-    /// - has the given whitespace class, and
-    /// - has the given value for its [`CharacterFlags::is_default_ignorable`].
+    /// The gaps around an atom given its first shaped cluster.
     ///
     /// This is [`EffectiveSpacing::gaps`] under [`Justification::NONE`].
     ///
@@ -110,17 +111,21 @@ impl Spacing {
     /// Only checking the first character does sometimes cause undesirable results, primarily due to
     /// U+115F HANGUL CHOSEONG FILLER. Blink has the same bug, but fixing this would be welcome.
     ///
-    /// [`CharacterFlags::is_default_ignorable`]: parley_engine::shape::CharacterFlags::is_default_ignorable
     /// [letter-spacing]: https://www.w3.org/TR/css-text-4/#letter-spacing-property
     #[inline(always)]
-    pub(crate) fn gaps(self, whitespace: Whitespace, is_default_ignorable: bool) -> Gaps {
-        if whitespace == Whitespace::Newline {
+    pub(crate) fn gaps(self, cluster: &ShapedCluster) -> Gaps {
+        let whitespace = cluster.whitespace();
+        // Krate patch: Chromium excludes inline objects from letter spacing.
+        // Each in-flow box, including a strut for padding, has its full width.
+        // A literal U+FFFC without a corresponding box remains ordinary text.
+        // Preserved tabs already include spacing in the tab interval.
+        if matches!(whitespace, Whitespace::Newline | Whitespace::Tab) || cluster.is_inline_object() {
             return Gaps::ZERO;
         }
 
         let mut gaps = Gaps {
             before: 0.,
-            after: if is_default_ignorable {
+            after: if cluster.is_default_ignorable() {
                 0.
             } else {
                 self.letter
@@ -191,9 +196,7 @@ impl EffectiveSpacing {
     pub(crate) fn gaps(self, atom: &Atom<'_>) -> Gaps {
         let first_cluster = atom.shaped_clusters()[0];
         let whitespace = first_cluster.whitespace();
-        let mut gaps = self
-            .spacing
-            .gaps(whitespace, first_cluster.is_default_ignorable());
+        let mut gaps = self.spacing.gaps(&first_cluster);
 
         if is_word_separator(whitespace)
             && atom.shaped_clusters_range().end <= self.justification.justification_end_cluster

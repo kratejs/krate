@@ -1,0 +1,1 @@
+paint crates/krate-doc/tools/boxdiff/repro chromium-paint.html 448x176

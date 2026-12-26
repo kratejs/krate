@@ -70,7 +70,6 @@ pub use select::{SelectGroup, SelectModel, SelectOption};
 pub use shell::{CursorIcon, Effects};
 
 use blitz_dom::{DocumentConfig, RestyleHint, StyleThreading, UserAgentStylesheet};
-use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Once};
@@ -196,7 +195,7 @@ impl Doc {
         };
 
         let t0 = Instant::now();
-        let mut doc = HtmlDocument::from_html(html, config).into_inner();
+        let mut doc = parse::page(html, config, &opts.page);
         if html.contains("shadowrootmode") {
             doc.attach_declarative_shadow_roots();
         }
@@ -679,6 +678,8 @@ fn enable_css_features() {
         if std::env::var_os("KRATE_DOC_STOCK_PREFS").is_some() {
             return;
         }
+        set_pref!("layout.css.text-wrap-style.balance.enabled", true);
+        set_pref!("layout.css.text-wrap-style.pretty.enabled", true);
         set_pref!("layout.css.has-selector.enabled", true);
         set_pref!("layout.css.nth-child-of.enabled", true);
         set_pref!("layout.css.container-queries.enabled", true);

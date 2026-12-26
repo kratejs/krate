@@ -1,11 +1,86 @@
 # Krate JS reliability and performance register
 
-Updated 22 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 26 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Native styling compared with Chromium · 26 December 2026
+
+Compared three local builds against the same Chromium 161.0.8219.4
+screenshots on Apple silicon. The original was `rust-native` at
+`d12b1c47b`. The previous column records the third styling pass. The
+current column includes the changes below. The 150 static HTML pages in
+`packages/web/dist` ran at 1280 × 800 and 390 × 844 in both light and dark
+mode with matching fonts. Page scripts were disabled. A requested scroll
+of 0,1 kept PNGs to the first viewport at device scale 1. Chromium reported
+failed script requests. No non-script request failures or missing native
+resources were reported on these pages.
+
+| Metric | Original | Previous | Current |
+| --- | ---: | ---: | ---: |
+| Matching element trees | 596/600 | 600/600 | 600/600 |
+| Boxes with four edges within 1 CSS px | 528,084/599,224 | 598,764/598,934 | 598,852/598,934 |
+| Views with every compared box within 1 CSS px | 192 | 516 | 556 |
+| Pixels with identical RGB | 92.56% | 98.64% | 98.97% |
+| Pixels differing by more than 16 on any RGB channel | 4.01% | 0.19% | 0.14% |
+| Pixel-identical site views | 0 | 0 | 0 |
+
+The element comparison covers the whole page with the exclusions documented
+in `crates/krate-doc/tools/boxdiff/compare.mjs`. Correct HTML parsing on the
+Vite migration page changed the denominator. Against the previous pass, 44
+views gained box matches and none lost any. All boxes in the Rust host,
+environment variables and middleware guides now fall within the tolerance.
+
+Of 405,948,000 pixels, unequal pixels fell from 5,507,274 to 4,179,445.
+Differences above 16 fell from 763,499 to 551,608. On that measure 322
+views improved, 228 stayed level and 50 gained at most three pixels each.
+On strict equality 401 views improved, 190 stayed level and nine regressed.
+The light phone view of the transitions demo gained 25,667 unequal pixels,
+mostly in the dither pattern. The other eight gained one or two each.
+
+The fourth pass accounts for closing padding when wrapping text and
+measuring minimum widths. It snaps inline text relative to its padded
+fragment and positions decorations from the snapped baseline. Right-to-left
+lines account for trailing spaces. The painter handles `-webkit-text-stroke`
+and `paint-order`, follows rounded corners on dashed and dotted borders and
+paints automatic outlines. Opaque sRGB gradients use ordered dithering.
+
+In separate tests, all 4,000 padded paragraphs agreed on line breaks and
+all 320 minimum widths matched. Across 896 fractional text samples the
+number of pixels over 16 fell from 36,612 to 7,033. Across 1,536 decorations
+it fell from 301,422 to 52,093. Of 204 stroke and bidirectional samples,
+92 matched exactly. Nineteen stroke samples gained unequal pixels. Among
+289 border and outline samples, four dark outlines each gained eight
+pixels over 16. The total over 16 fell from 286,515 to 38,938.
+
+A scan of 7,461 declarations found 32 unknown property occurrences (was 43)
+and one rejected value (was 18). Nine selector groups failed to parse.
+1,934 declarations containing variables could not be checked statically.
+In 249 CSS samples the pixel count over 16 fell from 389,412 to
+16,771. Of the 249 samples, 103 matched exactly and two got worse
+by that threshold
+against the original (full-width conversion and vertical writing). No
+sample regressed against the previous pass. Eleven counter and quote pages
+matched all 360 compared boxes, including two which originally panicked.
+
+In fresh captures the six-sample paint page went from 15,056 unequal
+pixels to zero and the six-line Mac text page went from 8,867 to zero in
+each scheme. See [the strict comparison command](crates/krate-doc/tools/boxdiff/README.md#strict-paint-check).
+On separate inputs 10,000 monospaced word-wrap comparisons agreed on
+line assignment and 1,728 tab coordinates agreed within 0.02 CSS px.
+230 of 915 decoration samples matched exactly and 498 stayed within 16.
+The 576-paragraph fractional baseline page matched pixel for pixel.
+Of 37,928,960 pixels on eleven other text pages, 12,058 still differed.
+
+The Mac run reported 351 document tests and 84 renderer tests passing,
+plus 16 renderer tests without default features. All 95 styling integration
+checks ran. Of the 351, 22 older tests returned early because Linux
+reference fonts were absent. Live windows, hydrated pages, other device
+scales and other operating systems need separate verification. See
+[KNOWN.md](KNOWN.md).
 
 ## Native CI follow-up · 24 December 2026
 

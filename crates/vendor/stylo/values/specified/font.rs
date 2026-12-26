@@ -1000,8 +1000,13 @@ impl FontSize {
     /// of different styles and font instances when "random" floating-point sizes are used.
     #[inline]
     pub fn quantize_font_size(size: CSSPixelLength) -> CSSPixelLength {
-        // If the size is < 1024px and >= 0.1px, just snap to an integer number of appUnits.
         if size.px() < 1024.0 && size.px() >= 0.1 {
+            // Krate patch: keep CSS precision until shaping on macOS. Snapping
+            // to 1/60px here turns 0.875em at 13px into 11.3833px, so Chromium's
+            // hundredth-pixel shaping step would use 11.38px instead of 11.37px.
+            #[cfg(target_os = "macos")]
+            return size;
+            #[cfg(not(target_os = "macos"))]
             return CSSPixelLength::from(app_units::Au::from_f32_px(size.px()));
         }
 
@@ -2319,7 +2324,8 @@ pub enum FontKerning {
 #[repr(u8)]
 pub enum FontSmoothing {
     Auto,
-    #[cfg_attr(feature = "gecko", parse(aliases = "antialiased"))]
+    // Krate patch: the WebKit spelling selects grayscale on macOS.
+    #[parse(aliases = "antialiased")]
     Grayscale,
     SubpixelAntialiased,
 }

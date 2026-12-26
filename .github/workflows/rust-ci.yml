@@ -451,6 +451,9 @@ jobs:
           cargo test -p krate-soft -p krate-native-renderer --no-run
           cargo build -p krate-native-shell
 
+      - name: Check native styling regressions
+        run: cargo test --locked -p krate-doc --test it -- chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
+
       - name: Check compiled editing after idle and clipboard access
         if: matrix.os == 'macos-15'
         run: |

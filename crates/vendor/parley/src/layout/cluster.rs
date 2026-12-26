@@ -208,6 +208,12 @@ impl<'a, B: Brush> Cluster<'a, B> {
         self.first_character().flags.is_word_boundary()
     }
 
+    /// Krate patch: a legal soft break before this cluster, whether or not
+    /// the greedy line breaker chose it. Never split a ligature.
+    pub fn is_wrap_opportunity(&self) -> bool {
+        self.grapheme.is_atom_start() && self.first_character().flags.is_soft_wrap_opportunity()
+    }
+
     /// Returns `true` if the cluster is a soft line break.
     pub fn is_soft_line_break(&self) -> bool {
         self.is_end_of_line()

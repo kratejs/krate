@@ -43,7 +43,6 @@ fn webkit_styled() -> bool {
 /// Style sheet text as Stylo is to read it. It knows no pseudo-class after a
 /// pseudo-element, so the hovered parts get names of their own.
 pub(crate) fn rewrite_css(css: &str) -> Cow<'_, str> {
-    crate::counters::note_css(css);
     if !css.contains("-webkit-scrollbar") {
         return Cow::Borrowed(css);
     }

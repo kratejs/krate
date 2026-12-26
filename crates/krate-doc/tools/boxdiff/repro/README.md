@@ -2,8 +2,8 @@
 
 Found by comparing krate-doc with Chromium 156 on Krate's pages. Each page
 is minimal; run both engines on it as the README one level up shows.
-`crates/krate-doc/tests/repro.rs` loads the closed ones and checks the
-rectangles Chromium gives (the has() page is checked in `tests/mutation.rs`).
+`crates/krate-doc/tests/it/repro.rs` loads the closed ones and checks the
+rectangles Chromium gives (the has() page is checked in `tests/it/mutation.rs`).
 The change that closed each is in `vendor/PATCHES.md`.
 
 Closed:
@@ -17,7 +17,7 @@ Closed:
 | `table-caption.html` | `caption` above and below, a block directly in a `display: table` box |
 | `line-height.html` | line heights are whole layout units (1/64 px) |
 | `layout-units.html` | margins and paddings are whole layout units |
-| `font-size-fixed-point.html` | text is shaped at the 26.6 fixed point font size |
+| `font-size-fixed-point.html` | 26.6 fixed point on Linux, hundredths of a pixel on macOS |
 | `text-field-size.html` | intrinsic size of text fields and text areas, default button labels |
 | `select-closed.html` | size of a closed select |
 | `control-baselines.html` | baselines of checkboxes, radio buttons, range, progress, meter, select, text field, button |
@@ -33,13 +33,19 @@ Closed:
 | `fixed.html` | `position: fixed` at several scroll offsets: against the viewport, inside a transform, a filter, `contain: paint`, `will-change`, a scroll container, a sticky box; rectangles, `elementFromPoint`, paint |
 | `fixed-sticky.html` | a sticky box inside a fixed panel never sticks |
 | `inline-box-in-flex-item.html` | a flex item with an inline-flex box on its last line is as tall when measured as when laid out |
-| `generated-content.html` | `::before` and `::after` with strings and `attr()` |
+| `generated-content.html` | `::before` and `::after` with strings, `attr()`, counters and nested quotes |
+| `chromium-paint.html` | hard stops, repeating stripes, blend isolation, double border, shadow colour and luminance mask. Checked with `--exact` in light and dark |
+| `chromium-text.html` | fractional glyph origins, black on white and white on black, default smoothing and antialiased text on macOS |
+
+The newer checks in `tests/it/{chromium,default,generated,paint}_css.rs` and `tests/it/text_paint.rs`
+also cover mutations and fractional sizes. The macOS reference for these
+cases was Chromium 161. The older fixed-font expectations above use Linux
+fonts and may skip when those fonts are missing.
 
 Open:
 
 | Page | Chromium | krate-doc |
 | --- | --- | --- |
-| `generated-content.html` | `#e2s` starts at 57.8 after the counter `2. `; `#q` is 59.6 wide with its quotes | 48.9 for both: `counter()` and `open-quote` / `close-quote` produce nothing |
-| `form-controls.html` | `details` is 24 px tall and its closed content has a box; `legend` is 57 px wide and sits on the fieldset border; a broken image shows its alt text (63 px) | `summary` is 25 px tall; the legend is full width inside the fieldset; no box for the alt text |
+| `form-controls.html` | a broken image shows its alt text (63 px) | no box for the alt text. The default summary height and legend placement now agree on macOS |
 | `geometry.html` | `#br` and `#empty` have zero-width rectangles | no rectangle for a `br` or an empty inline box |
 | `subgrid.html` | `#s1` is 100 px and `#s2` 200 px wide, on one row | both 300 px, on two rows: subgrid lays out as a plain grid |

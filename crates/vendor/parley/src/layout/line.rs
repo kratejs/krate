@@ -81,6 +81,18 @@ impl<'a, B: Brush> Line<'a, B> {
         }
     }
 
+    /// Krate patch: the baseline and first available font of an inline span
+    /// on this line, including a span whose only content is another box.
+    pub fn span_geometry(&self, style_index: u16) -> Option<(f32, SpanMetrics)> {
+        let metrics = self.layout.data.style_metrics.get(usize::from(style_index))?;
+        let font = SpanMetrics {
+            ascent: metrics.font_ascent,
+            descent: metrics.font_descent,
+            x_height: metrics.x_height,
+        };
+        Some((self.style_baseline(style_index), font))
+    }
+
     /// Block-axis coordinate of the top edge of the layout's inline box `index`.
     pub(crate) fn inline_box_top(&self, index: usize) -> f32 {
         let layout_box = &self.layout.data.inline_boxes[index];
