@@ -2,7 +2,9 @@ name: Platform package
 description: >-
   Builds one platform package: the compiler and the four shells of Krate
   Native. Uploads it as a tarball, so executable bits survive, and beside it
-  what the release page says of it (sizes, how long it took).
+  what the release page says of it (sizes, how long it took). Nothing is cached:
+  the crates of a release took 5 GB of the 10 that a repository has, and CI on
+  the commit takes longer than the build.
 
 inputs:
   package:
@@ -38,11 +40,6 @@ runs:
       uses: dtolnay/rust-toolchain@1.100.1
       with:
         targets: ${{ steps.target.outputs.rust }}
-
-    - uses: Swatinem/rust-cache@v2
-      if: inputs.setup == 'true'
-      with:
-        key: release-${{ inputs.package }}
 
     - name: Set up Node
       if: inputs.setup == 'true'

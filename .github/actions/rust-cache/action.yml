@@ -28,15 +28,36 @@ inputs:
 runs:
   using: composite
   steps:
-    # Downloaded crates; compiled ones only without the bucket.
-    - uses: Swatinem/rust-cache@v2
+    # With the bucket only the downloaded crates are kept here, one copy for
+    # each system: GitHub deletes the oldest caches of a repository over 10 GB.
+    - name: Keep the downloaded crates
+      if: inputs.key-id != '' && inputs.write == 'true'
+      uses: actions/cache@v4
       with:
-        prefix-key: ${{ inputs.key-id != '' && 'v1-registry' || 'v1-target' }}
-        shared-key: ${{ inputs.key-id != '' && inputs.workspaces || '' }}
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: crates-${{ runner.os }}-${{ inputs.workspaces }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+        restore-keys: crates-${{ runner.os }}-${{ inputs.workspaces }}-
+
+    - name: Get the downloaded crates
+      if: inputs.key-id != '' && inputs.write != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: crates-${{ runner.os }}-${{ inputs.workspaces }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+        restore-keys: crates-${{ runner.os }}-${{ inputs.workspaces }}-
+
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.key-id == ''
+      with:
+        prefix-key: v1-target
         key: ${{ inputs.key }}
         workspaces: ${{ inputs.workspaces }}
-        cache-targets: ${{ inputs.key-id == '' }}
-        save-if: ${{ inputs.key-id == '' || inputs.write == 'true' }}
 
     - name: Start sccache
       if: inputs.key-id != ''

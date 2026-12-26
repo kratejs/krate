@@ -1,0 +1,70 @@
+name: Bug report
+description: Something does not work as the docs say, or worked before
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you expected, and what you got instead. Paste errors as text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: The smallest page or component that shows it, or a link to a repository. We can only fix what we can run.
+      placeholder: |
+        1. npm create krate-app@latest
+        2. Put this in src/pages/index.tsx
+        3. Run krate dev and open /
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Krate version
+      description: From `npx krate --version`
+      placeholder: 0.7.0-alpha.8
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it goes wrong
+      options:
+        - krate dev
+        - krate build
+        - krate serve or a deployed server
+        - In the browser
+        - Migrating from Next.js or Vite
+        - Krate Native (desktop apps)
+        - Install or create-krate-app
+        - Docs
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      multiple: true
+      options:
+        - Linux
+        - Linux (Alpine)
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows
+    validations:
+      required: true
+  - type: textarea
+    id: info
+    attributes:
+      label: Output of krate info
+      description: Run `npx krate info` in the project. Leave out anything private.
+      render: text
+  - type: input
+    id: worked
+    attributes:
+      label: Last version that worked
+      description: If it worked before.
