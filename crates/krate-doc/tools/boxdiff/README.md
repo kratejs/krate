@@ -45,3 +45,41 @@ node report.mjs out > report.md
 node window.mjs --view $CARGO_TARGET_DIR/release/krate-view --doc $BIN --out win \
     --list pages.txt --fonts fonts.txt > window.md
 ```
+
+## Strict paint check
+
+From the repository root, compare the six hard-edged samples with a fresh
+Chromium screenshot in both colour schemes. On macOS the second list
+also tests fractional positions, saturated colours, translucency and both
+smoothing modes on twelve lines of Arial, Times and Courier. Different system fonts, font smoothing
+settings or Chromium releases can change this reference.
+
+```sh
+cargo build --locked -p krate-doc
+out="$(mktemp -d)"
+for scheme in light dark; do
+  node crates/krate-doc/tools/boxdiff/run.mjs \
+    --bin "${CARGO_TARGET_DIR:-target}/debug/krate-doc" --out "$out" \
+    --list crates/krate-doc/tools/boxdiff/paint.txt --scheme "$scheme" --exact || exit 1
+  if [ "$(uname -s)" = Darwin ]; then
+    node crates/krate-doc/tools/boxdiff/run.mjs \
+      --bin "${CARGO_TARGET_DIR:-target}/debug/krate-doc" --out "$out" \
+      --list crates/krate-doc/tools/boxdiff/text-macos.txt --scheme "$scheme" --exact || exit 1
+  fi
+done
+```
+
+`--exact` captures both sides again and fails on a single unequal RGB
+pixel, a different image size, an incomplete capture, a failed resource
+request or an empty selection. It implies `--png --force` and rejects
+`--reuse`. See `exact.reasons` in each successful capture's `result.json`.
+Use self-contained pages. Chromium can report cancelled script preloads
+when page scripts are disabled. This check is about pixel equality at the
+captured size. Run the box comparison as well to find offscreen shifts.
+
+For exploratory comparisons, `--png` counts pixels where any RGB channel
+differs by more than 16. `--scheme light` is the default. Dark output adds
+`+dark` to the directory name so the two runs can share an output root.
+Reuse references only with the same page bytes, viewport, scroll, device
+scale, fonts and browser settings. With JavaScript disabled this measures
+the static page before hydration.

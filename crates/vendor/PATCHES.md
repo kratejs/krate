@@ -19,7 +19,7 @@ here under MIT OR Apache-2.0). `LICENSE-MIT` and `LICENSE-APACHE` are taken from
 upstream repository at that commit; the published crates carry no licence
 file). `stylo` is MPL-2.0 (`stylo/LICENSE`, from its repository at that
 commit): changes to its files have to stay published with them. It is
-vendored only because `@container` and the container query units are
+vendored in part because `@container` and the container query units are
 compiled out of its Servo configuration (`cfg!(feature = "gecko")`), which
 no setting can change from outside. The first commit of each crate directory is the published crate contents
 unchanged (`src/`, `assets/`, `Cargo.toml`, `Cargo.toml.orig`,
@@ -161,7 +161,7 @@ cover it.
   box) wraps, and one extra line moves everything below it: this took the
   elements within 1px of their absolute position from 79 to 92 percent.
 - Chromium behaviour that is a platform detail (not CSS): counted
-  separately in the results. Other platforms shape at the exact size.
+  separately in the results. See change 75 for macOS.
 - Repro: `font-size-fixed-point.html`, test `font_size_in_fixed_point`.
 - Upstreamable: no; it belongs behind a switch for comparing with Chromium
   on Linux.
@@ -1152,6 +1152,129 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 - Repro: `a_finished_animation_fills_after_a_restyle` (`incremental.rs`),
   `animation_events.js` in `../krate-js-rt/tests/pages`.
 - Upstreamable: the two changes of `stylo`.
+
+### 75. Fractional text, wrapping and hidden contents
+
+- On macOS Stylo preserves fractional CSS font sizes until `blitz-dom`
+  passes hundredths of a pixel to the shaper. Parley skips letter spacing
+  on inline objects and padding struts during measurement and wrapping.
+  `parley_engine` adjusts the ascent of the legacy Mac families. Parley's
+  text fit test allows one CSS layout unit without changing the alignment
+  width. `layout/inline/layout.rs` rebreaks simple balanced paragraphs and
+  scores breaks in the last four lines of simple paragraphs under pretty
+  wrapping (`inline/pretty.rs`). Parley resolves preserved tabs against the
+  current line. Fractional tab stops use the shaped space advance and
+  the position on the line. Pretty wrapping accounts for inline boxes.
+  Closing padding belongs to the preceding word for pretty wrapping and
+  min-content widths. The inline strut uses the layout text when measuring
+  trailing spaces. RTL lines keep trailing space on the correct side.
+  Viewport units retain fractional app units in Stylo.
+- Parley keeps the fractional line origin through layout. Inline flex boxes
+  export their baseline in CSS layout units. Inline bounds use the metrics
+  of each fragment. This also keeps the background of a span with hidden
+  borders from extending into neighbouring text.
+- `layout/round.rs` retains content-box offsets for text, markers and editors.
+  Stylo parses inherited `-webkit-font-smoothing` and `blitz-paint` signals
+  the smoothing mode to the Mac glyph cache via the run hint flag.
+- Stylo exposes `content-visibility`. Construction skips descendants of a
+  hidden block, flex or grid container. Restyles invalidate those boxes so
+  a visible container can recover its children. Auto still lays them out.
+- Reproduced by `paint_css.rs` and `chromium_css.rs` under `../krate-doc/tests/it`.
+
+### 76. Controls and their default appearance
+
+- Stylo exposes inherited `accent-color`. Blitz DOM sizes and aligns fields,
+  selects, checkable inputs and sliders using their appearance, font metrics
+  and available space. Unknown input types use text field metrics.
+  `blitz-paint` draws the native frames and marks with the selected colour
+  scheme, disabled state, accent and text direction. Colour inputs paint
+  their swatch inside both native and author-supplied frames.
+- Block fieldsets reserve space for the first in-flow legend. The disclosure
+  marker contributes its advance without inflating the line. Closed details
+  suppress direct text. Disabled controls account for background contrast.
+  Date and time fields reserve space for the editor and picker icon.
+  Automatic focus rings follow asymmetric and elliptical corners, account
+  for whether a frame is present and paint both rings in each scheme.
+  A resizable textarea shows a grip. Drag resizing remains unimplemented.
+- Reproduced by `default_css.rs`, `text-field-size.html` and
+  `control-baselines.html`. Author styles still apply with `appearance: none`.
+
+### 77. Generated text and list numbering
+
+- `blitz-dom` tracks generated text as elements and styles change. The
+  counter walk handles nested scopes, quote depth, list values, reversed
+  lists and saturated arithmetic. An HTML list type contributes its
+  presentational hint. The default sheet supplies the quotation marks of
+  `q` through generated content.
+- Reproduced by `generated-content.html` and `generated_css.rs`, including
+  insertion, removal and restyling. Locale and counter style support is partial.
+
+### 78. Backgrounds, outlines and clipping
+
+- `blitz-paint` calculates gradient geometry per tile and normalizes omitted,
+  decreasing and out-of-range stops, repeating phases and interpolation.
+  Background layers blend in an isolated group. A drop shadow with no
+  colour uses the current text colour. The document tile painter converts
+  luminance masks to coverage. It also applies an ordered dither to
+  gradient ramps, anchored to the page or fixed layer. It interpolates in
+  the requested colour space and dithers premultiplied RGB. The origin
+  is part of the tile cache key.
+- Border segments, bevel colours, outline offsets, clip radii, arcs, fill
+  rules and layer bounds affect the final silhouette. Dashes and dots
+  follow rounded sides and corners. Thick dots and curved
+  edges still differ at some sizes. The collapsed table painter snaps the
+  two sides of shared rules from the unsnapped box. Gradient border images
+  use nine stretched slices with optional centre fill and outsets. Culling
+  and opacity bounds include the outset. Bitmap and repeating slices are
+  outside this patch.
+- Reproduced by `paint_css.rs`, `chromium_css.rs` and `chromium-paint.html`.
+
+### 79. Text decoration strokes
+
+- `blitz-paint/src/text_decorations.rs` paints double, wavy, dashed and
+  dotted decorations at device scale. Short runs, fractional widths and
+  higher scales are covered by `text_paint.rs`. Stylo enables inherited
+  `text-decoration-skip-ink`. The painter uses glyph outlines to interrupt
+  the stroke and its shadow. Some curves and mixed runs still differ.
+- Runs retain fractional top padding until the text fragment is snapped.
+  Decorations snap the baseline separately from their vertical offset.
+  Overlines and strikes use the run ascent on macOS.
+- Stylo exposes `-webkit-text-stroke`, its colour and width longhands, and
+  `paint-order`. The painter uses the run outlines and respects fill and
+  stroke order. See `text_paint.rs` for regression tests and
+  `chromium-text.html` for the separate Mac glyph comparison.
+
+### 80. Projection of transformed surfaces
+
+- `blitz-dom/src/stylo_to_kurbo.rs` composes the 3D matrix and reduces the
+  flat element to a projective map. Bounds and hit testing retain the
+  homogeneous divisor. The parent perspective and its origin participate
+  in the projection.
+- `blitz-paint/src/render/perspective.rs` records the subtree in local
+  coordinates, passes it to the document rasterizer and samples the
+  premultiplied result through the inverse map. Ordinary affine transforms
+  keep their original paint path. Depth sorting across groups is unsupported.
+  See `KNOWN.md` for surface limits and `default_css.rs` for tests.
+
+### 81. Variable fonts, wrapping and table geometry
+
+- On macOS the Parley shaper preserves fractional advance deltas for
+  variable fonts without Apple tracking. The document mask cache recovers
+  an integer axis value when the normalized location round-trips. Channel
+  quantization precedes luminance selection for smoothed text.
+- `blitz-dom` measures line breaks in mixed fonts, including padding at
+  emergency breaks. Positioned table sections start after top captions and
+  account for collapsed borders. The isolated row fallback in `stylo_taffy`
+  preserves space between cells. See `paint_css.rs` and `chromium_css.rs`.
+
+### 82. Vertical and sideways flow
+
+- The document enables the Blitz writing mode adapter. Axis conversion
+  preserves viewport positioning through incremental layout. Parley
+  exposes cluster advances for upright text. The painter uses Unicode
+  vertical orientation to distinguish upright and sideways glyphs.
+- See `generated_css.rs` for logical sizes, column directions and a live
+  change of text orientation. Rotated masks and mixed scripts can differ.
 
 ## winit
 

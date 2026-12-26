@@ -3,11 +3,14 @@
 //! the colour of the text, which makes light text on dark much fuller on
 //! Windows. Glyphs are turned into coverage masks here (hinted vertically, at
 //! quarter pixels, as before), cached, run through that table and put into the
-//! tile.
+//! tile. On macOS Core Text supplies masks for ordinary grayscale runs.
 //!
 //! A run that nothing later covers goes straight into the pixels of the tile,
 //! which is also the only place where subpixel (LCD) text can be drawn. Any
 //! other run is drawn as an image in its place among the commands.
+
+#[cfg(target_os = "macos")]
+mod mac;
 
 use anyrender::recording::{GlyphRunCommand, RenderCommand};
 use anyrender::{Paint, PaintScene};
@@ -55,10 +58,10 @@ impl TextRendering {
         lcd: Lcd::None,
     };
 
-    /// What this system's browser does. `None` leaves the glyphs to the
-    /// rasterizer: macOS has stem dilation of its own there.
+    /// The platform defaults. macOS uses Core Text with CSS smoothing
+    /// at a pixel-aligned baseline and falls back to unhinted outlines.
     fn platform() -> Option<Self> {
-        if cfg!(any(target_os = "macos", target_os = "ios")) {
+        if cfg!(target_os = "ios") {
             None
         } else if cfg!(windows) {
             Some(Self::WINDOWS)
@@ -198,6 +201,8 @@ struct Mask {
     width: u32,
     height: u32,
     data: Box<[u8]>,
+    #[cfg(target_os = "macos")]
+    smoothed: bool,
 }
 
 /// Adds the signed area a line leaves to its right to each pixel. `width` is
@@ -335,6 +340,10 @@ const HINTING: HintingOptions = HintingOptions {
 /// What all glyphs of a run share.
 struct Face<'a> {
     font: FontRef<'a>,
+    #[cfg(target_os = "macos")]
+    data: &'a peniko::FontData,
+    #[cfg(target_os = "macos")]
+    smooth: bool,
     /// Of the font, its size, instance and shape.
     key: u64,
     size: f32,
@@ -347,6 +356,8 @@ struct Face<'a> {
 
 #[derive(Default)]
 struct Cache {
+    #[cfg(target_os = "macos")]
+    native: mac::Fonts,
     masks: HashMap<(u64, u32, u8), Option<Rc<Mask>>>,
     bytes: usize,
     hinting: HashMap<u64, Option<Rc<HintingInstance>>>,
@@ -426,6 +437,10 @@ impl Cache {
         if width == 0 || height == 0 || width > 1024 || height > 1024 {
             return None;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(mask) = self.native.mask(face, glyph, phase, bounds) {
+            return Some(mask);
+        }
         let parts = if face.lcd { 3 } else { 1 };
         let to_box =
             Affine::scale_non_uniform(parts as f64, 1.0) * Affine::translate((-left, -bounds.y0));
@@ -464,6 +479,8 @@ impl Cache {
             width: width as u32,
             height: height as u32,
             data: data.into(),
+            #[cfg(target_os = "macos")]
+            smoothed: false,
         })
     }
 }
@@ -538,6 +555,10 @@ fn run(
     (ppem.to_bits(), cmd.hint, skew.to_bits(), embolden.to_bits()).hash(&mut h);
     (lcd.is_some(), &cmd.normalized_coords).hash(&mut h);
     let face = Face {
+        #[cfg(target_os = "macos")]
+        data: &cmd.font_data,
+        #[cfg(target_os = "macos")]
+        smooth: cmd.hint,
         font,
         key: h.finish(),
         size: ppem,
@@ -546,7 +567,7 @@ fn run(
             .iter()
             .map(|c| NormalizedCoord::from_bits(*c))
             .collect(),
-        hint: cmd.hint,
+        hint: cmd.hint && !cfg!(target_os = "macos"),
         skew,
         embolden,
         lcd: lcd.is_some(),
@@ -571,8 +592,16 @@ fn run(
         let x = ((a * f64::from(glyph.x) + e) * 4.0 + 0.5).floor();
         // Far down a page the sums of its boxes are off by a little. A line
         // between two pixels goes to the same one all the same.
-        let y = ((d * f64::from(glyph.y) + f) * 32.0).round() / 32.0;
-        let y = if cmd.hint { y.round() } else { y.floor() };
+        // A CSS layout unit just below the half-pixel boundary still
+        // belongs to the previous row. Keep all six fractional bits.
+        let y = ((d * f64::from(glyph.y) + f) * 64.0 + 0.5).floor() / 64.0;
+        // A partial repaint can put a positive baseline just above its
+        // local origin. Half-pixel ties must go the same way there too.
+        let y = if cmd.hint || cfg!(target_os = "macos") {
+            (y + 0.5).floor()
+        } else {
+            y.floor()
+        };
         let (x, phase) = ((x / 4.0).floor(), x.rem_euclid(4.0) as u8);
         if x < -reach
             || y < -reach
@@ -609,7 +638,17 @@ fn blend(run: &Run, rgba: &mut [u8], size: (u32, u32), origin: (i32, i32), how: 
     let color = [r, g, b];
     let div = |v: u32| (v + 127) / 255;
     let (width, height) = (size.0 as i32, size.1 as i32);
+    #[cfg(target_os = "macos")]
+    let native = mac::transfer(run.color, how);
+    #[cfg(target_os = "macos")]
+    let premul = color.map(|v| div(v * alpha));
     for (mask, x, y) in &run.glyphs {
+        #[cfg(target_os = "macos")]
+        let tables = if mask.smoothed {
+            [&native; 3]
+        } else {
+            [&tables[0], &tables[1], &tables[2]]
+        };
         let (x, y) = (x - origin.0, y - origin.1);
         let columns = (-x).max(0)..(width - x).min(mask.width as i32);
         let rows = (-y).max(0)..(height - y).min(mask.height as i32);
@@ -640,6 +679,21 @@ fn blend(run: &Run, rgba: &mut [u8], size: (u32, u32), origin: (i32, i32), how: 
                     Some(_) => [(own(0, 1) + own(1, 1) + own(2, 1) + 1) / 3; 3],
                     None => [own(0, 1); 3],
                 };
+                // Chromium scales the premultiplied colour by coverage
+                // and scales the destination by the resulting alpha.
+                // The two fixed-point products round independently.
+                #[cfg(target_os = "macos")]
+                if lcd.is_none() {
+                    let coverage = u32::from(tables[1][covered[0] as usize]) + 1;
+                    let a = (alpha * coverage) >> 8;
+                    for c in 0..3 {
+                        pixel[c] = ((premul[c] * coverage >> 8)
+                            + (u32::from(pixel[c]) * (256 - a) >> 8))
+                            as u8;
+                    }
+                    pixel[3] = over(a, pixel[3], a);
+                    continue;
+                }
                 for c in 0..3 {
                     let a = parts_alpha[c];
                     pixel[c] = over(div(color[c] * a), pixel[c], a);
@@ -678,6 +732,27 @@ pub(crate) struct Text {
 /// part of the raster it lets through, `None` when it does more than clip.
 type Layer<'a> = Option<(Affine, &'a BezPath)>;
 
+// A concave path or a hole may exclude pixels even when all four
+// corners are inside. Use direct text only when no contour intersects
+// the ink and the whole rectangle has a single winding.
+fn clip_covers_ink(clip: &BezPath, ink: Rect) -> bool {
+    ink.is_finite()
+        && clip.winding(ink.center()).abs() == 1
+        && clip.segments().all(|segment| {
+            let b = segment.bounding_box();
+            b.x1 <= ink.x0 || b.x0 >= ink.x1 || b.y1 <= ink.y0 || b.y0 >= ink.y1
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn direct_text_respects_a_hole_inside_the_glyph_bounds() {
+    let mut clip = Rect::new(0., 0., 100., 100.).to_path(0.1);
+    clip.extend(Rect::new(60., 60., 65., 65.).to_path(0.1));
+    assert!(clip_covers_ink(&clip, Rect::new(10., 10., 40., 40.)));
+    assert!(!clip_covers_ink(&clip, Rect::new(10., 10., 90., 90.)));
+}
+
 impl Text {
     /// Prepares the glyph runs among `commands`. `shift` moves them into the
     /// raster, `bounds` gives what a command covers there, and `subpixel` says
@@ -700,10 +775,14 @@ impl Text {
                         layers.push(Some((shift * c.transform, &c.clip)));
                     }
                     RenderCommand::PushLayer(c) => {
-                        let plain = c.alpha >= 1.0
+                        // Blitz uses 1 - EPSILON to preserve an isolated
+                        // source-over layer in the recording. At 8-bit
+                        // precision that layer is still fully opaque.
+                        let plain = c.alpha >= 1.0 - f32::EPSILON
                             && c.blend == peniko::BlendMode::default()
-                            && c.filter.is_none()
-                            && c.backdrop_filter.is_none();
+                            // A backdrop filter runs before the foreground
+                            // and never filters the glyphs inside the layer.
+                            && c.filter.is_none();
                         layers.push(plain.then_some((shift * c.transform, &c.clip)));
                     }
                     RenderCommand::PushMaskLayer(_) => layers.push(None),
@@ -717,15 +796,7 @@ impl Text {
                         let ink = found.ink.rect();
                         let clear = layers.iter().all(|layer| {
                             layer.is_some_and(|(transform, clip)| {
-                                let back = transform.inverse();
-                                [
-                                    (ink.x0, ink.y0),
-                                    (ink.x1, ink.y0),
-                                    (ink.x1, ink.y1),
-                                    (ink.x0, ink.y1),
-                                ]
-                                .iter()
-                                .all(|&(x, y)| clip.contains(back * Point::new(x, y)))
+                                clip_covers_ink(clip, transform.inverse().transform_rect_bbox(ink))
                             })
                         });
                         if !clear && found.lcd.is_some() {

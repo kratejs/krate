@@ -569,10 +569,12 @@ pub(crate) fn style(
     parley::TextStyle {
         // font_family: parley::FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
         font_family: parley::FontFamily::List(Cow::Owned(families)),
-        // Krate patch: text is shaped at the font size FreeType sets, which is
-        // in 26.6 fixed point, so 11.7px text is shaped at 11.6875px in
-        // Chromium on Linux. The 0.1 percent decides whether text that fills
-        // its line exactly wraps.
+        // Krate patch: Chromium on macOS shapes at hundredths of a pixel.
+        // On Linux FreeType uses 26.6 fixed point (11.7px becomes 11.6875px).
+        // These small differences can change a table's intrinsic width.
+        #[cfg(target_os = "macos")]
+        font_size: (font_size * 100.0).floor() / 100.0,
+        #[cfg(not(target_os = "macos"))]
         font_size: floor_to_layout_unit(font_size),
         font_width,
         font_style,

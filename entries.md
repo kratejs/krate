@@ -1,11 +1,74 @@
 # Krate JS reliability and performance register
 
-Updated 22 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 26 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Native styling compared with Chromium · 26 December 2026
+
+The same Chromium 161.0.8219.4 screenshots were used to compare the original
+`rust-native` revision `d12b1c47b`, the fourth local styling pass and the
+current build. These were local tests on Apple silicon. The 150 static pages
+from `packages/web/dist` ran at 1280 × 800 and 390 × 844 in both themes with
+matched fonts. Chromium had page scripts disabled. A one-pixel scroll kept
+the screenshots to the viewport at 1×. Chromium recorded failed requests for
+scripts. No other resource failures or missing native files were reported.
+
+| Metric | Original | Previous | Current |
+| --- | ---: | ---: | ---: |
+| Matching element trees | 596/600 | 600/600 | 600/600 |
+| Boxes with four edges within 1 CSS px | 528,084/599,224 | 598,852/598,934 | 598,892/598,934 |
+| Views with every compared box within 1 CSS px | 192 | 556 | 572 |
+| Pixels with identical RGB | 92.56% | 98.97% | 98.99% |
+| Pixels differing by more than 16 on any RGB channel | 4.01% | 0.14% | 0.12% |
+| Pixel-identical site views | 0 | 0 | 0 |
+
+The box counts cover each whole page with the exclusions in
+`crates/krate-doc/tools/boxdiff/compare.mjs`. Correct HTML parsing on the
+Vite migration page changed the denominator. Against the previous pass,
+20 views gained matches and none lost any.
+
+Of 405,948,000 pixels, unequal pixels fell from 4,179,445 to 4,082,895.
+Differences above 16 fell from 551,608 to 485,209. Compared with the
+previous pass, 476 views had fewer unequal pixels and 104 had more. At the
+threshold of 16, 418 improved and 112 regressed. The largest increase was
+363 pixels on the desktop search guide. All 600 improved at that threshold
+relative to the original. The phone transitions demo in light mode still
+has more unequal pixels than the original, mostly in the dither pattern.
+
+Of 249 CSS samples, 108 matched exactly. None regressed on either
+pixel measure compared with the previous pass. The total above 16 fell
+from 16,771 to 10,624. Full-width text conversion still had more
+differences above 16 than the original.
+
+Additional comparisons on the same Mac covered the changes in this pass.
+
+- All 288 samples of coloured and translucent Arial text matched exactly.
+  Variable fonts matched in 490 of 540 cases, including every Inter and
+  JetBrains Mono case. Eleven larger text pages had 4,043 unequal pixels
+  out of 37,928,960, down from 12,058.
+- All 47 main gradient samples and 144 further tests of angles, colour
+  spaces and hints differed by at most one level on any RGB channel.
+- In mixed-font paragraphs, 1,200 of 1,200 balanced wraps and 1,199 of
+  1,200 pretty wraps agreed. All 420 emergency wrap cases agreed. All 72
+  positioned table header rectangles and their inner row widths matched.
+- All 96 vertical writing samples improved. 34 were pixel-identical.
+  The number of pixels over 16 fell from 146,958 to 20,674. The remaining
+  eight box misses were line breaks.
+- All 112 flat and perspective transform rectangles matched within 0.02
+  CSS pixels. Nine images were identical. Resampling and group boundaries
+  still affect the others. Shared 3D depth sorting is unsupported.
+
+The [strict paint check](crates/krate-doc/tools/boxdiff/README.md#strict-paint-check)
+matched six paint samples and twelve lines of text at zero tolerance in
+both schemes. Rust reported 365 document tests and 84 renderer tests
+passing, plus 16 renderer tests without default features. All 109 styling
+checks ran. Of the 365, 22 older tests returned early because Linux fonts
+were absent. Hydration, live windows, other operating systems and other
+device scales require separate verification. See [KNOWN.md](KNOWN.md).
 
 ## Native CI follow-up · 24 December 2026
 

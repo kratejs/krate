@@ -36,6 +36,14 @@ fn query_for_font_styles<'a>(
     query
 }
 
+/// Krate patch: on macOS the widths of a zero and a space used for CSS
+/// sizing are in 16.16 em units. Preserve that precision at tab boundaries,
+/// where a single fractional unit can change which stop the text reaches.
+#[cfg(target_os = "macos")]
+pub(crate) fn css_advance(em_fraction: f32, size: f32) -> f32 {
+    (em_fraction * 65536.0).floor() * (size / 65536.0)
+}
+
 #[derive(Clone)]
 pub(crate) struct BlitzFontMetricsProvider {
     pub(crate) font_ctx: Arc<Mutex<FontContext>>,
@@ -103,9 +111,7 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
             font
         }
 
-        /// Scales the advance the same way as Parley's shaped glyph advances (font units × size / upem)
-        /// rather than with skrifa's FreeType-compatible fixed-point scale, so that `ch`/`ic`
-        /// lengths exactly match the width of the corresponding laid-out text.
+        /// Convert the unscaled glyph advance to CSS pixels for `ch` and `ic`.
         fn advance_of(
             query: &mut Query,
             ch: char,
@@ -138,6 +144,9 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
             let char_map = Charmap::new(&font_ref);
             let glyph_id = char_map.map(ch)?;
             let advance = glyph_metrics.advance_width(glyph_id)?;
+            #[cfg(target_os = "macos")]
+            return Some(css_advance(advance / f32::from(upem), font_size));
+            #[cfg(not(target_os = "macos"))]
             Some(advance * (font_size / upem as f32))
         }
 
@@ -202,11 +211,10 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
 /// controls are made of in Blink, in CSS pixels at the given font size.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ControlFontMetrics {
-    /// The average character width a text field is sized with: the OS/2
-    /// average (the advance of `0` without that table), rounded up when its
+    /// The average character width a text field is sized with, rounded up when its
     /// fraction is a half or more.
     pub(crate) char_width: f32,
-    /// The width of the font's bounding box, rounded.
+    /// The width reserved for the first character, rounded.
     pub(crate) max_char_width: f32,
     /// The height of a `line-height: normal` line: ascent, descent and line
     /// gap, each rounded.
@@ -261,34 +269,50 @@ pub(crate) fn control_font_metrics(
     }
     let scale = font_size / upem as f32;
 
-    let average = font_ref
-        .os2()
-        .ok()
-        .map(|os2| os2.x_avg_char_width() as f32 * scale)
-        .filter(|width| *width > 0.0)
-        .or_else(|| {
-            let glyph = Charmap::new(&font_ref).map('0')?;
-            let advance = GlyphMetrics::new(&font_ref, Size::unscaled(), location_ref)
-                .advance_width(glyph)?;
-            Some(advance * scale)
-        })?;
+    let ascent = metrics.ascent.round();
+    #[cfg(target_os = "macos")]
+    let ascent = ascent + parley::layout::FontMetrics::mac_extra_ascent(&font_ref, font_size);
+
+    let glyph_advance = |ch: char| {
+        let glyph = Charmap::new(&font_ref).map(ch)?;
+        GlyphMetrics::new(&font_ref, Size::unscaled(), location_ref).advance_width(glyph)
+    };
+    let os2_average = || {
+        font_ref
+            .os2()
+            .ok()
+            .map(|os2| os2.x_avg_char_width() as f32 * scale)
+            .filter(|width| *width > 0.0)
+    };
+    // Krate patch: Mac controls use the advance of x and the rounded ascent. Keep
+    // the OS/2 average for subset fonts that have neither x nor zero.
+    #[cfg(target_os = "macos")]
+    let average = glyph_advance('x')
+        .or_else(|| glyph_advance('0'))
+        .map(|advance| advance * ((font_size * 64.0).floor() / 64.0 / upem as f32))
+        .or_else(os2_average)?;
+    #[cfg(not(target_os = "macos"))]
+    let average = os2_average().or_else(|| glyph_advance('0').map(|advance| advance * scale))?;
     let char_width = if average.fract() >= 0.5 {
         average.ceil()
     } else {
         average
     };
+    #[cfg(target_os = "macos")]
+    let max_char_width = ascent;
+    #[cfg(not(target_os = "macos"))]
     let max_char_width = font_ref
         .head()
         .ok()
         .map(|head| ((head.x_max() as f32 - head.x_min() as f32) * scale).round())
         .unwrap_or(0.0);
     let line_spacing =
-        metrics.ascent.round() + metrics.descent.abs().round() + metrics.leading.round();
+        ascent + metrics.descent.abs().round() + metrics.leading.round();
     Some(ControlFontMetrics {
         char_width,
         max_char_width,
         line_spacing,
-        ascent: metrics.ascent.round(),
+        ascent,
         descent: metrics.descent.abs().round(),
         widest_label: {
             let charmap = Charmap::new(&font_ref);

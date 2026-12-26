@@ -63,6 +63,31 @@ impl Part {
             _ => 2,
         }
     }
+
+    // Reserve room for the full value even when the placeholder or
+    // the year currently shown takes fewer digits.
+    fn style(self, year_digits: u32, highlighted: bool) -> String {
+        let digits = match self {
+            Part::Year => year_digits,
+            Part::MonthName => 9,
+            _ => self.width(),
+        };
+        let mut style = format!("padding:1px;flex:none;min-width:{digits}ch");
+        if highlighted {
+            style.push_str(";background:Highlight;color:HighlightText");
+        }
+        style
+    }
+}
+
+fn picker_style(kind: &str, highlighted: bool) -> String {
+    let size = if kind == "time" {
+        "width:1.05em;height:1.05em;padding:3px"
+    } else {
+        "width:1em;height:1em;padding:2px"
+    };
+    let ring = if highlighted { ";outline:2px solid Highlight" } else { "" };
+    format!("display:inline-block;box-sizing:content-box;{size};margin-inline-start:auto;flex:none{ring}")
 }
 
 /// What `min`, `max` and `step` say about the segments.
@@ -79,6 +104,11 @@ fn find(list: &[(Part, u32)], part: Part) -> Option<u32> {
 }
 
 impl Limits {
+    fn year_digits(&self) -> u32 {
+        let (_, max) = self.range(Part::Year);
+        (max.ilog10() + 1).max(4)
+    }
+
     /// The ends the arrows turn around at.
     fn range(&self, part: Part) -> (u32, u32) {
         let (mut low, mut high) = part.range();
@@ -139,6 +169,7 @@ pub(crate) struct DateField {
     locale: &'static Locale,
     /// Seconds and milliseconds have segments.
     precision: (bool, bool),
+    year_digits: u32,
     highlighted: Option<usize>,
 }
 
@@ -617,7 +648,9 @@ impl BaseDocument {
 
     /// The button that opens the picker of a date field.
     pub fn date_button(&self, id: NodeId) -> Option<NodeId> {
-        self.date_fields.get(&id).map(|f| f.icon)
+        let field = self.date_fields.get(&id)?;
+        let kind = self.get_node(id)?.attr(local_name!("type"))?;
+        kind.eq_ignore_ascii_case(&field.kind).then_some(field.icon)
     }
 
     /// Whether the keys go to the button.
@@ -680,16 +713,16 @@ impl BaseDocument {
         self.date_fields.retain(|id, _| self.nodes.contains_key(*id));
         self.date_values.retain(|id, _| self.nodes.contains_key(*id));
         for (id, kind, value) in inputs {
-            let step = self.date_limits(id, &kind).step;
+            let limits = self.date_limits(id, &kind);
             let stale = self.date_fields.get(&id).is_none_or(|f| {
                 f.kind != kind || {
-                    let need = precision(&parse(&kind, &value), step);
+                    let need = precision(&parse(&kind, &value), limits.step);
                     // Segments are not taken away from under an edit.
                     f.value != value && !value.is_empty() && need != f.precision
                 }
             });
             if stale {
-                self.build_date_field(id, &kind, &value);
+                self.build_date_field(id, &kind, &value, &limits);
             }
             let focused = self.get_focussed_node_id() == Some(id);
             let Some(field) = self.date_fields.get_mut(&id) else {
@@ -703,13 +736,24 @@ impl BaseDocument {
                 field.typed = 0;
                 field.letters.clear();
             }
+            // A change to max can resize the year without discarding a
+            // partially typed segment or moving the user's focus.
+            if field.year_digits != limits.year_digits() {
+                field.year_digits = limits.year_digits();
+                if let Some(at) = field.parts.iter().position(|part| *part == Part::Year) {
+                    let span = field.spans[at];
+                    let style = Part::Year.style(field.year_digits, field.highlighted == Some(at));
+                    let name = QualName::new(None, ns!(), local_name!("style"));
+                    self.mutate().set_attribute(span, name, &style);
+                }
+            }
             self.show_date_field(id, focused);
         }
     }
 
-    fn build_date_field(&mut self, id: NodeId, kind: &str, value: &str) {
+    fn build_date_field(&mut self, id: NodeId, kind: &str, value: &str, limits: &Limits) {
         let locale = self.locale();
-        let need = precision(&parse(kind, value), self.date_limits(id, kind).step);
+        let need = precision(&parse(kind, value), limits.step);
         let (parts, before, end) = layout(kind, locale, need);
         let old = self.get_node(id).and_then(|n| n.shadow_root_id());
         let name = |n: &str| QualName::new(None, ns!(html), n.into());
@@ -731,11 +775,18 @@ impl BaseDocument {
         };
         let mut spans = Vec::new();
         let mut mutator = self.mutate();
+        // Only the editor shrinks when an author specifies a narrow field.
+        // Keep the picker's hit target and the clipped text separate.
+        let editor = mutator.create_element(name("span"), Vec::new());
+        let gap = if kind == "time" { ";margin-inline-end:8px" } else { "" };
+        let style = format!("display:flex;align-items:center;min-width:0;overflow:clip{gap}");
+        mutator.set_attribute(editor, plain("style"), &style);
+        mutator.append_children(root, &[editor]);
         let mut append = |text: &str| {
             let span = mutator.create_element(name("span"), Vec::new());
             let text = mutator.create_text_node(text);
             mutator.append_children(span, &[text]);
-            mutator.append_children(root, &[span]);
+            mutator.append_children(editor, &[span]);
             span
         };
         for (part, gap) in parts.iter().zip(&before) {
@@ -756,6 +807,7 @@ impl BaseDocument {
             mutator.set_attribute(*span, plain("aria-label"), part.label());
             mutator.set_attribute(*span, plain("aria-valuemin"), &min.to_string());
             mutator.set_attribute(*span, plain("aria-valuemax"), &max.to_string());
+            mutator.set_attribute(*span, plain("style"), &part.style(limits.year_digits(), false));
         }
         let icon = mutator.create_element(name("span"), Vec::new());
         let what = match kind {
@@ -764,12 +816,7 @@ impl BaseDocument {
         };
         mutator.set_attribute(icon, plain("role"), "button");
         mutator.set_attribute(icon, plain("aria-label"), &format!("Show {what} picker"));
-        let round = if kind == "time" { "50%" } else { "1px" };
-        let style = format!(
-            "display:inline-block;box-sizing:border-box;width:12px;height:12px;\
-             margin-left:auto;border:1.5px solid;border-radius:{round};flex:none"
-        );
-        mutator.set_attribute(icon, plain("style"), &style);
+        mutator.set_attribute(icon, plain("style"), &picker_style(kind, false));
         mutator.append_children(root, &[icon]);
         drop(mutator);
         let mut field = DateField {
@@ -786,6 +833,7 @@ impl BaseDocument {
             highlighted: None,
             locale,
             precision: need,
+            year_digits: limits.year_digits(),
         };
         field.read(value);
         self.date_fields.insert(id, field);
@@ -803,8 +851,17 @@ impl BaseDocument {
             .collect();
         let highlight = focused.then_some(field.at);
         let old = std::mem::replace(&mut field.highlighted, highlight);
-        let mut stops = field.spans.clone();
-        stops.push(field.icon);
+        let mut changed_styles = Vec::new();
+        if old != highlight {
+            for (at, on) in [(old, false), (highlight, true)] {
+                let Some(at) = at else { continue };
+                if let Some(part) = field.parts.get(at) {
+                    changed_styles.push((field.spans[at], part.style(field.year_digits, on)));
+                } else {
+                    changed_styles.push((field.icon, picker_style(&field.kind, on)));
+                }
+            }
+        }
         let plain = |n: &str| QualName::new(None, ns!(), n.into());
         for (span, text, value) in texts {
             let Some(node) = self.get_node(span).and_then(|n| n.children.first().copied()) else {
@@ -826,26 +883,8 @@ impl BaseDocument {
                 }
             }
         }
-        if old != highlight {
-            // The button has a style of its own to keep.
-            let icon = stops.len() - 1;
-            let base = self.nodes.get(stops[icon]).and_then(|n| n.element_data());
-            let base = base.and_then(|e| e.attr(local_name!("style"))).unwrap_or_default();
-            let base = base.split(";outline").next().unwrap_or_default().to_string();
-            let mut mutator = self.mutate();
-            for (at, on) in [(old, false), (highlight, true)] {
-                let Some((at, node)) = at.and_then(|at| Some((at, *stops.get(at)?))) else {
-                    continue;
-                };
-                if at == icon {
-                    let ring = if on { ";outline:2px solid Highlight" } else { "" };
-                    mutator.set_attribute(node, plain("style"), &format!("{base}{ring}"));
-                } else if on {
-                    mutator.set_attribute(node, plain("style"), "background:Highlight;color:HighlightText");
-                } else {
-                    mutator.clear_attribute(node, plain("style"));
-                }
-            }
+        for (node, style) in changed_styles {
+            self.mutate().set_attribute(node, plain("style"), &style);
         }
     }
 

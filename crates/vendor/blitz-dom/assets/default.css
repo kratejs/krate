@@ -129,26 +129,18 @@ input:is([type="date" i], [type="time" i], [type="month" i], [type="week" i], [t
     white-space: pre;
     font-family: monospace;
     cursor: default;
-    box-sizing: border-box;
-    padding: 0 2px;
-    height: 1.6em;
-    /* The sizes of Chromium's. */
-    min-width: 9.325em;
+    box-sizing: content-box;
+    padding: 0;
+    padding-inline-start: 1px;
+    overflow: clip;
 }
 
-input[type="time" i] { min-width: 7.425em; height: 1.8em; }
-input[type="month" i] { min-width: 11.575em; }
-input[type="week" i] { min-width: 10.975em; }
-input[type="datetime-local" i] { min-width: 15.475em; }
-/* With a `max`, the year takes four digits and not six. */
-input[type="date" i][max] { min-width: 8.125em; }
-input[type="month" i][max] { min-width: 10.375em; }
-input[type="week" i][max] { min-width: 9.775em; }
-input[type="datetime-local" i][max] { min-width: 14.275em; }
+:is(input, textarea, button, select):focus-visible {
+    outline: 1px auto light-dark(#005fcc, #99c8ff);
+}
 
-input:focus,
-textarea:focus {
-    outline: 2px solid #4D90FE;
+input:is([type="checkbox" i], [type="radio" i]):focus-visible {
+    outline-offset: 2px;
 }
 
 button,
@@ -773,12 +765,7 @@ dir {
     padding-inline-start: 40px;
 }
 
-ul,
-ol,
-menu {
-    counter-reset: list-item;
-}
-
+/* Krate patch: the implicit list-item counter is created by counters.rs. */
 ol {
     display: block;
     list-style-type: decimal;

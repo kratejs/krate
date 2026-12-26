@@ -947,9 +947,13 @@ impl NoCalcLength {
         };
         let length = context.builder.effective_zoom.zoom(length.0 as f32);
 
-        let trunc_scaled =
-            ((length as f64 * factor as f64 / 100.).trunc() / AU_PER_PX as f64) as f32;
-        CSSPixelLength::new(crate::values::normalize(trunc_scaled))
+        // Krate patch: vw in a fluid font size must retain the fractional
+        // app unit through calc(). The layout and font paths each do their
+        // own rounding, at different precision.
+        let scaled = length as f64 * factor as f64 / 100.;
+        #[cfg(feature = "gecko")]
+        let scaled = scaled.trunc();
+        CSSPixelLength::new(crate::values::normalize((scaled / AU_PER_PX as f64) as f32))
     }
 
     /// Compute the container-relative length. Must only be called on a

@@ -53,6 +53,25 @@ pub struct FontMetrics {
 }
 
 impl FontMetrics {
+    /// Krate patch: Chromium on macOS adds 15% to the ascent of the
+    /// original Mac families. Match the resolved face, not the CSS name.
+    #[cfg(target_os = "macos")]
+    pub fn mac_extra_ascent(font: &skrifa::FontRef<'_>, size: f32) -> f32 {
+        let family = font
+            .localized_strings(skrifa::string::StringId::FAMILY_NAME)
+            .english_or_first();
+        if family.is_some_and(|name| {
+            ["Helvetica", "Times", "Courier"]
+                .iter()
+                .any(|family| name.chars().eq(family.chars()))
+        }) {
+            // Whole pixels, also in a no_std build.
+            (size * 0.15 + 0.5) as u32 as f32
+        } else {
+            0.0
+        }
+    }
+
     /// Metrics to use when no font is available at all.
     ///
     /// These roughly match common Latin fonts, so that a layout without fonts still has plausible
@@ -93,7 +112,8 @@ impl FontMetrics {
                         .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
                 ),
         );
-        Some(Self::from_skrifa_metrics(
+        Some(Self::from_face(
+            &font_ref,
             &skrifa::metrics::Metrics::new(
                 &font_ref,
                 skrifa::prelude::Size::new(font_size),
@@ -101,6 +121,20 @@ impl FontMetrics {
             ),
             font_size,
         ))
+    }
+
+    fn from_face(
+        _font: &skrifa::FontRef<'_>,
+        metrics: &skrifa::metrics::Metrics,
+        font_size: f32,
+    ) -> Self {
+        let value = Self::from_skrifa_metrics(metrics, font_size);
+        #[cfg(target_os = "macos")]
+        let value = Self {
+            ascent: value.ascent + Self::mac_extra_ascent(_font, font_size),
+            ..value
+        };
+        value
     }
 
     fn from_skrifa_metrics(metrics: &skrifa::metrics::Metrics, font_size: f32) -> Self {
@@ -305,6 +339,24 @@ impl ShapedText {
         cluster.advance = advance;
     }
 
+    /// Krate patch: replace an upright cluster's horizontal advance before
+    /// line breaking. Keep the sum of stored glyph advances in sync.
+    pub fn set_vertical_advance(&mut self, index: u32, advance: f32) {
+        let cluster = &mut self.text.get_mut().shaped_clusters[index as usize];
+        if !cluster.has_inline_glyph() && cluster.glyph_len() > 0 {
+            let end = cluster.glyph_offset as usize + cluster.glyph_len() as usize;
+            self.glyphs[end - 1].advance += advance - cluster.advance;
+        }
+        cluster.advance = advance;
+    }
+
+    /// Krate patch: record the line-dependent advance of a preserved tab.
+    pub fn set_tab_advance(&mut self, cluster_index: u32, advance: f32) {
+        let cluster = &mut self.text.get_mut().shaped_clusters[cluster_index as usize];
+        assert_eq!(cluster.whitespace(), Whitespace::Tab);
+        cluster.advance = advance;
+    }
+
     /// Escape hatch for `parley` tests that remap style indices to check whether layouts are
     /// otherwise identical. This is not for public consumption!
     #[doc(hidden)]
@@ -378,6 +430,7 @@ impl ShapedText {
         char_style_indices: &[u16],
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
+        position_scale: f32,
         normalized_coords: &[harfrust::font::NormalizedCoord],
     ) {
         debug_assert_eq!(
@@ -414,24 +467,26 @@ impl ShapedText {
                 index
             });
 
-        let metrics = {
+        let (units_per_em, font_metrics) = {
             let font = &self.fonts[font_index];
             let font_ref =
                 skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
-            skrifa::metrics::Metrics::new(
+            let metrics = skrifa::metrics::Metrics::new(
                 &font_ref,
                 skrifa::prelude::Size::new(options.font_size),
                 normalized_coords,
+            );
+            (
+                metrics.units_per_em as f32,
+                FontMetrics::from_face(&font_ref, &metrics, options.font_size),
             )
         };
-        let units_per_em = metrics.units_per_em as f32;
-        let font_metrics = FontMetrics::from_skrifa_metrics(&metrics, options.font_size);
 
         // `HarfRust` returns glyphs in visual order, so we need to process them as such while
         // maintaining logical ordering of clusters.
 
         let glyph_positions = glyph_buffer.glyph_positions();
-        let scale_factor = options.font_size / units_per_em;
+        let scale_factor = options.font_size / (units_per_em * position_scale);
         let Text {
             characters,
             shaped_clusters,

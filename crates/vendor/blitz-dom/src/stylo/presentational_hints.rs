@@ -349,6 +349,33 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             continue;
         }
 
+        // Krate patch: list type is a hint, below author declarations.
+        if *name == local_name!("type")
+            && matches_tag!(tag, "ol" | "ul" | "li")
+            && elem.name.ns == ns!(html)
+        {
+            use style::counter_style::CounterStyle;
+            use style::values::{CustomIdent, specified::ListStyleType};
+            let ordered = *tag != local_name!("ul");
+            let bullet = *tag != local_name!("ol");
+            let kind = match value {
+                "1" if ordered => Some("decimal"),
+                "a" if ordered => Some("lower-alpha"),
+                "A" if ordered => Some("upper-alpha"),
+                "i" if ordered => Some("lower-roman"),
+                "I" if ordered => Some("upper-roman"),
+                _ if bullet && value.eq_ignore_ascii_case("circle") => Some("circle"),
+                _ if bullet && value.eq_ignore_ascii_case("disc") => Some("disc"),
+                _ if bullet && value.eq_ignore_ascii_case("square") => Some("square"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                hints.push(PropertyDeclaration::ListStyleType(ListStyleType(
+                    CounterStyle::Name(CustomIdent(Atom::from(kind))),
+                )));
+            }
+        }
+
         // A `font` element's `face` sets `font-family` to the attribute's value, and
         // its `size` maps to a font size keyword.
         // https://html.spec.whatwg.org/multipage/rendering.html#phrasing-content-3

@@ -86,6 +86,54 @@ impl<B: Brush> Layout<B> {
         self.data.scale
     }
 
+    /// Krate patch: apply vertical advances before measuring or wrapping.
+    /// The callback receives the span and the cluster's first UTF-8 byte.
+    pub fn set_vertical_orientation(&mut self, upright: impl Fn(&B, usize) -> bool) {
+        let data = &mut self.data;
+        let shaped = &mut data.shaped_text;
+        let mut vertical = alloc::vec![false; shaped.shaped_clusters().len()];
+        for i in 0..shaped.runs().len() {
+            let run = &shaped.runs()[i];
+            let m = &run.font_metrics;
+            let fallback = (m.ascent / data.scale).round() + (m.descent / data.scale).round();
+            let em = run.font_size;
+            for j in run.shaped_clusters_range.clone() {
+                let cluster = shaped.shaped_clusters()[j as usize];
+                if cluster.glyph_len() == 0 || cluster.advance <= 0.0 {
+                    continue;
+                }
+                let ch = &shaped.characters()[cluster.chars_start() as usize];
+                let brush = &data.styles[ch.style_index as usize].brush;
+                if upright(brush, ch.text_byte_start as usize) {
+                    vertical[j as usize] = true;
+                    // Square glyphs keep their em advance. For fonts lacking
+                    // vertical metrics synthesize a cell from the font height.
+                    let height = if (cluster.advance - em).abs() < 0.001 {
+                        em
+                    } else {
+                        fallback * data.scale
+                    };
+                    shaped.set_vertical_advance(j, height);
+                }
+            }
+        }
+        data.upright = Some(vertical.into_boxed_slice());
+        data.content_widths = None;
+        data.min_width = None;
+    }
+
+    /// Krate patch: set the block's minimum tab advance and each span's interval
+    /// in layout units. Must be called after shaping, before breaking lines.
+    pub fn set_tab_stops(&mut self, minimum: f32, interval: impl Fn(&B) -> f32) {
+        self.data.tabs = Some(alloc::boxed::Box::new(super::data::TabStops {
+            unit: self.data.scale / 64.0,
+            minimum,
+            intervals: self.data.styles.iter().map(|s| interval(&s.brush)).collect(),
+        }));
+        self.data.content_widths = None;
+        self.data.min_width = None;
+    }
+
     /// Returns the style collection for the layout.
     pub fn styles(&self) -> &[Style<B>] {
         &self.data.styles
@@ -353,6 +401,17 @@ impl<B: Brush> Layout<B> {
     pub fn break_all_lines(&mut self, max_advance: Option<f32>) {
         self.break_lines()
             .break_remaining(max_advance.unwrap_or(f32::MAX));
+    }
+
+    /// Krate patch: keep the chosen breaks but align against the full
+    /// containing block after balancing a paragraph without floats.
+    pub fn align_to_width(&mut self, width: f32) {
+        self.data.layout_max_advance = width;
+        for line in &mut self.data.lines {
+            line.max_advance = width - line.metrics.indent;
+            line.metrics.inline_max_coord = width;
+        }
+        crate::layout::alignment::align(&mut self.data);
     }
 
     /// Returns the index and `Line` object for the line containing the

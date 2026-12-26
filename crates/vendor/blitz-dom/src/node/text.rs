@@ -35,7 +35,7 @@ pub struct TextLayout {
     pub span_cb_flags: stylo_taffy::StyleFlags,
     /// Offset (in physical CSS px) of the unrounded content box origin from the rounded one in
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
-    /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
+    /// position while box edges stay snapped. Set when rounding the content box.
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Krate patch: the number of lines `-webkit-line-clamp` leaves visible,
     /// when it cuts any. Set by inline layout, read by painting.
@@ -111,7 +111,7 @@ pub struct TextInputData {
     pub scroll_offset: f32,
     /// Offset (in physical CSS px) of the unrounded content box origin from the rounded one in
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
-    /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
+    /// position while box edges stay snapped. Set when rounding the content box.
     pub content_box_subpixel_offset: taffy::Point<f32>,
 }
 

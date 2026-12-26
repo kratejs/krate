@@ -1,5 +1,5 @@
 use anyrender::{Filter, PaintScene};
-use kurbo::{Affine, Shape};
+use kurbo::{Affine, BezPath, Shape};
 use peniko::{BlendMode, Fill};
 use std::{cell::Cell, sync::Arc};
 
@@ -11,11 +11,38 @@ pub(crate) struct LayerManager {
     layer_depth: Cell<u32>,
     layers_wanted: Cell<u32>,
 
-    #[allow(unused)] // Only used for debugging. Enabled as required.
     layer_depth_used: Cell<u32>,
 }
 
 impl LayerManager {
+    fn reserve_layer(&self) -> bool {
+        self.layers_wanted.update(|x| x + 1);
+        if self.layers_used.get() > LAYER_LIMIT {
+            return false;
+        }
+        self.layers_used.update(|x| x + 1);
+        self.layer_depth.update(|x| x + 1);
+        self.layer_depth_used
+            .update(|x| x.max(self.layer_depth.get()));
+        true
+    }
+
+    /// Krate patch: a CSS clip path may request the even-odd rule.
+    pub(crate) fn with_clip_path<S: PaintScene>(
+        &self,
+        scene: &mut S,
+        transform: Affine,
+        clip: Option<(BezPath, Fill)>,
+        paint: impl FnOnce(&mut S),
+    ) {
+        let clip = clip.filter(|_| self.reserve_layer());
+        if let Some((path, rule)) = &clip {
+            scene.push_clip_layer(*rule, transform, path);
+        }
+        paint(scene);
+        self.maybe_pop_layer(scene, clip.is_some());
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn maybe_with_layer<S: PaintScene, F: FnOnce(&mut S)>(
         &self,
@@ -55,14 +82,7 @@ impl LayerManager {
         filter: Option<Arc<Filter>>,
         backdrop_filter: Option<Arc<Filter>>,
     ) -> bool {
-        if !condition {
-            return false;
-        }
-        self.layers_wanted.update(|x| x + 1);
-
-        // Check if clips are above limit
-        let layers_available = self.layers_used.get() <= LAYER_LIMIT;
-        if !layers_available {
+        if !condition || !self.reserve_layer() {
             return false;
         }
 
@@ -84,11 +104,6 @@ impl LayerManager {
                 backdrop_filter,
             );
         };
-
-        // Update accounting
-        self.layers_used.update(|x| x + 1);
-        self.layer_depth.update(|x| x + 1);
-        self.layer_depth.update(|x| x.max(self.layer_depth.get()));
 
         true
     }

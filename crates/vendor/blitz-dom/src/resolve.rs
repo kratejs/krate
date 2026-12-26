@@ -5,7 +5,7 @@ use thin_vec::ThinVec;
 use std::cell::RefCell;
 
 use debug_timer::debug_timer;
-use kurbo::{Affine, Rect};
+use kurbo::{Rect, Vec2};
 use parley::LayoutContext;
 
 #[cfg(feature = "parallel-construct")]
@@ -108,7 +108,13 @@ impl Shaper<'_> {
             self.scale,
             task.node_id,
         );
-        crate::layout::inline::strut::measure(&mut layout.layout, self.nodes, task.node_id, self.scale);
+        crate::layout::inline::strut::measure(
+            &mut layout.layout,
+            &layout.text,
+            self.nodes,
+            task.node_id,
+            self.scale,
+        );
         LAYOUT_CTX.set(Some(layout_ctx));
 
         ConstructionTaskResult {
@@ -521,17 +527,21 @@ impl BaseDocument {
             let node = &self.nodes[node_id];
             let location = node.final_layout().location.map(|v| v as f64 * scale);
 
-            let mut transform = Affine::translate((location.x, location.y));
-            if let Some(t) = node.transform().as_deref() {
-                transform *= *t
-            }
-
             let overflow = *node.scrollable_overflow();
-            return transform.transform_rect_bbox(overflow);
+            let bounds = node.transform().as_deref().map_or(overflow, |t| t.transform_rect_bbox(overflow));
+            return bounds + Vec2::new(location.x, location.y);
         }
 
         let old_transform = self.nodes[node_id].transform().as_deref().copied();
+        let flag = crate::node::NodeFlags::HAD_PERSPECTIVE;
+        let previously_projected = self.nodes[node_id].flags.contains(flag);
         let transform = self.nodes[node_id].set_transform(scale as f32);
+
+        // The child's matrix depends on its parent's perspective and
+        // vanishing point. Recompute even if the child itself is clean,
+        // including the transition back to perspective: none.
+        let resolve_all =
+            resolve_all || previously_projected || self.nodes[node_id].flags.contains(flag);
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
@@ -609,13 +619,8 @@ impl BaseDocument {
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
         let scaled_y = self.nodes[node_id].final_layout().location.y as f64 * scale;
 
-        let full = if let Some(t) = transform {
-            Affine::translate((scaled_x, scaled_y)) * t
-        } else {
-            Affine::translate((scaled_x, scaled_y))
-        };
-
-        full.transform_rect_bbox(overflow)
+        transform.map_or(overflow, |t| t.transform_rect_bbox(overflow))
+            + Vec2::new(scaled_x, scaled_y)
     }
 
     /// Ensure that the layout_children field is populated for all nodes
@@ -973,9 +978,6 @@ impl BaseDocument {
             }
         };
         taffy::compute_root_layout(&mut state, root_element_id, available_space);
-        #[cfg(feature = "writing-mode")]
-        state.physicalise_and_round_layout(root_element_id);
-        #[cfg(not(feature = "writing-mode"))]
         state.round_changed_layout(root_element_id);
 
         // println!("\n\n");

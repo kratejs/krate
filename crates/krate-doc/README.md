@@ -129,7 +129,23 @@ What it does on top of Blitz, and why:
 
 - Turns on Stylo features that are off by default and that Blitz leaves off:
   `:has()`, `:nth-child(of)`, `@scope`, `@starting-style`, container query
-  parsing. The switches are process-wide.
+  parsing, `text-wrap: balance` and `text-wrap: pretty`. The switches are
+  process-wide. Balancing applies to simple paragraphs of two to six lines.
+  Pretty wrapping can adjust the last four lines of a simple paragraph to
+  avoid leaving one short word on its own. Tabs use CSS tab stops.
+- On macOS `glyphs.rs` draws ordinary grayscale text with Core Text, using
+  the font bytes, variation settings and glyph indices from shaping. The
+  painter respects inherited `-webkit-font-smoothing: antialiased`. Unsupported
+  masks such as synthetic bold or skew fall back to the outline rasterizer.
+  Set `KRATE_TEXT=off` to compare the direct rasterizer. Use the font map
+  from `tools/boxdiff/fontprobe.mjs` to compare with the same system fonts.
+- Applies ordered dithering to gradient colour channels, retaining the
+  page origin across repaints and scrolling. Common vertical writing
+  modes support upright and sideways text. Perspective uses a bounded
+  intermediate surface per projected group. See [known limitations](../../KNOWN.md#static-styling-compared-with-chromium).
+- Use the [strict paint check](tools/boxdiff/README.md#strict-paint-check)
+  to catch even a one-channel difference on the hard-edged samples and, on
+  macOS, text in several typefaces and smoothing modes.
 
 The Blitz crates and `stylo_taffy` are vendored in `../vendor` with
 changes of ours; `../vendor/PATCHES.md` lists each one. `:has()`

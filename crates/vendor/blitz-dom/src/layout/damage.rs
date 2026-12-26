@@ -546,7 +546,8 @@ impl BaseDocument {
 /// Whether text of the one style is put together or shaped in another way than
 /// that of the other, apart from the font.
 fn text_is_collected_otherwise(old: &ComputedValues, new: &ComputedValues) -> bool {
-    if old.clone_direction() != new.clone_direction()
+    if old.writing_mode != new.writing_mode
+        || old.clone_direction() != new.clone_direction()
         || old.clone_unicode_bidi() != new.clone_unicode_bidi()
     {
         return true;
@@ -562,6 +563,7 @@ fn text_is_collected_otherwise(old: &ComputedValues, new: &ComputedValues) -> bo
             || old_text.overflow_wrap != new_text.overflow_wrap
             || old_text.letter_spacing != new_text.letter_spacing
             || old_text.word_spacing != new_text.word_spacing
+            || old_text.tab_size != new_text.tab_size
             || old_text.text_rendering != new_text.text_rendering)
 }
 
@@ -580,6 +582,8 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             || old_box.float != new_box.float
             || old_box.position != new_box.position
             || old_box.contain != new_box.contain
+            // Krate patch: hidden contents need a new child list.
+            || old_box.content_visibility != new_box.content_visibility
             || old.clone_visibility() != new.clone_visibility()
         {
             return true;
@@ -611,7 +615,10 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
         if old_box.display.is_list_item() {
             let old_list = old.get_list();
             let new_list = new.get_list();
-            if old_list.list_style_position != new_list.list_style_position
+            if old.get_counters().counter_increment != new.get_counters().counter_increment
+                || old.get_counters().counter_set != new.get_counters().counter_set
+                || old.get_counters().counter_reset != new.get_counters().counter_reset
+                || old_list.list_style_position != new_list.list_style_position
                 || old_list.list_style_image != new_list.list_style_image
                 || (new_list.list_style_image == StyloImage::None
                     && old_list.list_style_type != new_list.list_style_type)

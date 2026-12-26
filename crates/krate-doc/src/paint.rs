@@ -35,8 +35,24 @@ pub fn render_whole(doc: &mut BaseDocument, width: u32, height: u32, scale: f64)
     let w = width.clamp(1, MAX_SIDE);
     let h = height.clamp(1, MAX_SIDE);
     let mut scene = anyrender::Scene::new();
-    blitz_paint::paint_scene(&mut scene, doc, scale, w, h, 0, 0);
-    let rgba = crate::tiles::raster_scene(scene, w, h, scale);
+    // Keep the fixed-layer markers so the whole raster uses the same
+    // page and viewport origins for dither as the individual tiles.
+    let scroll = doc.viewport_scroll();
+    let offset = (
+        (scroll.x * scale).round() as i64,
+        (scroll.y * scale).round() as i64,
+    );
+    blitz_paint::paint_scene_with_surfaces(
+        &mut scene,
+        doc,
+        scale,
+        w,
+        h,
+        0.0,
+        0.0,
+        Some(crate::tiles::raster_surface),
+    );
+    let rgba = crate::tiles::raster_scene(scene, w, h, scale, offset, true);
     Image {
         width: w,
         height: h,

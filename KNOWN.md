@@ -1,6 +1,6 @@
 # Krate Native without a webview: known gaps and what is left
 
-State of 2026-12-24. The renderer is chosen with `native.renderer: "native"`.
+State of 2026-12-25. The renderer is chosen with `native.renderer: "native"`.
 What it supports is in `packages/web/src/content/docs/native/renderer.md`; this
 file is the list of work.
 
@@ -54,6 +54,46 @@ file is the list of work.
   percent slower than before the last round.
 - The first run of a script is slower than in V8 in most cases, later runs are
   faster.
+
+## Static styling compared with Chromium
+
+- Small differences in text coverage, fallback families and inline wrapping
+  remain, especially for wrapped links, mixed fonts and scripts. One extra line
+  can displace an entire page. Balancing skips explicit breaks, embedded
+  boxes and shaped lines. Pretty wrapping targets one short trailing word
+  in simple paragraphs. The Mac text path falls back for synthetic bold and
+  skew. Test complex bidirectional text and tabs with mixed fonts.
+  Font smoothing settings, variable fonts and compositing affect the result.
+  Stroked glyphs use vector outlines. Their edges can differ from the
+  platform text mask. A missing small-caps face is not synthesized.
+- Check `tools/boxdiff/repro` in `crates/krate-doc` for subgrid, fieldsets,
+  broken image alternatives, details and empty inlines. Block legends are
+  covered, but flex fieldsets, floating legends and implicit summary labels
+  need more work. Multi-column flow, vertical line break rectangles, mixed
+  CJK orientation and rotated text coverage can differ. Check editing and
+  hit testing in vertical flows separately. Shared 3D scenes and depth
+  sorting need a 3D painter. Skipping hidden contents does not implement
+  automatic offscreen containment or intrinsic placeholders.
+- Check glyphs, text decoration, date and colour controls, thick dotted and
+  rounded patterned borders, clip edges, shadows and colour interpolation.
+  `@counter-style`, marker shapes and language-specific quotes are incomplete.
+- Check decoration gaps at descenders, wave edges and dash lengths. Gradient
+  border images support stretched slices. Repeating slices and bitmap border
+  images need separate support. Textarea resize grips are visual only.
+  Date and time fields still depend on the platform locale.
+- Dithering of gradients depends on the compositor's layer
+  origin. It can differ by a channel level on large smooth areas. Complex
+  sweeps, long lists of stops and very large single rasters use the
+  general gradient painter. Compare both exact and thresholded counts.
+- Perspective projects each group onto a flat surface. The renderer skips
+  groups larger than 8,192 pixels per side or 4,194,304 pixels per surface,
+  more than eight nested groups, or a combined source and target budget of
+  16,777,216 pixels per recording. Text and curved edges can blur. Hit
+  testing near the camera plane and table body positions with border
+  spacing still need comparison.
+- Run the strict checks in both colour schemes and compare real pages as
+  well. They cover six hard-edged samples and twelve lines of text on macOS.
+  The measurements in `entries.md` cover static pages at one device scale.
 
 ## Libraries, compared with Chromium
 

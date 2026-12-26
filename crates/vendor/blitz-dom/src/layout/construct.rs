@@ -427,7 +427,15 @@ pub(crate) fn collect_layout_children(
     container_node_id: NodeId,
     out: &mut LayoutChildren,
 ) {
-    collect_layout_children_with_wrap(doc, container_node_id, out, None)
+    collect_layout_children_with_wrap(doc, container_node_id, out, None);
+    // A fieldset places its first in-flow legend before its other content.
+    let container = &doc.nodes[container_node_id];
+    if container.data.is_element_with_tag_name(&local_name!("fieldset"))
+        && matches!(container.taffy_display(), taffy::Display::Block | taffy::Display::FlowRoot)
+        && let Some(index) = out.children.iter().position(|&id| doc.nodes[id].is_legend_for(container_node_id))
+    {
+        out.children[..=index].rotate_right(1);
+    }
 }
 
 fn collect_layout_children_with_wrap(
@@ -489,10 +497,7 @@ fn collect_layout_children_with_wrap(
             if tag_name == "textarea" {
                 create_text_editor(doc, container_node_id, true);
                 return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
+            } else if super::uses_text_editor(type_attr) {
                 create_text_editor(doc, container_node_id, false);
                 return;
             } else if matches!(type_attr, Some("checkbox" | "radio")) {
@@ -545,24 +550,23 @@ fn collect_layout_children_with_wrap(
             return;
         }
 
-        //Only ol tags have start and reversed attributes
-        let (mut index, reversed) = if tag_name == "ol" {
-            (
-                el.attr_parsed(local_name!("start"))
-                    .map(|start: usize| start - 1)
-                    .unwrap_or(0),
-                el.attr_parsed(local_name!("reversed")).unwrap_or(false),
-            )
-        } else {
-            (0, false)
-        };
-        collect_list_item_children(doc, &mut index, reversed, container_node_id);
+        collect_list_item_children(doc, container_node_id);
     }
 
-    // Skip further construction if the node has no children or psuedo-children
+    // Krate patch: keep the box and its background, but construct neither
+    // text nor descendants (including generated content) inside it.
+    if doc.nodes[container_node_id].skips_contents() {
+        return;
+    }
+
+    // An empty summary can still have a disclosure marker on its first line.
+    let has_summary_marker = doc.nodes[container_node_id].element_data().is_some_and(|el| {
+        el.name.local == local_name!("summary") && el.list_item_data.is_some()
+    });
+    // Skip further construction if the node has no children or pseudo-children.
     {
         let node = &doc.nodes[container_node_id];
-        if node.flat_children().is_empty() && node.before().is_none() && node.after().is_none() {
+        if !has_summary_marker && node.flat_children().is_empty() && node.before().is_none() && node.after().is_none() {
             return;
         }
     }
@@ -667,7 +671,7 @@ fn collect_layout_children_with_wrap(
                     .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
             }
 
-            if classification.all_out_of_flow {
+            if classification.all_out_of_flow && !has_summary_marker {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).
@@ -913,9 +917,17 @@ fn collect_complex_layout_children(
     child_flow: ChildFlow,
     needs_wrap: fn(&Node, DisplayOutside, bool) -> bool,
 ) {
+    // The UA selector hides element children of a closed disclosure.
+    // Text siblings of its summary must not make anonymous blocks either.
+    let container = &doc.nodes[container_node_id];
+    let closed_details = container.data.is_element_with_tag_name(&local_name!("details"))
+        && container.attr(local_name!("open")).is_none();
     doc.iter_children_and_pseudos_mut(container_node_id, |child_id, doc| {
         // Get node kind (text, element, comment, etc)
         let child_node_kind = doc.nodes[child_id].data.kind();
+        if closed_details && child_node_kind == NodeKind::Text {
+            return;
+        }
 
         // Get Display style. Default to inline because nodes without styles are probably text nodes
         let contains_block = doc.nodes[child_id].is_or_contains_block();
@@ -1003,6 +1015,10 @@ fn create_text_editor_with(
         .unwrap_or(parley::BaseDirection::Auto);
 
     let has_given_text = text.is_some();
+    // A native select lays out its label as a single normal-height line.
+    let native_select = has_given_text && node.primary_styles().is_some_and(|style| {
+        style.get_box().appearance != style::values::computed::Appearance::None
+    });
     let initial_text = match text {
         Some(text) => text,
         None if is_multiline => node.text_content(),
@@ -1044,7 +1060,11 @@ fn create_text_editor_with(
     styles.insert(StyleProperty::FontWeight(parley_style.font_weight));
     styles.insert(StyleProperty::FontVariations(parley_style.font_variations));
     styles.insert(StyleProperty::FontFeatures(parley_style.font_features));
-    styles.insert(StyleProperty::LineHeight(parley_style.line_height));
+    styles.insert(StyleProperty::LineHeight(if native_select {
+        parley::LineHeight::NORMAL
+    } else {
+        parley_style.line_height
+    }));
     styles.insert(StyleProperty::WordSpacing(parley_style.word_spacing));
     styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
     styles.insert(StyleProperty::WordBreak(parley_style.word_break));

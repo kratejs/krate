@@ -67,6 +67,10 @@ use crate::{
 /// extend upwards, `under`/`descent` downwards.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StyleMetrics {
+    // Krate patch: fragment boxes round in CSS pixels. Retain the
+    // original font metrics to avoid rounding twice at high DPI.
+    pub(crate) font_ascent: f32,
+    pub(crate) font_descent: f32,
     /// Ascent of the first available font (the top of the content area).
     pub(crate) ascent: f32,
     /// Descent of the first available font (the bottom of the content area).
@@ -266,6 +270,8 @@ impl StyleMetrics {
         // `0.5em` instead, but this keeps us in line with browsers.
         let x_height = font.x_height.unwrap_or(box_metrics.ascent * 0.56);
         Self {
+            font_ascent: font.ascent,
+            font_descent: font.descent,
             ascent: box_metrics.ascent,
             descent: box_metrics.descent,
             x_height: if quantize { x_height.round() } else { x_height },

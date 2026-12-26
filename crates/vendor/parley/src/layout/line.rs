@@ -81,6 +81,18 @@ impl<'a, B: Brush> Line<'a, B> {
         }
     }
 
+    /// Krate patch: the baseline and first available font of an inline span
+    /// on this line, including a span whose only content is another box.
+    pub fn span_geometry(&self, style_index: u16) -> Option<(f32, SpanMetrics)> {
+        let metrics = self.layout.data.style_metrics.get(usize::from(style_index))?;
+        let font = SpanMetrics {
+            ascent: metrics.font_ascent,
+            descent: metrics.font_descent,
+            x_height: metrics.x_height,
+        };
+        Some((self.style_baseline(style_index), font))
+    }
+
     /// Block-axis coordinate of the top edge of the layout's inline box `index`.
     pub(crate) fn inline_box_top(&self, index: usize) -> f32 {
         let layout_box = &self.layout.data.inline_boxes[index];
@@ -293,6 +305,13 @@ pub struct GlyphRun<'a, B: Brush> {
 }
 
 impl<'a, B: Brush> GlyphRun<'a, B> {
+    /// Whether the text stays upright when the line is rotated vertically.
+    pub fn is_upright(&self) -> bool {
+        self.run.layout.data.upright.as_ref().is_some_and(|flags| {
+            flags[self.shaped_clusters.start as usize]
+        })
+    }
+
     /// Returns the underlying run.
     pub fn run(&self) -> &Run<'a, B> {
         &self.run
@@ -479,7 +498,11 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                             let atom_clusters = atom.shaped_clusters_range();
                             match &mut glyph_run {
                                 Some((style_index, shaped_clusters)) => {
-                                    if *style_index != atom_style_index {
+                                    if *style_index != atom_style_index
+                                        || self.line.layout.data.upright.as_ref().is_some_and(|flags| {
+                                            flags[shaped_clusters.start as usize] != flags[atom_clusters.start as usize]
+                                        })
+                                    {
                                         break;
                                     }
                                     // In case the run is RTL, atoms are visited in reverse logical

@@ -768,6 +768,7 @@ impl DocumentMutator<'_> {
             .element_data()
             .is_some_and(|element| element.name.ns == markup5ever::ns!(svg));
         let read_by_layout = is_svg
+            || (*attr == local_name!("open") && node.data.is_element_with_tag_name(&local_name!("details")))
             || matches!(
                 *attr,
                 local_name!("type")
@@ -785,6 +786,9 @@ impl DocumentMutator<'_> {
                     | local_name!("srcdoc")
                     | local_name!("span")
             );
+        // Krate patch: an li value renumbers later markers.
+        let inside = *attr == local_name!("value")
+            && !node.data.is_element_with_tag_name(&local_name!("li"));
         // A table's `cellpadding` is a presentational hint on its cells, not on the table.
         let restyles_cells = *attr == local_name!("cellpadding")
             && node.data.is_element_with_tag_name(&local_name!("table"));
@@ -798,8 +802,6 @@ impl DocumentMutator<'_> {
                 data.hint |= RestyleHint::RESTYLE_DESCENDANTS;
             }
             if read_by_layout {
-                // Krate patch: the value of a control is inside of it.
-                let inside = *attr == local_name!("value");
                 data.damage.insert(if inside { ALL_DAMAGE } else { NEW_BOX });
             }
         }

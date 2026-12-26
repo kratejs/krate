@@ -46,6 +46,16 @@ use self::replaced::{
 };
 use self::table::TableTreeWrapper;
 
+// Krate patch: HTML uses the text state for a missing or invalid type.
+// Keep construction, font measurement and leaf layout on the same path.
+fn uses_text_editor(kind: Option<&str>) -> bool {
+    let Some(kind) = kind else { return true };
+    ![
+        "hidden", "date", "month", "week", "time", "datetime-local", "range",
+        "color", "checkbox", "radio", "file", "submit", "image", "reset", "button",
+    ].iter().any(|name| kind.eq_ignore_ascii_case(name))
+}
+
 /// The default object size for replaced elements
 /// (https://drafts.csswg.org/css-images/#default-object-size).
 const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
@@ -95,6 +105,8 @@ pub(crate) fn resolve_calc_value(calc: CalcHandle, parent_size: f32) -> f32 {
 /// paginated layout — and delegates everything else to Blitz).
 pub struct LayoutPassState<'doc> {
     doc: &'doc mut BaseDocument,
+    /// A block fieldset shares its top border with its legend.
+    legend: Option<LegendPlacement>,
     /// The writing mode of the box whose layout algorithm is currently running (see
     /// `layout::writing_mode`). Child styles read during that algorithm are expressed in its axes.
     #[cfg(feature = "writing-mode")]
@@ -112,6 +124,13 @@ pub struct LayoutPassState<'doc> {
     /// size, against which its percentage padding resolves (see `layout::writing_mode`).
     #[cfg(feature = "writing-mode")]
     pub(crate) orthogonal_percent_basis: Option<(crate::NodeId, f32)>,
+}
+
+struct LegendPlacement {
+    id: NodeId,
+    border: f32,
+    padding: f32,
+    height: f32,
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -137,6 +156,7 @@ impl<'doc> LayoutPassState<'doc> {
         #[cfg(feature = "writing-mode")]
         let root_id = doc.try_root_element().map(|root| root.id);
         Self {
+            legend: None,
             #[cfg(feature = "writing-mode")]
             root_wm: root_id.map_or(stylo_taffy::WritingMode::empty(), |id| {
                 doc.root_layout_wm(id)
@@ -167,7 +187,30 @@ impl DerefMut for LayoutPassState<'_> {
     }
 }
 
+impl Node {
+    pub(crate) fn is_legend_for(&self, fieldset: DomNodeId) -> bool {
+        self.data.is_element_with_tag_name(&local_name!("legend"))
+            && self.parent == Some(fieldset)
+            && self.taffy_display() != Display::None
+            && !self.is_out_of_flow()
+            && self.primary_styles().is_some_and(|s| !s.clone_float().is_floating())
+    }
+}
+
 impl BaseDocument {
+    /// The in-flow legend ordered first by layout construction. Use the
+    /// same box to reserve room for the legend and to paint the border.
+    pub fn fieldset_legend(&self, fieldset: &Node) -> Option<&Node> {
+        if !fieldset.data.is_element_with_tag_name(&local_name!("fieldset"))
+            || !matches!(fieldset.taffy_display(), Display::Block | Display::FlowRoot)
+        {
+            return None;
+        }
+        let id = *fieldset.layout_children.borrow().as_ref()?.first()?;
+        let child = self.get_node(id)?;
+        child.is_legend_for(fieldset.id).then_some(child)
+    }
+
     /// Recursively clear hoisted child lists for this node and its subtree,
     /// including anonymous blocks and pseudo-elements.
     pub(crate) fn clear_subtree_hoisted_children(&self, node_id: DomNodeId) {
@@ -300,12 +343,7 @@ impl LayoutPassState<'_> {
             let is_text_control = el.is_some_and(|el| {
                 *el.name.local == *"textarea"
                     || (*el.name.local == *"input"
-                        && matches!(
-                            el.attr(local_name!("type")),
-                            None | Some(
-                                "text" | "password" | "email" | "tel" | "url" | "search" | "number"
-                            )
-                        ))
+                        && uses_text_editor(el.attr(local_name!("type"))))
             });
             let labels = if is_select {
                 node.select_options().0
@@ -469,9 +507,15 @@ impl LayoutPassState<'_> {
                             style.get_box().appearance != style::values::computed::Appearance::None
                         });
                         let (inset_x, inset_y) = if native { (20.0, 1.0) } else { (0.0, 0.0) };
+                        let text_height = metrics.ascent + metrics.descent;
+                        let line_height = if !native && has_line_height {
+                            resolved_line_height.unwrap_or(text_height)
+                        } else {
+                            text_height
+                        };
                         let intrinsic = taffy::Size {
                             width: metrics.widest_label.ceil() + inset_x,
-                            height: metrics.ascent + metrics.descent + 2.0 * inset_y,
+                            height: line_height + 2.0 * inset_y,
                         };
                         let mut output = compute_leaf_layout(
                             inputs,
@@ -486,7 +530,6 @@ impl LayoutPassState<'_> {
                         let top = padding.top + border.top;
                         let content_height =
                             output.size.height - top - padding.bottom - border.bottom;
-                        let text_height = metrics.ascent + metrics.descent;
                         output.baselines.first = Some(
                             top + ((content_height - text_height) / 2.0).max(0.0) + metrics.ascent,
                         );
@@ -500,39 +543,51 @@ impl LayoutPassState<'_> {
                         Some("hidden") => {
                             return taffy::LayoutOutput::HIDDEN;
                         }
-                        // Krate patch: radio buttons too, and the baseline of
-                        // both is the bottom of the border box whatever the
-                        // bottom margin, as in browsers. Upstream put the
-                        // margin box on the baseline.
-                        Some("checkbox" | "radio") => {
+                        // Krate patch: the color swatch has a 1px border
+                        // and a wrapper with 4px block and 2px inline padding.
+                        // Its bottom edge, not the button's, is the baseline.
+                        Some(kind) if kind.eq_ignore_ascii_case("color") => {
+                            let style = node.layout_style();
+                            let mut output = compute_leaf_layout(
+                                inputs,
+                                &style,
+                                resolve_calc_value,
+                                |_, _| taffy::Size { width: 6.0, height: 10.0 },
+                            );
+                            let basis = inputs.parent_size.width;
+                            let padding = style.padding().resolve_or_zero(basis, resolve_calc_value);
+                            let border = style.border().resolve_or_zero(basis, resolve_calc_value);
+                            let top = padding.top + border.top;
+                            let height = (output.size.height - top - padding.bottom - border.bottom).max(0.0);
+                            output.baselines.first = Some(
+                                top + (height / 2.0).min(4.0) + (height - 8.0).max(2.0),
+                            );
+                            return output;
+                        }
+                        // Krate patch: the border box of a checkable input or
+                        // slider sits on the baseline whatever the bottom margin.
+                        Some(kind @ ("checkbox" | "radio" | "range")) => {
+                            let range = kind == "range";
+                            let native = node.primary_styles().is_some_and(|style| {
+                                style.get_box().appearance != style::values::computed::Appearance::None
+                            });
+                            let intrinsic = if range {
+                                taffy::Size { width: 129.0, height: 16.0 }
+                            } else if native {
+                                taffy::Size { width: 13.0, height: 13.0 }
+                            } else {
+                                taffy::Size::ZERO
+                            };
                             let mut output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
-                                |_known_size, _available_space| {
-                                    let size = node.layout_style().size();
-                                    let width = size.width.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    );
-                                    let height = size.height.resolve_or_zero(
-                                        inputs.parent_size.height,
-                                        resolve_calc_value,
-                                    );
-                                    let min_size = width.min(height);
-                                    taffy::Size {
-                                        width: min_size,
-                                        height: min_size,
-                                    }
-                                },
+                                |_, _| intrinsic,
                             );
                             output.baselines.first = Some(output.size.height);
                             return output;
                         }
-                        None
-                        | Some(
-                            "text" | "password" | "email" | "tel" | "url" | "search" | "number",
-                        ) => {
+                        kind if uses_text_editor(kind) => {
                             // Krate patch: Blink's intrinsic size. A text field
                             // is `size` (20 by default) average characters wide
                             // whatever space there is, and as tall as a normal
@@ -794,19 +849,9 @@ impl LayoutPassState<'_> {
                     let context = table_wrapper.ctx;
                     if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()
                     {
-                        let style = &context.style;
-                        let parent_width = inputs.parent_size.width;
-                        let padding = style
-                            .padding
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let border = style
-                            .border
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let static_position = taffy::Point {
-                            x: padding.left + border.left,
-                            y: padding.top + border.top,
-                        }
-                        .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
+                        let static_position = context
+                            .static_position(self, inputs.parent_size.width)
+                            .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
                         let in_flow_count = context.cells.len();
                         for (idx, (child_id, position)) in context.oof_children.iter().enumerate() {
                             output.oof_candidates.push(OofCandidate {
@@ -844,7 +889,24 @@ impl LayoutPassState<'_> {
                         let is_scroll_container = node.is_scroll_container();
                         let is_flow_root = node.taffy_display() == Display::FlowRoot;
                         let block_ctx = if is_flow_root { None } else { block_ctx };
-                        let mut output = self.layout_block(node_id, inputs, block_ctx);
+                        let mut output = if let Some(legend) = self.fieldset_legend(self.node_from_id(node_id)) {
+                            let placement = {
+                                let style = self.node_from_id(node_id).layout_style();
+                                let basis = inputs.parent_size.width;
+                                LegendPlacement {
+                                    id: taffy_node_id(legend.id),
+                                    border: style.border().top.resolve_or_zero(basis, resolve_calc_value),
+                                    padding: style.padding().top.resolve_or_zero(basis, resolve_calc_value),
+                                    height: 0.0,
+                                }
+                            };
+                            let outer = self.legend.replace(placement);
+                            let output = compute_block_layout(self, node_id, inputs, None);
+                            self.legend = outer;
+                            output
+                        } else {
+                            self.layout_block(node_id, inputs, block_ctx)
+                        };
                         // Krate patch: the scrollable overflow of a scroll
                         // container reaches the end margin of its last
                         // in-flow child plus its own end padding
@@ -857,11 +919,31 @@ impl LayoutPassState<'_> {
                         output
                     }
                     Display::Flex => {
+                        let parent = node.parent;
+                        let is_row = node.display_style().is_some_and(|d| {
+                            d.inside() == style::values::specified::box_::DisplayInside::TableRow
+                        });
                         #[cfg(feature = "writing-mode")]
                         {
                             self.current_align_axis_is_inline = node.is_column_flex_container();
                         }
-                        compute_flexbox_layout(self, node_id, inputs)
+                        let inputs = if is_row {
+                            table::fit_row(self, node_id, inputs)
+                        } else {
+                            inputs
+                        };
+                        // Blink reserves a whole CSS pixel for the end of
+                        // the date editor, independently of the picker.
+                        let mut output = compute_flexbox_layout(self, node_id, inputs);
+                        if inputs.known_dimensions.width.is_none()
+                            && let Some(root) = parent.and_then(|id| self.get_node(id))
+                            && root.is_shadow_root()
+                            && let Some(button) = root.parent.and_then(|id| self.date_button(id))
+                            && button != dom_node_id(node_id)
+                        {
+                            output.size.width = output.size.width.ceil();
+                        }
+                        output
                     }
                     Display::Grid => compute_grid_layout(self, node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
@@ -971,7 +1053,13 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
         // Krate patch: nothing reads the place among the siblings, and with it all
         // that come after a new one would have another layout.
-        let layout = Layout { order: 0, ..*layout };
+        let mut layout = Layout { order: 0, ..*layout };
+        if let Some(legend) = self.legend.as_ref().filter(|l| l.id == node_id) {
+            // Restore the whole box, centered over a taller border.
+            layout.size.height = legend.height;
+            layout.location.y += (legend.border - legend.height).max(0.0) / 2.0
+                - legend.border - legend.padding - layout.margin.top;
+        }
         let unrounded = self.node_from_id_mut(node_id).unrounded_layout_mut();
         if *unrounded != layout {
             *unrounded = layout;
@@ -996,9 +1084,18 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 self.nodes[id].clear_layout_cache();
             }
         }
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let mut output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
-        })
+        });
+        // The block algorithm only needs the part beyond the top border.
+        // The cached measurement retains the legend's full height.
+        if let Some(legend) = self.legend.as_mut().filter(|l| l.id == node_id) {
+            legend.height = output.size.height;
+            let top = self.doc.nodes[dom_node_id(node_id)].layout_style().margin().top
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+            output.size.height = (legend.height - legend.border).max(0.0) - top;
+        }
+        output
     }
 }
 
@@ -1094,6 +1191,9 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         mut block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
+        if self.legend.as_ref().is_some_and(|l| l.id == node_id) {
+            return self.compute_child_layout(node_id, inputs);
+        }
         // Krate patch: floats are no part of what taffy keeps a layout for. What is
         // kept for a box is dropped when the floats around it are not those it was
         // made beside, and nothing is kept for a box whose floats the boxes after it
@@ -1233,7 +1333,14 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
 
 impl RoundTree for LayoutPassState<'_> {
     fn get_unrounded_layout(&self, node_id: NodeId) -> Layout {
-        *self.node_from_id(node_id).unrounded_layout()
+        #[cfg(feature = "writing-mode")]
+        {
+            self.physical_box(dom_node_id(node_id))
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            *self.node_from_id(node_id).unrounded_layout()
+        }
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {

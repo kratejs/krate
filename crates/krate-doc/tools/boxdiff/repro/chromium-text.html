@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Core Text positioning and smoothing</title>
+<style>
+  body { background: white; color: black; margin: 0; font: 16px/32px Arial }
+  p { margin: 0; padding-left: 16.25px }
+  .aa { -webkit-font-smoothing: antialiased; padding-left: 16.75px }
+  .reverse { background: black; color: white }
+  .book { font: 20px/32px Times }
+  .code { font: 14px/32px Courier }
+</style>
+<p>Quarter pixels and punctuation, 123.</p>
+<p class="aa">Quarter pixels and punctuation, 123.</p>
+<div class="reverse">
+  <p class="book">A serif face on a dark background.</p>
+  <p class="book aa">A serif face on a dark background.</p>
+</div>
+<p class="code">const width = 20.5 + 6.25</p>
+<p class="code aa">const width = 20.5 + 6.25</p>
