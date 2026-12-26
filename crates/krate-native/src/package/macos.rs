@@ -371,9 +371,14 @@ fn disk_image(making: &mut Making<'_>, app: &Path) -> Result<()> {
     tree.disk(&name, app).map_err(|e| wrote(app, &e))?;
     tree.link("Applications", "/Applications");
     tree.write(work.path()).map_err(|e| wrote(&out, &e))?;
+    // hdiutil guesses the size of the volume from the blocks of the files, which
+    // new ones may not have yet: it then ran out of space. What stays free takes
+    // next to nothing in the compressed image.
+    let space = tree.space().map_err(|e| wrote(&out, &e))?;
+    let size = format!("{}k", (space + space / 4) / 1024 + 32 * 1024);
     tool.args(["create", "-volname", &making.meta.product, "-srcfolder"]);
     tool.arg(work.path())
-        .args(["-ov", "-format", "UDZO"])
+        .args(["-size", &size, "-ov", "-format", "UDZO"])
         .arg(&out);
     // Another program of the system (Spotlight, a virus scanner) may look at the
     // volume while hdiutil makes it.

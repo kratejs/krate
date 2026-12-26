@@ -149,6 +149,20 @@ impl Tree {
         all
     }
 
+    /// The bytes the files take on a disk with blocks of 4 KB, and a block for
+    /// each entry.
+    pub fn space(&self) -> io::Result<u64> {
+        const BLOCK: u64 = 4096;
+        self.all().values().try_fold(0, |sum, entry| {
+            let len = match entry {
+                Entry::Data(data, _) => data.len() as u64,
+                Entry::File(from, _) => std::fs::metadata(from)?.len(),
+                Entry::Dir | Entry::Link(_) => 0,
+            };
+            Ok(sum + len.next_multiple_of(BLOCK) + BLOCK)
+        })
+    }
+
     /// Writes the files below a directory.
     pub fn write(&self, root: &Path) -> io::Result<()> {
         std::fs::create_dir_all(root)?;

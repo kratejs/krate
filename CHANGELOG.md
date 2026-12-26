@@ -35,6 +35,8 @@ paint. This is a prerelease: install it with `npm install @krate/core@alpha`.
 - Large pages paint sooner. A page with many JavaScript modules had a `modulepreload` link for each in its head, and
   they took the connection from the stylesheets the first paint waits for. The head now has the first six; the others
   are added right after the first paint.
+- Packaging a Mac app as a `.dmg` no longer fails now and then with "No space left on device": the image gets the size its
+  files need.
 - Over HTTP/2 the server's `Link` headers no longer make the browser download the page's first modules twice. They name
   the page's fonts too.
 
