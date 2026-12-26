@@ -231,6 +231,26 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         }
     }
 
+    /// Krate patch: an isolated row laid out as a flex container also
+    /// supplies the spacing of its implicit table. The regular table grid
+    /// computes these separately and reads styles from its cells.
+    #[inline]
+    fn row_spacing(&self) -> Option<taffy::Size<f32>> {
+        if self.style.clone_display().inside() != stylo::DisplayInside::TableRow {
+            return None;
+        }
+        if self.style.clone_border_collapse()
+            == style::computed_values::border_collapse::T::Collapse
+        {
+            return Some(taffy::Size::ZERO);
+        }
+        let spacing = self.style.clone_border_spacing().0;
+        Some(taffy::Size {
+            width: spacing.width.px(),
+            height: spacing.height.px(),
+        })
+    }
+
     /// Map a physical rect into the layout writing mode's axes
     #[inline(always)]
     fn rect<U>(&self, physical: taffy::Rect<U>) -> taffy::Rect<U> {
@@ -408,6 +428,14 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
+        if let Some(spacing) = self.row_spacing() {
+            return self.rect(taffy::Rect {
+                left: taffy::LengthPercentageAuto::length(spacing.width),
+                right: taffy::LengthPercentageAuto::length(spacing.width),
+                top: taffy::LengthPercentageAuto::length(spacing.height),
+                bottom: taffy::LengthPercentageAuto::length(spacing.height),
+            });
+        }
         let margin_styles = self.style.get_margin();
         self.rect(taffy::Rect {
             left: convert::margin(&margin_styles.margin_left),
@@ -683,6 +711,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxContainerStyle for TaffySt
 
     #[inline]
     fn gap(&self) -> taffy::Size<taffy::LengthPercentage> {
+        if let Some(spacing) = self.row_spacing() {
+            return self.size(spacing.map(taffy::LengthPercentage::length));
+        }
         let position_styles = self.style.get_position();
         taffy::Size {
             width: convert::gap(&position_styles.column_gap),

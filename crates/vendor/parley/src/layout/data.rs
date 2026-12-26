@@ -240,6 +240,8 @@ pub(crate) struct LayoutData<B: Brush> {
     // Output of shaping (input to line breaking)
     pub(crate) shaped_text: ShapedText,
     pub(crate) tabs: Option<Box<TabStops>>,
+    /// Upright clusters in vertical text only, indexed by shaped cluster.
+    pub(crate) upright: Option<Box<[bool]>>,
     pub(crate) runs: Vec<RunData>,
     pub(crate) items: Vec<LayoutItem>,
 
@@ -294,6 +296,7 @@ impl<B: Brush> Default for LayoutData<B> {
             inline_boxes: Vec::new(),
             shaped_text: ShapedText::new(),
             tabs: None,
+            upright: None,
             runs: Vec::new(),
             items: Vec::new(),
             lines: Vec::new(),
@@ -330,6 +333,7 @@ impl<B: Brush> LayoutData<B> {
         self.inline_boxes.clear();
         self.shaped_text.clear();
         self.tabs = None;
+        self.upright = None;
         self.runs.clear();
         self.items.clear();
         self.lines.clear();
@@ -354,6 +358,7 @@ impl<B: Brush> LayoutData<B> {
             inline_boxes,
             shaped_text,
             tabs,
+            upright,
             runs,
             items,
             alignment_setting,
@@ -380,6 +385,7 @@ impl<B: Brush> LayoutData<B> {
         settle(inline_boxes, &mut to.inline_boxes);
         shaped_text.settle_into(&mut to.shaped_text);
         to.tabs = tabs.take();
+        to.upright = upright.take();
         settle(runs, &mut to.runs);
         settle(items, &mut to.items);
         to.alignment_setting = *alignment_setting;

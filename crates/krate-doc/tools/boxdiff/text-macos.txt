@@ -1,1 +1,2 @@
 text crates/krate-doc/tools/boxdiff/repro chromium-text.html 448x192
+text crates/krate-doc/tools/boxdiff/repro chromium-coverage.html 448x192

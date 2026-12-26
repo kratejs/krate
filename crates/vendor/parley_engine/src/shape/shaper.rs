@@ -376,8 +376,27 @@ fn shape_segment(
         buffer.set_script(Some(hb_script));
         buffer.set_language(language.clone());
 
+        // Krate patch: an integral design-unit advance loses the fractional
+        // deltas of a variable face. Preserve six fractional bits until
+        // conversion to CSS pixels. Apple tracking tables, on the other
+        // hand, apply the tracking adjustment in whole design units.
+        let shaper = harfrust::ShaperFont::new(instance);
+        #[cfg(target_os = "macos")]
+        let fractional = {
+            use skrifa::raw::TableProvider as _;
+            instance.normalized_coords().iter().any(|v| v.to_bits() != 0)
+                && instance.tables().trak().is_err()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let fractional = false;
+        let scale = if fractional { 64 } else { 1 };
+        let shaper = if fractional {
+            shaper.with_scale(i32::from(instance.units_per_em()) * scale)
+        } else {
+            shaper
+        };
         harfrust::shape(
-            &harfrust::ShaperFont::new(instance),
+            &shaper,
             buffer,
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))
@@ -396,6 +415,7 @@ fn shape_segment(
             char_style_indices,
             font,
             buffer,
+            scale as f32,
             instance.normalized_coords(),
         );
     };

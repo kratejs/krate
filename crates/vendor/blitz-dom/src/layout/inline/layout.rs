@@ -52,11 +52,9 @@ fn wrap_paragraph(
         return false;
     }
 
-    if style == Pretty {
-        if !super::pretty::reflow(layout, text, width) {
-            return false;
-        }
-    } else {
+    if !super::pretty::reflow(layout, text, width, style == Balance) {
+        if style == Pretty { return false; }
+
         // Find the smallest measure that still fits. Cap the work even
         // for extreme CSS widths, where a float may stop getting smaller.
         let mut low = 0.0;

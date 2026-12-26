@@ -138,6 +138,20 @@ pub(crate) fn build_inline_layout_into(
     }
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    if let Some(root) = root_node_style.as_ref()
+        && root.writing_mode.is_vertical()
+    {
+        let text = &text_layout.text;
+        text_layout.layout.set_vertical_orientation(|brush, byte| {
+            use unicode_vo::{Orientation, char_orientation};
+            let mode = nodes[brush.id].primary_styles()
+                .map_or(root.writing_mode, |s| s.writing_mode);
+            mode.is_upright() || (!mode.is_sideways()
+                && text.get(byte..).and_then(|t| t.chars().next()).is_some_and(|ch| {
+                    matches!(char_orientation(ch), Orientation::Upright | Orientation::TransformedOrUpright)
+                }))
+        });
+    }
     // Krate patch: a preserved tab advances to a stop measured in the
     // block's font, even when its inline span uses a different font.
     if text_layout.text.contains('\t') {

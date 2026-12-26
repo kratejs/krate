@@ -1211,7 +1211,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // If we're at the start of the line, this particular atom will never fit, so it's not a valid emergency break opportunity.
                         && self.state.line.x != 0.0
                         {
-                            self.state.mark_emergency_break_opportunity();
+                            // Krate patch: inline padding uses an object with a word
+                            // joiner on the content side. Emergency wrapping can
+                            // split the word, but must not strand an edge alone.
+                            let clusters = self.layout.data.shaped_text.shaped_clusters();
+                            let i = atom.shaped_clusters_range().start as usize;
+                            let joined_edge = first_cluster.is_default_ignorable()
+                                && clusters.get(i + 1).is_some_and(|c| c.is_inline_object())
+                                || first_cluster.is_inline_object()
+                                    && i > 0 && clusters[i - 1].is_default_ignorable();
+                            if !joined_edge {
+                                self.state.mark_emergency_break_opportunity();
+                            }
                         }
 
                         // Breaking an atom requires reshaping, which we don't do here, so it is

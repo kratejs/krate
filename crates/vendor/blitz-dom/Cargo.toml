@@ -226,6 +226,9 @@ version = "1"
 version = "0.1.40"
 optional = true
 
+[dependencies.unicode-vo]
+version = "0.1"
+
 [dependencies.url]
 version = "2.5.0"
 

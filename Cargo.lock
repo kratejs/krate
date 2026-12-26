@@ -732,6 +732,7 @@ dependencies = [
  "taffy",
  "thin-vec",
  "thread_local",
+ "unicode-vo",
  "url",
  "usvg",
  "web-time",

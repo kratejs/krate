@@ -69,8 +69,9 @@ file is the list of work.
 - Check `tools/boxdiff/repro` in `crates/krate-doc` for subgrid, fieldsets,
   broken image alternatives, details and empty inlines. Block legends are
   covered, but flex fieldsets, floating legends and implicit summary labels
-  need more work. Multi-column flow and vertical text also differ. Flat
-  transforms can project depth into the page. Projective quads and depth
+  need more work. Multi-column flow, vertical line break rectangles, mixed
+  CJK orientation and rotated text coverage can differ. Check editing and
+  hit testing in vertical flows separately. Shared 3D scenes and depth
   sorting need a 3D painter. Skipping hidden contents does not implement
   automatic offscreen containment or intrinsic placeholders.
 - Check glyphs, text decoration, date and colour controls, thick dotted and
@@ -80,12 +81,18 @@ file is the list of work.
   border images support stretched slices. Repeating slices and bitmap border
   images need separate support. Textarea resize grips are visual only.
   Date and time fields still depend on the platform locale.
-- Dithering of opaque sRGB gradients depends on the compositor's layer
+- Dithering of gradients depends on the compositor's layer
   origin. It can differ by a channel level on large smooth areas. Complex
-  stops, translucent gradients and very large single rasters use the
+  sweeps, long lists of stops and very large single rasters use the
   general gradient painter. Compare both exact and thresholded counts.
+- Perspective projects each group onto a flat surface. The renderer skips
+  groups larger than 8,192 pixels per side or 4,194,304 pixels per surface,
+  more than eight nested groups, or a combined source and target budget of
+  16,777,216 pixels per recording. Text and curved edges can blur. Hit
+  testing near the camera plane and table body positions with border
+  spacing still need comparison.
 - Run the strict checks in both colour schemes and compare real pages as
-  well. They cover six hard-edged samples and six lines of text on macOS.
+  well. They cover six hard-edged samples and twelve lines of text on macOS.
   The measurements in `entries.md` cover static pages at one device scale.
 
 ## Libraries, compared with Chromium

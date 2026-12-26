@@ -849,19 +849,9 @@ impl LayoutPassState<'_> {
                     let context = table_wrapper.ctx;
                     if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()
                     {
-                        let style = &context.style;
-                        let parent_width = inputs.parent_size.width;
-                        let padding = style
-                            .padding
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let border = style
-                            .border
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let static_position = taffy::Point {
-                            x: padding.left + border.left,
-                            y: padding.top + border.top,
-                        }
-                        .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
+                        let static_position = context
+                            .static_position(self, inputs.parent_size.width)
+                            .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
                         let in_flow_count = context.cells.len();
                         for (idx, (child_id, position)) in context.oof_children.iter().enumerate() {
                             output.oof_candidates.push(OofCandidate {
@@ -929,13 +919,21 @@ impl LayoutPassState<'_> {
                         output
                     }
                     Display::Flex => {
+                        let parent = node.parent;
+                        let is_row = node.display_style().is_some_and(|d| {
+                            d.inside() == style::values::specified::box_::DisplayInside::TableRow
+                        });
                         #[cfg(feature = "writing-mode")]
                         {
                             self.current_align_axis_is_inline = node.is_column_flex_container();
                         }
+                        let inputs = if is_row {
+                            table::fit_row(self, node_id, inputs)
+                        } else {
+                            inputs
+                        };
                         // Blink reserves a whole CSS pixel for the end of
                         // the date editor, independently of the picker.
-                        let parent = node.parent;
                         let mut output = compute_flexbox_layout(self, node_id, inputs);
                         if inputs.known_dimensions.width.is_none()
                             && let Some(root) = parent.and_then(|id| self.get_node(id))
@@ -1335,7 +1333,14 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
 
 impl RoundTree for LayoutPassState<'_> {
     fn get_unrounded_layout(&self, node_id: NodeId) -> Layout {
-        *self.node_from_id(node_id).unrounded_layout()
+        #[cfg(feature = "writing-mode")]
+        {
+            self.physical_box(dom_node_id(node_id))
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            *self.node_from_id(node_id).unrounded_layout()
+        }
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {

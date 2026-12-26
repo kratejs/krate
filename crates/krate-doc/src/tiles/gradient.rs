@@ -1,12 +1,12 @@
-//! Opaque sRGB gradients. Compute coverage with the normal path painter,
+//! CSS gradients. Compute coverage with the normal path painter,
 //! but keep interpolation at floating-point precision until the final
 //! ordered dither. Only allocate the portion of the ramp in this raster.
 use super::{Frame, picture};
 use anyrender::recording::FillCommand;
 use anyrender::{Paint, PaintScene};
-use kurbo::{Affine, Point, Rect, Shape};
-use peniko::color::{ColorSpaceTag, Srgb};
-use peniko::{Extend, GradientKind, ImageQuality};
+use kurbo::{Affine, Point, Rect, Shape, Vec2};
+use peniko::color::{ColorSpaceTag, Interpolator, Srgb};
+use peniko::{Extend, Gradient, GradientKind, ImageQuality, InterpolationAlphaSpace};
 
 /// Anchor the pattern to the page, or to the viewport for fixed layers.
 /// Partial repaints must sample the same thresholds as a complete tile.
@@ -32,6 +32,95 @@ fn threshold(x: u32, y: u32) -> f64 {
     (f64::from(n) + 0.5) / 64.0
 }
 
+/// Inverse mapping from the raster to the position along the CSS ramp.
+enum Geometry {
+    Linear { base: f64, x: f64, y: f64 },
+    Radial { offset: Vec2, radius: f64 },
+    Sweep { offset: Vec2, start: f64, span: f64 },
+}
+
+impl Geometry {
+    fn new(kind: GradientKind, start: Point, dx: Vec2, dy: Vec2) -> Option<Self> {
+        match kind {
+            GradientKind::Linear(pos) => {
+                let dir = pos.end - pos.start;
+                let len = dir.hypot2();
+                (len > 0. && len.is_finite()).then(|| Self::Linear {
+                    base: (start - pos.start).dot(dir) / len,
+                    x: dx.dot(dir) / len,
+                    y: dy.dot(dir) / len,
+                })
+            }
+            GradientKind::Radial(pos)
+                if pos.start_center == pos.end_center
+                    && pos.start_radius == 0.
+                    && pos.end_radius > 0. =>
+            {
+                Some(Self::Radial {
+                    offset: start - pos.start_center,
+                    radius: f64::from(pos.end_radius),
+                })
+            }
+            GradientKind::Sweep(pos) if pos.end_angle > pos.start_angle => Some(Self::Sweep {
+                offset: start - pos.center,
+                start: f64::from(pos.start_angle),
+                span: f64::from(pos.end_angle - pos.start_angle),
+            }),
+            _ => None,
+        }
+    }
+
+    fn position(&self, x: f64, y: f64, dx: Vec2, dy: Vec2) -> f64 {
+        match *self {
+            Self::Linear { base, x: a, y: b } => base + a * x + b * y,
+            Self::Radial { offset, radius } => (offset + dx * x + dy * y).hypot2().sqrt() / radius,
+            Self::Sweep {
+                offset,
+                start,
+                span,
+            } => {
+                let v = offset + dx * x + dy * y;
+                (v.y.atan2(v.x).rem_euclid(std::f64::consts::TAU) - start) / span
+            }
+        }
+    }
+}
+
+/// Keep coincident stops. A position exactly on a hard stop takes the
+/// colour on the right, and no zero-length segment is interpolated.
+fn sample(g: &Gradient, colors: &[[f64; 4]], mixes: &[Interpolator], t: f64) -> [f64; 4] {
+    let t = if g.extend == Extend::Repeat {
+        t.rem_euclid(1.)
+    } else {
+        t
+    };
+    let i = g.stops.partition_point(|s| f64::from(s.offset) <= t);
+    if i == 0 {
+        return colors[0];
+    }
+    if i == g.stops.len() {
+        return colors[i - 1];
+    }
+    let a = &g.stops[i - 1];
+    let b = &g.stops[i];
+    let amount = (t - f64::from(a.offset)) / (f64::from(b.offset) - f64::from(a.offset));
+    if g.interpolation_cs == ColorSpaceTag::Srgb {
+        return std::array::from_fn(|k| {
+            let start = colors[i - 1][k];
+            start + (colors[i][k] - start) * amount
+        });
+    }
+    let [r, g, b, a] = mixes[i - 1]
+        .eval(amount as f32)
+        .to_alpha_color::<Srgb>()
+        .components;
+    premultiply(r, g, b, a)
+}
+
+fn premultiply(r: f32, g: f32, b: f32, a: f32) -> [f64; 4] {
+    [r, g, b, 1.].map(|v| f64::from(v) * f64::from(a) * 255.)
+}
+
 pub(super) fn fill(
     painter: &mut impl PaintScene,
     cmd: &FillCommand,
@@ -43,24 +132,27 @@ pub(super) fn fill(
     let Paint::Gradient(g) = &cmd.brush else {
         return false;
     };
-    if g.interpolation_cs != ColorSpaceTag::Srgb
-        || !(2..=16).contains(&g.stops.len())
+    if !(2..=64).contains(&g.stops.len())
         || g.stops
             .windows(2)
-            .any(|pair| pair[0].offset >= pair[1].offset)
+            .any(|pair| pair[0].offset > pair[1].offset)
         || g.stops.first().unwrap().offset != 0.0
         || g.stops.last().unwrap().offset != 1.0
         || g.extend == Extend::Reflect
+        || g.interpolation_alpha_space != InterpolationAlphaSpace::Premultiplied
+        // The native sweep rasterizer handles exact angular seams.
+        || (matches!(g.kind, GradientKind::Sweep(_))
+            && g.stops.windows(2).any(|s| s[0].offset == s[1].offset))
     {
         return false;
     }
-    let mut colors = [[0.0; 3]; 16];
+    let mut colors = [[0.0; 4]; 64];
     for (color, stop) in colors.iter_mut().zip(g.stops.iter()) {
         let [r, g, b, a] = stop.color.to_alpha_color::<Srgb>().components;
-        if a != 1.0 || !stop.offset.is_finite() {
+        if !(0.0..=1.0).contains(&a) || !stop.offset.is_finite() {
             return false;
         }
-        *color = [r, g, b].map(|v| f64::from(v) * 255.);
+        *color = premultiply(r, g, b, a);
     }
     let inverse = (cmd.transform * cmd.brush_transform.unwrap_or(Affine::IDENTITY)).inverse();
     if !inverse.is_finite() {
@@ -84,33 +176,30 @@ pub(super) fn fill(
     let start = inverse * Point::new(area.x0 + 0.5, area.y0 + 0.5);
     let [a, b, c, d, _, _] = inverse.as_coeffs();
     let (dx, dy) = (kurbo::Vec2::new(a, b), kurbo::Vec2::new(c, d));
-    let (base, step_x, step_y, radial) = match g.kind {
-        GradientKind::Linear(pos) => {
-            let dir = pos.end - pos.start;
-            let len = dir.hypot2();
-            if len <= 0. || !len.is_finite() {
-                return false;
-            }
-            (
-                (start - pos.start).dot(dir) / len,
-                dx.dot(dir) / len,
-                dy.dot(dir) / len,
-                None,
-            )
-        }
-        GradientKind::Radial(pos)
-            if pos.start_center == pos.end_center
-                && pos.start_radius == 0.
-                && pos.end_radius > 0. =>
-        {
-            (
-                0.,
-                0.,
-                0.,
-                Some((start - pos.start_center, f64::from(pos.end_radius))),
-            )
-        }
-        _ => return false,
+    let Some(geometry) = Geometry::new(g.kind, start, dx, dy) else {
+        return false;
+    };
+    let mixes: Vec<_> = if g.interpolation_cs == ColorSpaceTag::Srgb {
+        Vec::new()
+    } else {
+        g.stops
+            .windows(2)
+            .map(|s| {
+                s[0].color
+                    .interpolate(s[1].color, g.interpolation_cs, g.hue_direction)
+            })
+            .collect()
+    };
+    let lookup = |t| sample(g, &colors, &mixes, t);
+    // An axis-aligned ramp shares the same floating point sample along
+    // a row or column. Only the final threshold depends on both axes.
+    let horizontal = match geometry {
+        Geometry::Linear { base, x, y: 0. } => Some(
+            (0..w)
+                .map(|i| lookup(base + x * f64::from(i)))
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
     };
     let phases: Vec<_> = (0..w)
         .map(|x| coordinate(ax + area.x0 as i64 + i64::from(x)))
@@ -118,30 +207,28 @@ pub(super) fn fill(
     for y in 0..h {
         let row = coordinate(ay + area.y0 as i64 + i64::from(y));
         let fy = f64::from(y);
+        let vertical = match geometry {
+            Geometry::Linear { base, x: 0., y } => Some(lookup(base + y * fy)),
+            _ => None,
+        };
         for (x, &phase) in phases.iter().enumerate() {
-            let fx = x as f64;
-            let t = if let Some((v, radius)) = radial {
-                (v + dx * fx + dy * fy).hypot2().sqrt() / radius
+            let [r, g, b, alpha] = if let Some(ramp) = &horizontal {
+                ramp[x]
+            } else if let Some(color) = vertical {
+                color
             } else {
-                base + step_x * fx + step_y * fy
+                lookup(geometry.position(x as f64, fy, dx, dy))
             };
-            let t = if g.extend == Extend::Repeat {
-                t.rem_euclid(1.)
-            } else {
-                t.clamp(0., 1.)
-            };
-            let mut i = 1;
-            while i + 1 < g.stops.len() && t > f64::from(g.stops[i].offset) {
-                i += 1
-            }
-            let lo = f64::from(g.stops[i - 1].offset);
-            let f = (t - lo) / (f64::from(g.stops[i].offset) - lo);
             let bias = threshold(phase, row);
-            for k in 0..3 {
-                let a = colors[i - 1][k];
-                data.push((a + (colors[i][k] - a) * f + bias) as u8);
+            // Dither premultiplied colour, never opacity. Compensate
+            // for alpha rounding against a neutral background so the
+            // error stays bounded on both dark and light surfaces.
+            let opacity = alpha.round();
+            for channel in [r, g, b] {
+                let adjusted = (channel + bias - 0.5).clamp(0., alpha);
+                data.push((adjusted + 0.5 + (opacity - alpha) * 0.5).min(opacity) as u8);
             }
-            data.push(255);
+            data.push(opacity as u8);
         }
     }
     let image = picture(data, w, h, (0., 0.))

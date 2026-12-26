@@ -339,6 +339,17 @@ impl ShapedText {
         cluster.advance = advance;
     }
 
+    /// Krate patch: replace an upright cluster's horizontal advance before
+    /// line breaking. Keep the sum of stored glyph advances in sync.
+    pub fn set_vertical_advance(&mut self, index: u32, advance: f32) {
+        let cluster = &mut self.text.get_mut().shaped_clusters[index as usize];
+        if !cluster.has_inline_glyph() && cluster.glyph_len() > 0 {
+            let end = cluster.glyph_offset as usize + cluster.glyph_len() as usize;
+            self.glyphs[end - 1].advance += advance - cluster.advance;
+        }
+        cluster.advance = advance;
+    }
+
     /// Krate patch: record the line-dependent advance of a preserved tab.
     pub fn set_tab_advance(&mut self, cluster_index: u32, advance: f32) {
         let cluster = &mut self.text.get_mut().shaped_clusters[cluster_index as usize];
@@ -419,6 +430,7 @@ impl ShapedText {
         char_style_indices: &[u16],
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
+        position_scale: f32,
         normalized_coords: &[harfrust::font::NormalizedCoord],
     ) {
         debug_assert_eq!(
@@ -474,7 +486,7 @@ impl ShapedText {
         // maintaining logical ordering of clusters.
 
         let glyph_positions = glyph_buffer.glyph_positions();
-        let scale_factor = options.font_size / units_per_em;
+        let scale_factor = options.font_size / (units_per_em * position_scale);
         let Text {
             characters,
             shaped_clusters,

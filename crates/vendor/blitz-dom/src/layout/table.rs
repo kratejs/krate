@@ -65,6 +65,7 @@ pub struct TableContext {
     /// cells: in rows of their own above or below the rows of the table,
     /// across all columns and out to the table's border edge.
     pub captions: Vec<TableCaption>,
+    top_captions: usize,
     /// Backing storage for `calc()` track sizes synthesised by the table layout code.
     /// Taffy stores calc values as raw pointers, so these must outlive the `style`.
     #[allow(dead_code)]
@@ -625,6 +626,7 @@ pub(crate) fn build_table_context(
             collapsed_borders,
             cell_index,
             captions,
+            top_captions: top_count as usize,
             calc_values,
         },
         layout_children,
@@ -1305,6 +1307,31 @@ impl taffy::LayoutGridContainer for TableTreeWrapper<'_, '_> {
     }
 }
 
+/// Krate patch: a table row outside a table (for example inside a
+/// blockified, absolutely positioned row group) generates an anonymous
+/// table. Its width shrinks to fit between the cells' intrinsic limits.
+pub(super) fn fit_row(
+    doc: &mut LayoutPassState<'_>,
+    id: taffy::NodeId,
+    mut inputs: taffy::LayoutInput,
+) -> taffy::LayoutInput {
+    let Some(available) = inputs.known_dimensions.width else {
+        return inputs;
+    };
+    let mut measure = |space| {
+        let mut probe = inputs;
+        probe.known_dimensions.width = None;
+        probe.run_mode = taffy::RunMode::ComputeSize;
+        probe.axis = taffy::RequestedAxis::Horizontal;
+        probe.available_space.width = space;
+        taffy::compute_flexbox_layout(doc, id, probe).size.width
+    };
+    let minimum = measure(taffy::AvailableSpace::MinContent);
+    let maximum = measure(taffy::AvailableSpace::MaxContent);
+    inputs.known_dimensions.width = Some(available.min(maximum).max(minimum));
+    inputs
+}
+
 /// Krate patch: how a column takes part in the distribution of the table width.
 #[derive(Clone, Copy, PartialEq)]
 enum ColumnKind {
@@ -1314,6 +1341,46 @@ enum ColumnKind {
 }
 
 impl TableContext {
+    /// Krate patch: a table's static position starts inside the table grid,
+    /// below the margin boxes of all top captions. Bottom captions are outside
+    /// the grid on the other side. Collapse allocates half a border to the
+    /// table and the other half to its outer cells.
+    pub(crate) fn static_position(
+        &self,
+        doc: &LayoutPassState<'_>,
+        parent_width: Option<f32>,
+    ) -> taffy::Point<f32> {
+        let padding = self
+            .style
+            .padding
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let border = self
+            .style
+            .border
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let factor = if self.border_collapse == BorderCollapse::Collapse {
+            2.0
+        } else {
+            1.0
+        };
+        let gap = self.style.gap.height.into_raw().value();
+        let mut y = padding.top + border.top * factor;
+        for caption in &self.captions[..self.top_captions] {
+            let margin = caption
+                .style
+                .margin
+                .resolve_or_zero(parent_width, resolve_calc_value);
+            y += doc.nodes[caption.node_id].unrounded_layout().size.height
+                + margin.top
+                + margin.bottom
+                + gap;
+        }
+        taffy::Point {
+            x: padding.left + border.left * factor,
+            y,
+        }
+    }
+
     /// Krate patch: the grid items of the table: its cells, then its captions.
     fn grid_item_count(&self) -> usize {
         self.cells.len() + self.captions.len()

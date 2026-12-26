@@ -639,7 +639,9 @@ fn blend(run: &Run, rgba: &mut [u8], size: (u32, u32), origin: (i32, i32), how: 
     let div = |v: u32| (v + 127) / 255;
     let (width, height) = (size.0 as i32, size.1 as i32);
     #[cfg(target_os = "macos")]
-    let native = mac::transfer(values[1], how);
+    let native = mac::transfer(run.color, how);
+    #[cfg(target_os = "macos")]
+    let premul = color.map(|v| div(v * alpha));
     for (mask, x, y) in &run.glyphs {
         #[cfg(target_os = "macos")]
         let tables = if mask.smoothed {
@@ -677,12 +679,15 @@ fn blend(run: &Run, rgba: &mut [u8], size: (u32, u32), origin: (i32, i32), how: 
                     Some(_) => [(own(0, 1) + own(1, 1) + own(2, 1) + 1) / 3; 3],
                     None => [own(0, 1); 3],
                 };
-                // Chromium uses separate 8-bit fixed-point products for
-                // opaque grayscale text, including glyphs on clear tiles.
-                if cfg!(target_os = "macos") && alpha == 255 && lcd.is_none() {
-                    let a = parts_alpha[1];
+                // Chromium scales the premultiplied colour by coverage
+                // and scales the destination by the resulting alpha.
+                // The two fixed-point products round independently.
+                #[cfg(target_os = "macos")]
+                if lcd.is_none() {
+                    let coverage = u32::from(tables[1][covered[0] as usize]) + 1;
+                    let a = (alpha * coverage) >> 8;
                     for c in 0..3 {
-                        pixel[c] = ((color[c] * (a + 1) >> 8)
+                        pixel[c] = ((premul[c] * coverage >> 8)
                             + (u32::from(pixel[c]) * (256 - a) >> 8))
                             as u8;
                     }

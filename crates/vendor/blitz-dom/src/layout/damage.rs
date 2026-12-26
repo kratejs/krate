@@ -546,7 +546,8 @@ impl BaseDocument {
 /// Whether text of the one style is put together or shaped in another way than
 /// that of the other, apart from the font.
 fn text_is_collected_otherwise(old: &ComputedValues, new: &ComputedValues) -> bool {
-    if old.clone_direction() != new.clone_direction()
+    if old.writing_mode != new.writing_mode
+        || old.clone_direction() != new.clone_direction()
         || old.clone_unicode_bidi() != new.clone_unicode_bidi()
     {
         return true;

@@ -1,10 +1,10 @@
-//! Krate patch: avoid leaving one short word alone at the end of a
-//! paragraph. Keep earlier lines intact and use the shaped advances of
-//! the final four lines to choose less ragged breaks.
+//! Krate patch: use shaped advances to score possible line breaks.
+//! Balance scores all lines in short paragraphs. Pretty keeps earlier
+//! lines intact and avoids a short final word on the last four lines.
 
 use parley::{BreakReason, Layout, style::Brush};
 
-const LINES: usize = 4;
+const LINES: usize = 6;
 const MAX_BREAKS: usize = 64;
 
 /// The end of the previous word and the start after hanging spaces.
@@ -18,22 +18,34 @@ struct Boundary {
 #[derive(Clone, Copy)]
 struct Plan {
     cost: f32,
-    widths: [f32; LINES - 1],
+    widths: [f32; LINES],
 }
 
-pub(super) fn reflow<B: Brush>(layout: &mut Layout<B>, text: &str, width: f32) -> bool {
+pub(super) fn reflow<B: Brush>(
+    layout: &mut Layout<B>,
+    text: &str,
+    width: f32,
+    balance: bool,
+) -> bool {
     let count = layout.len();
-    let last = layout.get(count - 1).unwrap();
-    let Some(tail) = text.get(last.text_range()) else {
-        return false;
+    let first = if balance {
+        0
+    } else {
+        let last = layout.get(count - 1).unwrap();
+        let Some(tail) = text.get(last.text_range()) else {
+            return false;
+        };
+        let metrics = last.metrics();
+        // Compare in layout units, reserving the full measured advance.
+        let unit = layout.scale() / 64.0;
+        if ((metrics.advance - metrics.hanging_advance) / unit).ceil()
+            >= (width / (3.0 * unit)).floor()
+            || tail.split_whitespace().count() != 1
+        {
+            return false;
+        }
+        count.saturating_sub(4)
     };
-    let metrics = last.metrics();
-    if (metrics.advance - metrics.hanging_advance) * 3.0 >= width
-        || tail.split_whitespace().count() != 1
-    {
-        return false;
-    }
-    let first = count.saturating_sub(LINES);
     let Some((boundaries, pos)) = candidates(layout, text, first) else {
         return false;
     };
@@ -42,13 +54,13 @@ pub(super) fn reflow<B: Brush>(layout: &mut Layout<B>, text: &str, width: f32) -
         return false;
     }
     // Minimize squared unused space on the preceding lines, retaining
-    // the original line count. The final line contributes no raggedness.
+    // the original line count. Only balance scores the final line.
     let end = boundaries.len() - 1;
     let tolerance = layout.scale() / 64.0;
     let mut best = vec![None; end + 1];
     best[0] = Some(Plan {
         cost: 0.0,
-        widths: [0.0; LINES - 1],
+        widths: [0.0; LINES],
     });
     for i in 0..count - first - 1 {
         // Descending order lets us reuse the previous row of scores.
@@ -75,17 +87,28 @@ pub(super) fn reflow<B: Brush>(layout: &mut Layout<B>, text: &str, width: f32) -
         }
     }
     // A lone final word is preferable to a large hole on a preceding
-    // line. Chromium's crossover is about 50,000 squared CSS pixels,
-    // independently measured at 10px and 20px font sizes.
-    let mut chosen = best[end].map(|mut plan| {
-        plan.cost += 50_000.0 * layout.scale().powi(2);
-        plan
-    });
-    if pos.end - boundaries[end - 1].start <= width + tolerance
-        && let Some(pair) = best[end - 1]
-        && chosen.is_none_or(|single| pair.cost < single.cost)
-    {
-        chosen = Some(pair);
+    // line. Chromium's measured penalties are 50,000 squared CSS pixels
+    // for pretty, and 10,000 when also balancing the final line.
+    let mut chosen: Option<Plan> = None;
+    let earliest = if balance { 0 } else { end - 1 };
+    for j in (earliest..=end).rev() {
+        let final_width = pos.text_end - boundaries[j].start;
+        if final_width > width + tolerance {
+            break;
+        }
+        let Some(mut plan) = best[j] else {
+            continue;
+        };
+        if j == end {
+            plan.cost += if balance { 10_000.0 } else { 50_000.0 } * layout.scale().powi(2);
+        }
+        if balance {
+            plan.cost += (width - final_width).powi(2);
+        }
+        if chosen.is_none_or(|prev| plan.cost < prev.cost) {
+            plan.widths[count - first - 1] = (pos.end - boundaries[j].start).max(width);
+            chosen = Some(plan);
+        }
     }
     let Some(plan) = chosen else { return false };
     let mut breaker = layout.break_lines();
@@ -95,7 +118,7 @@ pub(super) fn reflow<B: Brush>(layout: &mut Layout<B>, text: &str, width: f32) -
         .state_mut()
         .set_layout_max_advance(plan.widths.iter().copied().fold(width, f32::max));
     for i in 0..=count {
-        let limit = if (first..count - 1).contains(&i) {
+        let limit = if (first..count).contains(&i) {
             plan.widths[i - first]
         } else {
             width

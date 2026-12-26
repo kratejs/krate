@@ -8,6 +8,120 @@ use style::{
     },
 };
 
+/// The action of a CSS transform on the local z=0 plane. The two
+/// numerators and their homogeneous divisor are in device coordinates.
+/// A constant divisor is normalized to one for the affine fast path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaneTransform {
+    xy: Affine,
+    w: [f64; 3],
+}
+
+impl PlaneTransform {
+    fn flat(xy: Affine) -> Self {
+        Self {
+            xy,
+            w: [0., 0., 1.],
+        }
+    }
+
+    pub fn affine(self) -> Option<Affine> {
+        (self.w == [0., 0., 1.]).then_some(self.xy)
+    }
+
+    pub fn project(self, p: kurbo::Point) -> Option<kurbo::Point> {
+        let [g, h, i] = self.w;
+        let w = g * p.x + h * p.y + i;
+        if w <= 0. || !w.is_finite() {
+            return None;
+        }
+        self.divide(p, w)
+    }
+
+    // CSSOM bounds use the signed coordinates of all four corners,
+    // even if part or all of the box is behind the viewer. At w=0 the
+    // homogeneous coordinates are left unscaled. Paint and hit tests
+    // instead use project() and discard nonpositive w.
+    pub(crate) fn project_corner(self, p: kurbo::Point) -> Option<kurbo::Point> {
+        let [g, h, i] = self.w;
+        let w = g * p.x + h * p.y + i;
+        self.divide(p, if w == 0. { 1. } else { w })
+    }
+
+    fn divide(self, p: kurbo::Point, w: f64) -> Option<kurbo::Point> {
+        let q = self.xy * p;
+        let q = kurbo::Point::new(q.x / w, q.y / w);
+        q.is_finite().then_some(q)
+    }
+
+    pub fn inverse(self) -> Option<Self> {
+        if let Some(t) = self.affine() {
+            return (t.determinant() != 0.).then(|| Self::flat(t.inverse()));
+        }
+        let [a, b, c, d, e, f] = self.xy.as_coeffs();
+        let [g, h, i] = self.w;
+        let det = a * (d * i - f * h) + c * (f * g - b * i) + e * (b * h - d * g);
+        if det == 0. || !det.is_finite() {
+            return None;
+        }
+        Some(Self {
+            xy: Affine::new(
+                [
+                    d * i - f * h,
+                    f * g - b * i,
+                    e * h - c * i,
+                    a * i - e * g,
+                    c * f - d * e,
+                    b * e - a * f,
+                ]
+                .map(|v| v / det),
+            ),
+            w: [b * h - d * g, c * g - a * h, a * d - c * b].map(|v| v / det),
+        })
+    }
+
+    pub fn transform_rect_bbox(self, rect: kurbo::Rect) -> kurbo::Rect {
+        use kurbo::{Point, Rect};
+        if let Some(t) = self.affine() {
+            return t.transform_rect_bbox(rect);
+        }
+        let corners = [
+            Point::new(rect.x0, rect.y0),
+            Point::new(rect.x1, rect.y0),
+            Point::new(rect.x1, rect.y1),
+            Point::new(rect.x0, rect.y1),
+        ]
+        .map(|p| self.project(p));
+        let mut visible = corners.into_iter().flatten();
+        let Some(p) = visible.next() else {
+            return Rect::ZERO;
+        };
+        if corners.contains(&None) {
+            // The horizon crosses the box. Do not cull finite portions
+            // of it; the painter intersects this with its viewport.
+            return Rect::new(-1e6, -1e6, 1e6, 1e6);
+        }
+        visible.fold(Rect::new(p.x, p.y, p.x, p.y), |bbox, pt| bbox.union_pt(pt))
+    }
+
+    pub(crate) fn at_scale(self, scale: f64) -> Self {
+        let [a, b, c, d, x, y] = self.xy.as_coeffs();
+        let [g, h, i] = self.w;
+        Self {
+            xy: Affine::new([a, b, c, d, x * scale, y * scale]),
+            w: [g / scale, h / scale, i],
+        }
+    }
+}
+
+/// Retain the public affine-only conversion for other Blitz consumers.
+pub fn resolve_2d_transform(
+    box_styles: &BoxStyleStruct,
+    reference_box: Rect<CSSPixelLength>,
+) -> Option<Affine> {
+    resolve_plane_transform(box_styles, reference_box, None)?.affine()
+}
+
 // 6. Current Transformation Matrix
 //
 // The transformation matrix is computed from the transform, transform-origin, translate, rotate, scale, and offset properties as follows:
@@ -22,10 +136,11 @@ use style::{
 //   - Translate by the negated computed X, Y and Z values of transform-origin.
 //
 // <https://drafts.csswg.org/css-transforms-2/#ctm>
-pub fn resolve_2d_transform(
+pub(crate) fn resolve_plane_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
-) -> Option<Affine> {
+    perspective: Option<(f64, Vec2)>,
+) -> Option<PlaneTransform> {
     use euclid::default::Transform3D;
     use style::values::generics::transform::get_normalized_vector_and_angle;
 
@@ -43,15 +158,14 @@ pub fn resolve_2d_transform(
         }
         Transform3D::<f64>::identity()
     } else {
-        let (matrix, _) = box_styles.transform.to_transform_3d_matrix_f64(Some(&reference_box)).ok()?;
+        let (matrix, _) = box_styles
+            .transform
+            .to_transform_3d_matrix_f64(Some(&reference_box))
+            .ok()?;
         if !matrix.is_invertible() {
-            return Some(Affine::scale(0.));
+            return Some(PlaneTransform::flat(Affine::scale(0.)));
         }
-        if matrix.m14 != 0. || matrix.m24 != 0. {
-            // Keep independent translate, rotate and scale properties even
-            // when the transform list requires a projective renderer.
-            Transform3D::identity()
-        } else if matrix.is_2d() {
+        if matrix.is_2d() {
             matrix.cast::<f32>().cast::<f64>()
         } else {
             matrix
@@ -85,22 +199,32 @@ pub fn resolve_2d_transform(
 
     let origin = &box_styles.transform_origin;
     let z = origin.depth.px() as f64;
-    let w = m.m44 - m.m34 * z;
-    // The whole plane lies on or behind the viewer, or has no inverse.
-    // An absent transform means identity, so return an empty projection.
-    if w <= 0. || !m.is_invertible() {
-        return Some(Affine::scale(0.));
+    let x = origin.horizontal.resolve(reference_box.width()).px() as f64;
+    let y = origin.vertical.resolve(reference_box.height()).px() as f64;
+    m = Transform3D::translation(-x, -y, -z)
+        .then(&m)
+        .then(&Transform3D::translation(x, y, z));
+    if let Some((distance, eye)) = perspective {
+        m = m
+            .then(&Transform3D::translation(-eye.x, -eye.y, 0.))
+            .then(&Transform3D::perspective(distance.max(1.)))
+            .then(&Transform3D::translation(eye.x, eye.y, 0.));
     }
-    let coefficients = [
-        m.m11, m.m12, m.m21, m.m22, m.m41 - z * m.m31, m.m42 - z * m.m32,
-    ].map(|v| v / w);
-    if !coefficients.iter().all(|v| v.is_finite()) {
-        return None;
+    let empty = PlaneTransform::flat(Affine::scale(0.));
+    if !m.is_invertible() {
+        return Some(empty);
     }
-    let offset = Affine::translate(Vec2::new(
-        origin.horizontal.resolve(reference_box.width()).px() as f64,
-        origin.vertical.resolve(reference_box.height()).px() as f64,
-    ));
-    let resolved = offset * Affine::new(coefficients) * offset.inverse();
-    (resolved != Affine::IDENTITY).then_some(resolved)
+    let xy = [m.m11, m.m12, m.m21, m.m22, m.m41, m.m42];
+    let w = [m.m14, m.m24, m.m44];
+    if !xy.iter().chain(&w).all(|v| v.is_finite()) {
+        return Some(empty);
+    }
+    if w[0] != 0. || w[1] != 0. || w[2] <= 0. {
+        return Some(PlaneTransform {
+            xy: Affine::new(xy),
+            w,
+        });
+    }
+    let resolved = Affine::new(xy.map(|v| v / w[2]));
+    (resolved != Affine::IDENTITY).then_some(PlaneTransform::flat(resolved))
 }

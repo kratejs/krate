@@ -366,14 +366,20 @@ Use `-webkit-font-smoothing: antialiased` to turn off extra smoothing on
 that text. The property inherits, so it can be set on a parent. Synthetic
 bold or slanted text may use the fallback rasterizer.
 
-For a consistent layout, ship the same fonts and weights with your app and
+Use `writing-mode: vertical-rl` or `vertical-lr` to run text in vertical
+columns. With `text-orientation: upright`, Latin letters stay upright.
+Check mixed scripts, line breaks and editing in the target app.
+
+Perspective applies to a flattened group. The renderer projects that
+group as a single surface, so fine detail can soften. It does not sort
+overlapping children by depth across groups. Very large or deeply nested
+projections can exceed the surface budget and disappear.
+
+For consistent layout, ship the same fonts and weights with your app and
 check both light and dark mode at the widths your readers use. Text edges,
 line breaks near the end of a line, form controls, rounded dotted borders
-and shadows can differ from Chromium. Check pages using subgrid, columns,
-vertical writing or perspective separately. A flat element can rotate
-around the x or y axis. A perspective transform that turns a rectangle
-into a trapezoid needs a different projection and is unsupported. The
-resize grip on a textarea is visual only.
+and shadows can differ from Chromium. Check pages using subgrid or columns
+separately. The resize grip on a textarea is visual only.
 
 ## Known defects
 

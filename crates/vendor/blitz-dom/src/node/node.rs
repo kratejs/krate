@@ -8,7 +8,8 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::ShellProvider;
 use euclid::{Point2D, Rect, Size2D};
 use keyboard_types::Modifiers;
-use kurbo::{Affine, Rect as KurboRect};
+use crate::PlaneTransform;
+use kurbo::Rect as KurboRect;
 use markup5ever::{LocalName, local_name, ns};
 use parley::{BreakReason, Cluster, ClusterSide};
 use std::cell::{Cell, RefCell};
@@ -62,6 +63,8 @@ bitflags! {
         const IS_IN_DOCUMENT = 0b00000100;
         /// Whether the node is an inline box whose in-flow content is block-level only
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
+        /// The preceding transform pass projected this node's children.
+        const HAD_PERSPECTIVE = 0b00010000;
     }
 }
 
@@ -168,7 +171,7 @@ macro_rules! universal_accessors {
 
 universal_accessors! {
     stylo_element_data / stylo_element_data_mut: StyloData,
-    transform / transform_mut: Option<Box<Affine>>,
+    transform / transform_mut: Option<Box<PlaneTransform>>,
     display_constructed_as / display_constructed_as_mut: StyloDisplay,
     // The document node is styled/snapshotted like an element, so it also
     // carries these:
@@ -443,8 +446,11 @@ impl Node {
         }
     }
 
-    pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
+    pub fn set_transform(&mut self, scale: f32) -> Option<PlaneTransform> {
+        let mut projects = false;
         let transform = self.primary_styles().and_then(|s| {
+            let own = s.get_box();
+            projects = matches!(own.perspective, style::values::computed::Perspective::Length(_));
             let size = self.final_layout().size;
             let reference_box = Rect::new(
                 Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
@@ -453,15 +459,34 @@ impl Node {
                     CSSPixelLength::new(size.height),
                 ),
             );
-            // Resolve the transform in CSS pixels, then convert it to device-pixel space
-            // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::resolve_2d_transform(s.get_box(), reference_box).map(|t| {
-                let scale = scale as f64;
-                let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
-                Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
-            })
+            if own.transform.0.is_empty()
+                && matches!(own.rotate, Rotate::None)
+                && matches!(own.scale, Scale::None)
+                && matches!(own.translate, Translate::None)
+            {
+                return None;
+            }
+            // A parent's perspective is measured from its own border
+            // box. Translate the vanishing point into this child's plane.
+            let perspective = self.layout_parent.get().and_then(|id| {
+                let parent = &self.tree()[id];
+                let styles = parent.primary_styles()?;
+                let style = styles.get_box();
+                let style::values::computed::Perspective::Length(distance) = style.perspective else {
+                    return None;
+                };
+                let origin = &style.perspective_origin;
+                let size = parent.final_layout().size;
+                let at = self.final_layout().location;
+                let x = origin.horizontal.resolve(CSSPixelLength::new(size.width)).px() - at.x;
+                let y = origin.vertical.resolve(CSSPixelLength::new(size.height)).px() - at.y;
+                Some((distance.0.px() as f64, kurbo::Vec2::new(x as f64, y as f64)))
+            });
+            crate::stylo_to_kurbo::resolve_plane_transform(s.get_box(), reference_box, perspective)
+                .map(|t| t.at_scale(scale as f64))
         });
 
+        self.flags.set(NodeFlags::HAD_PERSPECTIVE, projects);
         let slot = self.transform_mut();
         match (slot.as_deref_mut(), transform) {
             (Some(existing), Some(new)) => *existing = new,
@@ -1703,6 +1728,7 @@ impl Node {
 
         let box_style = style.get_box();
         if !box_style.transform.0.is_empty()
+            || !matches!(box_style.perspective, style::values::computed::Perspective::None)
             || !matches!(box_style.rotate, Rotate::None)
             || !matches!(box_style.scale, Scale::None)
             || !matches!(box_style.translate, Translate::None)
@@ -1825,11 +1851,7 @@ impl Node {
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
 
         if let Some(t) = self.transform().as_deref() {
-            // Krate patch: singular transforms have no visible hit region.
-            if t.determinant() == 0.0 {
-                return None;
-            }
-            let p = t.inverse() * kurbo::Point::new(x as f64 * scale, y as f64 * scale);
+            let p = t.inverse()?.project(kurbo::Point::new(x as f64 * scale, y as f64 * scale))?;
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
         }
@@ -2329,10 +2351,20 @@ impl Node {
             }
         };
 
-        let root_layout = inline_root.unrounded_layout();
+        let mode = inline_root.primary_styles()?.writing_mode;
+        let root_layout = if mode.is_vertical() {
+            inline_root.final_layout()
+        } else {
+            inline_root.unrounded_layout()
+        };
         let content_box_inset = root_layout.padding + root_layout.border;
         let origin_x = content_box_inset.left;
         let origin_y = content_box_inset.top + inline_layout.block_offset;
+        let inline_size = if mode.is_vertical() {
+            root_layout.content_box_height()
+        } else {
+            root_layout.size.width - content_box_inset.left - content_box_inset.right
+        };
 
         fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
             *acc = Some(match *acc {
@@ -2358,7 +2390,7 @@ impl Node {
         // font differs from the line's.
         let (block_start_pb, block_end_pb) = {
             use taffy::{CoreStyle as _, ResolveOrZero as _};
-            let basis = Some(root_layout.size.width - content_box_inset.left - content_box_inset.right);
+            let basis = Some(inline_size);
             let style = self.layout_style();
             let resolve = crate::layout::resolve_calc_value;
             let padding = style.padding().resolve_or_zero(basis, resolve);
@@ -2429,10 +2461,7 @@ impl Node {
                             let mut x1 = x0 + inline_box.width;
                             if box_node == self.id {
                                 use crate::layout::inline::strut::StrutEdge;
-                                let basis = root_layout.size.width
-                                    - content_box_inset.left
-                                    - content_box_inset.right;
-                                let sides = self.inline_box_sides(basis).unwrap_or_default();
+                                let sides = self.inline_box_sides(inline_size).unwrap_or_default();
                                 match edge {
                                     StrutEdge::Start => x0 += sides.start_margin * scale,
                                     StrutEdge::End => x1 -= sides.end_margin * scale,
@@ -2481,6 +2510,32 @@ impl Node {
                     let descent = (descent / scale).round() * scale;
                     rect.top = baseline - ascent - block_start_pb * scale;
                     rect.bottom = baseline + descent + block_end_pb * scale;
+                }
+                // Use the same per-column origins as the painter. A vertical-lr
+                // column progresses to the right without mirroring its text.
+                if mode.is_vertical() {
+                    use style::logical_geometry::WritingMode;
+                    let offset = inline_layout.block_offset;
+                    let y = content_box_inset.top;
+                    if mode.contains(WritingMode::WRITING_MODE_SIDEWAYS_LR) {
+                        return taffy::Rect {
+                            left: origin_x + offset + rect.top / scale,
+                            right: origin_x + offset + rect.bottom / scale,
+                            top: y + inline_size - rect.right / scale,
+                            bottom: y + inline_size - rect.left / scale,
+                        };
+                    }
+                    let right = origin_x + if mode.is_vertical_lr() {
+                        (line_metrics.block_min_coord + line_metrics.block_max_coord) / scale + offset
+                    } else {
+                        root_layout.content_box_width() - offset
+                    };
+                    return taffy::Rect {
+                        left: right - rect.bottom / scale,
+                        right: right - rect.top / scale,
+                        top: y + rect.left / scale,
+                        bottom: y + rect.right / scale,
+                    };
                 }
                 taffy::Rect {
                     left: origin_x + rect.left / scale,

@@ -5,6 +5,7 @@ mod box_shadow;
 mod clip_path;
 mod form_controls;
 mod mask;
+mod perspective;
 #[cfg(feature = "scrollbars")]
 mod scrollbars;
 
@@ -145,6 +146,9 @@ pub struct BlitzDomPainter<'dom, 'a> {
     /// Krate patch: the area left of and above the initial offset is part of
     /// the page too (a tile cache paints whole tiles around the viewport)
     pub(crate) overscan: bool,
+    pub(crate) rasterizer: Option<crate::SurfaceRasterizer>,
+    surface_pixels: std::cell::Cell<usize>,
+    surface_depth: std::cell::Cell<u8>,
     /// The id of the document's root element (cached to avoid re-resolving it for every element)
     pub(crate) root_element_id: Option<NodeId>,
     pub(crate) canvas_background_node_id: Option<NodeId>,
@@ -203,6 +207,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             initial_x,
             initial_y,
             overscan: false,
+            rasterizer: None,
+            surface_pixels: std::cell::Cell::new(0),
+            surface_depth: std::cell::Cell::new(0),
             root_element_id,
             canvas_background_node_id,
             layer_manager,
@@ -344,7 +351,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         let location = node.final_layout().location;
         parent
             * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
-            * node.transform().as_deref().copied().unwrap_or_default()
+            * node.transform().as_deref().and_then(|t| t.affine()).unwrap_or_default()
     }
 
     fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
@@ -500,6 +507,24 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
     /// to traverse back to the parent for its styles, or needing to pass down styles
     fn render_element(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
+        let node = &self.dom.as_ref().tree()[node_id];
+        if let Some(transform) = node.transform().as_deref()
+            && transform.affine().is_none()
+            && let Some(rasterizer) = self.rasterizer
+        {
+            self.draw_projected(scene, node, *transform, parent_style_transform, clip_rect, rasterizer);
+            return;
+        }
+        self.render_flat_element(scene, node_id, parent_style_transform, clip_rect);
+    }
+
+    fn render_flat_element(
         &self,
         scene: &mut impl PaintScene,
         node_id: NodeId,
@@ -723,18 +748,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let mut effect_layer_clip = border_box;
                 if (has_opacity || filter.is_some()) && backdrop_filter.is_none() {
                     effect_layer_clip = paint_box.union(overflow);
-                    let outline = styles.get_outline();
-                    if !outline.outline_style.none_or_hidden() {
-                        let reach = cx.frame.outline_width + outline.outline_offset.to_f64_px() * self.scale;
-                        effect_layer_clip = effect_layer_clip.union(border_box.inset(reach.max(0.0)));
-                    }
-                    for shadow in effects.box_shadow.0.iter().filter(|s| !s.inset) {
-                        let base = &shadow.base;
-                        let offset = Vec2::new(base.horizontal.px() as f64, base.vertical.px() as f64);
-                        let reach = shadow.spread.px() as f64 + 1.5 * base.blur.px() as f64;
-                        let bounds = border_box.inset(reach.max(0.0) * self.scale) + offset * self.scale;
-                        effect_layer_clip = effect_layer_clip.union(bounds);
-                    }
+                    effect_layer_clip = effect_layer_clip.union(
+                        decoration_bounds(&styles, &cx.frame, self.scale),
+                    );
                 }
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
@@ -1133,6 +1149,9 @@ impl ElementCx<'_, '_> {
                     transform,
                     sel_start,
                     sel_end,
+                    self.context.dom,
+                    self.node.id,
+                    self.scale,
                 );
             }
 
@@ -1700,6 +1719,25 @@ impl<'dom, 'a> std::ops::Deref for ElementCx<'dom, 'a> {
     fn deref(&self) -> &Self::Target {
         self.context
     }
+}
+
+/// Both opacity groups and projected surfaces must enclose ink that
+/// extends outside the border box.
+fn decoration_bounds(style: &ComputedValues, frame: &CssBox, scale: f64) -> Rect {
+    let bb = frame.border_box;
+    let mut bounds = bb;
+    let outline = style.get_outline();
+    if !outline.outline_style.none_or_hidden() {
+        let reach = frame.outline_width + outline.outline_offset.to_f64_px() * scale;
+        bounds = bounds.union(bb.inset(reach.max(0.0)));
+    }
+    for shadow in style.get_effects().box_shadow.0.iter().filter(|s| !s.inset) {
+        let base = &shadow.base;
+        let offset = Vec2::new(base.horizontal.px() as f64, base.vertical.px() as f64);
+        let reach = shadow.spread.px() as f64 + 1.5 * base.blur.px() as f64;
+        bounds = bounds.union(bb.inset(reach.max(0.0) * scale) + offset * scale);
+    }
+    bounds
 }
 
 fn insets_from_taffy_rect(input: taffy::Rect<f64>) -> Insets {

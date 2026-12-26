@@ -417,3 +417,76 @@ fn min_content_includes_the_trailing_edge_of_a_final_inline() {
     assert_eq!(width("#space"), 90.0);
     assert_eq!(width("#more"), 84.0);
 }
+
+#[test]
+fn positioned_table_groups_follow_top_captions_and_fit_their_cells() {
+    for scale in [1.0, 2.0] {
+        let doc = mono_probe(
+            "table{width:300px;border-collapse:collapse;position:relative}\
+             caption{height:30px;margin:4px}\
+             thead{position:absolute;width:1px;height:1px;overflow:hidden}\
+             td,th{padding:0;font-weight:normal}",
+            "<table><caption>Cap</caption>\
+             <thead id=group><tr id=row><th>xxx</th><th>yyy yyyy</th></tr></thead>\
+             <tbody><tr><td>cell</td></tr></tbody></table>",
+            scale,
+        );
+        let rect = |sel: &str| doc.rect(doc.select(sel).unwrap()).unwrap();
+        assert_eq!(rect("#group"), [0., 38., 1., 1.]);
+        // The positioned group is just one pixel wide. Its anonymous table
+        // still reserves at least three and four columns of text.
+        assert_eq!(rect("#row"), [0., 38., 84., 56.]);
+    }
+}
+
+#[test]
+fn balance_scores_the_whole_paragraph() {
+    for scale in [1.0, 2.0] {
+        let doc = mono_probe(
+            "div{width:266px;text-wrap:balance}",
+            "<div>xxxxxx xxxxxxxx <span id=a>xx</span> xx xxxxxxxxxxx \
+             <span id=b>xxxxxxxx</span> xxxxxxx xxx</div>",
+            scale,
+        );
+        let x = |sel: &str| doc.rect(doc.select(sel).unwrap()).unwrap()[0];
+        // Chromium balances the three lines at 15, 17 and 20 characters.
+        // Minimizing the longest line alone would also permit 18, 14, 20.
+        assert_eq!(x("#a"), 0.0);
+        assert_eq!(x("#b"), 0.0);
+    }
+}
+
+#[test]
+fn emergency_wrap_keeps_the_last_character_with_inline_padding() {
+    for scale in [1.0, 2.0] {
+        let doc = mono_probe(
+            "div{width:70px;overflow-wrap:anywhere}code{font:inherit;padding-inline:6px}",
+            "<div><code id=padded>xxxxx</code><span id=after>!</span></div>",
+            scale,
+        );
+        let rect = |sel: &str| doc.rect(doc.select(sel).unwrap()).unwrap();
+        // Five 12px characters fit after the opening padding. The fifth
+        // needs to move down with the closing padding.
+        assert_eq!(rect("#padded")[2], 54.0);
+        assert_eq!(rect("#after")[0], 18.0);
+    }
+}
+
+#[test]
+fn isolated_row_inherits_separate_border_spacing() {
+    for scale in [1.0, 2.0] {
+        let doc = mono_probe(
+            "table{position:relative;width:300px;border-collapse:separate;border-spacing:5px}\
+             thead{position:absolute;width:1px;height:1px;overflow:hidden}\
+             td,th{padding:0;font-weight:normal}",
+            "<table><thead id=group><tr id=row><th>xxx</th><th>yyy yyyy</th></tr></thead>\
+             <tbody><tr><td>cell</td></tr></tbody></table>",
+            scale,
+        );
+        let rect = |sel: &str| doc.rect(doc.select(sel).unwrap()).unwrap();
+        // Both the outer table and the anonymous inner table reserve the
+        // edge spacing. The row includes one further gap between its cells.
+        assert_eq!(rect("#group"), [5., 5., 1., 1.]);
+        assert_eq!(rect("#row"), [10., 10., 89., 56.]);
+    }
+}

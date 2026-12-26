@@ -3022,11 +3022,9 @@ impl BaseDocument {
             if let Some(t) = ancestor.transform().as_deref() {
                 let (pos, _) = self.border_box_geometry(id);
                 let origin = kurbo::Vec2::new(pos.x as f64 - scroll.x, pos.y as f64 - scroll.y);
-                // Stored in device pixels: bring the translation back to CSS pixels.
-                let [a, b, c, d, e, f] = t.as_coeffs();
-                let local = kurbo::Affine::new([a, b, c, d, e / scale, f / scale]);
+                let local = t.at_scale(1. / scale);
                 for corner in &mut corners {
-                    *corner = local * (*corner - origin) + origin;
+                    *corner = local.project_corner(*corner - origin)? + origin;
                 }
                 transformed = true;
             }

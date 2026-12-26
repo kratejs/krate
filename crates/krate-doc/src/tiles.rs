@@ -124,7 +124,7 @@ impl Frame {
         );
         let recording = crate::profile::span(crate::profile::Phase::Record);
         let mut scene = Scene::new();
-        blitz_paint::paint_scene_overscan(
+        blitz_paint::paint_scene_with_surfaces(
             &mut scene,
             doc,
             scale,
@@ -132,6 +132,7 @@ impl Frame {
             region.1,
             origin.0 as f64,
             origin.1 as f64,
+            Some(raster_surface),
         );
         drop(recording);
         let _span = crate::profile::span(crate::profile::Phase::Describe);
@@ -1844,6 +1845,12 @@ fn raster(
     }
 }
 
+/// Foreground only. The background under a projected element remains
+/// visible through its transparent pixels and outside its corners.
+pub(crate) fn raster_surface(scene: Scene, width: u32, height: u32, scale: f64) -> Vec<u8> {
+    raster_scene(scene, width, height, scale, (0, 0), false)
+}
+
 /// A recorded scene in one raster, its text drawn as that of tiles is.
 pub(crate) fn raster_scene(
     mut scene: Scene,
@@ -1851,6 +1858,7 @@ pub(crate) fn raster_scene(
     height: u32,
     scale: f64,
     page_origin: (i64, i64),
+    canvas: bool,
 ) -> Vec<u8> {
     let layers = split_layers(&mut scene);
     let items = describe(&scene, (width, height), scale);
@@ -1860,7 +1868,7 @@ pub(crate) fn raster_scene(
         items,
         width,
         height,
-        clear: false,
+        clear: !canvas,
         origin: (0, 0),
         region: (width, height),
         page_origin,
@@ -1877,10 +1885,12 @@ pub(crate) fn raster_scene(
         (0, 0),
         size,
         0,
-        true,
+        canvas,
         &mut rgba,
     );
-    over_white(&mut rgba);
+    if canvas {
+        over_white(&mut rgba);
+    }
     rgba
 }
 

@@ -1,6 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use cssparser::Parser;
-use kurbo::{Affine, Rect as KurboRect};
+use crate::PlaneTransform;
+use kurbo::Rect as KurboRect;
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, QualName, local_name, ns};
 use selectors::matching::QuirksMode;
@@ -154,7 +155,7 @@ pub struct ElementData {
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    pub transform: Option<Box<Affine>>,
+    pub transform: Option<Box<PlaneTransform>>,
 }
 
 /// Taffy layout output state (cache, layouts, scroll offset and overflow).
@@ -256,7 +257,7 @@ pub struct DocumentData {
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    pub transform: Option<Box<Affine>>,
+    pub transform: Option<Box<PlaneTransform>>,
 }
 
 // Hand-written like `ElementData`'s, because `ElementSelectorFlags` does not

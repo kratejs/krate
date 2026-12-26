@@ -377,8 +377,16 @@ fn resolve_color_stops<T>(
                 // Sample the midpoint transfer curve on both sides of the hint.
                 let mix = prev.color.interpolate(color, gradient.interpolation_cs, gradient.hue_direction);
                 let exponent = 0.5_f32.log(t);
-                for i in 1..16 {
-                    let f = if i <= 8 { t * i as f32 / 8.0 } else { t + (1.0 - t) * (i - 8) as f32 / 8.0 };
+                // Resolve a hint as nine intermediate stops. Chromium
+                // divides the short side in thirds and puts six more
+                // samples near the hint on the long side.
+                for i in 1..=9 {
+                    let f = match (t < 0.5, i) {
+                        (true, 1..=3) => t * i as f32 / 3.0,
+                        (true, _) => t + (1.0 - t) * (i - 3) as f32 / 13.0,
+                        (false, 1..=6) => t * (i + 6) as f32 / 13.0,
+                        (false, _) => t + (1.0 - t) * (i - 7) as f32 / 3.0,
+                    };
                     gradient.stops.push(ColorStop {
                         color: mix.eval(f.powf(exponent)),
                         offset: prev.offset + (offset - prev.offset) * f,

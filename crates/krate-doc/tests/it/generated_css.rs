@@ -217,3 +217,69 @@ fn symbols_functions_use_the_selected_numbering_system() {
     assert_eq!(markers(&doc), ["x ", "3 ", "xx ", "241 ", "-yy "]);
     assert_eq!(content(&doc, "#a", true), "xx");
 }
+
+#[test]
+fn vertical_columns_follow_block_direction_and_reflow_when_resized() {
+    let mut doc = load(
+        "<style>body{margin:0}div{writing-mode:vertical-rl;width:100px;height:80px}
+         i{display:block;inline-size:22px;block-size:30px}i+i{margin-block-start:4px}</style>
+         <div><i id=a></i><i id=b></i></div>",
+    );
+    let host = doc.select("div").unwrap();
+    let a = doc.select("#a").unwrap();
+    let b = doc.select("#b").unwrap();
+    assert_eq!(doc.rect(a).unwrap(), [70.0, 0.0, 30.0, 22.0]);
+    assert_eq!(doc.rect(b).unwrap(), [36.0, 0.0, 30.0, 22.0]);
+    doc.set_attribute(host, "style", "width:120px");
+    doc.resolve();
+    assert_eq!(doc.rect(b).unwrap(), [56.0, 0.0, 30.0, 22.0]);
+    doc.set_attribute(host, "style", "writing-mode:vertical-lr");
+    doc.resolve();
+    assert_eq!(doc.rect(a).unwrap(), [0.0, 0.0, 30.0, 22.0]);
+    assert_eq!(doc.rect(b).unwrap(), [34.0, 0.0, 30.0, 22.0]);
+}
+
+#[test]
+fn flex_rows_run_down_a_vertical_box_and_respect_padding() {
+    let doc = load(
+        "<style>body{margin:0}div{display:flex;writing-mode:vertical-rl;gap:4px;
+         width:100px;height:80px;padding:5px 8px}i{width:30px;height:20px}</style>
+         <div><i id=a></i><i id=b></i></div>",
+    );
+    assert_eq!(
+        doc.rect(doc.select("#a").unwrap()).unwrap(),
+        [78.0, 5.0, 30.0, 20.0]
+    );
+    assert_eq!(
+        doc.rect(doc.select("#b").unwrap()).unwrap(),
+        [78.0, 29.0, 30.0, 20.0]
+    );
+}
+
+#[test]
+fn upright_glyphs_advance_downwards_in_both_vertical_modes() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let mut doc = load(&format!(
+            "<style>body{{margin:0}}div{{width:96px;height:160px;writing-mode:{mode};
+             text-orientation:upright;font:16px/24px sans-serif}}</style>
+             <div><span>IIII</span></div>"
+        ));
+        let span = doc.select("span").unwrap();
+        let [x, y, width, height] = doc.rect(span).unwrap();
+        assert_eq!(y, 0.0);
+        assert!(height > width * 3.5, "{mode} {width} × {height}");
+        let image = doc.render_viewport();
+        let has_ink = |from: usize, to: usize| {
+            (from..to).any(|row| {
+                (x as usize..(x + width).ceil() as usize)
+                    .any(|col| image.rgba[(row * image.width as usize + col) * 4] < 200)
+            })
+        };
+        assert!(has_ink(0, width.ceil() as usize));
+        assert!(has_ink((height - width) as usize, height.ceil() as usize));
+        let host = doc.select("div").unwrap();
+        doc.set_attribute(host, "style", "text-orientation:sideways");
+        doc.resolve();
+        assert!(doc.rect(span).unwrap()[3] < height);
+    }
+}

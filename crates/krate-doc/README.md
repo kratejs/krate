@@ -139,6 +139,10 @@ What it does on top of Blitz, and why:
   masks such as synthetic bold or skew fall back to the outline rasterizer.
   Set `KRATE_TEXT=off` to compare the direct rasterizer. Use the font map
   from `tools/boxdiff/fontprobe.mjs` to compare with the same system fonts.
+- Applies ordered dithering to gradient colour channels, retaining the
+  page origin across repaints and scrolling. Common vertical writing
+  modes support upright and sideways text. Perspective uses a bounded
+  intermediate surface per projected group. See [known limitations](../../KNOWN.md#static-styling-compared-with-chromium).
 - Use the [strict paint check](tools/boxdiff/README.md#strict-paint-check)
   to catch even a one-channel difference on the hard-edged samples and, on
   macOS, text in several typefaces and smoothing modes.

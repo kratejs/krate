@@ -500,3 +500,93 @@ fn auto_outline_uses_all_sides_and_a_contrasting_outer_ring() {
     assert_eq!(sample(&mut d, 80, 101), [255; 3]);
     assert_eq!(sample(&mut d, 80, 102), [255, 0, 0]);
 }
+
+fn assert_projected_rect(doc: &Doc, selector: &str, expected: [f64; 4]) {
+    let actual = doc.rect(doc.select(selector).unwrap()).unwrap();
+    for (a, b) in actual.into_iter().zip(expected) {
+        assert!(
+            (a - b).abs() < 0.02,
+            "{selector}: {actual:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn perspective_bounds_pixels_and_hits_use_the_same_plane() {
+    let mut d = load(
+        "<div id=a style='position:absolute;left:32px;top:29px;width:132px;height:70px;\
+         transform:perspective(210px) rotateY(42deg);background:#1765da'></div>",
+    );
+    let a = d.select("#a").unwrap();
+    // Chromium's left edge projects above the original top. The far
+    // right corner of the bounding rectangle lies outside the quad.
+    assert_projected_rect(&d, "#a", [35.891, 19.679, 102.634, 88.641]);
+    assert_eq!(sample(&mut d, 40, 24), [23, 101, 218]);
+    assert_eq!(sample(&mut d, 135, 24), [255; 3]);
+    assert_eq!(d.inner().element_from_point(40., 24.), Some(a));
+    assert_ne!(d.inner().element_from_point(135., 24.), Some(a));
+    d.set_scale(2.);
+    d.resolve();
+    assert_projected_rect(&d, "#a", [35.891, 19.679, 102.634, 88.641]);
+    assert_eq!(sample(&mut d, 80, 48), [23, 101, 218]);
+}
+
+#[test]
+fn changing_parent_perspective_updates_the_child_plane() {
+    let mut d = load(
+        "<style>section{position:relative;width:200px;height:128px}\
+         #a{position:absolute;left:32px;top:29px;width:132px;height:70px;\
+         transform:rotateY(42deg);background:red}</style>\
+         <section id=p style='perspective:260px;perspective-origin:65% 55%'><div id=a></div></section>",
+    );
+    let parent = d.select("#p").unwrap();
+    assert_projected_rect(&d, "#a", [32.369, 20.529, 112.203, 84.323]);
+    d.set_attribute(parent, "style", "perspective:none");
+    d.resolve();
+    assert_projected_rect(&d, "#a", [48.952, 29., 98.095, 70.]);
+    d.set_attribute(
+        parent,
+        "style",
+        "perspective:260px;perspective-origin:65% 55%",
+    );
+    d.resolve();
+    assert_projected_rect(&d, "#a", [32.369, 20.529, 112.203, 84.323]);
+}
+
+#[test]
+fn perspective_composites_the_whole_translucent_subtree() {
+    let mut d = load(
+        "<div style='position:absolute;left:32px;top:29px;width:132px;height:70px;\
+         transform:perspective(210px) rotateY(42deg);background:red;opacity:.5'>\
+         <div id=b style='position:absolute;inset:12px 32px;background:blue'></div></div>",
+    );
+    let b = d.select("#b").unwrap();
+    assert_eq!(d.inner().element_from_point(96., 64.), Some(b));
+    let center = sample(&mut d, 96, 64);
+    assert!(
+        center[0].abs_diff(128) <= 1 && center[1].abs_diff(128) <= 1 && center[2] == 255,
+        "{center:?}"
+    );
+    let edge = sample(&mut d, 40, 24);
+    assert!(
+        edge[0] == 255 && edge[1].abs_diff(128) <= 1 && edge[2].abs_diff(128) <= 1,
+        "{edge:?}"
+    );
+    assert_eq!(sample(&mut d, 135, 24), [255; 3]);
+    assert_eq!(d.render_viewport(), d.render_viewport_whole());
+}
+
+#[test]
+fn perspective_clips_at_the_eye_but_bounds_use_signed_corners() {
+    let mut d = load(
+        "<style>div{position:absolute;left:32px;top:29px;width:132px;height:70px}</style>\
+         <div id=a style='transform:perspective(20px) rotateY(60deg);background:red'></div>\
+         <div id=b style='transform:perspective(100px) translateZ(120px);background:blue'></div>",
+    );
+    assert_projected_rect(&d, "#a", [106.554, 45.161, 9.208, 37.677]);
+    assert_projected_rect(&d, "#b", [-232., -111., 660., 350.]);
+    assert_eq!(sample(&mut d, 4, 64), [255, 0, 0]);
+    assert_eq!(sample(&mut d, 115, 64), [255; 3]);
+    let b = d.select("#b").unwrap();
+    assert_ne!(d.inner().element_from_point(98., 64.), Some(b));
+}

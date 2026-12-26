@@ -94,6 +94,26 @@ pub fn paint_scene_overscan(
     x_offset: f64,
     y_offset: f64,
 ) {
+    paint_scene_with_surfaces(scene, doc, scale, width, height, x_offset, y_offset, None);
+}
+
+/// Render a local scene as premultiplied, transparent RGBA8 at the
+/// requested device resolution before projecting it onto the page.
+pub type SurfaceRasterizer = fn(Scene, u32, u32, f64) -> Vec<u8>;
+
+/// Like `paint_scene_overscan`, with an optional CPU rasterizer for
+/// projected groups which cannot be represented by an affine transform.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_scene_with_surfaces(
+    scene: &mut impl PaintScene,
+    doc: &mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: f64,
+    y_offset: f64,
+    rasterizer: Option<SurfaceRasterizer>,
+) {
     let custom_widget_scenes: CustomWidgetSceneMap = HashMap::new();
     let mut generator = BlitzDomPainter::new(
         doc,
@@ -105,6 +125,7 @@ pub fn paint_scene_overscan(
         &custom_widget_scenes,
     );
     generator.overscan = true;
+    generator.rasterizer = rasterizer;
     generator.paint_scene(scene);
 }
 

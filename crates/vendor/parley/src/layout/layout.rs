@@ -86,6 +86,42 @@ impl<B: Brush> Layout<B> {
         self.data.scale
     }
 
+    /// Krate patch: apply vertical advances before measuring or wrapping.
+    /// The callback receives the span and the cluster's first UTF-8 byte.
+    pub fn set_vertical_orientation(&mut self, upright: impl Fn(&B, usize) -> bool) {
+        let data = &mut self.data;
+        let shaped = &mut data.shaped_text;
+        let mut vertical = alloc::vec![false; shaped.shaped_clusters().len()];
+        for i in 0..shaped.runs().len() {
+            let run = &shaped.runs()[i];
+            let m = &run.font_metrics;
+            let fallback = (m.ascent / data.scale).round() + (m.descent / data.scale).round();
+            let em = run.font_size;
+            for j in run.shaped_clusters_range.clone() {
+                let cluster = shaped.shaped_clusters()[j as usize];
+                if cluster.glyph_len() == 0 || cluster.advance <= 0.0 {
+                    continue;
+                }
+                let ch = &shaped.characters()[cluster.chars_start() as usize];
+                let brush = &data.styles[ch.style_index as usize].brush;
+                if upright(brush, ch.text_byte_start as usize) {
+                    vertical[j as usize] = true;
+                    // Square glyphs keep their em advance. For fonts lacking
+                    // vertical metrics synthesize a cell from the font height.
+                    let height = if (cluster.advance - em).abs() < 0.001 {
+                        em
+                    } else {
+                        fallback * data.scale
+                    };
+                    shaped.set_vertical_advance(j, height);
+                }
+            }
+        }
+        data.upright = Some(vertical.into_boxed_slice());
+        data.content_widths = None;
+        data.min_width = None;
+    }
+
     /// Krate patch: set the block's minimum tab advance and each span's interval
     /// in layout units. Must be called after shaping, before breaking lines.
     pub fn set_tab_stops(&mut self, minimum: f32, interval: impl Fn(&B) -> f32) {

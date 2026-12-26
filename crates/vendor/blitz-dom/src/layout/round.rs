@@ -25,6 +25,9 @@ pub(crate) struct Rounding {
     /// The same of the box, which its children were rounded with. In a box that
     /// sticks to the viewport both are positions in the viewport.
     own: Point<f32>,
+    /// Physical width before rounding, used to reflect vertical-rl children.
+    #[cfg(feature = "writing-mode")]
+    pub(super) width: f32,
     /// The layout algorithm of the box did not run since.
     current: bool,
 }
@@ -37,6 +40,8 @@ impl Rounding {
             x: f32::NAN,
             y: f32::NAN,
         },
+        #[cfg(feature = "writing-mode")]
+        width: 0.0,
         current: false,
     };
 
@@ -171,8 +176,10 @@ impl LayoutPassState<'_> {
     /// `is_sticky`: the box moved with a scroll offset, which nothing that is
     /// kept until the next layout depends on.
     fn round_box(&mut self, id: NodeId, parent: Point<f32>, is_sticky: bool) {
+        let unrounded = self.get_unrounded_layout(taffy_node_id(id));
+        #[cfg(feature = "writing-mode")]
+        let mode = self.layout_wm_of(id);
         let node = &mut self.doc.nodes[id];
-        let unrounded = *node.unrounded_layout();
         let sticky = node.element_data().and_then(|el| el.sticky.get());
         let mut at = Point {
             x: parent.x + unrounded.location.x,
@@ -188,9 +195,20 @@ impl LayoutPassState<'_> {
         let changed = data.final_layout != layout;
         data.final_layout = layout;
         let last = data.rounding;
+        #[cfg(feature = "writing-mode")]
+        let axes_changed = {
+            let changed = data.writing_mode != mode
+                || (mode.is_vertical_rl() && last.width != unrounded.size.width);
+            data.writing_mode = mode;
+            changed
+        };
+        #[cfg(not(feature = "writing-mode"))]
+        let axes_changed = false;
         data.rounding = Rounding {
             parent,
             own: at,
+            #[cfg(feature = "writing-mode")]
+            width: unrounded.size.width,
             current: true,
         };
         // Krate patch: the ordinary (horizontal) rounding pass must also
@@ -218,12 +236,12 @@ impl LayoutPassState<'_> {
         }
         self.doc.nodes.marks.unset(id, UNROUNDED);
         self.doc.clamp_node_scroll_offset(id);
-        if last.current && last.own == at {
+        if !axes_changed && last.current && last.own == at {
             return;
         }
 
         // Where the box is no longer where it was, everything in it moved.
-        let moved = last.own != at;
+        let moved = axes_changed || last.own != at;
         let tree_id = taffy_node_id(id);
         for index in 0..self.child_count(tree_id) {
             let child = self.get_child_id(tree_id, index);

@@ -512,3 +512,57 @@ fn fractional_text_origins_keep_the_decoration_on_one_row() {
     assert_eq!(rows("0"), rows(".25"));
     assert_eq!(rows(".75"), rows("0") + 1);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn variable_font_widths_retain_fractional_design_units() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/base-docs-theme/src");
+    let mut options = Options::new(root, "index.html");
+    options.viewport = (640, 120);
+    let mut doc = Doc::load(
+        "<!doctype html><style>@font-face{font-family:Inter;src:url(/fonts/inter.woff2);\
+         font-weight:100 900} p{display:inline-block;font:40px/64px Inter;font-kerning:none}\
+         </style><p>HHHHHHHHHHHHHHHH</p>",
+        &options,
+    );
+    let word = doc.select("p").unwrap();
+    for (weight, reference) in [
+        (450, 476.03125),
+        (600, 477.203125),
+        (700, 478.0),
+        (750, 478.46875),
+    ] {
+        doc.set_attribute(word, "style", &format!("font-weight:{weight}"));
+        doc.resolve();
+        let width = doc.rect(word).unwrap()[2];
+        assert!((width - reference).abs() < 0.02, "{weight}: {width}");
+    }
+}
+
+#[test]
+fn gradient_hints_and_nonlinear_spaces_preserve_the_ends() {
+    let hinted = image("background:linear-gradient(90deg,red,25%,blue)", 1.0);
+    check(&hinted, 0, 0, [251, 0, 3], 1);
+    check(&hinted, 10, 0, [182, 0, 72], 1);
+    check(&hinted, 96, 0, [35, 0, 219], 1);
+    for space in ["srgb-linear", "xyz"] {
+        let ramp = image(
+            &format!("background:linear-gradient(90deg in {space},red,blue)"),
+            1.0,
+        );
+        check(&ramp, 0, 0, [254, 0, 12], 1);
+        check(&ramp, 127, 0, [13, 0, 255], 1);
+    }
+}
+
+#[test]
+fn gradient_dither_respects_transparency_and_conic_seams() {
+    let alpha = image("background:linear-gradient(90deg,red,transparent)", 1.0);
+    check(&alpha, 0, 0, [255, 1, 1], 1);
+    check(&alpha, 64, 0, [255, 128, 128], 1);
+    let sweep = image("background:conic-gradient(red,lime,blue,red)", 1.0);
+    check(&sweep, 64, 0, [253, 2, 0], 1);
+    check(&sweep, 63, 0, [253, 0, 2], 1);
+    check(&sweep, 64, 63, [0, 129, 126], 1);
+}

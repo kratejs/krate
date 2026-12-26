@@ -14,6 +14,51 @@ use crate::text_decorations::{
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
+/// Parley measures along the inline axis. A sideways-lr line starts at the
+/// bottom. In vertical-lr the columns progress to the right, but Latin text
+/// still runs downwards, so turn each line within its own block extent.
+#[derive(Clone, Copy)]
+struct Columns {
+    mode: style::logical_geometry::WritingMode,
+    width: f64,
+    height: f64,
+    block_offset: f64,
+}
+
+impl Columns {
+    fn for_root(doc: &BaseDocument, id: NodeId, scale: f64) -> Option<Self> {
+        let node = doc.get_node(id)?;
+        let mode = node.primary_styles()?.writing_mode;
+        if !mode.is_vertical() {
+            return None;
+        }
+        let layout = node.final_layout();
+        let inline = node.element_data()?.inline_layout_data.as_ref()?;
+        Some(Self {
+            mode,
+            width: f64::from(layout.content_box_width()) * scale,
+            height: f64::from(layout.content_box_height()) * scale,
+            block_offset: f64::from(inline.block_offset) * scale,
+        })
+    }
+
+    fn transform(self, line: &Line<'_, TextBrush>) -> Affine {
+        use style::logical_geometry::WritingMode;
+        let offset = self.block_offset;
+        // The supplied transform already accounts for the block offset in Y.
+        if self.mode.contains(WritingMode::WRITING_MODE_SIDEWAYS_LR) {
+            Affine::new([0.0, -1.0, 1.0, 0.0, offset, self.height - offset])
+        } else {
+            let right = if self.mode.is_vertical_lr() {
+                f64::from(line.metrics().block_min_coord + line.metrics().block_max_coord) + offset
+            } else {
+                self.width - offset
+            };
+            Affine::new([0.0, 1.0, -1.0, 0.0, right, -offset])
+        }
+    }
+}
+
 /// One inline box's part of a line: what the box covers there and the font
 /// its content area is measured with.
 struct InlineFragment {
@@ -129,7 +174,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
         }
     };
 
+    let columns = Columns::for_root(doc, inline_root_id, scale);
     for line in lines {
+        let transform = columns.map_or(transform, |c| transform * c.transform(&line));
         fragments.clear();
         let line_metrics = *line.metrics();
         let line_baseline = line_metrics.baseline as f64;
@@ -330,6 +377,9 @@ fn inline_basis(doc: &BaseDocument, inline_root_id: NodeId) -> f32 {
         .get_node(inline_root_id)
         .map(|root| {
             let layout = root.final_layout();
+            if root.primary_styles().is_some_and(|s| s.writing_mode.is_vertical()) {
+                return layout.content_box_height();
+            }
             layout.size.width
                 - layout.padding.left
                 - layout.padding.right
@@ -410,7 +460,9 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
+    let columns = Columns::for_root(doc, inline_root_id, scale);
     for line in lines {
+        let transform = columns.map_or(transform, |c| transform * c.transform(&line));
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -670,6 +722,42 @@ pub(crate) fn paint_glyph_run(
     }
 }
 
+/// A vertical run has already been rotated with its column. For upright
+/// text move each origin onto the column centre and undo the quarter turn
+/// for the outlines. Fill, shadow and stroke share the same origins.
+fn glyph_positions<'a>(
+    glyphs: &GlyphRun<'a, TextBrush>,
+    transform: Affine,
+) -> (Affine, impl Iterator<Item = parley::Glyph> + 'a + use<'a>) {
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::{FontRef, GlyphId, MetadataProvider};
+    let run = *glyphs.run();
+    let upright = glyphs.is_upright();
+    let face = run.font();
+    let metrics = upright.then(|| {
+        let font = FontRef::from_index(face.data.as_ref(), face.index).ok()?;
+        let location = LocationRef::new(bytemuck::cast_slice(run.normalized_coords()));
+        Some(font.glyph_metrics(Size::new(run.font_size()), location))
+    }).flatten();
+    let transform = if upright {
+        transform * Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])
+    } else {
+        transform
+    };
+    let glyphs = glyphs.positioned_glyphs().map(move |mut glyph| {
+        if upright {
+            let m = run.font_metrics();
+            let width = metrics.as_ref().and_then(|m| m.advance_width(GlyphId::new(glyph.id)))
+                .unwrap_or(run.font_size());
+            let ascent = m.ascent.round();
+            let center = (ascent - m.descent.round()) * 0.5;
+            (glyph.x, glyph.y) = (center - width * 0.5 - glyph.y, glyph.x + ascent);
+        }
+        glyph
+    });
+    (transform, glyphs)
+}
+
 fn draw_outline(
     scene: &mut impl PaintScene,
     glyphs: &GlyphRun<'_, TextBrush>,
@@ -697,7 +785,8 @@ fn draw_outline(
     // about each glyph's own baseline before positioning the glyph.
     let font_to_run = Affine::new([1.0, 0.0, skew, -1.0, 0.0, 0.0]);
     let mut path = InkPath::default();
-    for glyph in glyphs.positioned_glyphs() {
+    let (transform, positioned) = glyph_positions(glyphs, transform);
+    for glyph in positioned {
         let Some(outline) = outlines.get(GlyphId::new(glyph.id as u32)) else {
             continue;
         };
@@ -759,7 +848,8 @@ pub(crate) fn draw_glyph_run(
     // an iterator that cannot say how many there are.
     GLYPHS.with_borrow_mut(|glyphs| {
         glyphs.clear();
-        glyphs.extend(glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+        let (transform, positioned) = glyph_positions(glyph_run, transform);
+        glyphs.extend(positioned.map(|glyph| anyrender::Glyph {
             id: glyph.id as _,
             x: glyph.x,
             y: glyph.y,
@@ -806,12 +896,19 @@ pub(crate) fn draw_text_selection(
     transform: Affine,
     selection_start: usize,
     selection_end: usize,
+    doc: &BaseDocument,
+    inline_root_id: NodeId,
+    scale: f64,
 ) {
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
     let selection = Selection::new(anchor, focus);
 
-    selection.geometry_with(layout, |rect, _line_idx| {
+    let columns = Columns::for_root(doc, inline_root_id, scale);
+    selection.geometry_with(layout, |rect, line_idx| {
+        let transform = columns
+            .and_then(|c| layout.get(line_idx).map(|line| transform * c.transform(&line)))
+            .unwrap_or(transform);
         let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
         scene.fill(
             Fill::NonZero,

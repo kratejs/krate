@@ -50,8 +50,8 @@ node window.mjs --view $CARGO_TARGET_DIR/release/krate-view --doc $BIN --out win
 
 From the repository root, compare the six hard-edged samples with a fresh
 Chromium screenshot in both colour schemes. On macOS the second list
-also tests fractional positions and both smoothing modes on six lines
-of Arial, Times and Courier. Different system fonts, font smoothing
+also tests fractional positions, saturated colours, translucency and both
+smoothing modes on twelve lines of Arial, Times and Courier. Different system fonts, font smoothing
 settings or Chromium releases can change this reference.
 
 ```sh

@@ -91,6 +91,23 @@ jobs:
       - name: JS unit tests (Vitest)
         run: pnpm run test:js
 
+  # Rust CI exercises these checks on PRs into rust. On rust-native,
+  # also run the Mac-specific glyph and layout tests before merging.
+  native-styling:
+    if: github.base_ref == 'rust-native'
+    name: Native styling (macOS)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check native styling regressions
+        run: cargo test --locked -p krate-doc --test it -- chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
+
   # Installs the packed packages with npm and runs the installed compiler. It
   # needs a version nothing on npm has, as at release time. macOS and Windows
   # matter here: the exec bit, the .exe path, .cmd shims and spaces in paths

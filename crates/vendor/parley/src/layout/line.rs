@@ -305,6 +305,13 @@ pub struct GlyphRun<'a, B: Brush> {
 }
 
 impl<'a, B: Brush> GlyphRun<'a, B> {
+    /// Whether the text stays upright when the line is rotated vertically.
+    pub fn is_upright(&self) -> bool {
+        self.run.layout.data.upright.as_ref().is_some_and(|flags| {
+            flags[self.shaped_clusters.start as usize]
+        })
+    }
+
     /// Returns the underlying run.
     pub fn run(&self) -> &Run<'a, B> {
         &self.run
@@ -491,7 +498,11 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                             let atom_clusters = atom.shaped_clusters_range();
                             match &mut glyph_run {
                                 Some((style_index, shaped_clusters)) => {
-                                    if *style_index != atom_style_index {
+                                    if *style_index != atom_style_index
+                                        || self.line.layout.data.upright.as_ref().is_some_and(|flags| {
+                                            flags[shaped_clusters.start as usize] != flags[atom_clusters.start as usize]
+                                        })
+                                    {
                                         break;
                                     }
                                     // In case the run is RTL, atoms are visited in reverse logical

@@ -42,8 +42,17 @@ pub fn render_whole(doc: &mut BaseDocument, width: u32, height: u32, scale: f64)
         (scroll.x * scale).round() as i64,
         (scroll.y * scale).round() as i64,
     );
-    blitz_paint::paint_scene_overscan(&mut scene, doc, scale, w, h, 0.0, 0.0);
-    let rgba = crate::tiles::raster_scene(scene, w, h, scale, offset);
+    blitz_paint::paint_scene_with_surfaces(
+        &mut scene,
+        doc,
+        scale,
+        w,
+        h,
+        0.0,
+        0.0,
+        Some(crate::tiles::raster_surface),
+    );
+    let rgba = crate::tiles::raster_scene(scene, w, h, scale, offset, true);
     Image {
         width: w,
         height: h,

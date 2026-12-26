@@ -1216,7 +1216,8 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   Background layers blend in an isolated group. A drop shadow with no
   colour uses the current text colour. The document tile painter converts
   luminance masks to coverage. It also applies an ordered dither to
-  opaque sRGB ramps, anchored to the page or the fixed layer. The origin
+  gradient ramps, anchored to the page or fixed layer. It interpolates in
+  the requested colour space and dithers premultiplied RGB. The origin
   is part of the tile cache key.
 - Border segments, bevel colours, outline offsets, clip radii, arcs, fill
   rules and layer bounds affect the final silhouette. Dashes and dots
@@ -1243,14 +1244,37 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   stroke order. See `text_paint.rs` for regression tests and
   `chromium-text.html` for the separate Mac glyph comparison.
 
-### 80. Flat projections of 3D transforms
+### 80. Projection of transformed surfaces
 
-- `blitz-dom/src/stylo_to_kurbo.rs` composes depth, scale, rotation,
-  translation and transform origin before converting a flat plane to an
-  affine map. Singular transforms and planes behind the viewer produce
-  empty paint and hit regions. A varying perspective divisor cannot be
-  represented by this map. The independent properties still apply.
-- Reproduced by `chromium_css.rs` under `../krate-doc/tests/it`.
+- `blitz-dom/src/stylo_to_kurbo.rs` composes the 3D matrix and reduces the
+  flat element to a projective map. Bounds and hit testing retain the
+  homogeneous divisor. The parent perspective and its origin participate
+  in the projection.
+- `blitz-paint/src/render/perspective.rs` records the subtree in local
+  coordinates, passes it to the document rasterizer and samples the
+  premultiplied result through the inverse map. Ordinary affine transforms
+  keep their original paint path. Depth sorting across groups is unsupported.
+  See `KNOWN.md` for surface limits and `default_css.rs` for tests.
+
+### 81. Variable fonts, wrapping and table geometry
+
+- On macOS the Parley shaper preserves fractional advance deltas for
+  variable fonts without Apple tracking. The document mask cache recovers
+  an integer axis value when the normalized location round-trips. Channel
+  quantization precedes luminance selection for smoothed text.
+- `blitz-dom` measures line breaks in mixed fonts, including padding at
+  emergency breaks. Positioned table sections start after top captions and
+  account for collapsed borders. The isolated row fallback in `stylo_taffy`
+  preserves space between cells. See `paint_css.rs` and `chromium_css.rs`.
+
+### 82. Vertical and sideways flow
+
+- The document enables the Blitz writing mode adapter. Axis conversion
+  preserves viewport positioning through incremental layout. Parley
+  exposes cluster advances for upright text. The painter uses Unicode
+  vertical orientation to distinguish upright and sideways glyphs.
+- See `generated_css.rs` for logical sizes, column directions and a live
+  change of text orientation. Rotated masks and mixed scripts can differ.
 
 ## winit
 

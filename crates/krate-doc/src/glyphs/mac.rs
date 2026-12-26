@@ -68,6 +68,16 @@ fn sized(face: &Face<'_>, mut desc: CFRetained<CTFontDescriptor>) -> Option<CFRe
                 value = (low + high) * 0.5;
             }
         }
+        // Many design coordinates (for example a requested weight)
+        // are integers. Recover them exactly when they map to the same
+        // normalized location instead of introducing sub-unit mask drift.
+        if value.fract() != 0.0 {
+            let mut result = [Default::default(); 16];
+            axes.location_to_slice([(axis.tag(), value.round())], &mut result[..axes.len()]);
+            if result[i] == coord {
+                value = value.round();
+            }
+        }
         let id = CFNumber::new_i32(u32::from_be_bytes(axis.tag().to_be_bytes()) as i32);
         // SAFETY: the axis identifier and value came from this exact face.
         desc = unsafe { desc.copy_with_variation(&id, value as f64) };
@@ -265,15 +275,17 @@ impl Canvas {
     }
 }
 
-// As in Skia's SkTypeface_mac_ct, apply sRGB correction at half the
-// luminance with no extra contrast for the default smoothed mask.
-pub(super) fn transfer(value: u8, how: super::TextRendering) -> std::sync::Arc<[u8; 256]> {
-    if how == super::TextRendering::PLAIN {
-        super::table(
-            super::canonical(value / 2),
+// Halve each channel before reducing the colour to the discrete mask
+// gamma tables. Halving an already quantized luminance changes the
+// selected table for saturated colours.
+pub(super) fn transfer(color: [u8; 4], how: super::TextRendering) -> std::sync::Arc<[u8; 256]> {
+    let (rgb, settings) = if how == super::TextRendering::PLAIN {
+        (
+            color.map(|v| v / 2),
             super::TextRendering { gamma: 0., ..how },
         )
     } else {
-        super::table(value, how)
-    }
+        (color, how)
+    };
+    super::table(super::table_values(rgb, false)[1], settings)
 }
