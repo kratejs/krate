@@ -114,7 +114,7 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-fn link_runtime(root: &Path) {
+pub fn link_runtime(root: &Path) {
     let dst = root.join("node_modules/@krate/runtime");
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     let _ = krate_diag::paths::link_dir(repo().join("packages/runtime"), &dst);

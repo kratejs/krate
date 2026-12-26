@@ -124,6 +124,8 @@ pub struct App {
     pub go: crate::goapi::GoHost,
     /// The Rust API host (`src/api/*.rs`).
     pub rust: crate::rustapi::RustHost,
+    /// The API routes compiled with scriptc.
+    pub scriptc: crate::scriptcapi::ScriptcHost,
     pub isr: IsrCache,
     /// `ppr`: how long rendered runtime holes are cached.
     pub ppr: Option<Duration>,
@@ -333,7 +335,23 @@ impl Server {
         } else {
             None
         };
-        let needs_sidecar = site.needs_sidecar();
+        // The API routes the build compiled with scriptc; dev compiles none.
+        let mut compiled = crate::scriptcapi::Plan::default();
+        if cfg.ssr.api_runtime.eq_ignore_ascii_case("scriptc") {
+            if opts.dev {
+                krate_diag::errln!(
+                    "  * ssr.apiRuntime \"scriptc\" compiles API routes in krate build; krate dev runs them on Node"
+                );
+            } else {
+                match crate::scriptcapi::Plan::read(&opts.root) {
+                    Ok(p) => compiled = p,
+                    Err(e) => krate_diag::errln!(
+                        "  ! API routes run on Node, not scriptc: {e}; run krate build again"
+                    ),
+                }
+            }
+        }
+        let needs_sidecar = site.needs_sidecar(&|route| compiled.has(route));
         let engine_limits = embedded::Limits::read(
             // As many as the sidecar would have workers, if that is set.
             [
@@ -423,13 +441,19 @@ impl Server {
             .as_ref()
             .map(|c| c.env.clone())
             .unwrap_or_default();
-        let (go, rust) = tokio::join!(
+        let (go, rust, scriptc) = tokio::join!(
             crate::goapi::GoHost::start(&opts.root, host_env.clone(), site.api_host_output("go")),
             crate::rustapi::RustHost::start(
                 &opts.root,
                 opts.dev,
-                host_env,
+                host_env.clone(),
                 site.api_host_output("rust")
+            ),
+            crate::scriptcapi::ScriptcHost::start(
+                &opts.root,
+                compiled,
+                host_env,
+                site.api_host_output("scriptc")
             ),
         );
         let sidecar = std::sync::OnceLock::new();
@@ -509,6 +533,7 @@ impl Server {
             engine_limits,
             go,
             rust,
+            scriptc,
             isr: IsrCache::new(max_entries, max_bytes),
             ppr: cfg.ppr.then(|| {
                 Duration::from_secs(if cfg.ppr_revalidate > 0 {
@@ -615,7 +640,11 @@ impl Server {
         if let Some(t) = &self.bus_task {
             t.abort();
         }
-        tokio::join!(self.app.go.stop(), self.app.rust.stop());
+        tokio::join!(
+            self.app.go.stop(),
+            self.app.rust.stop(),
+            self.app.scriptc.stop()
+        );
         if let Some(engines) = self.app.engines.get() {
             engines.stop();
         }
@@ -1413,6 +1442,9 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                 .max_duration
                 .get(route)
                 .map_or_else(api_timeout, |s| Duration::from_secs(*s));
+            if app.scriptc.has(route) {
+                return scriptc_api(app, ctx, route, incoming, budget).await;
+            }
             return proxy_api(app, ctx, bundle.to_path_buf(), params, incoming, budget).await;
         }
         if app.site.resolve(&path).is_none() {
@@ -1548,20 +1580,8 @@ fn api_timeout() -> Duration {
         .map_or(Duration::from_secs(30), Duration::from_millis)
 }
 
-async fn proxy_api(
-    app: &Arc<App>,
-    ctx: &Ctx,
-    bundle: PathBuf,
-    params: crate::site::Params,
-    incoming: Incoming,
-    budget: Duration,
-) -> Response {
-    let Some(js) = app.js(&bundle) else {
-        return body::status(StatusCode::SERVICE_UNAVAILABLE);
-    };
-    if declares_too_much(app, ctx) {
-        return too_large();
-    }
+/// The URL of a request as its API handler sees it.
+fn api_url(ctx: &Ctx) -> String {
     let host = ctx
         .headers
         .get(header::HOST)
@@ -1576,11 +1596,28 @@ async fn proxy_api(
         .filter(|s| s.eq_ignore_ascii_case("https"))
         .map_or("http", |_| "https");
     let path = crate::url::path_in_url(&ctx.path);
-    let url = if ctx.query.is_empty() {
+    if ctx.query.is_empty() {
         format!("{scheme}://{host}{path}")
     } else {
         format!("{scheme}://{host}{path}?{}", ctx.query)
+    }
+}
+
+async fn proxy_api(
+    app: &Arc<App>,
+    ctx: &Ctx,
+    bundle: PathBuf,
+    params: crate::site::Params,
+    incoming: Incoming,
+    budget: Duration,
+) -> Response {
+    let Some(js) = app.js(&bundle) else {
+        return body::status(StatusCode::SERVICE_UNAVAILABLE);
     };
+    if declares_too_much(app, ctx) {
+        return too_large();
+    }
+    let url = api_url(ctx);
     let params: serde_json::Map<String, serde_json::Value> =
         params.into_iter().map(|(k, v)| (k, v.into())).collect();
     let mut b = Request::builder().method(ctx.method.clone());
@@ -1738,6 +1775,71 @@ async fn rust_api(
         };
         krate_diag::errln!(
             "  [krate] {} {}: the Rust API host failed: {e}",
+            ctx.method,
+            ctx.path
+        );
+        return unavailable();
+    }
+}
+
+/// Sends a request to the routes compiled with scriptc, streaming both ways.
+async fn scriptc_api(
+    app: &Arc<App>,
+    ctx: &Ctx,
+    route: &str,
+    incoming: Incoming,
+    budget: Duration,
+) -> Response {
+    use crate::apihost::SendError;
+    use crate::scriptcapi::{ROUTE_HEADER, SECRET_HEADER, URL_HEADER};
+    if declares_too_much(app, ctx) {
+        return too_large();
+    }
+    let mut body = Body::limited(incoming, app.max_body);
+    let mut again = true;
+    loop {
+        let host = match app.scriptc.live().await {
+            Ok(h) => h,
+            Err(e) => {
+                krate_diag::errln!("  [krate] {} {}: {e}", ctx.method, ctx.path);
+                return unavailable();
+            }
+        };
+        let mut b = Request::builder()
+            .method(ctx.method.clone())
+            .uri(crate::url::request_target(&ctx.path, &ctx.query));
+        for (k, v) in &ctx.headers {
+            if forwardable(k) && !crate::auth::is_internal_header(k.as_str()) {
+                b = b.header(k, v);
+            }
+        }
+        b = b
+            .header(SECRET_HEADER, app.scriptc.secret())
+            .header(ROUTE_HEADER, crate::sidecar::header_text(route))
+            .header(URL_HEADER, crate::sidecar::header_text(&api_url(ctx)));
+        let Ok(req) = b.body(body) else {
+            return body::status(StatusCode::BAD_REQUEST);
+        };
+        // Dropping the call closes the connection, which aborts the handler's
+        // signal.
+        let e = match tokio::time::timeout(budget, host.send(req)).await {
+            Err(_) => return over_budget(ctx, budget),
+            Ok(Ok(res)) => {
+                let (parts, b) = res.into_parts();
+                return hyper::Response::from_parts(parts, Body::incoming(b));
+            }
+            Ok(Err(SendError::TooLarge)) => return too_large(),
+            Ok(Err(SendError::Unsent(req, e))) => {
+                if std::mem::take(&mut again) && app.scriptc.gone(&host).await {
+                    body = req.into_body();
+                    continue;
+                }
+                e
+            }
+            Ok(Err(SendError::Failed(e))) => e,
+        };
+        krate_diag::errln!(
+            "  [krate] {} {}: the scriptc API host failed: {e}",
             ctx.method,
             ctx.path
         );

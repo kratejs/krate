@@ -751,17 +751,20 @@ impl Config {
             ("middlewareRuntime", &ssr.middleware_runtime),
             ("ssrRuntime", &ssr.ssr_runtime),
         ] {
-            if value.trim().eq_ignore_ascii_case("scriptc") {
-                return Err(format!(
-                    "ssr.{key} \"scriptc\" is not in Krate 0.7\n  hint: use \"node\", \"bun\", \"deno\", or \"opon\", which runs inside the server without a Node process"
-                ));
+            // API routes alone can be compiled.
+            if value.trim().eq_ignore_ascii_case("scriptc") && key == "apiRuntime" {
+                continue;
             }
             if !matches!(
                 value.trim().to_lowercase().as_str(),
                 "" | "opon" | "quickjs" | "node" | "bun" | "deno"
             ) {
+                let scriptc = match key {
+                    "apiRuntime" => ", \"scriptc\"",
+                    _ => "",
+                };
                 return Err(format!(
-                    "ssr.{key} must be \"opon\", \"node\", \"bun\" or \"deno\", got {}",
+                    "ssr.{key} must be \"opon\", \"node\", \"bun\"{scriptc} or \"deno\", got {}",
                     go_quote(value)
                 ));
             }
@@ -778,11 +781,15 @@ impl Config {
         for (key, set) in [
             ("rendererPort", ssr.renderer_port != 0),
             ("nodeHeapLimit", ssr.node_heap_limit != 0),
-            ("scriptcStrict", ssr.scriptc_strict),
         ] {
             if set {
                 warnings.push(format!("ssr.{key} does nothing since Krate 0.7; remove it"));
             }
+        }
+        if ssr.scriptc_strict && !ssr.api_runtime.eq_ignore_ascii_case("scriptc") {
+            warnings.push(
+                "ssr.scriptcStrict has no effect unless ssr.apiRuntime is \"scriptc\"".into(),
+            );
         }
         if ssr.api_workers < 0 {
             return Err(format!(

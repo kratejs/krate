@@ -247,22 +247,24 @@ pub trait Site: Send + Sync + 'static {
     }
 
     /// Whether the server starts the JavaScript sidecar.
-    fn needs_sidecar(&self) -> bool {
-        self.runtimes().0
+    fn needs_sidecar(&self, compiled: &dyn Fn(&str) -> bool) -> bool {
+        self.runtimes(compiled).0
     }
 
     /// Whether the server starts the engines in its own process.
     fn needs_engines(&self) -> bool {
-        self.runtimes().1
+        self.runtimes(&|_| false).1
     }
 
     /// Whether some server code runs in the sidecar, and whether some runs in
-    /// the server's own process.
-    fn runtimes(&self) -> (bool, bool) {
+    /// the server's own process. The API routes that `compiled` knows run in
+    /// neither.
+    fn runtimes(&self, compiled: &dyn Fn(&str) -> bool) -> (bool, bool) {
         let server = self.server();
         let pages = self.pages();
         let bundles = pages.iter().map(|p| p.bundle.as_path());
-        let api = server.api.iter().map(|(_, _, f)| f.as_path());
+        let api = server.api.iter().filter(|(_, route, _)| !compiled(route));
+        let api = api.map(|(_, _, f)| f.as_path());
         let mut both =
             (server.actions.as_deref()).map_or((false, false), crate::js::action_runtimes);
         for b in bundles.chain(api).chain(server.middleware.as_deref()) {
@@ -647,11 +649,12 @@ impl Site for BuiltSite {
         self.pages.clone()
     }
 
-    fn runtimes(&self) -> (bool, bool) {
+    fn runtimes(&self, compiled: &dyn Fn(&str) -> bool) -> (bool, bool) {
         let server = self.server();
         let pages = self.pages.iter().map(|p| p.bundle.as_path());
         let status = self.status.iter().filter_map(|s| s.page.as_deref());
-        let api = server.api.iter().map(|(_, _, f)| f.as_path());
+        let api = server.api.iter().filter(|(_, route, _)| !compiled(route));
+        let api = api.map(|(_, _, f)| f.as_path());
         let actions = server.actions.as_deref();
         let mut both = actions.map_or((false, false), crate::js::action_runtimes);
         for b in pages

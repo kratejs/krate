@@ -21,11 +21,16 @@ Two fixes for pages cached with `revalidate`. Update if a page of yours is cache
   in Next.js. Everyone got the page of the first visitor's query.
 - **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
 
+### Added
+
+- **API routes on scriptc** (experimental) are back: with `ssr.apiRuntime: "scriptc"`, `krate build` compiles the
+  TypeScript routes that [scriptc](https://scriptc.dev) accepts into one native server. The others run on Node, with a
+  warning that says why. The 0.7 alphas read the setting and ran every route on Node.
+
 ### Changed
 
-- **Settings that did nothing.** `ssr.apiRuntime: "scriptc"` is an error that names the other runtimes. The build warns
-  about `ssr.rendererPort`, `ssr.nodeHeapLimit` and `ssr.scriptcStrict`: 0.7 does not use them.
-- **Error codes.** The explanations of codes about Go components, native plugins and scriptc routes say what 0.7 does.
+- **Settings that did nothing.** The build warns about `ssr.rendererPort` and `ssr.nodeHeapLimit`: 0.7 does not use them.
+- **Error codes.** The explanations of codes about Go components and native plugins say what 0.7 does.
 
 ## 0.7.0-alpha.8 (2026-12-26)
 

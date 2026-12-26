@@ -51,12 +51,14 @@ pub mod precompress;
 pub mod public;
 pub mod routes;
 pub mod rustapi;
+pub mod scriptc;
+pub mod scriptcapi;
 pub mod site;
 mod static_params;
 mod static_routes;
 mod stream;
 pub mod summary;
-mod toolrun;
+pub mod toolrun;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -673,6 +675,34 @@ impl Builder {
         }
     }
 
+    /// Compiles API routes with scriptc when `ssr.apiRuntime` says so; the
+    /// warnings about those that stay on Node.
+    fn build_scriptc_api(&self) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+        let ssr = &self.config.ssr;
+        if self.dev_mode || !ssr.api_runtime.eq_ignore_ascii_case("scriptc") {
+            if !self.dev_mode {
+                scriptcapi::remove_output(&self.root);
+            }
+            return Ok(Vec::new());
+        }
+        let _doing = krate_diag::progress::phase("API routes with scriptc", None);
+        let built = scriptcapi::build(&scriptcapi::Options {
+            root: &self.root,
+            routes: &self.server_routes().api,
+            strict: ssr.scriptc_strict,
+            resolver: &krate_frontend::Resolver::from_config(&self.config).import_resolver(),
+            scriptc: None,
+        })?;
+        if let Some(p) = &built.program {
+            krate_diag::errln!(
+                "  > scriptc API host {} route(s) -> {}",
+                built.routes,
+                self.rel(p)
+            );
+        }
+        Ok(built.warnings)
+    }
+
     /// The bundler stage alone (Stage 6 behaviour): pages in `pages_dir`,
     /// minimal documents.
     pub fn build_app(&self) -> Result<AppOutput, Vec<Diagnostic>> {
@@ -829,6 +859,7 @@ impl Builder {
         let t = Instant::now();
         diagnostics.extend(self.build_rust_api()?);
         timings.push(("rust api host", t.elapsed()));
+        diagnostics.extend(self.build_scriptc_api()?);
         let t = Instant::now();
         diagnostics.extend(unsupported_config(&self.config, &self.root));
         if self.config.sourcemap {

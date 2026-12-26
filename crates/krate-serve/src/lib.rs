@@ -24,6 +24,7 @@ pub mod render;
 pub mod revalidate;
 pub mod rules;
 pub mod rustapi;
+pub mod scriptcapi;
 pub mod server;
 pub mod shell;
 pub mod sidecar;

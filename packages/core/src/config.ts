@@ -221,9 +221,11 @@ export interface SSRConfig {
    * What runs JavaScript API routes: "node" (default), "bun" or "deno" in a
    * process of their own, or "opon" inside the server, which then needs no
    * Node. A route with `export const runtime = "nodejs"` still runs in Node.
+   * "scriptc" (experimental) compiles the routes it accepts into a native
+   * server in `krate build`; the others run in Node.
    */
-  apiRuntime?: RuntimeName;
-  /** @deprecated Does nothing since Krate 0.7. */
+  apiRuntime?: RuntimeName | "scriptc";
+  /** With `apiRuntime: "scriptc"`, fail the build when a route cannot be compiled. */
   scriptcStrict?: boolean;
   /**
    * What renders pages per request and runs server actions: "node" (default),

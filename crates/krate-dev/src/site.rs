@@ -2453,7 +2453,7 @@ impl Site for DevSite {
         &self.0.server
     }
 
-    fn needs_sidecar(&self) -> bool {
+    fn needs_sidecar(&self, _compiled: &dyn Fn(&str) -> bool) -> bool {
         self.0.sidecar
     }
 

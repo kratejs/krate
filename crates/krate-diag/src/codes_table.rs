@@ -741,7 +741,7 @@ pub static CODES: &[CodeInfo] = &[
     CodeInfo {
         code: "KR7238",
         title: "API route cannot be compiled by scriptc",
-        explanation: "Krate no longer reports this. Up to 0.6, `ssr.apiRuntime: \"scriptc\"` compiled TypeScript API routes into a native executable, and this named the routes scriptc rejected. Krate 0.7 does not have that runtime. Use \"node\", \"bun\", \"deno\" or \"opon\", which runs routes inside the server, or write the route in Go or Rust. See [API Routes](/docs/features/api-routes/).",
+        explanation: "With `ssr.apiRuntime` set to `\"scriptc\"` (experimental), `krate build` compiles each TypeScript API route that scriptc accepts into one native server. A route that scriptc rejects, that has no HTTP method exported by name (a default export, `export *`), or that uses what the compiled server does not have (`@krate/*` and `next/*` modules, `request.cookies`, `cookies()`, `revalidatePath()`) is reported here and runs on Node. The message has scriptc's own code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. See [API Routes](/docs/features/api-routes/).",
     },
     CodeInfo {
         code: "KR7240",
