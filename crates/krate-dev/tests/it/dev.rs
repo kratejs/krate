@@ -560,6 +560,40 @@ async fn eager_builds_every_page_before_serving() {
     dev.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_initial_write_after_an_eager_build_is_not_an_edit() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.eager = true;
+        o.debounce = NEVER;
+    })
+    .await;
+    // Replay the initial write that macOS can deliver after startup.
+    let file = "src/pages/404.tsx";
+    let site = dev.site.inner();
+    let tell = || site.changed([dev.root.join(file)].into(), false);
+    let before = dev.state().await;
+    tell().await;
+    let after = dev.idle().await;
+    assert_eq!(after["reloads"], before["reloads"]);
+    assert_eq!(after["builds"], before["builds"]);
+
+    // A subsequent edit must still rebuild the page.
+    write(
+        &dev.root,
+        file,
+        "export default function NotFound() { return <main>updated 404</main>; }",
+    );
+    tell().await;
+    let response = dev.get("/nope/").await;
+    assert_eq!(response.status, 404);
+    assert!(response.body.contains("updated 404"), "{}", response.body);
+    dev.stop().await;
+}
+
 /// Alternating saves, as an editor's autosave makes them: after the last
 /// one the next reads see it, and an open tab's last event names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

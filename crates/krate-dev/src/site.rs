@@ -2005,8 +2005,21 @@ impl Inner {
     /// what `krate dev` in Go does at startup).
     pub async fn build_eagerly(self: &Arc<Self>) -> (usize, usize) {
         let session = self.session.clone();
-        let (targets, results, digests) = tokio::task::spawn_blocking(move || {
+        let (targets, results, digests, sources) = tokio::task::spawn_blocking(move || {
+            use rayon::prelude::*;
             let t0 = Instant::now();
+            // Like run_build, distinguish delayed initial writes from real edits.
+            // Planning reads the page modules too. Snapshot once per route,
+            // before expanding it into potentially many concrete pages.
+            let mut sources: HashMap<_, _> = session
+                .routes()
+                .into_par_iter()
+                .filter_map(|r| {
+                    let written = written_at(&r.source)?;
+                    let digest = script_digest(&r.source)?;
+                    Some((r.source, (digest, written)))
+                })
+                .collect();
             let targets = session.all_targets();
             let t1 = Instant::now();
             let results = session.build_set_in(&targets, true);
@@ -2017,7 +2030,7 @@ impl Inner {
                 .filter_map(|r| r.as_ref().ok())
                 .flat_map(|b| b.inputs.iter().cloned())
                 .collect();
-            use rayon::prelude::*;
+            sources.retain(|p, (_, written)| written_at(p) == Some(*written));
             let digests: HashMap<PathBuf, Option<blake3::Hash>> = files
                 .into_par_iter()
                 .map(|p| {
@@ -2033,7 +2046,7 @@ impl Inner {
                     t2.elapsed()
                 );
             }
-            (targets, results, digests)
+            (targets, results, digests, sources)
         })
         .await
         .expect("eager build");
@@ -2053,7 +2066,7 @@ impl Inner {
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {
                         built,
-                        source: None,
+                        source: sources.get(&t.route.source).copied(),
                         page,
                         digests,
                     }))
