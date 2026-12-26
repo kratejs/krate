@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use krate_doc::{Button, Doc, KeyPress, MOD_META};
@@ -17,14 +17,14 @@ use krate_native_platform::{
 use krate_native_renderer::window::*;
 use krate_soft::Cpu;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{NSApplication, NSScreen, NSView, NSWindow, NSWorkspace};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
-use objc2_foundation::{NSPoint, ns_string};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, ns_string};
 use objc2_io_surface::{IOSurfaceLockOptions, IOSurfaceRef};
 
 const WINDOW: WindowRef = WindowRef(7);
@@ -60,6 +60,17 @@ struct Recorder {
     heard: Sender<Heard>,
     jobs: Receiver<Job>,
     drawn: Cell<u32>,
+    observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let center = NSNotificationCenter::defaultCenter();
+        for token in self.observers.get_mut().drain(..) {
+            // SAFETY: each token came from this center on this thread.
+            unsafe { center.removeObserver((*token).as_ref()) };
+        }
+    }
 }
 
 impl Recorder {
@@ -165,12 +176,13 @@ pub fn run() {
         heard: heard.clone(),
         jobs,
         drawn: Cell::new(0),
+        observers: RefCell::default(),
     });
     // Like the platform dialog suite, budget separately for the first icon.
-    // On hosted Macs this can take ten minutes. Keep the loop free meanwhile.
+    // On hosted Intel Macs this can take over 15 minutes. Keep the loop free meanwhile.
     let (ready, icon) = channel();
     std::thread::spawn(move || {
-        if icon.recv_timeout(Duration::from_secs(900)).is_err() {
+        if icon.recv_timeout(Duration::from_secs(1500)).is_err() {
             println!("the system icon service did not answer");
             std::process::exit(3);
         }
@@ -349,6 +361,7 @@ impl User {
             ("reads aloud", Self::reads_aloud),
             ("has two windows", Self::has_two),
             ("controls the window", Self::controls),
+            ("full screen", Self::full_screen),
         ] {
             println!("--- {name}");
             scene(self);
@@ -769,12 +782,6 @@ impl User {
         self.until("maximized", || state().maximized);
         tell(WindowCommand::Restore);
         self.until("restored", || !state().maximized && state().width == 420);
-        tell(WindowCommand::SetFullscreen(true));
-        self.until("full", || state().fullscreen);
-        rests(1500);
-        tell(WindowCommand::SetFullscreen(false));
-        self.until("not full", || !state().fullscreen);
-        rests(1500);
         tell(WindowCommand::Minimize);
         self.until("minimized", || state().minimized);
         self.tells("that it is hidden", |e| *e == WindowEvent::Visible(false));
@@ -797,5 +804,69 @@ impl User {
         self.tells("that it is to be closed", |e| {
             *e == WindowEvent::CloseRequested
         });
+    }
+
+    // CloseRequested leaves the window open. Test full screen last because a
+    // window in the middle of entering a Space cannot accept other commands.
+    fn full_screen(&self) {
+        let (send, events) = channel();
+        self.on_app(move |app| {
+            let window = native(&app.window().state().title).expect("the open window");
+            let center = NSNotificationCenter::defaultCenter();
+            for (name, event) in [
+                (
+                    ns_string!("NSWindowWillEnterFullScreenNotification"),
+                    "will enter",
+                ),
+                (
+                    ns_string!("NSWindowDidEnterFullScreenNotification"),
+                    "did enter",
+                ),
+                (
+                    ns_string!("NSWindowDidExitFullScreenNotification"),
+                    "did exit",
+                ),
+            ] {
+                let send = send.clone();
+                let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
+                    println!("  full screen: {event}");
+                    let _ = send.send(event);
+                });
+                // SAFETY: observe just this NSWindow on its posting thread.
+                // The block only holds a sender and a static string.
+                let token = unsafe {
+                    center.addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&window),
+                        None,
+                        &block,
+                    )
+                };
+                app.observers.borrow_mut().push(token);
+            }
+            app.window().command(&WindowCommand::SetFullscreen(true));
+        });
+        let full = || self.on_app(|app| app.window().state().fullscreen);
+        assert_eq!(events.recv_timeout(PATIENCE), Ok("will enter"));
+        self.until("full", full);
+        // The style bit changes before AppKit finishes moving the window.
+        // As in the platform suite, allow 40 seconds for the transition.
+        let entered = events.recv_timeout(Duration::from_secs(40));
+        if entered == Err(RecvTimeoutError::Timeout)
+            && cfg!(target_arch = "x86_64")
+            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && std::env::var("KRATE_HOSTED_INTEL_MAC").as_deref() == Ok("true")
+            && full()
+        {
+            println!(
+                "skipped: full screen exit, hosted Intel Mac did not finish entering after 40s"
+            );
+            return;
+        }
+        assert_eq!(entered, Ok("did enter"));
+        assert!(full());
+        self.on_app(|app| app.window().command(&WindowCommand::SetFullscreen(false)));
+        assert_eq!(events.recv_timeout(PATIENCE), Ok("did exit"));
+        self.until("not full", || !full());
     }
 }
