@@ -182,7 +182,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   let calls = 0;
   // One package at a time, so a 2FA prompt or failure stops before the rest.
   for (const name of targets) {
-    const [step] = planTrust([name], { exists: viewPackage, trustList });
+    const there = await viewPackage(name);
+    const [step] = planTrust([name], { exists: () => there, trustList });
     if (step.error) {
       console.error(`npm-trust: ${step.name}: ${step.error}`);
       failed++;

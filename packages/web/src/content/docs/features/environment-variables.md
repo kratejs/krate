@@ -95,7 +95,7 @@ See the `krate-examples` project for a working setup: `examples/.env` and
 
 - **API routes** - `src/api/*.ts` (in Node or on Opon), `src/api/*.go` (the
   Go sidecar subprocess) and `src/api/*.rs` (`std::env::var`).
-- **Plugins** - Go plugin hooks and JS/TS community plugins running in
+- **Plugins** - JavaScript and TypeScript plugins running in
   Opon.
 - **SSR / ISR / streaming pages** - the renderer, in Node or on Opon.
 - **`generateStaticParams`** - the embedded or bundled-runtime evaluation that

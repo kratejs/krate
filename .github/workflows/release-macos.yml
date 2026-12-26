@@ -1,33 +1,71 @@
 name: Release macOS builds
+run-name: macOS packages of release ${{ inputs.release }}
 
-# Both macOS packages, built on an Intel and an Apple silicon runner at the
-# same time. release.yml uses the first that finishes and cancels this run, so
-# a cancelled run here is normal. It is a run of its own because GitHub can
-# cancel a run, not one job.
+# Builds the two macOS packages of a release, each on its own Mac.
+# scripts/release-macos.mjs starts this from release.yml, queues it again when
+# GitHub had no Mac, and cancels it once both packages are there, so a
+# cancelled run here is normal.
+#
+# Macs are scarce. One that is done while the other still waits for a runner
+# builds the other's package too.
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The run of release.yml this is for
+        required: true
+      sha:
+        description: The commit of the release
+        required: true
+      version:
+        required: true
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build:
-    name: macOS packages (${{ matrix.host }})
+    name: Build ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - host: arm64
+          - label: macOS Apple silicon
             runner: macos-latest
-          - host: x64
+            package: core-darwin-arm64
+            other: core-darwin-x64
+          - label: macOS Intel
             runner: macos-26-intel
-    uses: ./.github/workflows/platform-packages.yml
-    with:
-      name: macos-${{ matrix.host }}
-      runner: ${{ matrix.runner }}
-      rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-      packages: core-darwin-arm64 core-darwin-x64
-      version: ${{ github.ref_name }}
+            package: core-darwin-x64
+            other: core-darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: ./.github/actions/platform-package
+        with:
+          package: ${{ matrix.package }}
+          version: ${{ inputs.version }}
+          suffix: --${{ matrix.package }}
+
+      - name: Look whether the other Mac has started
+        id: other
+        shell: bash
+        run: |
+          waiting=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[] | select(.status == "queued" or .conclusion == "cancelled")] | length')
+          echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: ./.github/actions/platform-package
+        if: steps.other.outputs.waiting != '0'
+        with:
+          package: ${{ matrix.other }}
+          version: ${{ inputs.version }}
+          suffix: --${{ matrix.package }}
+          setup: "false"

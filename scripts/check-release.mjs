@@ -12,7 +12,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { platformManifest, platforms, programs } from "./platform-package.mjs";
-import { releasePackages, trustedPublisher } from "./release-packages.mjs";
+import { npmPackageNames, releasePackages, trustedPublisher } from "./release-packages.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -181,7 +181,8 @@ fs.rmSync(packRoot, { recursive: true, force: true });
 
 if (!ci.includes("smoke-install")) fail("CI does not run the install smoke test");
 if (!release.includes("smoke-install")) fail("release workflow does not run the install smoke test");
-if (release.indexOf("smoke-install") > release.indexOf("Publish platform packages")) {
+if (!release.includes("- name: Publish to npm")) fail("release workflow has no Publish to npm step");
+if (release.indexOf("smoke-install") > release.indexOf("- name: Publish to npm")) {
   fail("release workflow runs the install smoke test after publishing");
 }
 const smokeJob = checks.slice(checks.indexOf("  install-smoke:"));
@@ -192,17 +193,28 @@ if (!ci.includes("check:release")) fail("CI does not run check:release");
 if (!release.includes("check:release")) fail("release workflow does not run check:release");
 // A re-run after a partial publish must skip what is already on npm, and a bad
 // pre-release identifier must fail before anything is built or published.
-if (!release.includes("scripts/release-tag.mjs")) fail("release workflow does not derive the dist-tag with scripts/release-tag.mjs");
+if (!release.includes("scripts/release-plan.mjs")) fail("release workflow does not take the version and dist-tag from scripts/release-plan.mjs");
 if (!/pnpm publish/.test(read("scripts/publish-packages.mjs"))) fail("scripts/publish-packages.mjs does not publish");
-if (/pnpm publish/.test(release)) fail("release workflow publishes with pnpm publish directly; use scripts/publish-packages.mjs so a re-run skips published versions");
-if ((release.match(/scripts\/publish-packages\.mjs/g) ?? []).length < 2) fail("release workflow must publish the platform and npm packages with scripts/publish-packages.mjs");
-if (!ci.includes("release-scripts.test.mjs")) fail("CI does not run the release script tests");
+if (/pnpm publish\b/.test(release)) fail("release workflow publishes with pnpm publish directly; use scripts/publish-packages.mjs so a re-run skips published versions");
+if (!/publish-packages\.mjs "\$DIST_TAG"/.test(release)) fail("release workflow does not publish with scripts/publish-packages.mjs");
+// The tag says a release is out, so it comes after npm has every package. A tag
+// that starts a release would be there for one that fails.
+if (/^\s*(push|tags):/m.test(release)) fail("a tag or push must not start a release; release.yml makes the tag last");
+if (!release.includes("--wait") || release.indexOf("- name: Tag the release") < release.indexOf("--wait")) fail("release workflow tags the release before npm has every package");
+if (/packages\/compiler/.test(release)) fail("release workflow still handles the Go compiler, which is not released");
+// A dry run publishes nothing.
+for (const step of ["Publish to npm", "Wait until npm serves them", "Tag the release"]) {
+  if (!release.includes(`- name: ${step}\n        if: \${{ !inputs.dry_run }}`)) fail(`release step "${step}" does not skip a dry run`);
+}
+for (const name of ["release-scripts", "release-page"]) {
+  if (!ci.includes(`${name}.test.mjs`)) fail(`CI does not run scripts/${name}.test.mjs`);
+}
 // The release does not re-run the suites, so it must be gated on CI's full run
-// of the tagged commit, and publishing must wait for that gate.
+// of the commit, and publishing must wait for that gate.
 if (!release.includes("scripts/release-ci-gate.mjs")) fail("release workflow is not gated on a passed CI run (scripts/release-ci-gate.mjs)");
 if (!/needs:\s*\[[^\]]*\bci-gate\b[^\]]*\]/.test(release.slice(release.indexOf("  publish:")))) fail("the release publish job does not need ci-gate");
 if (!ci.includes("release-ci-gate.test.mjs")) fail("CI does not run the release CI gate tests");
-// The macOS packages come from whichever of two runners finishes first.
+// The macOS packages come from another run, whose Macs can be queued again.
 if (!release.includes("scripts/release-macos.mjs")) fail("release workflow does not wait for the macOS packages (scripts/release-macos.mjs)");
 if (!/needs:\s*\[[^\]]*\bmacos\b[^\]]*\]/.test(release.slice(release.indexOf("  publish:")))) fail("the release publish job does not need macos");
 if (!ci.includes("release-macos.test.mjs")) fail("CI does not run the macOS release tests");
@@ -222,20 +234,10 @@ for (const entry of fs.readdirSync(path.join(root, "packages"), { withFileTypes:
   if (!pkg.private && !listed.has(entry.name)) fail(`packages/${entry.name} (${pkg.name}) is not private but is not in scripts/release-packages.mjs`);
   if (pkg.private && listed.has(entry.name)) fail(`packages/${entry.name} (${pkg.name}) is private but is in scripts/release-packages.mjs`);
 }
-const publishStep = release.slice(release.indexOf("- name: Publish npm packages"));
-const published = [...publishStep.slice(0, publishStep.indexOf("env:")).matchAll(/packages\/([a-z0-9-]+)/g)].map((m) => m[1]);
-if (published.join(" ") !== releasePackages.join(" ")) {
-  fail(`release workflow publishes ${published.join(", ")}; scripts/release-packages.mjs lists ${releasePackages.join(", ")} (same packages, same order)`);
-}
-const noted = new Set([...release.matchAll(/printf -- '- `([^`@]*(?:@[^`@]+)?)@%s`/g)].map((m) => m[1]));
-for (const dir of releasePackages) {
-  const name = JSON.parse(read(`packages/${dir}/package.json`)).name;
-  if (!noted.has(name)) fail(`the release notes do not list ${name}`);
-}
-for (const name of noted) {
-  const known = releasePackages.some((dir) => JSON.parse(read(`packages/${dir}/package.json`)).name === name) || platforms.some((t) => name === `@krate/${t.pkg}`);
-  if (!known) fail(`the release notes list ${name}, which a release does not publish`);
-}
+// publish-packages.mjs and the release page read the same list.
+const names = npmPackageNames();
+if (new Set(names).size !== names.length) fail("scripts/release-packages.mjs lists a package twice");
+if (names.at(-1) !== "@krate/core") fail("@krate/core must be the last package of scripts/release-packages.mjs");
 if (!read("scripts/smoke-install.mjs").includes("releasePackages")) fail("the install smoke test does not install every released package");
 
 // 10. Trusted publishing: npm only accepts the OIDC token of the workflow each
@@ -248,7 +250,7 @@ if (!fs.existsSync(path.join(root, ".github", "workflows", trustedPublisher.work
 if (!/^\s*id-token:\s*write\s*$/m.test(release)) fail("release workflow does not grant id-token: write, so npm trusted publishing cannot authenticate");
 const registered = release.indexOf("publish-packages.mjs --check-registered");
 if (registered === -1) fail("release workflow does not check that every package is on npm (publish-packages.mjs --check-registered)");
-else if (registered > release.indexOf("- name: Install JS dependencies")) fail("release workflow checks that every package is on npm only after it starts building");
+else if (registered > release.indexOf("./.github/actions/platform-package")) fail("release workflow checks that every package is on npm only after it starts building");
 const repoURL = (u) => (u ?? "").replace(/^git\+/, "").replace(/\.git$/, "").replace(/^https:\/\/github\.com\//, "");
 for (const dir of releasePackages) {
   const pkg = JSON.parse(read(`packages/${dir}/package.json`));
