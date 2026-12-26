@@ -2,9 +2,9 @@
 //! and presses keys as a device does, and looks at the screen.
 #![allow(unsafe_code)]
 
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use krate_doc::editing::transfer::{Allowed, Effect};
 use krate_doc::{Button, Doc, KeyPress, MOD_CTRL};
 use krate_native_platform::chrome::{Look, Overlay, TitleBar};
 use krate_native_platform::clipboard::{Entry, FILES, HTML, PNG, TEXT, uri_list};
@@ -16,14 +16,8 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CAPTION_BUTTON_BOUNDS, DwmGetWindowAtt
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::Memory::GlobalSize;
-use windows::Win32::System::Ole::{
-    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl,
-    OleGetClipboard, OleInitialize, OleUninitialize,
-};
-use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HRESULT, implement};
 
 use crate::stage::{self, Heard, Line, PATIENCE, WINDOW};
 
@@ -86,6 +80,22 @@ fn point(x: i32, y: i32) {
     unsafe { SetCursorPos(x, y) }.expect("a pointer");
     // It tells the window only when something moved it.
     mouse(MOUSEEVENTF_MOVE, 0);
+}
+
+/// End the system drag even if an assertion or an event wait fails.
+struct HeldButton;
+
+impl HeldButton {
+    fn press() -> Self {
+        mouse(MOUSEEVENTF_LEFTDOWN, 0);
+        Self
+    }
+}
+
+impl Drop for HeldButton {
+    fn drop(&mut self) {
+        mouse(MOUSEEVENTF_LEFTUP, 0);
+    }
 }
 
 fn click() {
@@ -340,29 +350,41 @@ impl User {
 
     fn drops_files(&self) {
         let files = vec![std::env::current_exe().expect("this program")];
-        let list = uri_list(&files);
-        self.on_app(|app| app.kit.write_clipboard(vec![Entry::new(FILES, list)]))
+        let offer = Entry::new(FILES, uri_list(&files));
+        let clipboard = offer.clone();
+        self.on_app(|app| app.kit.write_clipboard(vec![clipboard]))
             .expect("written");
+        let read = self.on_app(|app| app.kit.read_clipboard(FILES));
+        assert_eq!(read.expect("read"), Some(offer.data.clone()));
+
+        // The app owns both sides of the real OLE drag. Leave this thread
+        // free to move and release the pointer while DoDragDrop is running.
         let (ox, oy) = self.origin();
+        point(ox + 40, oy + 50);
+        let held = HeldButton::press();
+        self.hears("the drag press", |h| {
+            matches!(
+                h,
+                Heard::Window(WindowEvent::Down {
+                    button: Button::Main,
+                    ..
+                })
+            )
+        });
+        println!("  starting the file drag");
+        assert!(self.on_window(move |w| w.start_drag(DragSource {
+            entries: vec![offer],
+            allowed: Allowed::named("copy").expect("a copy"),
+            image: None,
+            hot: (0, 0),
+        })));
         point(ox + 120, oy + 90);
-        // SAFETY: OLE runs on this thread meanwhile. What the clipboard has is
-        // what is dragged.
-        let (done, effect) = unsafe {
-            OleInitialize(None).expect("OLE");
-            let data = OleGetClipboard().expect("the files");
-            let source: IDropSource = Source(Cell::new(false)).into();
-            let mut effect = DROPEFFECT_NONE;
-            let done = DoDragDrop(&data, &source, DROPEFFECT_COPY, &raw mut effect);
-            drop((data, source));
-            OleUninitialize();
-            (done, effect)
-        };
-        assert_eq!(done, windows::Win32::Foundation::DRAGDROP_S_DROP);
-        assert_eq!(effect, DROPEFFECT_COPY);
-        self.hears(
-            "the file offer",
-            |h| matches!(h, Heard::Window(e @ WindowEvent::DragOver { .. }) if accepts_files(e)),
-        );
+        self.hears("the file offer at the destination", |h| {
+            matches!(h, Heard::Window(e @ WindowEvent::DragOver { x, y, .. })
+                if (*x, *y) == (120.0, 90.0) && accepts_files(e))
+        });
+        println!("  releasing over the accepted file offer");
+        drop(held);
         let heard = self.hears("the drop", |h| {
             matches!(h, Heard::Window(WindowEvent::DragDrop { .. }))
         });
@@ -374,6 +396,9 @@ impl User {
             data.contains(&Entry::new(FILES, uri_list(&files))),
             "{data:?}"
         );
+        self.hears("the completed copy", |h| {
+            *h == Heard::Window(WindowEvent::DragDone(Effect::Copy))
+        });
     }
 
     /// Windows runs a loop of its own while the title bar is held. The page goes on.
@@ -381,7 +406,7 @@ impl User {
         let before = self.on_window(|w| w.outer());
         let (x, y) = (before.x + 60, before.y + 12);
         point(x, y);
-        mouse(MOUSEEVENTF_LEFTDOWN, 0);
+        let held = HeldButton::press();
         pause(100);
         for step in 1..=10 {
             point(x + step * 5, y + step * 3);
@@ -395,7 +420,7 @@ impl User {
         until("drawn while it is held", || {
             self.on_app(|app| app.drawn.get()) > drawn
         });
-        mouse(MOUSEEVENTF_LEFTUP, 0);
+        drop(held);
         until("moved", || {
             let now = self.on_window(|w| w.outer());
             now.x > before.x + 20 && now.y > before.y + 10
@@ -478,30 +503,5 @@ impl User {
         assert!(displays[0].primary && displays[0].width > 0, "{displays:?}");
         assert!(self.on_app(|app| app.kit.ui_font()).is_some());
         assert!(self.on_app(|app| app.kit.appearance()).is_ok());
-    }
-}
-
-/// Lets go when the window accepts a copy.
-#[implement(IDropSource)]
-struct Source(Cell<bool>);
-
-impl IDropSource_Impl for Source_Impl {
-    fn QueryContinueDrag(&self, escape: BOOL, _: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() {
-            windows::Win32::Foundation::DRAGDROP_S_CANCEL
-        } else if self.0.get() {
-            windows::Win32::Foundation::DRAGDROP_S_DROP
-        } else {
-            windows::Win32::Foundation::S_OK
-        }
-    }
-
-    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
-        // A modifier transition prompts OLE to query the source again
-        // without moving the pointer off the asserted drop coordinates.
-        if effect.contains(DROPEFFECT_COPY) && !self.0.replace(true) {
-            press(&[VK_CONTROL]);
-        }
-        windows::Win32::Foundation::DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
