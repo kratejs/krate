@@ -2019,6 +2019,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     def!("fontFaces", |s| -> Vec<String> { s.doc().font_face_css() });
     def!("exists", |s, url: String| s.net.read_url(&url).is_some()
         as i32);
+    def!("pageHidden", |s| s.host.page_hidden());
     def!("vp", |s| -> Vec<f64> {
         let (w, h) = s.viewport.get();
         let scroll = s.doc().viewport_scroll();

@@ -164,6 +164,59 @@ fn a_right_click_follows_the_policy() {
 }
 
 #[test]
+fn a_right_click_and_a_long_press_offer_editing_on_a_field() {
+    use krate_doc::{Contact, ContactPhase};
+    let page = "<body style='margin:0;height:1400px'><input id=field value='from outside' \
+        style='position:absolute;left:20px;top:20px;width:240px;height:30px'>\
+        <script>window.targets = []; addEventListener('contextmenu', e => targets.push(e.target.id))</script>";
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        for touch in [false, true] {
+            for (x, y, field) in [(300.0, 200.0, false), (60.0, 35.0, true)] {
+                if field && !touch {
+                    s.click(w, (x, y), Button::Main);
+                }
+                s.query(v, "targets.length = 0").expect("reset");
+                let finger = |phase| {
+                    let contact = Contact {
+                        id: 1,
+                        pen: false,
+                        phase,
+                        pressure: 0.5,
+                        tilt: (0, 0),
+                        primary: true,
+                    };
+                    let event = WindowEvent::Contact {
+                        x,
+                        y,
+                        contact,
+                        mods: 0,
+                    };
+                    s.send(w, event);
+                };
+                if touch {
+                    finger(ContactPhase::Down);
+                    s.until("long press", || {
+                        s.query(v, "targets.length").as_deref() == Ok("1")
+                    });
+                    finger(ContactPhase::Up);
+                } else {
+                    s.click(w, (x, y), Button::Secondary);
+                }
+                let target = if field { r#"["field"]"# } else { r#"[""]"# };
+                assert_eq!(s.query(v, "targets").as_deref(), Ok(target));
+                if field {
+                    s.until("edit menu", || !s.kit.shown().is_empty());
+                    assert_eq!(s.kit.shown()[0].kind, SurfaceKind::Menu);
+                    keys(s, &["Escape"]);
+                }
+                assert!(s.kit.shown().is_empty(), "touch={touch} field={field}");
+            }
+        }
+    });
+}
+
+#[test]
 fn a_select_shows_its_list() {
     let page = "<select id=x><option>One<option disabled>Two<option>Three</select><script>
         globalThis.told = []; const x = el('x'); x.oninput = () => told.push('input'); x.onchange = () => told.push(x.value)</script>";

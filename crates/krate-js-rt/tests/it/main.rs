@@ -315,6 +315,59 @@ mod page {
     }
 
     #[test]
+    fn user_events_preserve_document_modifiers() {
+        use krate_doc::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
+
+        static LOG: FnInfo = FnInfo::new(
+            "log",
+            |cx, _, _, args| {
+                let mut pressed = Vec::new();
+                for key in ["shiftKey", "ctrlKey", "altKey", "metaKey"] {
+                    if cx.get_named(args[0], key)?.truthy() {
+                        pressed.push(key);
+                    }
+                }
+                cx.log(pressed.join("+"));
+                Ok(V::Undef)
+            },
+            1,
+            FnKind::Arrow,
+        );
+        page("<button id=b>Press</button>", |cx, document| {
+            let target = cx.dom.get().unwrap().host.element_by_id("b").unwrap();
+            let log = cx.func(&LOG, &[]);
+            for (event, text) in [("keydown", "t\u{1}KeyT"), ("click", ""), ("wheel", "")] {
+                cx.call_named(document, "addEventListener", &[cx.str(event), log])
+                    .ok()
+                    .unwrap();
+                for mods in [
+                    0,
+                    MOD_SHIFT,
+                    MOD_CTRL,
+                    MOD_ALT,
+                    MOD_META,
+                    MOD_CTRL | MOD_ALT,
+                ] {
+                    let data = [0.0, 0.0, 0.0, 0.0, f64::from(mods)];
+                    cx.user_event(event, target, true, &data, text);
+                }
+                assert_eq!(
+                    cx.console.take(),
+                    [
+                        "",
+                        "shiftKey",
+                        "ctrlKey",
+                        "altKey",
+                        "metaKey",
+                        "ctrlKey+altKey"
+                    ],
+                    "{event}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn detached_trees_live_as_long_as_an_object_of_them() {
         let mut vm = page(
             "<main id=m><ul id=l><li>1</li><li id=k>2</li></ul></main>",

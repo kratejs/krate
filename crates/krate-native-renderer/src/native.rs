@@ -566,6 +566,10 @@ impl Native for Renderer {
         window.focus.set(Some(view.id));
     }
 
+    fn set_visible(&self, view: &Rc<View>, visible: bool) {
+        view.with(move |p| p.set_visible(visible));
+    }
+
     fn load(&self, view: &Rc<View>, url: &str) {
         let url = url.to_owned();
         view.with(move |p| p.navigate(&url));

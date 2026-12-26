@@ -18,6 +18,8 @@ struct SerializeOpts {
     style: OutputStyle,
     /// Replace `currentColor` in attribute values with the element's computed `color`
     resolve_current_color: bool,
+    /// Supply the page's CSS font size to inline SVG text.
+    resolve_font_size: bool,
     /// Write the `xmlns` declarations that XML needs and HTML serialization leaves out, so that
     /// the element and attribute namespaces in the output match the DOM
     xml_namespaces: bool,
@@ -32,6 +34,7 @@ impl SerializeOpts {
         Self {
             style,
             resolve_current_color: false,
+            resolve_font_size: false,
             xml_namespaces: false,
             skip_root_transform: false,
             skip_root_background: false,
@@ -160,6 +163,7 @@ impl Node {
         let opts = SerializeOpts {
             style: OutputStyle::Normal,
             resolve_current_color: true,
+            resolve_font_size: self.has_svg_text(),
             xml_namespaces: true,
             skip_root_transform: true,
             skip_root_background: true,
@@ -168,11 +172,22 @@ impl Node {
         output
     }
 
+    // Leave text-free icons (including their em lengths) unchanged.
+    #[cfg(feature = "svg")]
+    fn has_svg_text(&self) -> bool {
+        self.children.iter().any(|&id| {
+            let child = self.with(id);
+            child.element_data().is_some_and(|e| {
+                e.name.ns == ns!(svg) && (e.name.local.as_str() == "text" || child.has_svg_text())
+            })
+        })
+    }
+
     /// Krate patch: how the element is painted by its computed style, as declarations for
     /// usvg: the fill and the stroke, which are inherited and written where they are not those
     /// of the parent or where an attribute says something else, and the opacity.
     #[cfg(feature = "svg")]
-    fn computed_svg_style(&self, is_root: bool) -> String {
+    fn computed_svg_style(&self, is_root: bool, resolve_font_size: bool) -> String {
         use std::fmt::Write as _;
         use style::values::generics::svg::SVGPaintKind;
 
@@ -209,14 +224,22 @@ impl Node {
             let element = self.element_data();
             element.is_some_and(|e| e.attrs().iter().any(|a| *a.name.local == *name))
         };
+        // The standalone copy loses page styles and usvg defaults to 12px.
+        // Supply CSS pixels at the root and where the computed size changes,
+        // leaving inheritance inside the SVG (including <use>) to usvg.
+        let parent = self.parent.and_then(|id| self.tree().get(id)?.primary_styles());
+        if resolve_font_size {
+            let size = style.get_font().font_size.computed_size().px();
+            if is_root || says("font-size") || parent.as_ref().is_some_and(|p| {
+                p.get_font().font_size.computed_size().px() != size
+            }) {
+                let _ = write!(out, "font-size:{size}px;");
+            }
+        }
         let inherits = !is_root
-            && self
-                .parent
-                .and_then(|id| self.tree().get(id)?.primary_styles())
-                .is_some_and(|parent| {
-                    std::ptr::eq(parent.get_inherited_svg(), svg)
-                        && parent.clone_color() == color
-                });
+            && parent.is_some_and(|parent| {
+                std::ptr::eq(parent.get_inherited_svg(), svg) && parent.clone_color() == color
+            });
         if inherits && !NAMES.iter().any(|name| says(name)) && !says("stroke-dashoffset") {
             return out;
         }
@@ -255,7 +278,7 @@ impl Node {
     }
 
     #[cfg(not(feature = "svg"))]
-    fn computed_svg_style(&self, _: bool) -> String {
+    fn computed_svg_style(&self, _: bool, _: bool) -> String {
         String::new()
     }
 
@@ -336,7 +359,7 @@ impl Node {
                 // Krate patch: what the style sheets of the page say, which the document
                 // for usvg does not have.
                 let computed = if opts.resolve_current_color && data.name.ns == ns!(svg) {
-                    self.computed_svg_style(nesting == 0)
+                    self.computed_svg_style(nesting == 0, opts.resolve_font_size)
                 } else {
                     String::new()
                 };
@@ -401,6 +424,11 @@ impl Node {
                 }
 
                 if has_children {
+                    // Relative font sizes in definitions resolve against the instance.
+                    let mut opts = opts;
+                    if matches!(data.name.local.as_ref(), "defs" | "symbol") {
+                        opts.resolve_font_size = false;
+                    }
                     for &child_id in &self.children {
                         self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
                     }

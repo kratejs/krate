@@ -72,6 +72,9 @@ const FUNCTION: [&str; 24] = [
     "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
 ];
 
+/// VK_PACKET carries text in WM_CHAR.
+const PACKET: u16 = 0xe7;
+
 /// The input method has the key.
 pub const PROCESS_KEY: u16 = 0xe5;
 
@@ -279,6 +282,22 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// Only physical key messages need layout translation. A Unicode packet can
+    /// be half a character. Leave its WM_CHAR for the window's UTF-16 decoder.
+    pub fn for_key(vk: u16, l: isize, map: impl FnOnce(u16) -> u16) -> Option<Self> {
+        if vk == PACKET {
+            return None;
+        }
+        let mut stroke = Self::new(l);
+        // Injected and virtual keys can lack the scan code in lParam.
+        if stroke.scan == 0 {
+            let scan = map(vk);
+            stroke.scan = scan & 0xff;
+            stroke.extended |= scan >> 8 == 0xe0;
+        }
+        Some(stroke)
+    }
+
     pub fn new(l: isize) -> Self {
         Self {
             scan: (l >> 16) as u16 & 0xff,
@@ -415,6 +434,34 @@ mod tests {
         // A key that goes up has the uppermost bit too.
         let up = Stroke::new((0xc01e_0001_u32).cast_signed() as isize);
         assert_eq!((up.scan, up.extended), (0x1e, false));
+    }
+
+    #[test]
+    fn missing_scans_use_the_layout_on_press_and_release() {
+        for flags in [1, 0xc000_0001_u32.cast_signed() as isize] {
+            let shift = Stroke::for_key(0x10, flags, |_| 0x2a).unwrap();
+            assert_eq!(place(shift.scan, shift.extended), Some("ShiftLeft"));
+            let right = Stroke::for_key(0x10, flags | (0x36 << 16), |_| unreachable!()).unwrap();
+            assert_eq!(place(right.scan, right.extended), Some("ShiftRight"));
+            let control = Stroke::for_key(0xa3, flags, |_| 0xe01d).unwrap();
+            assert_eq!(place(control.scan, control.extended), Some("ControlRight"));
+        }
+    }
+
+    #[test]
+    fn unicode_packets_leave_the_text_to_wm_char() {
+        let mut halves = Halves::default();
+        let mut text = String::new();
+        // A literal replacement character must survive as well.
+        let want = "aZ 09 éü 日本 \u{1f600}\u{10400}\u{fffd}";
+        for unit in want.encode_utf16() {
+            let down = 1 | (isize::from(unit as u8) << 16);
+            let up = down | (0xc000_0000_u32.cast_signed() as isize);
+            assert_eq!(Stroke::for_key(0xe7, down, |_| unreachable!()), None);
+            text.push_str(&halves.join(&[unit]));
+            assert_eq!(Stroke::for_key(0xe7, up, |_| unreachable!()), None);
+        }
+        assert_eq!(text, want);
     }
 
     #[test]

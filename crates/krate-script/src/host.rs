@@ -106,6 +106,10 @@ impl FetchSink {
 /// through `fetch`; a viewer answers from the site directory, an app host
 /// routes `/__krate/*` to its own code.
 pub trait Host {
+    /// Whether the page's window is hidden or minimized.
+    fn page_hidden(&self) -> bool {
+        false
+    }
     fn fetch(&self, request: FetchRequest, sink: FetchSink);
     /// The page gave up on a request (`AbortController`).
     fn fetch_abort(&self, _id: u64) {}

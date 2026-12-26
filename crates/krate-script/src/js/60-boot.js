@@ -3,6 +3,7 @@
 
 let moduleLoads = 0;
 let inlineModules = 0;
+let documentHidden = n.pageHidden();
 
 function scriptType(el) {
   const t = (n.attr(el[kId], 'type') || '').trim().toLowerCase();
@@ -660,7 +661,14 @@ return {
   pending,
   fetch: fetchEvent,
   traverse,
-  env: environmentChanged,
+  env(resized) {
+    const hidden = n.pageHidden();
+    if (hidden !== documentHidden) {
+      documentHidden = hidden;
+      dispatch(documentTarget, trusted(new Event('visibilitychange', { bubbles: true })), true);
+    }
+    environmentChanged(resized);
+  },
   scrolled: viewportScrolled,
   boot,
   unload,

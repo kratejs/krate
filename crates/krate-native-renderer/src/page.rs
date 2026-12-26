@@ -527,6 +527,15 @@ impl Page {
         self.redraw();
     }
 
+    /// Hiding or minimizing a window changes every document in it, even
+    /// when a new document starts while the window is still hidden.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.net.hidden.set(!visible);
+        let Some(doc) = &mut self.doc else { return };
+        self.script.environment_changed(doc, false);
+        self.after_input();
+    }
+
     pub fn set_scheme(&mut self, scheme: Scheme) {
         self.scheme = scheme;
         let Some(doc) = &mut self.doc else { return };

@@ -140,6 +140,8 @@ pub enum Wish {
 /// What the scripts of a view ask for.
 pub struct PageNet {
     server: Server,
+    /// Shared by the scripts of this view, across navigations.
+    pub hidden: Cell<bool>,
     /// The requests that run, by the number the engine gave them.
     running: Rc<RefCell<HashMap<u64, AbortHandle>>>,
     woken: Arc<AtomicBool>,
@@ -153,6 +155,7 @@ impl PageNet {
     pub fn new(server: Server, waker: Waker, debug: bool) -> Self {
         Self {
             server,
+            hidden: Cell::new(false),
             running: Rc::default(),
             woken: Arc::default(),
             waker,
@@ -281,6 +284,10 @@ impl Drop for PageNet {
 }
 
 impl Host for PageNet {
+    fn page_hidden(&self) -> bool {
+        self.hidden.get()
+    }
+
     fn fetch(&self, request: FetchRequest, sink: FetchSink) {
         self.start(request, sink);
     }

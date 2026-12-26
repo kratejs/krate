@@ -58,6 +58,19 @@ the hosted checks on the earlier revision.
   scroll frames and the time from synthetic DOM input to a presented
   frame. The packaged arm64 alpha completed 50 individual events and a
   separate burst of 200. These timings exclude OS input delivery.
+- A Recharts page computed 16 px text and painted it like a 12 px
+  control. Inline SVGs now preserve the page's font size. All seven
+  labels match the explicit 16 px control. The 450 × 280 chart differs
+  from Chromium at 812 pixels, down from 859. SVG text rectangles are
+  still missing from script measurements.
+- On a programmatically focused element outside the Tab order, Tab
+  and Shift-Tab now start from its place in the flat tree. All seven
+  focused Sonner checks agree with Chromium on QuickJS. The compiled
+  runtime had swapped the Shift and Alt flags in keyboard, click and
+  wheel events. With that corrected, all seven Sonner cases agree in
+  both modes, including five Alt+T paths. Shift+T stays inactive.
+  The historical 48-page roster remains unavailable. Keep these probes
+  separate.
 - The note, table, error and modal fixtures matched Chromium in 17 focus
   steps on Apple silicon. Each step checks the blue focus indicator and
   inspects the native accessibility adapter. Screen reader testing is

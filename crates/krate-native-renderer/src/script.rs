@@ -45,6 +45,7 @@ impl FetchSink {
 /// Nobody calls it here.
 #[allow(dead_code)]
 pub trait Host {
+    fn page_hidden(&self) -> bool;
     fn fetch(&self, request: FetchRequest, sink: FetchSink);
     fn fetch_abort(&self, id: u64);
     fn console(&self, entry: &ConsoleEntry);

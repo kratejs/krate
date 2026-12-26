@@ -76,8 +76,45 @@ public static class K {
   [DllImport("user32")] public static extern uint SendInput(uint n, INPUT[] i, int size);
   [DllImport("user32")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32")] public static extern bool ShowWindow(IntPtr w, int how);
-  [DllImport("user32")] public static extern bool GetCursorInfo(ref CURSORINFO i);
-  [DllImport("user32")] public static extern IntPtr LoadCursor(IntPtr h, IntPtr id);
+  [DllImport("user32", SetLastError=true)] static extern bool GetCursorInfo(ref CURSORINFO i);
+  [DllImport("user32")] static extern IntPtr LoadCursorW(IntPtr h, IntPtr id);
+  [DllImport("user32")] static extern IntPtr GetCursor();
+  [DllImport("user32", SetLastError=true)] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+  [DllImport("kernel32")] static extern uint GetCurrentThreadId();
+  [DllImport("user32")] static extern bool PeekMessageW(out MSG message, IntPtr w, uint lo, uint hi, uint flags);
+  [StructLayout(LayoutKind.Sequential)] struct MSG {
+    public IntPtr w; public uint msg; public UIntPtr wp; public IntPtr lp; public uint time; public POINT at; public uint extra;
+  }
+  static string Shape(IntPtr cursor) {
+    if (cursor == IntPtr.Zero) return "none";
+    int[] ids = {32512,32513,32649,32644,32648,32514};
+    string[] names = {"arrow","ibeam","hand","ew","no","wait"};
+    for (int n=0; n<ids.Length; n++)
+      if (LoadCursorW(IntPtr.Zero, new IntPtr(ids[n])) == cursor) return names[n];
+    return "other";
+  }
+  public static string Cursor(uint app, IntPtr w) {
+    uint pid;
+    uint thread = GetWindowThreadProcessId(w, out pid);
+    if (thread == 0 || pid != app || !Ours(app)) throw new InvalidOperationException("test window lost focus");
+    var i = new CURSORINFO(); i.size = Marshal.SizeOf(typeof(CURSORINFO));
+    if (!GetCursorInfo(ref i)) throw new System.ComponentModel.Win32Exception();
+    string desktop = Shape(i.cursor);
+    if (desktop != "none" && desktop != "other") return desktop;
+    // A virtual desktop can suppress its global cursor. Read the actual
+    // cursor of the test window's input queue between input sequences.
+    MSG ignored;
+    PeekMessageW(out ignored, IntPtr.Zero, 0, 0, 0);
+    uint here = GetCurrentThreadId();
+    if (!AttachThreadInput(here, thread, true)) throw new System.ComponentModel.Win32Exception();
+    string local;
+    try { local = Shape(GetCursor()); }
+    finally {
+      if (!AttachThreadInput(here, thread, false)) throw new System.ComponentModel.Win32Exception();
+    }
+    if (local == "none") throw new InvalidOperationException("no cursor on the input queue, desktop flags " + i.flags);
+    return local + " (queue, desktop " + desktop + ", flags " + i.flags + ")";
+  }
   [DllImport("user32")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
   [DllImport("user32")] public static extern bool SystemParametersInfo(uint what, uint n, ref int v, uint how);
   public static List<IntPtr> Windows(uint pid) {
@@ -128,13 +165,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'char' { Ours; [K]::Key(0, [uint16]$c.unit, 4); [K]::Key(0, [uint16]$c.unit, 6) }
       'size' { [void][K]::SetWindowPos([IntPtr]$c.id, [IntPtr]::Zero, 0, 0, $c.width, $c.height, 0x16) }
       'show' { [void][K]::ShowWindow([IntPtr]$c.id, $c.how) }
-      'cursor' {
-        $i = New-Object K+CURSORINFO; $i.size = [Runtime.InteropServices.Marshal]::SizeOf($i); [void][K]::GetCursorInfo([ref]$i)
-        $out = 'other'
-        foreach ($n in @(@('arrow', 32512), @('ibeam', 32513), @('hand', 32649), @('ew', 32644), @('no', 32648), @('wait', 32514))) {
-          if ([K]::LoadCursor([IntPtr]::Zero, [IntPtr]$n[1]) -eq $i.cursor) { $out = $n[0] }
-        }
-      }
+      'cursor' { $out = [K]::Cursor($script:app, [IntPtr]$c.id) }
       'caret' {
         $p = [uint32]0; $t = [K]::GetWindowThreadProcessId([IntPtr]$c.id, [ref]$p)
         $i = New-Object K+GUITHREADINFO; $i.size = [Runtime.InteropServices.Marshal]::SizeOf($i); [void][K]::GetGUIThreadInfo($t, [ref]$i)
@@ -259,7 +290,7 @@ const eventually = async (what, ask) => {
   throw new Error(`${what}; last: ${JSON.stringify(last)}`);
 };
 
-const VK = { Back: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Escape: 27, Delete: 46 };
+const VK = { Back: 8, Tab: 9, Enter: 13, Shift: 0xa0, Control: 17, Escape: 27, Delete: 46 };
 const vk = (key) => VK[key] ?? key.toUpperCase().charCodeAt(0);
 const press = async (key, ...held) => {
   for (const h of held) await ps({ do: 'key', vk: vk(h), flags: 0 });
@@ -337,7 +368,7 @@ try {
     await press('Back');
     expect(await logged('keydown q KeyQ'), 'keydown of q');
     expect(await logged('keydown W KeyW'), 'keydown of shift w');
-    expect(await logged('keyup Shift ShiftLeft'), 'keyup of shift');
+    expect(await logged('keyup Shift ShiftLeft'), 'keyup of shift ' + JSON.stringify(await query('log')));
     await eventually('the text', async () => (await value('field')) === 'q' || value('field'));
   });
   await check('undo and redo', async () => {
@@ -370,14 +401,16 @@ try {
     await eventually('the text', async () => (await value('secret')) === 's3cret');
   });
   await check('cursor kinds', async () => {
-    const seen = [];
+    const seen = [], sources = [];
     for (const [y, want] of [[35, 'ibeam'], [115, 'hand'], [155, 'ew'], [330, 'arrow']]) {
       await move(100, y);
       await rest(150);
-      const got = await ps({ do: 'cursor' });
-      if (got !== want) seen.push(`${got} for ${want}`);
+      const got = await ps({ do: 'cursor', id: win.id });
+      sources.push(got);
+      if (got.split(' ')[0] !== want) seen.push(`${got} for ${want}`);
     }
     expect(seen.length === 0, seen.join(', '));
+    return sources.join(', ');
   });
   await check('a tooltip shows after a moment and goes', async () => {
     await move(400, 330);
@@ -389,13 +422,16 @@ try {
     await eventually('it gone', async () => (await count()) === before);
   });
   await check('a context menu opens and Escape closes it', async () => {
+    // The native renderer offers editing commands on a focused field.
+    await click(60, 35);
+    await eventually('field focus', () => query('document.activeElement.id === "field"'));
     const before = await count();
     await forget();
-    await click(400, 330, true);
+    await click(60, 35, true);
     await eventually('the menu', async () => (await count()) > before);
     await press('Escape');
     await eventually('it gone', async () => (await count()) === before);
-    expect(await logged('contextmenu '), 'no contextmenu event');
+    expect(await logged('contextmenu field'), 'no contextmenu event on the field');
   });
   await check('double click', async () => {
     await rest(700);
@@ -449,14 +485,16 @@ try {
       await query('scrollTo(0, 0)');
     });
     await check('a finger that rests opens the context menu', async () => {
+      await eventually('back at the top', () => query('scrollY === 0'));
       const before = await count();
       await forget();
-      await finger(0x10006, 450, 330);
-      await hold(450, 330, 900);
-      await finger(0x40000, 450, 330);
+      await finger(0x10006, 60, 35);
+      await hold(60, 35, 900);
+      await finger(0x40000, 60, 35);
       await eventually('the menu', async () => (await count()) > before);
       await press('Escape');
       await eventually('it gone', async () => (await count()) === before);
+      expect(await logged('contextmenu field'), 'no contextmenu event on the field');
     });
     await check('a finger drags after resting on what can be dragged', async () => {
       await rest(500);
@@ -484,9 +522,12 @@ try {
   });
   await check('minimize and restore', async () => {
     await forget();
-    await ps({ do: 'show', id: win.id, how: 6 });
-    await eventually('hidden', () => logged('visibility hidden'));
-    await ps({ do: 'show', id: win.id, how: 9 });
+    try {
+      await ps({ do: 'show', id: win.id, how: 6 });
+      await eventually('hidden', () => logged('visibility hidden'));
+    } finally {
+      await ps({ do: 'show', id: win.id, how: 9 });
+    }
     await eventually('visible', () => logged('visibility visible'));
   });
   await check('less motion follows the animations of Windows', async () => {

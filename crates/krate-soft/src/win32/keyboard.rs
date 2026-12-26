@@ -7,9 +7,9 @@ use krate_doc::{KeyPress, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use krate_native_renderer::window::{Mods, WindowEvent};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL,
-    VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT,
-    VkKeyScanExW,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+    ToUnicodeEx, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL,
+    VK_RMENU, VK_RWIN, VK_SHIFT, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageTime, MSG, PEEK_MESSAGE_REMOVE_TYPE, PM_NOREMOVE, PM_REMOVE, PeekMessageW, WM_CHAR,
@@ -39,6 +39,11 @@ pub fn mods() -> Mods {
     .filter(|(on, _)| *on)
     .map(|(_, bit)| bit)
     .sum()
+}
+
+fn scan_code(vk: u16) -> u16 {
+    // SAFETY: only reads the current keyboard layout.
+    unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) as u16 }
 }
 
 fn next_key(w: HWND, how: PEEK_MESSAGE_REMOVE_TYPE) -> Option<MSG> {
@@ -123,7 +128,8 @@ impl Keyboard {
     /// the queue, because the loop translates a message before it hands it out;
     /// they are taken here unless they have to `stay` for Windows.
     pub fn down(&self, w: HWND, wp: WPARAM, lp: LPARAM, stay: bool) -> Option<KeyPress> {
-        let (vk, stroke) = (VIRTUAL_KEY(wp.0 as u16), Stroke::new(lp.0));
+        let vk = VIRTUAL_KEY(wp.0 as u16);
+        let stroke = Stroke::for_key(vk.0, lp.0, scan_code)?;
         if self.is_made_up(w, vk, stroke) {
             return None;
         }
@@ -150,7 +156,8 @@ impl Keyboard {
     }
 
     pub fn up(&self, w: HWND, wp: WPARAM, lp: LPARAM) -> Option<KeyPress> {
-        let (vk, stroke) = (VIRTUAL_KEY(wp.0 as u16), Stroke::new(lp.0));
+        let vk = VIRTUAL_KEY(wp.0 as u16);
+        let stroke = Stroke::for_key(vk.0, lp.0, scan_code)?;
         if self.is_made_up(w, vk, stroke) {
             return None;
         }
@@ -164,8 +171,7 @@ impl Keyboard {
         Some(told(press.name()?, stroke, false))
     }
 
-    /// `WM_CHAR` without a key before it: another program or an input method wrote
-    /// it.
+    /// `WM_CHAR` from a Unicode packet, another program or an input method.
     pub fn written(&self, unit: u16) -> Vec<WindowEvent> {
         let text = self.halves.borrow_mut().join(&[unit]);
         if text.is_empty() || text.chars().any(char::is_control) {

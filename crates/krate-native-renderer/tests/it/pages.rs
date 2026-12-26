@@ -15,6 +15,35 @@ use krate_native_renderer::window::WindowEvent;
 use crate::paper::{play, play_with};
 
 #[test]
+fn minimizing_and_restoring_notify_the_document_once_per_transition() {
+    let page = r#"<script>
+        const changes = [];
+        document.addEventListener('visibilitychange', e => {
+            changes.push([document.visibilityState, document.hidden,
+                          e.target === document, e.isTrusted, e.bubbles, e.cancelable]);
+        });
+        </script>"#;
+    play(&[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        let state = "[document.visibilityState,document.hidden,changes]";
+        s.send(w, WindowEvent::Focus(false));
+        assert_eq!(s.query(v, state).as_deref(), Ok(r#"["visible",false,[]]"#));
+        s.send(w, WindowEvent::Visible(false));
+        s.send(w, WindowEvent::Visible(false));
+        assert_eq!(
+            s.query(v, state).as_deref(),
+            Ok(r#"["hidden",true,[["hidden",true,true,true,true,false]]]"#)
+        );
+        s.send(w, WindowEvent::Visible(true));
+        s.send(w, WindowEvent::Visible(true));
+        assert_eq!(
+            s.query(v, state).as_deref(),
+            Ok(r#"["visible",false,[["hidden",true,true,true,true,false],["visible",false,true,true,true,false]]]"#)
+        );
+    });
+}
+
+#[test]
 fn a_page_loads_with_its_style_and_talks_to_the_app() {
     let page = r#"<title>One</title><link rel=stylesheet href="/a.css"><p id=out></p><script>
         fetch('/echo', {method: 'POST', body: 'hello'}).then(r => r.text()).then(t => { el("out").textContent = t })

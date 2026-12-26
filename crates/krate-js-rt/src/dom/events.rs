@@ -423,7 +423,8 @@ impl<'g> Ctx<'g> {
             set(n, V::Num(*v));
         }
         let mods = data.get(4).copied().unwrap_or(0.0) as u32;
-        for (i, n) in ["altKey", "ctrlKey", "shiftKey", "metaKey"]
+        // Bit order of krate_doc::Payload::mods, shared by keys and pointers.
+        for (i, n) in ["shiftKey", "ctrlKey", "altKey", "metaKey"]
             .iter()
             .enumerate()
         {

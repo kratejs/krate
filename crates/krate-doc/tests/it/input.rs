@@ -180,6 +180,70 @@ fn tab_order_follows_tabindex() {
 }
 
 #[test]
+fn tab_from_a_focused_list_enters_its_first_stop() {
+    let html = r#"<button id="trigger">Show</button><button id="prev">Previous</button>
+        <ol tabindex="-1" id="list"><li id="item" tabindex="0">Saved</li></ol>
+        <button id="last">Last</button>"#;
+    let mut d = Doc::load(html, &Options::new("/nonexistent", "index.html"));
+    let list = d.select("#list").unwrap();
+    assert!(!d.tab_order().contains(&list));
+    for (mods, target) in [(0, "#item"), (MOD_SHIFT, "#prev")] {
+        d.focus(list);
+        assert_eq!(d.focused(), Some(list));
+        d.key_down("Tab", mods, false);
+        d.key_up("Tab", mods);
+        assert_eq!(d.focused(), d.select(target));
+    }
+}
+
+#[test]
+fn tab_from_a_negative_index_skips_ineligible_controls_in_both_directions() {
+    let html = r#"<button tabindex="1">First</button><button id="prev" tabindex="2">Back</button>
+        <input hidden><button disabled>Disabled</button><div tabindex="-2" id="anchor"></div>
+        <div inert><input></div><input type="hidden"><div style="display:none"><button>Hidden</button></div>
+        <button style="visibility:hidden">Hidden</button><button tabindex="-1">Skipped</button>
+        <button id="next" tabindex="4">Next</button><button id="later" tabindex="3">Later</button>
+        <button id="last">Last</button>"#;
+    let mut d = Doc::load(html, &Options::new("/nonexistent", "index.html"));
+    let anchor = d.select("#anchor").unwrap();
+    d.focus(anchor);
+    assert_eq!(d.focus_step(true), d.select("#prev"));
+    d.focus(anchor);
+    assert_eq!(d.focus_step(false), d.select("#next"));
+    // Once on a normal stop, positive indices again take precedence.
+    assert_eq!(d.focus_step(true), d.select("#later"));
+    assert_eq!(d.focus_step(false), d.select("#next"));
+    assert_eq!(d.focus_step(false), d.select("#last"));
+}
+
+#[test]
+fn tab_from_a_negative_index_uses_the_checked_radio_position() {
+    let html = r#"<button id="first">First</button>
+        <input type="radio" name="choice"><div id="anchor" tabindex="-1"></div>
+        <input type="radio" id="selected" name="choice" checked><button>Last</button>"#;
+    let mut d = Doc::load(html, &Options::new("/nonexistent", "index.html"));
+    let anchor = d.select("#anchor").unwrap();
+    d.focus(anchor);
+    assert_eq!(d.focus_step(false), d.select("#selected"));
+    d.focus(anchor);
+    assert_eq!(d.focus_step(true), d.select("#first"));
+}
+
+#[test]
+fn tab_from_a_focused_control_outside_the_flat_tree_uses_the_default_order() {
+    let html = r#"<button id="first">First</button>
+        <x-card><template shadowrootmode="open"><slot name="visible"></slot></template>
+        <button id="hidden" tabindex="-1">Unassigned</button></x-card>
+        <button id="last">Last</button>"#;
+    let mut d = Doc::load(html, &Options::new("/nonexistent", "index.html"));
+    let hidden = d.select("#hidden").unwrap();
+    d.focus(hidden);
+    assert_eq!(d.focus_step(false), d.select("#first"));
+    d.focus(hidden);
+    assert_eq!(d.focus_step(true), d.select("#last"));
+}
+
+#[test]
 fn focus_visible_only_from_keyboard() {
     let mut d = doc();
     let btn = d.select("#btn").unwrap();

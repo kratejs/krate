@@ -2059,10 +2059,10 @@ class Document extends Node {
     return this === documentTarget ? readyState : 'complete';
   }
   get visibilityState() {
-    return 'visible';
+    return this === documentTarget && documentHidden ? 'hidden' : 'visible';
   }
   get hidden() {
-    return false;
+    return this === documentTarget && documentHidden;
   }
   hasFocus() {
     return true;
