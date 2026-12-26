@@ -1,20 +1,18 @@
-# @krate/simple-docs-theme
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/simple-docs-theme
 
-A zero-JS docs theme for [Krate](https://github.com/kratejs/krate)'s `docs`
-plugin. Its chrome ships no client runtime: the color-theme switch and the
-mobile drawer compile to CSS signals, and the sidebar and mobile table of
-contents use native `<details>` disclosures and links. It has no client-side
-search UI. For the full shell with search, use `@krate/base-docs-theme`.
+A docs theme that sends no JavaScript to the browser.
+
+[![npm](https://img.shields.io/npm/v/@krate/simple-docs-theme?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/simple-docs-theme) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) · [CSS signals](https://krate.js.org/docs/core-concepts/css-signals/)
 
 ## Install
 
-```bash
+```sh
 npm install @krate/simple-docs-theme
 ```
 
-It needs `@krate/core` (for `docs()`) and `@krate/runtime` in the app.
-
-## Use
+## Example
 
 ```ts
 // krate.config.ts
@@ -32,9 +30,10 @@ export default defineConfig({
 });
 ```
 
-### Options
+The theme switch and the mobile menu work with CSS alone. It has no search box: for that, use
+[`@krate/base-docs-theme`](https://www.npmjs.com/package/@krate/base-docs-theme).
 
-`simpleDocsTheme(options)`:
+## Options
 
 | Option        | Description |
 | ------------- | ----------- |
@@ -52,12 +51,7 @@ export default defineConfig({
 | `@krate/simple-docs-theme/chrome`      | `SidebarNav`, `TOCNav`, `TOCAside`, `Breadcrumbs`, `PrevNext`, `SocialLinks`, `ThemeSwitch`. |
 | `@krate/simple-docs-theme/theme.css`   | The theme stylesheet. |
 
-## Docs
+---
 
-- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/)
-- [CSS signals](https://krate.js.org/docs/core-concepts/css-signals/)
-- [Creating plugins](https://krate.js.org/docs/guides/creating-plugins/)
-
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

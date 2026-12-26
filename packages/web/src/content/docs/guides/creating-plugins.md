@@ -27,11 +27,11 @@ TypeScript module that runs in the engine inside Krate, Opon.
 | `ServeResponse` | Request time, after a non-streaming response is buffered | Status, Headers, Body |
 
 Build hooks (`BeforeBuild`..`AfterBuild`) run during `krate build`. The two
-serve hooks run inside the dev server (`krate dev`) at request time - the
+serve hooks run inside the Krate server at request time - the
 same interceptor pipeline as middleware.
 
 Serve hooks are **non-streaming only**: `ServeResponse` runs on buffered
-responses; a streaming response (signalled by a `Flush()`) passes through
+responses; a streaming response passes through
 unchanged.
 
 ## JavaScript plugins (Opon)
@@ -39,7 +39,7 @@ unchanged.
 A community plugin is a plain JS/TS module executed inside Krate's embedded
 Opon runtime - no subprocess. It lives in local project code and is wired in
 from `krate.config.ts`. Modules may be `.js`, `.mjs`, `.cjs`, or TypeScript
-`.ts`/`.tsx` - esbuild transpiles TS before the bundle runs in Opon, and a
+`.ts`/`.tsx` - Krate transpiles TS before the bundle runs in Opon, and a
 plugin *directory* resolves `index.ts` as its entry point just like `index.js`:
 
 ```ts
@@ -144,8 +144,7 @@ export default function demoPlugin(options: DemoOptions = {}) {
 
 ### AST editing in JavaScript
 
-At `AfterParse`, `ctx.program` is the **kind-tagged AST document** (the same
-`astjson` encoding the Go SDK uses) - a fully traversable JSON tree where every
+At `AfterParse`, `ctx.program` is the **kind-tagged AST document**, a JSON tree where every
 node has a `kind` discriminator plus lowercase-cased fields (position is
 `{ line, col }`). Mutate it and return it as `ast`:
 
@@ -157,7 +156,7 @@ export const hooks = {
     // Depth-first search for a JSX text node.
     const walk = (node) => {
       if (!node || typeof node !== 'object') return null;
-      if (node.kind === ASTTypes.JSXText && node.value === 'GO-PLUGIN') return node;
+      if (node.kind === ASTTypes.JSXText && node.value === 'PLACEHOLDER') return node;
       for (const k in node) {
         for (const v of [].concat(node[k])) { const r = walk(v); if (r) return r; }
       }
@@ -170,9 +169,6 @@ export const hooks = {
 };
 ```
 
-- The AST is the exact same shape Go plugins receive - **JS plugins can do
-  everything Go plugins can**, just slower (the JSON round-trip climbs per
-  page; Go plugins mutate the live tree in-process).
 - Import **`ASTTypes`** (plus the `AstNode` / `AstKind` types and the
   `isAstKind(node, kind)` guard) from `@krate/plugin` instead of hard-coding
   `kind` strings: the object mirrors the compiler's node registry, so

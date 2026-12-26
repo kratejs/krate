@@ -1,13 +1,10 @@
-# @krate/components
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/components
 
-The built-in UI kit for [Krate](https://krate.js.org): accessible components in
-the style of shadcn/ui, written in TSX against the Krate runtime. Use it in
-Krate apps and docs sites; it is also what the default docs theme builds on.
+Accessible UI components for Krate, in the style of shadcn/ui.
 
-Interactive components (tabs, accordion, dialog, popover, and similar) are
-built on Krate's compiler-erased CSS signals, so they add no page JavaScript.
-A few (for example `Select`, `MultiSelect`, `Command`, `Tooltip`) use runtime signals or event
-handlers and hydrate on the page.
+[![npm](https://img.shields.io/npm/v/@krate/components?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/components) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Every component](https://krate.js.org/docs/reference/component-library/) · [Theming](https://krate.js.org/docs/guides/theming/) · [How they work without JavaScript](https://krate.js.org/docs/core-concepts/css-signals/)
 
 ## Install
 
@@ -15,9 +12,7 @@ handlers and hydrate on the page.
 npm install @krate/components @krate/runtime
 ```
 
-`@krate/runtime` is a peer dependency. Node 20 or newer.
-
-## Usage
+## Example
 
 ```tsx
 import { Button, Card, CardGrid, Tabs } from "@krate/components";
@@ -43,35 +38,26 @@ export default function Page() {
 }
 ```
 
-Compound components are used with dotted parts (`Tabs.Trigger`, `Dialog.Content`,
-`Table.Row`), and part `value`s must be literals so the compiler can wire them
-at build time. Importing from the root pulls in `tokens.css`; override
-`--krate-primary` to recolour.
+Tabs, accordions, dialogs and popovers add no JavaScript to the page. A few that need it, such as
+`Select`, `Command` and `Tooltip`, hydrate.
 
-## What is included
+## What is in it
 
-- Layout and content: `Sidebar`, `Card`, `CardGrid`, `LinkCard`, `LinkButton`, `Button`,
-  `Badge`, `Code`, `Aside`, `Alert`, `FileTree`, `Steps`, `Tabs`, `Table`, `VirtualList`,
-  `Breadcrumb`, `Pagination`, `ThemeToggle`, `Skeleton`, `Separator`, `ScrollArea`, `Avatar`.
-- Form controls: `Input`, `Textarea`, `Label`, `Form`, `Checkbox`, `RadioGroup`,
-  `Switch`, `Slider`, `Select`, `NumberField`, `FileUpload`, `OTPField`, `PasswordToggleField`, `Toggle`,
-  `ToggleGroup`.
-- Overlays and navigation: `Accordion`, `Collapsible`, `Dialog`, `AlertDialog`,
-  `Sheet`, `Popover`, `Tooltip`, `HoverCard`, `DropdownMenu`, `ContextMenu`,
-  `MenuBar`, `NavigationMenu`, `Command`, `CommandDialog`, `Toolbar`, `Toast`.
-- Functions for event handlers: `toast()` and `confirm()`.
+| For | What there is |
+|---|---|
+| **Layout and content** | `Alert`, `Aside`, `Avatar`, `Badge`, `Breadcrumb`, `Button`, `Card`, `CardGrid`, `Code`, `FileTree`, `LinkButton`, `LinkCard`, `Pagination`, `ScrollArea`, `Separator`, `Sidebar`, `Skeleton`, `Steps`, `Table`, `Tabs`, `ThemeToggle`, `VirtualList` |
+| **Forms** | `Checkbox`, `FileUpload`, `Form`, `Input`, `Label`, `NumberField`, `OTPField`, `PasswordToggleField`, `RadioGroup`, `Select`, `Slider`, `Switch`, `Textarea`, `Toggle`, `ToggleGroup` |
+| **Overlays and menus** | `Accordion`, `AlertDialog`, `Collapsible`, `Command`, `CommandDialog`, `ContextMenu`, `Dialog`, `DropdownMenu`, `HoverCard`, `MenuBar`, `NavigationMenu`, `Popover`, `Sheet`, `Toast`, `Toolbar`, `Tooltip` |
+| **Functions** | `toast()`, `confirm()` |
 
-Each component is also importable on its own through the subpath exports in
-`package.json`, for example `@krate/components/button` or
-`@krate/components/dialog`.
+## Good to know
 
-## Docs
+- Parts have dotted names: `Tabs.Trigger`, `Dialog.Content`, `Table.Row`.
+- The `value` of a part must be a literal, because the compiler connects the parts.
+- Set `--krate-primary` to change the colour.
+- Import one component alone with its own path: `@krate/components/button`.
 
-- [Component library](https://krate.js.org/docs/reference/component-library/) - every component and its props
-- [Theming components](https://krate.js.org/docs/guides/theming/)
-- [CSS signals](https://krate.js.org/docs/core-concepts/css-signals/) - how the zero-JS components work
-- [Built-in components](https://krate.js.org/docs/features/built-in-components/) - `Head`, `Link`, `Image` and others that need no import
+---
 
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

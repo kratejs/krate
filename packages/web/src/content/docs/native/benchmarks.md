@@ -6,14 +6,9 @@ description: Krate Native against Electron and Tauri on one small app - cold sta
 
 # Benchmarks
 
-> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). The harness runs on Linux,
-> macOS and Windows in CI. The numbers below were measured on Linux only, on a
-> shared developer machine (see [Caveats](#caveats)). Read them as a first data
-> point, not as a verdict.
-
-> **Numbers of the Go version.** Everything measured on this page was measured with
-> the shell of the Go version. Missing: the same table for this version. The harness
-> still builds its Krate app with the Go compiler.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). These Linux
+> measurements used the pre-0.7 Go shell on a shared machine. They do not
+> measure the Rust shell. See [Caveats](#caveats).
 
 The same small app is built three ways: a Krate Native app (TSX page plus a Go
 host function), an Electron app (the same page as HTML and JavaScript,
@@ -54,7 +49,7 @@ paint. Versions: Krate Native at commit `eecdafa0` with WebKitGTK 2.54 (Debian
 13 packages), Electron 45.3.1 (Chromium 156) packaged with electron-builder
 26.18.0, Go 1.26.1. Tauri is not in this table: the machine has no WebKitGTK
 development files, so the Tauri app could only be type-checked here (against the
-Windows target); CI builds and measures it.
+Windows target).
 
 | App | Cold start, median (range) | Idle memory, PSS, median (range) | Processes | Installer | On disk |
 |-----|---------------------------|----------------------------------|-----------|-----------|---------|
@@ -116,7 +111,7 @@ What this does and does not say:
 node packages/benchmark/native/bench.mjs --runs 5 --idle 5
 ```
 
-It builds the `krate` CLI and `krate-memtree`, then builds, packages and runs
+The historical harness builds the Go CLI and `krate-memtree`, then builds, packages and runs
 each app, and writes `results/native-bench-<os>-<arch>.json` and `.md`. Useful
 flags: `--apps krate,electron,tauri`, `--out <dir>`, `--skip-build`,
 `--no-package`.

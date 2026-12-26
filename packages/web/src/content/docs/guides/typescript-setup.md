@@ -6,7 +6,7 @@ description: Configure tsconfig for a Krate app and understand the generated typ
 
 # TypeScript Setup
 
-Krate compiles TSX itself (a Go lexer/parser), but you still get full editor
+Krate compiles TSX itself with Oxc, but you still get full editor
 types via a standard `tsconfig.json` plus generated declarations.
 
 ## tsconfig.json
@@ -80,7 +80,6 @@ Notes:
 |------|----------|
 | `.krate/types/routes.d.ts` | `StaticRoute`, `DynamicRoute`, `Route`, `RouteParams` |
 | `.krate/types/content.d.ts` | Typed entries for configured collections |
-| `.krate/types/**/*.krate.d.ts` | Go component declarations so `import { X } from "./x.go"` type-checks |
 | `.krate/gen/content.ts` | Build-time content data (`getCollection`) |
 
 Regenerate after adding pages or content:
@@ -89,8 +88,8 @@ Regenerate after adding pages or content:
 krate types
 ```
 
-For Go components, run `krate go:init` once - it adds `.krate/types` to your
-`tsconfig` `include` (see [Go Components](/docs/features/go-components/)).
+For desktop apps, add `"rootDirs": [".", ".krate/native/types"]` under
+`compilerOptions` to resolve generated Go and Rust host declarations.
 
 See [Typed Routes & Content](/docs/features/typed-routes/) for usage.
 
@@ -202,32 +201,9 @@ instead of `tsc`.
 
 ## How Krate compiles TypeScript
 
-Krate's own parser reads `.ts`/`.tsx` pages, layouts and components directly: it
-checks type syntax, leaves it out, and lowers the constructs that have runtime
-meaning the way esbuild does. A file it cannot handle that way is stripped with
-esbuild (built into the `krate` binary) first. Everything esbuild accepts is
-supported, including:
-
-- `enum`, `const enum` and `namespace` (lowered to plain objects)
-- constructor parameter properties (`constructor(private a: number)`)
-- `export =` and `import x = require("y")`
-- decorators (standard, or legacy when `experimentalDecorators` is set)
-- nested and conditional generics (`Map<string, Set<string>>`), generic
-  arrows (`<T,>(x: T) => x`), `satisfies` and `as const`
-
-Files with decorators, files that read an environment variable the build
-inlines, files with a class when `useDefineForClassFields` is `false`, and a few
-rare forms (for example an enum or namespace name reused for another binding, or
-a function declared inside a block) take the esbuild step. The result is the
-same, only slower for that file.
-
-Imports are elided the way `tsc` and esbuild do: `import type` and inline
-`type` specifiers are removed, and so is a named, default or namespace import
-that the module only uses in type positions (`import { Metadata } from
-"@krate/runtime/server"` used as `const metadata: Metadata`), with its whole
-declaration when no binding is left. An import the module never mentions is
-kept as written, for its side effects. `import type` remains the clearest way
-to write a type-only import.
+The Rust frontend parses TypeScript and JSX with Oxc. The build removes
+type annotations and emits JavaScript. Use `import type` for dependencies
+that only describe types. Run `krate typecheck` to check types across files.
 
 From your `tsconfig.json`, Krate honours `experimentalDecorators` and
 `useDefineForClassFields`. TypeScript syntax errors fail the build with the

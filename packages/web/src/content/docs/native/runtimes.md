@@ -187,21 +187,7 @@ Cross-building Node needs the target's node binary: set
 `KRATE_NODE_<OS>_<ARCH>` (for example `KRATE_NODE_LINUX_ARM64`). `KRATE_NODE`,
 `KRATE_BUN` and `KRATE_DENO` select the executable that does the compiling.
 
-The release pipeline calls one function:
-
-```go
-// package runtimes (packages/compiler/internal/native/runtimes)
-func BuildRelease(rt Runtime, bundle bool, target Target, outDir string, in ReleaseInput) (exePath string, err error)
-
-type ReleaseInput struct {
-    Entry       string   // .krate/native/host/<runtime>/host.mjs
-    Name        string   // executable base name; default krate-host-<runtime>
-    Version     string   // native.host.version
-    Permissions []string // native.permissions (Deno flags)
-}
-```
-
-`krate native build --release` calls it once per host child and target and
+For each host runtime and target, `krate native build --release`
 places the executables **next to the release binary**, not inside it:
 
 ```
@@ -214,9 +200,7 @@ dist-native/
 The embedded `app.json` names each child as `{"runtime": "node", "entry":
 "host/krate-host-node", ...}` with no `command`; the shell appends `.exe` on
 Windows and resolves `entry` relative to the directory of the running
-executable (an embedded app has no app directory). `shell.Main` starts the
-children from that embedded manifest exactly as `krate-shell` does in
-development, so there is no extra wiring in the generated main. Keep `host/`
+executable (an embedded app has no app directory). The shell starts each child from that manifest. Keep `host/`
 beside the executable when you move or package the app: `krate native package`
 copies every sibling of the executable listed in `report.json`, and the macOS
 `.app`, Linux archive and installer formats carry `host/` along.

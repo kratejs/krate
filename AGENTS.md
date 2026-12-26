@@ -18,30 +18,22 @@ under `packages/create-krate-app/templates/{react,krate}/AGENTS.md`.
 
 ## Build and verify
 
-Use the Go toolchain in `packages/compiler/go.mod` and the pnpm version in
-`package.json`. Use Node 22 or later for the standalone controls. The root
-package declares Node 20 as its minimum. From the repository root in a
-POSIX shell, build the workspace and candidate CLI.
+Use the Rust version in `Cargo.toml`, pnpm from `package.json` and Node 22
+or later for the standalone controls. Run from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
+cargo build --release -p krate-cli
+candidate="$PWD/target/release/krate-rs"
+"$candidate" build examples
 scratch="$(mktemp -d)"
-(cd packages/compiler && go build -o "$scratch/krate" ./cmd/krate)
-"$scratch/krate" build examples
-node scripts/collection-control.mjs "$scratch/krate" "$scratch/collections.json"
+node scripts/collection-control.mjs "$candidate" "$scratch/collections.json"
 ```
 
-To compare with a saved pre-change binary, set `BASELINE` to its absolute
-path and run the independent control from the same shell.
-
-```sh
-node scripts/standalone-control.mjs "$BASELINE" "$scratch/krate" "$scratch/standalone.json"
-```
-
-Use fresh report paths. Leave `KRATE_BINARY` unset when running the JS
-package resolution tests. The external Strata fixtures are optional.
-The two controls above run directly from this checkout.
+For a comparison, set `BASELINE` to a saved binary's absolute path and run
+`node scripts/standalone-control.mjs "$BASELINE" "$candidate" "$scratch/standalone.json"`.
+Use fresh report paths. Leave `KRATE_BINARY` unset for JS resolution tests.
 
 ## Reliability boundaries
 
@@ -61,94 +53,42 @@ The two controls above run directly from this checkout.
 
 ## Architecture
 
-Krate is a Go-native web framework. A single Go binary (`krate`) lexes, parses
-and bundles TSX into static HTML plus a small signal-based hydration runtime (about 22 KB gzipped for a counter
-page; production builds ship only the runtime features a site references), with
-optional SSR/ISR/streaming and JS/Go API routes served via Node (`node`/`bun`/
-`deno`) and Go sidecars. There is no required bundler/JS toolchain on the client:
-the compiler emits plain HTML/CSS/JS.
+The released CLI, compiler, server and native shell are Rust crates.
+The deprecated Go compiler in `packages/compiler` is no longer released.
+Go API routes still use its `goext` helpers. The Go SDK for native hosts
+lives in `packages/native`.
 
-Notable internal subsystems (`packages/compiler/internal/`):
-
-- `lexer`, `parser`, `astprint`, `astjson` - TSX/JSX front end and AST tooling.
-- `bundler`, `resolver`, `css`, `csssignals`, `irtree`, `renderer` - module
-  graph, CSS pipeline, IR, and codegen.
-- `build` - the build/dev/serve orchestration (`Builder`), server actions, dev watcher, SSR and
-  API sidecars, `krate inspect`/`check`, deploy adapters, `gitinfo`.
-- `jseval` - esbuild + embedded QuickJS (`modernc.org/quickjs`) evaluation, used
-  to run `krate.config.ts` and `tailwind.config.*` in-process (no `tsx`).
-- `diag`, `escape`, `config`, `check`, `mcp`, `plugin`/`pluginapi`, `deploy`.
-
-## Repository layout
-
-```
-packages/
-  compiler/            Go compiler + CLI (`krate`)
-    cmd/krate/         CLI entry point
-    internal/          lexer, parser, bundler, renderer, build, css, config,
-                       jseval, check, mcp, plugin, deploy, diag, escape, ...
-    ast/               AST types (public, used by pluginsdk)
-    pluginsdk/         Go plugin SDK
-  runtime/             @krate/runtime - signals, DOM, router, server renderer (TS)
-  components/          @krate/components - component library (TSX)
-  core/                @krate/core - npm CLI wrapper + platform binaries
-  plugin/              @krate/plugin - plugin authoring types (TS)
-  ts-plugin/           @krate/ts-plugin - TS language service plugin for editors
-  tsconfig/            @krate/tsconfig - shared tsconfig.json for apps
-  eslint-plugin/       @krate/eslint-plugin - ESLint rules for signals
-  base-docs-theme/     @krate/base-docs-theme - default docs theme
-  web/                 the krate.js.org docs site (also a build smoke test)
-  create-krate-app/    app scaffolder + templates
-  create-krate-docs/   docs-site scaffolder + templates
-  benchmark/           cross-framework build/API benchmark harness + fixtures
-examples/              example app used by integration tests
-scripts/               repo tooling (docs sync, platform packages, versioning)
-```
+- `crates/krate-cli` dispatches commands. `krate-config` reads project settings.
+- `krate-frontend` parses with Oxc. `krate-bundler`, `krate-ir`, `krate-renderer`
+  and `krate-css` compile pages. `krate-build` writes the site.
+- `krate-dev` watches projects. `krate-serve` serves builds and runs JS on
+  Node by default or on Bun, Deno or embedded Opon.
+- `krate-native*` and `krate-shell` build and run desktop apps.
+- `packages/runtime`, `packages/components` and `packages/core` contain the
+  browser runtime, components and npm CLI wrapper. `packages/web` is the docs site.
 
 ## Commands
 
 ```sh
-# From repo root:
-pnpm dev               # run the compiler in dev against examples/
-pnpm build             # sync docs + build every JS package
-pnpm test              # sync docs + JS (Vitest) tests + go test ./...
-pnpm test:js           # JS tests only (Vitest, per package)
-pnpm typecheck         # tsc --noEmit (TypeScript 7 via the typescript7 alias) across the TS packages
-pnpm lint              # oxlint over the repo (config: .oxlintrc.json)
-pnpm vet               # sync docs + go vet ./...
-pnpm sync:docs         # regenerate embedded framework docs
-pnpm check:docs        # fail if embedded docs are stale
-pnpm check:version     # fail if publishable package versions drift
-pnpm check:matrix      # verify compatibility claims and generated tables
-pnpm check:roadmap     # verify roadmap consistency
-pnpm check:release     # verify release metadata
-
-# From packages/compiler:
-go build ./...
-go test ./...                      # full suite (includes examples/ integration)
-go test -race -gcflags=all=-d=checkptr=0 ./internal/build ./internal/bundler
-KRATE_BUDGETS_UPDATE=1 go test ./internal/build -run TestOutputBudgets   # refresh per-route size budgets on purpose
-go vet ./...
-gofmt -l .                         # must be empty
-go test ./internal/conformance     # parser conformance corpus (test262, Babel JSX)
-go test ./internal/conformance -update   # re-baseline after parser fixes
-
-# Browser conformance (install once with `pnpm exec playwright install chromium firefox webkit`)
-KRATE_BROWSER=chromium go test ./internal/build -run 'TestBrowserConformance|TestTrimmedRuntimeBrowser' -v
+cargo test --workspace
+rustfmt --edition 2024 --config skip_children=true <files you changed>
+pnpm test:js
+pnpm typecheck
+pnpm lint
+pnpm sync:docs
+pnpm check:docs
+pnpm check:matrix
+pnpm check:roadmap
+pnpm check:version
+pnpm check:release
 ```
 
-The race command matches CI. It disables checkptr for the translated
-QuickJS code and keeps race detection enabled.
-
-`KRATE_REQUIRE_E2E=1` turns environment-missing test skips (Node, built runtime,
-docs) into hard failures. CI sets it on all OSes. Browser conformance runs only
-when `KRATE_BROWSER` is set; CI covers Chromium, Firefox, WebKit, and the
-supported Preact versions.
+The root `pnpm test` and `pnpm vet` still invoke Go. Use Cargo for Rust tests.
 
 The public compatibility matrix lives in
 `packages/web/src/data/compat-matrix.json`; `pnpm sync:docs` regenerates
 `packages/web/src/content/docs/guides/compatibility.md`. Run
-`pnpm check:matrix` after changing it; supported rows must reference a Go test,
+`pnpm check:matrix` after changing it; supported rows must reference a test,
 fixture, browser route, or CI job.
 
 ## CI
@@ -198,7 +138,7 @@ run passed, and syncs embedded docs before packaging binaries.
 
 ## Workflow
 
-- New compiler/lexer/parser/bundler/renderer/CSS behavior ships with **Go unit
+- New compiler/lexer/parser/bundler/renderer/CSS behavior ships with **Rust unit
   tests** (and, where relevant, a fixture under `examples/`).
 - New runtime or component behavior ships with a **Vitest** test
   (`packages/runtime/src/*.test.ts`, `packages/components/test/*.test.tsx`) - run
@@ -237,16 +177,10 @@ slower, busy, or has another clock.
 
 ## Conventions
 
-- **Errors:** use `internal/diag` (a `Diagnostic` carries `file:line:col` +
-  source + an actionable `Hint`). Prefer a specific hint over a bare error;
-  in the parser use `p.errWithMsg(msg, hint)`.
-- **Escaping:** all HTML/JS interpolation goes through `internal/escape`. Never
-  build HTML/JS strings from raw user content.
-- **Paths:** validate anything derived from content against the project root
-  (`pluginapi.WithinRoot`).
-- **Config:** new keys go in `internal/config` and are added to
-  `knownTopLevelKeys`/`knownNestedKeys` in `validate.go` and parsed in
-  `tsconfig.go`, so unknown-key warnings stay accurate.
+- **Errors:** use `krate-diag` with a source location and actionable hint.
+- **Escaping:** use the escaping helpers in `crates/krate-diag/src/escape.rs`.
+- **Paths:** validate paths derived from content against the project root.
+- **Config:** update the model, parsing, validation and schema in `crates/krate-config`.
 - **Comments:** plain ASCII text only. No box-drawing separators (`----`),
   arrows (`->`), smart quotes, emoji, or mojibake; no decorative banner lines.
   Write short, meaningful comments; omit them when the code is self-evident.

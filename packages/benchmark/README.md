@@ -1,10 +1,28 @@
-# @krate/benchmark
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> Benchmarks
 
-Benchmarks for Krate: build time, API throughput, and SSR page throughput
-versus other web frameworks. The results are rendered to `results/latest.md`
-(Markdown) and `results/latest.json` (machine-readable). The published scores
-live in `packages/web/src/data/benchmarks.json`, and the docs page
-[Framework benchmarks](https://krate.js.org/docs/guides/benchmarks/) is generated from it.
+Build time, page size and server speed of Krate and other frameworks. Private, never published.
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Results](https://krate.js.org/docs/guides/benchmarks/) · [Page load of migrated apps](https://krate.js.org/docs/guides/migration-page-load/)
+
+## Quick start
+
+```bash
+# full build + API matrix (installs dependencies on first run)
+pnpm --filter @krate/benchmark bench
+
+# individual commands (run from packages/benchmark)
+node src/run.mjs build            # build-time only
+node src/run.mjs api              # API throughput only
+node src/run.mjs ssr              # SSR page throughput only
+node src/run.mjs report           # print latest.md to stdout
+node src/run.mjs publish          # copy the latest full run into packages/web
+node src/run.mjs --help           # commands and options
+```
+
+The same commands exist as package scripts: `bench` (all), `bench:build`,
+`bench:api`, `bench:ssr`, `report` and `publish`.
 
 ## What's measured
 
@@ -65,24 +83,6 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
 - Network access on the first run (dependencies for every fixture are installed
   automatically). The SSR fixtures link the monorepo `@krate/runtime`, so run
   `pnpm build` at the repo root once before benchmarking.
-
-## Quick start
-
-```bash
-# full build + API matrix (installs dependencies on first run)
-pnpm --filter @krate/benchmark bench
-
-# individual commands (run from packages/benchmark)
-node src/run.mjs build            # build-time only
-node src/run.mjs api              # API throughput only
-node src/run.mjs ssr              # SSR page throughput only
-node src/run.mjs report           # print latest.md to stdout
-node src/run.mjs publish          # copy the latest full run into packages/web
-node src/run.mjs --help           # commands and options
-```
-
-The same commands exist as package scripts: `bench` (all), `bench:build`,
-`bench:api`, `bench:ssr`, `report` and `publish`.
 
 ## Publishing scores
 

@@ -1,12 +1,12 @@
 ---
 title: Styling
 order: 6
-description: Style pages with CSS Modules, a Go-native Tailwind, and a built-in CSS pipeline.
+description: Style pages with CSS Modules, built-in Tailwind, and a built-in CSS pipeline.
 ---
 
 # Styling
 
-Krate ships a CSS pipeline built into the compiler: CSS Modules, Go-native
+Krate ships a CSS pipeline built into the compiler: CSS Modules, built-in
 Tailwind, duplicate-declaration folding, minification, and `@import` inlining. No
 PostCSS or extra tooling is required.
 
@@ -59,7 +59,7 @@ export default function Card() {
 
 ## Tailwind CSS
 
-Krate's Tailwind is **Go-native** - no PostCSS, no Node at build time - and
+Krate's Tailwind is **built into the compiler** - no PostCSS, no Node at build time - and
 follows the **Tailwind v4 CSS-first** model.
 
 ```typescript
@@ -196,8 +196,7 @@ configure the generator, and **removes them from the shipped CSS**:
   body, in static and functional utilities alike; they are written as CSS
   nesting inside the class rule. Only `@theme` variables count for
   `--value(--spacing-*)` (Tailwind v3's numeric spacing scale is not a v4 theme
-  variable). Output is checked against Tailwind v4 in
-  `internal/css/testdata/tailwind_utility_golden.json`.
+  variable).
   `@custom-variant` supports the `(selector)` form, `@media`/`@supports`, and the
   block form with a chain of single nested rules ending in `@slot;`
   (`@media (hover: hover) { &:hover { @slot; } }`). A top-level

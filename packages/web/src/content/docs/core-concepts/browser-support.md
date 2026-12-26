@@ -88,7 +88,7 @@ the `User-Agent` string for accuracy.
 
 | Output | Target |
 |--------|--------|
-| Hydration chunks & workers | `es2020` (esbuild) |
+| Hydration chunks & workers | `es2020` |
 | Client runtime bundle (`krate-runtime.js`, `krate-hydrate.js`) | `es2020` |
 | Generated standalone pages | static HTML - no JS required to read |
 
@@ -107,5 +107,5 @@ interactive pages load the shared runtime chunk plus their page bundle. In
 
 To go below the ES2020 baseline, post-process the emitted `dist/` JS with your
 own transpiler/polyfill step (e.g. Babel + `core-js`) and add required
-polyfills to a global script in your layout `<Head>`. The compiler's Go-native
+polyfills to a global script in your layout `<Head>`. The compiler's built-in
 pipeline does not downlevel JavaScript.

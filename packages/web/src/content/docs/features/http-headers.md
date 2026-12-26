@@ -75,8 +75,7 @@ graceful fallback and the response carries `X-Krate-Error: render`.
 
 ## Static assets
 
-Static files under `public/` are served with Go's standard `http.FileServer`
-headers and content types derived from the file extension. Asset files in the
+Static files under `public/` have content types derived from the file extension. Asset files in the
 build output (`_krate/images/...`, hashed bundles under `chunks/`, etc.) are
 immutable per build, so they are safe to cache aggressively at the CDN layer.
 

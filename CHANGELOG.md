@@ -5,9 +5,10 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## 0.7.0-alpha.9 (unreleased)
+## 0.7.0-alpha.9 (2026-12-26)
 
-Two fixes for pages cached with `revalidate`. Update if a page of yours is cached and reads cookies or the query.
+A security fix for pages cached with `revalidate`, and API routes on scriptc. Update if a page of yours is cached and
+reads cookies or the query.
 
 ### Security
 
@@ -26,6 +27,8 @@ Two fixes for pages cached with `revalidate`. Update if a page of yours is cache
 - **API routes on scriptc** (experimental) are back: with `ssr.apiRuntime: "scriptc"`, `krate build` compiles the
   TypeScript routes that [scriptc](https://scriptc.dev) accepts into one native server. The others run on Node, with a
   warning that says why. The 0.7 alphas read the setting and ran every route on Node.
+- **Docs for 0.7.** The docs describe the Rust compiler, with a guide for
+  [upgrading from 0.6](https://krate.js.org/docs/guides/upgrading/#from-06-to-07). Every README is new.
 
 ### Changed
 

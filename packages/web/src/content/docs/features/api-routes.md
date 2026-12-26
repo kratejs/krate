@@ -265,7 +265,7 @@ on the Node and Bun sidecars alike:
 - `req.body`: parsed by content type: JSON (`{}` when empty) and
   `application/x-www-form-urlencoded` become objects, anything else is the
   text. An invalid JSON body is answered `400`, and a body over the limit
-  (1 MB by default) `413`.
+  returns `413`.
 - `res.status(code)`, `res.json(value)`, `res.send(value)` and
   `res.redirect([status,] url)` (307 by default).
 
@@ -296,7 +296,7 @@ Static route handlers support:
   optional `[[...slug]]` segments are expanded from `generateStaticParams()` and
   passed via `context.params` (which can be read directly or awaited).
 - **`ImageResponse`:** a `.tsx` handler returning `new ImageResponse(...)` from
-  `@krate/runtime/og` is drawn in pure Go at build time into PNG files.
+  `@krate/runtime/og` is drawn by the Rust compiler at build time into PNG files.
 - **Extensionless `Content-Type` headers and directory collisions:** when an
   output URL has no file extension (such as `/cards/intro` returning `image/png`
   or `/notes/intro` returning `text/markdown; charset=utf-8`), Krate records the
@@ -349,8 +349,8 @@ Krate reads the value when it builds the route, so it must be a constant
 positive whole number of seconds (`60` or `5 * 60`, at most 3600). Anything else
 (a variable, `0`, `1.5`) is ignored with a [`KR8601`](/docs/reference/diagnostics/#kr8601)
 warning and the route keeps the default. A route without `maxDuration` uses
-`KRATE_API_TIMEOUT` (a Go duration such as `45s`, default `30s`), which is also
-the default for routes that do not set one.
+`KRATE_API_TIMEOUT_MS` on the Rust server. Set a positive number of
+milliseconds, for example `45000` for 45 seconds. The default is `30000`.
 
 How each target applies it:
 
@@ -501,7 +501,7 @@ the module config, so unchanged routes skip `go build`. See
 
 You can run your own HTTP service (any language) and let Krate forward `/api/*`
 to it. Krate forwards the request first; if your service returns `404`, the
-request falls through to Krate's built-in Go and TypeScript routes, and finally to a
+request falls through to Krate's built-in API routes, and finally to a
 `404` if nothing matches. Because the sidecar sees the full path, it can own
 dynamic routes itself (`/api/users/123`, `/api/blog/2024/hello`) with no route
 declaration:

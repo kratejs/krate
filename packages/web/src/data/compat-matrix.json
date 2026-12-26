@@ -352,7 +352,7 @@
       "knownLimits": [
         "Caches are in memory per server process; multiple krate serve instances do not share them.",
         "Static (SSG) pages cannot be revalidated at runtime; revalidatePath reports them as skipped.",
-        "Tags are recorded for data read during the page render; region renders and Go components do not record tags."
+        "Tags are recorded for data read during the page render; region renders do not record tags."
       ],
       "diagnostics": [
         "KR8601",
@@ -792,7 +792,7 @@
       "knownLimits": [
         "ISR, region and data caches are per instance on serverless targets; revalidatePath/revalidateTag only reach the instance that handled the request (reported under skipped). Pass an isrStore to createKrateHandler to share the page cache.",
         "With middleware, Vercel and Netlify send every page request to the function, which serves prerendered HTML from the bundle (bundle size grows with static pages); assets keep going to the CDN. A public file without an extension is treated as a page there.",
-        "Legacy (req, res) API handlers, Go API routes, Go components, the API sidecar and community plugin serve hooks are not supported on serverless targets.",
+        "Legacy (req, res) API handlers, Go and Rust API routes, the API sidecar and community plugin serve hooks are not supported on serverless targets.",
         "Cloudflare bundles fail at build time for Node built-ins outside nodejs_compat (fs, vm, net, child_process)."
       ]
     },
@@ -1620,7 +1620,7 @@
         "windows": "supported"
       },
       "target": "Krate Native v1",
-      "summary": "krate native test builds the app like native dev, bundles the project's *.native.test.ts files with esbuild and runs them with node --test. The @krate/app/driver module launches the real shell (--dev) per test file with isolated data directories and drives pages over the dev control channel: evaluate, click, fill, press, text, waitFor, url, errors, calls of host functions and SDK ids, several windows and views, and injected tray, menu and shortcut events for app logic behind native events. Input is DOM-level; real operating-system input is out of scope.",
+      "summary": "krate native test builds the app like native dev, bundles the project's *.native.test.ts files with Rolldown and runs them with node --test. The @krate/app/driver module launches the real shell (--dev) per test file with isolated data directories and drives pages over the dev control channel: evaluate, click, fill, press, text, waitFor, url, errors, calls of host functions and SDK ids, several windows and views, and injected tray, menu and shortcut events for app logic behind native events. Input is DOM-level; real operating-system input is out of scope.",
       "tests": [
         "TestRunNativeTestRunsNodeWithEnvironment",
         "fixture:examples/native-tasks/tests/tasks.native.test.ts",
@@ -1942,7 +1942,7 @@
         "windows": "supported"
       },
       "target": "Krate Native round 3",
-      "summary": "A Go panic or fatal error in the shell or the Go host is written to a JSON report under the app's log directory (runtime/debug.SetCrashOutput, collected on the next launch), and a crashed or killed webview process is reported as an event and a report; krate/crash.* lists, reads and deletes reports, and can reload a crashed view automatically (at most three times in 30 seconds). WebKitGTK web-process-terminated, WKWebView webViewWebContentProcessDidTerminate: and WebView2 ProcessFailed.",
+      "summary": "The Rust shell records panics and collects pending crash logs from the Go host under the app's log directory, and a crashed or killed webview process is reported as an event and a report; krate/crash.* lists, reads and deletes reports, and can reload a crashed view automatically (at most three times in 30 seconds). WebKitGTK web-process-terminated, WKWebView webViewWebContentProcessDidTerminate: and WebView2 ProcessFailed.",
       "tests": [
         "TestRealCrashBecomesAReport",
         "TestIDsCannotEscapeTheDirectory",

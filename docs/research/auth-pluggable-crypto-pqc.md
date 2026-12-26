@@ -381,7 +381,7 @@ deliberately small.
 | Experimental native APIs change | Capability detection at startup, differential tests across providers in CI |
 | Algorithm downgrade | Config allowlists, algorithm bound to key, no header-driven selection |
 | JOSE ML-KEM names change | Private envelope by default, JWE form flagged experimental |
-| Declarative config drift | New `auth.crypto` keys also go into `compiler/internal/config/auth.go` and its validation |
+| Declarative config drift | New `auth.crypto` keys also go into `crates/krate-config/src/auth.rs` and its validation |
 
 Testing needs known-answer vectors (NIST ACVP and Wycheproof for ML-KEM and
 ML-DSA), cross-provider differential tests, and a byte-identical check on

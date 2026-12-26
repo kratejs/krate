@@ -178,4 +178,4 @@ The tests open real windows, so the machine needs a desktop session.
   have an interactive desktop; run `krate native test` directly. Windows needs
   the WebView2 runtime, which hosted runners include.
 - The Go host code is compiled during the build, so the job needs a Go toolchain
-  when the app has Go host code.
+  when the app has Go host code. Install Rust for apps with Rust host code.

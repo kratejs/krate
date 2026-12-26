@@ -263,7 +263,7 @@ the build does not model, the build warns with
 [KR8358](/docs/reference/diagnostics/#kr8358): the value is empty in the HTML
 and the page hydrates only to compute it.
 
-A constrained JavaScript-engine fallback handles pure built-ins that the Go
+A constrained JavaScript-engine fallback handles pure built-ins that the Rust
 constant interpreter does not model, such as `new Array(...)`. The fallback only
 runs after a purity check and only when every identifier in the expression is a
 known local value or an allowed global.

@@ -1,14 +1,10 @@
-# @krate/runtime
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/runtime
 
-The client runtime for [Krate](https://krate.js.org): signals, DOM binding and
-hydration, the SPA router, resources and context. It also carries the
-server-side pieces that run in Krate's SSR and API sidecars (request helpers,
-cache invalidation, the request handler).
+Signals, the router, and the server helpers of Krate.
 
-Most apps use it indirectly: the compiler turns TSX into static HTML plus a
-small hydration bundle that calls into this package, and production builds ship
-only the runtime features a site references. You import it directly when you
-write reactive state, use router hooks, or call server-side helpers.
+[![npm](https://img.shields.io/npm/v/@krate/runtime?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/runtime) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Runtime API](https://krate.js.org/docs/reference/runtime-api/) · [Reactivity](https://krate.js.org/docs/core-concepts/reactivity/) · [React compatibility](https://krate.js.org/docs/guides/react-compatibility/)
 
 ## Install
 
@@ -16,9 +12,9 @@ write reactive state, use router hooks, or call server-side helpers.
 npm install @krate/runtime
 ```
 
-New projects get it from `npx create-krate-app@latest`. Node 20 or newer.
+New projects have it already. Needs Node 20 or newer.
 
-## Usage
+## Example
 
 ```tsx
 import { createSignal, createEffect, createMemo } from "@krate/runtime";
@@ -36,7 +32,10 @@ export default function Counter() {
 }
 ```
 
-Server-side helpers live in subpath exports:
+React code works too: `useState` and `useEffect` from `react` compile to the same signals. A page
+gets only the parts of this package that it uses.
+
+On the server:
 
 ```tsx
 import { cookies, notFound } from "@krate/runtime/server";
@@ -49,23 +48,19 @@ export default async function Post({ params }) {
 }
 ```
 
-## What it exports
+## What is in it
 
-The root export (`@krate/runtime`) covers:
+| For | What there is |
+|---|---|
+| **State** | `createSignal`, `createMemo`, `createEffect`, `createReducer`, `onMount`, `onCleanup`, `untrack` |
+| **State without JavaScript** | `createCSSToggle`, `createCSSChoice`, `createCSSGroup`, `createCSSFlags`, `createCSSRange`, `createCSSStack` |
+| **Data** | `createResource`, `createContext`, `getFormStatus`, `requestFormReset` |
+| **Router** | `navigate`, `useRouter`, `usePathname`, `useParams`, `useSearchParams`, `redirect`, `notFound` |
+| **Class names** | `clsx`, `cn`, `cva`, `Slot` |
+| **DOM** | `h`, `mount`, `hydrate`, `insert` |
 
-- Reactivity: `createSignal` (with an optional `persist` option),
-  `createEffect`, `createMemo`, `createReducer`, `createRoot`, `onMount`,
-  `onCleanup`, `untrack`, and the zero-JS CSS state primitives
-  (`createCSSChoice`, `createCSSToggle`, `createCSSFlags`, `createCSSGroup`,
-  `createCSSRange`, `createCSSStack`).
-- DOM: `h`, `mount`, `hydrate`, `insert`, plus the JSX runtime.
-- Router and navigation: `navigate`, `usePathname`, `useSearchParams`,
-  `useParams`, `useRouter`, `redirect`, `notFound`.
-- Data and state: `createResource`, `createContext`, and the form/action
-  helpers `getFormStatus`, `requestFormReset`.
-- Class helpers: `clsx`, `cn`, `cva`, `Slot`.
-
-Subpath exports (see `exports` in `package.json`):
+<details>
+<summary><b>Subpath exports</b></summary>
 
 | Subpath | Purpose |
 |---|---|
@@ -80,15 +75,9 @@ Subpath exports (see `exports` in `package.json`):
 The server-handler and adapter subpaths are compiler-facing; app code rarely
 imports them.
 
-## Docs
+</details>
 
-- [Runtime API](https://krate.js.org/docs/reference/runtime-api/) - every root export
-- [Reactivity](https://krate.js.org/docs/core-concepts/reactivity/)
-- [Async server components](https://krate.js.org/docs/features/server-components/)
-- [Caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/)
-- [Testing](https://krate.js.org/docs/guides/testing/)
-- [React compatibility](https://krate.js.org/docs/guides/react-compatibility/)
+---
 
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
