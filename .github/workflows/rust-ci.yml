@@ -468,7 +468,9 @@ jobs:
 
       # Keep this invocation separate so Cargo cannot enable QuickJS through the shell.
       - name: Test the renderer without a script engine
-        run: bash scripts/ci-native-tests.sh engine-free 17 cargo test --locked -p krate-native-renderer --no-default-features --lib --
+        run: |
+          bash scripts/ci-native-tests.sh engine-free 17 cargo test --locked -p krate-native-renderer --no-default-features --lib --
+          grep -Fxq 'script::engine_free_pages_keep_history_and_reject_scripts' shots/engine-free.passed
 
       - name: Build the tests and the shell
         run: |

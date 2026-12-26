@@ -326,6 +326,10 @@ async function main() {
           fail(`${name} --doctor did not print JSON: ${err.message}`);
         }
         if (report.schema !== 1) fail(`${name} --doctor reported schema ${report.schema}`);
+        // The system may lack the webview runtime, but all shipped shells
+        // must have the platform backend linked, including the lean variant.
+        if (!report.webview?.name) fail(`${name} was built without the system webview`);
+        if (name === nativeShell && !report.renderers?.native) fail(`${name} was built without the native renderer`);
       }
       const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
       let found;

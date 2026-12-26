@@ -14,7 +14,7 @@ test('a weak version is no need', () => {
 test('the shells are the ones krate looks for', () => {
   const source = readFileSync(new URL('../crates/krate-native/src/app/shell.rs', import.meta.url), 'utf8');
   const named = [...source.matchAll(/\((true|false), (true|false)\) => "(krate-shell[a-z-]*)"/g)];
-  const wanted = named.map(([, ts, db, name]) => ({ name, features: [...(ts === 'true' ? ['typescript'] : []), ...(db === 'true' ? ['sqlite'] : [])] }));
+  const wanted = named.map(([, ts, db, name]) => ({ name, features: ['webview', ...(ts === 'true' ? ['typescript'] : []), ...(db === 'true' ? ['sqlite'] : [])] }));
   assert.deepEqual(wanted, shells);
   assert.equal(new Set(programs).size, 6);
   assert.ok(source.includes(`const NATIVE: &str = "${nativeShell}"`));

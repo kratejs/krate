@@ -26,10 +26,10 @@ export const platforms = [
  * names are those of `Parts` in crates/krate-native/src/app/shell.rs.
  */
 export const shells = [
-  { name: 'krate-shell', features: ['typescript', 'sqlite'] },
-  { name: 'krate-shell-ts', features: ['typescript'] },
-  { name: 'krate-shell-db', features: ['sqlite'] },
-  { name: 'krate-shell-lean', features: [] },
+  { name: 'krate-shell', features: ['webview', 'typescript', 'sqlite'] },
+  { name: 'krate-shell-ts', features: ['webview', 'typescript'] },
+  { name: 'krate-shell-db', features: ['webview', 'sqlite'] },
+  { name: 'krate-shell-lean', features: ['webview'] },
 ];
 
 /** The shell with the native renderer, which shows pages without a webview. */

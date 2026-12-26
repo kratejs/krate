@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds the per-platform binary packages (@krate/core-<platform>) that
- * @krate/core depends on. Each holds the compiler (bin/krate) and the four
- * shells of Krate Native (bin/krate-shell and its variants) side by
+ * @krate/core depends on. Each holds the compiler (bin/krate), four
+ * webview shells and krate-shell-native side by
  * side; the compiler looks for the shells next to itself.
  *
  * These packages are intentionally NOT committed to git and live OUTSIDE the

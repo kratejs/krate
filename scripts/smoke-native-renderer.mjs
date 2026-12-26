@@ -117,7 +117,7 @@ async function launch(program, phase, dir, evidence) {
     assert.ok(idleRssKiB > 0);
     const key = (...codes) => tool(join(dir, 'input'), pid, ...codes);
     const x = (...args) => tool('xdotool', ...args);
-    const id = mac ? key() : x('search', '--onlyvisible', '--name', '^Krate Smoke Note$');
+    const id = mac ? key() : x('search', '--sync', '--onlyvisible', '--name', '^Krate Smoke Note$');
     assert.match(id, /^\d+$/);
     if (!mac) x('windowactivate', '--sync', id);
     if (phase === 'save') {
