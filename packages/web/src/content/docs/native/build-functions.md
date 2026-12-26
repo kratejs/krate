@@ -66,7 +66,7 @@ function without calling it (passing it, aliasing it, a namespace import,
 
 ## How they are evaluated
 
-- TypeScript build functions are bundled with esbuild together with the
+- TypeScript build functions are bundled with the
   modules they import and run in a bare Opon VM: the ECMAScript built-ins,
   no `fetch`, timers, file system, `process`, or the SDK. Methods that depend
   on the locale or time zone (`toLocaleString`, `Date#toString`, ...) throw, so

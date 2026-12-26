@@ -206,16 +206,14 @@ Ids: `krate/crash.list`, `krate/crash.read`, `krate/crash.delete`,
 A report is a JSON file under `<logDir>/crashes` (`os.logDir()`), with `id`,
 `kind` (`panic`, `fatal` or `webview`), `time`, `reason`, `appId`,
 `appVersion`, `os`, `arch`, `osVersion`, `goVersion`, `shellVersion`,
-`process` (`shell`, `host` or `webview`), `window`, `view` and the Go `stack`.
+`process` (`shell`, `host` or `webview`), `window`, `view` and the `stack`.
 At most 50 are kept. Nothing is sent anywhere; uploading is the app's job.
 
-- **Go panics and fatal errors** end the process before any code can run, so the
-  shell and the Go host child ask the runtime to copy its crash output to
-  `pending-<pid>.log` (`runtime/debug.SetCrashOutput`). The next
-  `listCrashReports()` (or the shell, when the Go host child exits) turns the log of
-  a dead process into a report, and a crash of the child while the shell runs
-  also raises a crash event. A crash of the shell itself is therefore reported
-  on the next launch, never live.
+- **Shell crashes** are available on the next launch. The Rust shell writes
+  a report for an unhandled panic. A fatal signal can leave a pending log.
+- **Go host crashes** leave a `pending-<pid>.log` through
+  `runtime/debug.SetCrashOutput`. The shell collects the log when the child
+  exits or when the app next lists reports.
 - **Webview process crashes** are reported at once, as an event and a report:
   WebKitGTK `web-process-terminated`, `WKWebView`
   `webViewWebContentProcessDidTerminate:`, WebView2 `ProcessFailed` (render and

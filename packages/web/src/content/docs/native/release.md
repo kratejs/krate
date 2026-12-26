@@ -20,7 +20,7 @@ krate native build --release --target windows/amd64,darwin/arm64,linux/arm64
 
 | Flag | Meaning |
 |------|---------|
-| `--release` | Make executables. The shells are compiled ahead, so this needs no toolchain; an app with Go host code needs Go, which compiles that code. |
+| `--release` | Make executables. The shell is prebuilt. Install Go for Go host code or Rust for Rust host code. |
 | `--target <os>/<arch>` | `windows`, `darwin` (or `macos`) and `linux`, with `amd64` or `arm64`. Repeat the flag or separate targets with commas. One machine builds all of them. Default: this machine. |
 | `--arch universal` | Build for both processors when a target is for macOS. |
 | `--out <dir>` | Output directory. Default `dist-native`. |
@@ -58,7 +58,7 @@ where `codesign` refuses data there, it is part of the image, and the file gets 
 ad hoc signature that Apple silicon asks for. Signing with your own certificate
 works on all of them, because a signature covers the archive too.
 
-**Go host code** is a program of its own, which runs beside the shell as it does in
+**Go host code** runs as a program of its own, which runs beside the shell as it does in
 development. In the file of a release it travels in the archive. The first start
 writes it to the app's cache directory, under a name made of its SHA-256, and each
 start checks that hash. An installed app does not need that: `krate native package`
@@ -229,14 +229,10 @@ runs the app in browser mode and prints its URL; `--out <file>` writes the
 profile elsewhere (`--memory` measures memory instead; see
 [Measuring memory](#measuring-memory)).
 
-Commit the file: every later `--release` build finds it and passes `-pgo=<file>`
-to the compiler of the Go host, typically a few percent faster at the cost of a
-longer compile. The shell is compiled ahead and TypeScript host code is
-interpreted, so neither has anything of a profile: for an app without Go host
-code the command stops with `KR7214`. A configured `native.release.pgo` that does
-not exist is a note, not an error. Without a profile nothing changes.
-
-Missing: the Go version profiled the shell and Opon as well.
+Later release builds pass the profile to the Go compiler with `-pgo`.
+The profile applies only to Go host code. Without it, `krate native profile`
+stops with `KR7214`. A configured profile file that does not exist produces
+a note and the release build continues without it.
 
 ## Measuring memory
 

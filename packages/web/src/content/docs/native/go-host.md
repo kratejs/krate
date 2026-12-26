@@ -67,9 +67,7 @@ The module id is the path of the `.go` file from the project root, without its
 extension: `src/lib/tasks.go` has the id `src/lib/tasks`, and `List` is called
 as `src/lib/tasks.List`. The glue lives inside your Go module, so it can import
 the package and its internal packages. The stubs replace the `.go` file in the
-UI bundle only; no Go code or Go type reaches the webview. A Go component
-(`*.server.go`, `*.runtime.go`, `//krate:component`) imported from the same file
-keeps its web behavior.
+UI bundle only; no Go code or Go type reaches the webview.
 
 ## The Go host binary
 

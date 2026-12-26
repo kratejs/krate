@@ -35,10 +35,9 @@ first (the Go host binary, bundled runtimes), then the `.app`, each with
 `--timestamp=none`.
 
 **Entitlements** are generated next to the package as `entitlements.plist`, or
-pass `--entitlements <file>`. A WKWebView app needs none: the page's JavaScript
-and its JIT run in Apple's WebContent process, and the embedded Opon host
-and the Go runtime do not JIT. If `native.host.runtime` is `node`, `bun` or
-`deno` the file gets `com.apple.security.cs.allow-jit` and
+pass `--entitlements <file>`. The webview runs page JavaScript in Apple's WebContent
+process. If the host runtime or a host child uses Node, Bun or Deno,
+the file gets `com.apple.security.cs.allow-jit` and
 `allow-unsigned-executable-memory`, which their JIT needs under the hardened
 runtime. The app is not sandboxed by default, so the network client
 entitlement is not added.

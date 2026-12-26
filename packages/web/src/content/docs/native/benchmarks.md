@@ -6,14 +6,9 @@ description: Krate Native against Electron and Tauri on one small app - cold sta
 
 # Benchmarks
 
-> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). The harness runs on Linux,
-> macOS and Windows in CI. The numbers below were measured on Linux only, on a
-> shared developer machine (see [Caveats](#caveats)). Read them as a first data
-> point, not as a verdict.
-
-> **Numbers of the Go version.** Everything measured on this page was measured with
-> the shell of the Go version. Missing: the same table for this version. The harness
-> still builds its Krate app with the Go compiler.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). These Linux
+> measurements used the pre-0.7 Go shell on a shared machine. They do not
+> measure the Rust shell. See [Caveats](#caveats).
 
 The same small app is built three ways: a Krate Native app (TSX page plus a Go
 host function), an Electron app (the same page as HTML and JavaScript,

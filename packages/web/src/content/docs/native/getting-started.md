@@ -59,7 +59,8 @@ The build
 1. loads the config and runs the same checks as `krate native check`; any error
    stops the build, and nothing is written;
 2. splits host code from the UI: TypeScript host code becomes `host/host.js`, Go
-   host code gets generated glue and becomes `gohost/krate-gohost`;
+   host code becomes `gohost/krate-gohost` and Rust host code becomes
+   `rusthost/krate-rusthost`;
 3. prerenders every route into `dist/`;
 4. works out the SDK permissions the code needs ([derived permissions](/docs/native/release/#derived-permissions)) and
    writes [`app.json`](/docs/native/app-json/) with them.
@@ -67,7 +68,7 @@ The build
 | Flag | Meaning |
 |------|---------|
 | `--out <dir>` | Output directory; the app is `<dir>/app`. Default `dist-native`. |
-| `--target <os>/<arch>` | Platform of the Go host: `linux`, `darwin` (or `macos`), `windows`, with `amd64` or `arm64`. Default: this machine. Go cross-compiles with `CGO_ENABLED=0`. |
+| `--target <os>/<arch>` | Target platform: `linux`, `darwin` (or `macos`), `windows`, with `amd64` or `arm64`. Default: this machine. Go cross-compiles with `CGO_ENABLED=0`. |
 | `--release` | Make one executable per `--target` instead (comma-separated or repeated): `dist-native/<os>-<arch>/<productName>`. See [Release builds](/docs/native/release/). |
 | `--shell <path>` | The shell for the distributable. Without it the shell is `$KRATE_SHELL`, or the `krate-shell` next to the `krate` executable, which is for this machine only. |
 
