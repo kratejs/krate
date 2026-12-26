@@ -84,7 +84,7 @@ krate deploy --target cloudflare  # _redirects (+ _headers)
 krate deploy --target vercel      # vercel.json at the project root
 krate deploy --target gh-pages    # .nojekyll + 404.html
 krate deploy --target docker      # Dockerfile + .dockerignore (server hosting)
-krate deploy --target node        # dist/.krate/server/server.mjs (plain Node, no Go binary)
+krate deploy --target node        # dist/.krate/server/server.mjs (plain Node, no Krate binary)
 ```
 
 Projects with server features also deploy to `vercel`, `netlify` and `cloudflare`
@@ -394,8 +394,7 @@ With it the revalidation warning above does not apply.
 
 `krate deploy` fails, naming the feature and suggesting `--target docker`, for
 anything that cannot run in JavaScript: Go and Rust API routes (`src/api/*.go`,
-`src/api/*.rs`), Go
-components rendered at request time, a custom API sidecar (`api.sidecar`),
+`src/api/*.rs`), a custom API sidecar (`api.sidecar`),
 `compat.userAgent`, and community plugins (they may use serve hooks). Legacy
 `(req, res)` API handlers are not supported by the portable server: export
 named `GET`/`POST` handlers.
@@ -553,7 +552,7 @@ server-action origin check see the original scheme, host and client address.
 The client address is the `X-Forwarded-For` entry `server.trustedProxies` hops
 from the right (default 1), never an entry the client put at the front. Krate
 appends the address of the proxy that connected to it once, and pages, middleware,
-and Node, Go and scriptc API routes all see that same header: behind one proxy, a
+and Node, Go and Rust API routes all see that same header: behind one proxy, a
 handler reads the client as the second entry from the right.
 
 ### Proxy trust on the serverless targets
@@ -590,7 +589,7 @@ AES-256-GCM (encrypted and authenticated), and an unsealed, tampered or forged
 one is never read. `krate start` uses a per-process secret; set
 `KRATE_FLASH_SECRET` to a random string of at least 32 bytes to share the key
 between instances (replicas behind a load balancer, serverless instances). It is
-read by the Go host, the Node action sidecar and the portable handler, so a cookie
+read by the Rust server, the Node action sidecar and the portable handler, so a cookie
 one instance wrote is accepted by the others. When it is not set:
 
 - the Node target and `krate start` seal with a random per-process key (no-JS
@@ -647,14 +646,11 @@ steps:
 
 ## Notes
 
-- **Pagefind (default)** - the recommended `search.engine: "pagefind"` backend
+- **Pagefind** - the recommended `search.engine: "pagefind"` backend
   writes a `pagefind/` bundle at build time as a set of static assets. Pagefind
   fetches its index chunks at search time, so it needs no special
   `Content-Type`, but the files must be deployed as-is.
-- **docfind WASM** - if you use `search.engine: "docfind"` (also what dev builds
-  use), the search module (`docs/search/docfind_bg.wasm`) is a static asset; make
-  sure your host serves `.wasm` with `Content-Type: application/wasm`. Most hosts
-  do by default; the search UI falls back to the JSON index if not.
+- **JSON search** - include `docs/data/search-index.json` in the deployment.
 - **Trailing slashes** - routes are emitted as directory index files
   (`/docs/foo/index.html`), so both `/docs/foo` and `/docs/foo/` work on hosts
   with clean-URL rewriting.

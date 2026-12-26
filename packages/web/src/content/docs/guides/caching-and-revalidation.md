@@ -10,8 +10,8 @@ Krate caches request-time work in three places:
 
 | Cache | Holds | Lives in |
 |-------|-------|----------|
-| ISR page cache | The rendered body of each ISR page variant (route + params + query) | SSR renderer (one per worker), or a [shared cache](#sharing-caches-between-instances) |
-| Region cache | Rendered dynamic regions (Suspense/runtime components, Go regions) | SSR renderer and Go host |
+| ISR page cache | The rendered body of each ISR page variant (route and params) | Krate server memory |
+| Region cache | Rendered dynamic regions (Suspense/runtime components) | Krate server memory |
 | Data cache | `unstable_cache` results and `fetch` responses requested with cache options | Each server process, or each engine when it runs on [Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon), or a shared cache |
 
 `@krate/runtime/cache` (also re-exported from `@krate/runtime/server`) is the
@@ -23,56 +23,18 @@ import { revalidatePath, revalidateTag, unstable_cache, unstable_noStore } from 
 
 ## What keys a cached entry
 
-An ISR page is cached per route + params, plus only the query keys its render read
-(`searchParams`, `useSearchParams`-style accessors): `/blog?utm_source=x` and a
-random `?zz=1` share the entry of `/blog` unless the page looks at them, and a
-page that enumerates the query is keyed by all of it. Regions work the same way,
-for async server components and for runtime component bundles alike: the render
-sees `props.query` through a view that records the keys it touches. Until a render
-has shown what a page or region reads, a request that carries a query renders
-instead of being answered from the cache (a restart, or an evicted record, costs
-one render), so an entry is never matched to a query it was not made for.
+The Rust server keys ISR entries by route and path parameters. Do not rely
+on query strings to separate variants. Use distinct paths or request-time SSR
+for pages that show different content for different query values.
 
-The caches are bounded by entries (`ssr.maxCacheSize`, 512 by default) and by
-memory (`ssr.cacheMemory`, 64 MB per process by default, half of it for pages)
-with a segmented LRU:
-a new entry starts in a probation segment and is promoted by its first hit, so a
-client requesting thousands of one-off variants (any slug renders on an open
-`[param]` route) only churns probation and cannot flush the pages and regions that
-were requested twice. Unknown params still render; nothing 404s because of the
-cache.
-
-A Go region (`*.runtime.go` with `// krate:revalidate`) is keyed on what the
-component **read** of its `kr.Request`: `r.Header(name)`, `r.Cookie(name)`,
-`r.QueryValue(name)` and `r.Param(name)` record the names they were asked for (like
-the `Vary` header of a response), and the entry is keyed on the values of those
-names only. A cookie or header the component never reads cannot split the cache,
-and one it reads always does, so two visitors with different cookies never share a
-render. A component that reads the `Headers`, `Query`, `Params`, `Method` or `URL`
-fields, or passes the `Request` to another function, cannot be recorded: its
-renders are keyed on the whole request (every header included, so only an
-identical request hits). A component without a `kr.Request` parameter shares one
-entry.
+The cache limits both entry count and bytes. It evicts the least recently used
+entries first. Concurrent misses for one page share a render.
 
 ## When an ISR page is first rendered
 
-Next.js renders an ISR page at build time and serves that baked page until it
-is regenerated. Krate does not serve the build's HTML for an ISR page:
-
-- `krate build` renders the initial HTML only for the entries of
-  `generateStaticParams`, and writes it into the page's static file. A request
-  does not use it: it goes to the SSR renderer. A page with no
-  `generateStaticParams` is not rendered at build; its file is the layout around
-  an empty page region.
-- The first request that finds no cache entry renders the page. That is the
-  first request after a deploy, and the first request after a restart unless the
-  entry was persisted: a single renderer writes its ISR cache to
-  `dist/.krate/isr-cache.json` shortly after each render and reads it at start,
-  but with `ssr.rendererWorkers` above 1 (or a shared cache) the entries are not
-  restored from that file.
-- If that first render throws, the request is answered with the route's
-  `error.tsx` page (or a bare 500) and nothing is cached, so the next request
-  renders again. Next.js would still serve the page it baked at build.
+On a cache miss the server renders the page before responding. After the
+revalidation window it can serve the stale entry while one background render
+refreshes it. Restarting the Rust server clears its in-memory page cache.
 
 To keep the first visitor from paying for the render, or from seeing an error
 when a data source is down at that moment, request the ISR pages once after a
@@ -249,7 +211,7 @@ Unknown paths are reported as skipped too.
 secret. Every server runtime (Node, Bun or Deno, Go and Rust API routes) receives `KRATE_HOST_URL` and
 `KRATE_INTERNAL_SECRET`. The host resolves paths against the build manifest and
 invalidates the renderer (fanned out to every `ssr.rendererWorkers` worker), the
-Go region cache and the data cache of every Node process and every Opon engine
+server cache and the data cache of every Node process and every Opon engine
 before it answers:
 
 ```json
@@ -277,14 +239,13 @@ export default {
 
 | Cache | With a shared adapter |
 |-------|-----------------------|
-| ISR page cache | Entries live in the store. An instance serves a page another one rendered; stale-while-revalidate and the tags a render read work across instances. |
+| ISR page cache | Each Rust server keeps its own entries. Redis distributes invalidations. |
 | Data cache (`fetch` with `next` options, `unstable_cache`) | Entries live in the store, tagged. Concurrent identical misses in one process still share one upstream call. |
-| Region caches (Suspense/runtime component and Go regions) | Stay in each instance's memory (they hold request-keyed fragments), but a revalidation clears them on every instance. |
+| Region caches (Suspense and runtime components) | Stay in each instance's memory (they hold request-keyed fragments), but a revalidation clears them on every instance. |
 | `revalidatePath` / `revalidateTag` | The originating instance purges the store, then publishes the revalidation on the store's channel; every other instance clears what it keeps in memory. A missed message (a dropped connection) makes the instance clear everything. |
 
-Redis is built in (a small RESP client with no dependency; `rediss://` for TLS,
-`AUTH` and a database number from the URL). `krate start` joins the invalidation
-channel itself, so the Go host's caches are cleared too.
+The Rust server joins the Redis invalidation channel over TCP. It accepts
+`redis://` and rejects `rediss://`. Use a protected network.
 
 **A broken cache never breaks a page.** Every call is bounded by `timeoutMs`
 (250 ms), a failure is logged once, and after three in a row the store is skipped
@@ -324,9 +285,8 @@ export default function createAdapter(options: { url?: string; prefix?: string }
 Point `cache.adapter` at the module (`"./cache-adapter.ts"` or a package name) and
 Krate imports its default export (a factory called with `{ url, prefix, timeoutMs,
 ...options }`, or an adapter object). Methods may reject: Krate bounds and
-tolerates them. The Go host joins the invalidation channel for `redis` only; with
-a custom adapter the shared ISR and data caches and revalidation work, but the
-Go-host regions of other instances are not cleared.
+tolerates them. The Rust server subscribes to invalidations only for Redis.
+A custom data adapter does not clear other instances' in-memory page caches.
 
 ### Serverless targets
 
@@ -359,8 +319,6 @@ functions simply read the store on every request.
   `krate serve` instances behind a load balancer do not share them, and a CDN that
   holds an ISR response (`s-maxage`) keeps serving it until its own TTL expires.
   See [Sharing caches between instances](#sharing-caches-between-instances).
-- Go components cannot read tagged data, so `revalidateTag` does not target Go
-  region renders; `revalidatePath` does.
 - Region renders run synchronously today, so tags are only recorded for data
   read during the page render itself.
 - `fetch` cache options in Node API routes and actions need the staged data

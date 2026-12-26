@@ -1345,7 +1345,7 @@ interaction it was clicked or typed into.
 | sonner | works: `<Toaster />` in a static or async layout and `toast()` from a client component of a page, one store; toasts on screen are dropped by a client-side navigation | 2.0.8 |
 | styled-components, `@emotion/styled`, emotion `css` prop, MUI `Button` | work, client-only (see below); a `ThemeProvider` in a layout reaches them | 6.6.0, 11.14.1, 11.14.0, 9.5.0 |
 
-These were run by hand against the real packages. `TestBrowserEcosystemLibraries`
+These checks used real packages with the legacy Go compiler. Its `TestBrowserEcosystemLibraries`
 repeats the checks for motion, cmdk, embla-carousel-react, @dnd-kit,
 TanStack Table, next-themes and sonner against the pinned versions in
 `packages/compiler/internal/build/testdata/ecosystem_libs/package.json`; it is
@@ -1756,8 +1756,7 @@ reaches both kinds of island (see
 
 ### What it costs
 
-Real React is not part of Krate's runtime, and the 22 KB counter-page figure
-does not include it. The cost is paid only by pages that load a real-React
+Krate loads React separately from its own runtime. The cost is paid only by pages that load a real-React
 island, as one shared chunk of `react`, `react-dom` and the libraries, cached
 across those pages: React plus `react-dom` is roughly 60 KB gzipped for the
 client renderer, and `react-reconciler` libraries add their own weight (Three.js
@@ -1978,7 +1977,7 @@ Compatibility limits are reported with stable diagnostic codes (`KR2001`,
 `KR8001`, ...). Every code, with the reason it fires and what to do instead, is
 listed in the [diagnostic codes reference](/docs/reference/diagnostics/).
 
-Behavior is checked against React itself. A browser differential runs a corpus
+The following results are from the Go compiler. Its browser differential runs a corpus
 of React 18 source components and a React 19 reference app in both real
 React 19 and Krate, drives them with the same clicks and keystrokes in
 Chromium, Firefox and WebKit, and compares the DOM, form state, focus and the

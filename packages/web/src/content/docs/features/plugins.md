@@ -13,8 +13,7 @@ Krate, Opon, with no process of their own.
 ## Community plugin protocol
 
 Community JS plugins are JavaScript **or TypeScript** modules executed inside
-the embedded Opon runtime. The module is bundled with
-esbuild (which transpiles `.ts`/`.tsx`) into a self-contained IIFE and Krate calls
+the embedded Opon runtime. Krate bundles the module and calls
 its hooks directly. Plugin modules may be plain `.js`, `.mjs`, `.cjs`
 or TypeScript `.ts`/`.tsx`; a plugin *directory* resolves its entry point in the
 same order (`index.js`, `index.ts`, `plugin.tsx`, ...).

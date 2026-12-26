@@ -222,16 +222,13 @@ Inline CSS is captured into `<head>`.
 />
 ```
 
-`<Image>` compiles to a **WebP-first `<picture>`** at build time (pure-Go
-encoder, no cgo):
+`<Image>` builds a responsive `<picture>` for local raster images.
 
-- **WebP + fallback** - every variant is emitted twice: a
-  `<source type="image/webp">` (lossy WebP via a pure-Go encoder) and a
-  `<source>` in the original codec (JPEG, or PNG when the source has
-  transparency). The `<img>` falls back to the original file for browsers
-  without `<picture>`.
-- **Responsive** - a `srcset` at breakpoints (640/768/1024/1280/original
-  width) for both codecs, plus `sizes`.
+- **Formats** - Krate includes a configured WebP or AVIF source when it beats
+  the fallback at every width. Vector, animated and remote images pass through.
+- **Responsive** - a requested width produces 1x and 2x candidates. Otherwise
+  Krate uses breakpoints below the original width and the full image.
+
 - **CLS mitigation** - `width`/`height` attributes and `aspect-ratio:W/H`
   (intrinsic ratio; width wins if props mismatch) reserve space.
 - **Blur placeholder (LQIP)** - a 16px box-blurred, base64 data-URI as the

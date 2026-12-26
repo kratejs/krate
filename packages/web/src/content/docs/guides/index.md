@@ -18,7 +18,7 @@ Practical, end-to-end walkthroughs.
 | [Customizing the Docs Site](/docs/guides/customizing-docs/) | Theming and extending the docs plugin |
 | [Deployment](/docs/guides/deployment/) | Ship to static hosts, Node, and Docker |
 | [Self-hosting](/docs/guides/self-hosting/) | Standalone server directory, native addons, monorepos, systemd and proxies |
-| [Creating Plugins](/docs/guides/creating-plugins/) | Write Go or JavaScript plugins |
+| [Creating Plugins](/docs/guides/creating-plugins/) | Write JavaScript or TypeScript plugins |
 | [Error Handling](/docs/guides/error-handling/) | Handle build, render, and client errors |
 | [Troubleshooting](/docs/guides/troubleshooting/) | Fix common errors |
 | [Playground](/docs/guides/playground/) | Build Krate projects in the browser with the compiler running as WebAssembly |

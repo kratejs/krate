@@ -20,19 +20,14 @@ This guide scaffolds a project, runs it, and builds a first interactive page.
 
 ## Prerequisites
 
-- **Node.js 20+** - to run `create-krate-app` and the npm CLI wrapper, and for
-  `generateStaticParams` and the SSR / API-route sidecars. A static site with a
-  plain config builds without running any Node code: the `krate` binary
-  evaluates `krate.config.ts` itself
-- **Go 1.26+** - only needed when building the compiler from source
-
-The published CLI ships pre-built binaries for macOS, Linux and Windows, so you
-do not need Go to build a site.
+Use Node.js 20 or later for the scaffolder and npm wrapper. The published
+CLI includes a Rust binary for macOS, Linux or Windows. It runs config files
+and `generateStaticParams` in Opon. Node is the default for server JavaScript.
 
 ## Create a project
 
 ```sh
-npx create-krate-app@latest my-app
+npx create-krate-app@alpha my-app
 cd my-app
 npm run dev
 ```
@@ -242,37 +237,9 @@ hash scrolling, and `aria-current` for the active route.
 
 ## Using Go
 
-Server and runtime components, and API routes, can also be written in **Go**.
-Install the Go toolchain, run `krate go:init` once for editor intellisense, then
-drop a `.server.go` / `.runtime.go` component under `src/components` or a route
-under `src/api`:
-
-```go
-// src/components/badge.server.go
-package components
-
-import kr "github.com/kratejs/krate/packages/compiler/goext/krate"
-
-type BadgeProps struct {
-    Label string `json:"label"`
-}
-
-// krate:component server
-func Badge(p BadgeProps) kr.Node {
-    return kr.Span(kr.Class("badge"), kr.Text(p.Label))
-}
-```
-
-```tsx
-import { Badge } from "@/components/badge.server.go";
-
-export default function Page() {
-  return <Badge label="Go!" />;
-}
-```
-
-See [Go Components](/docs/features/go-components/) and
-[API Routes](/docs/features/api-routes/) for the full guide.
+Install Go to build [Go API routes](/docs/features/api-routes/#go-routes).
+Run `krate go:init` from the project root for editor support, then add a
+handler under `src/api`. Use TSX for components.
 
 ## Next steps
 

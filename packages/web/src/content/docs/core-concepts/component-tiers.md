@@ -234,7 +234,7 @@ JavaScript, such as a renderer's engine, is listed in its `package.json`:
 
 Each entry is a path prefix relative to the package directory (a trailing `/`
 matches a whole directory). Imports of those files from client code, including
-the package importing itself (`@krate/three/engine`), are bundled by esbuild
+the package importing itself (`@krate/three/engine`), are bundled by Krate
 into the page script like an npm dependency, TypeScript included. A package that
 both the page and a vendored file import, such as `three`, is bundled once.
 When the vendored files import no other package (the `@krate/motion` engine),
@@ -280,7 +280,7 @@ render function. Their resolved props are baked into the page's region registry,
 so the sidecar never re-derives them.
 
 Each runtime component instance becomes a **region** of the page. At request
-time the sidecar renders the region's bundle and the Go server splices the HTML
+time the renderer runs the region's bundle and the Rust server splices the HTML
 into the static shell at the component's marker (`<!--region:...-->`), streaming
 as it resolves. Inside a `<Suspense>` boundary the fallback is what's baked and
 shown until the region arrives (`<!--suspense:...-->` marker).

@@ -562,7 +562,7 @@ ssr: {
   timeout: 5000,              // max render time (ms)
   maxCacheSize: 512,          // ISR in-memory cache entries
   cacheMemory: 64,            // MB for the in-memory render and data caches, per process
-  nodeHeapLimit: 0,           // MB V8 heap per Node process (0 = from the container limit, -1 = V8 default)
+
   middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
   apiRuntime: "node",           // API routes: opon | node | bun | deno
 
@@ -595,21 +595,9 @@ ssr: {
   their connection pools, and has caches and module state of its own. With `"opon"` it is
   the most engines the server starts (default: the number of CPUs, at most 8), for which
   the same is true.
-- **`cacheMemory`** is the memory budget, in MB, of each process's in-memory
-  caches (default `64`): rendered ISR pages get half, PPR regions and the data
-  cache (`fetch` and `unstable_cache`) a quarter each. Least-recently-used
-  entries are evicted to stay under it, alongside the `maxCacheSize` entry
-  limit, and a single entry larger than its share is not cached. With a shared
-  `cache` adapter (Redis) this only bounds the local fallback.
-- **`nodeHeapLimit`** caps the V8 old-generation heap of each Node process the
-  server starts (the SSR renderer and the API sidecar's workers), in MB. The
-  default `0` derives it from the memory limit of the server's cgroup (cgroup
-  v2 or v1: a container limit or a systemd `MemoryMax`, the strictest on the
-  way from its own cgroup to the root):
-  60% of the limit split between the Node processes, at least 256 MB, so V8
-  collects garbage before the container is killed instead of sizing its heap
-  from the host's memory. Without a container limit V8's default is kept. `-1`
-  turns it off, and a `--max-old-space-size` in `NODE_OPTIONS` wins.
+- **`cacheMemory`** sets the Rust server's ISR cache budget in MiB (default
+  `64`). The server also limits the number of entries with `maxCacheSize`
+  (default `512`). It evicts least recently used entries first.
 
 Page-level rendering is opted into per page via
 `export const config = { isr | ssr | streaming, revalidate }` - see
@@ -622,7 +610,7 @@ static shell.
 ```typescript
 cache: {
   adapter: "redis",                 // "memory" (default) | "redis" | a module path / package
-  url: process.env.REDIS_URL,       // redis://[user:password@]host:6379/0, rediss:// for TLS
+  url: process.env.REDIS_URL,       // redis://[user:password@]host:6379/0
   urlEnv: "REDIS_URL",              // variable a deployed bundle reads the URL from
   prefix: "krate:",                 // key prefix, so apps can share one store
   timeoutMs: 250,                   // one cache call; slower counts as down
@@ -631,8 +619,8 @@ cache: {
 }
 ```
 
-Moves the ISR page cache and the data cache out of process memory and makes
-`revalidatePath` / `revalidateTag` reach every instance. See
+The Node sidecar can share cached data. The Rust server keeps ISR pages in
+memory and uses Redis for invalidation over TCP (`redis://` only). See
 [Sharing caches between instances](/docs/guides/caching-and-revalidation/#sharing-caches-between-instances).
 `krate deploy` bundles the settings without `url`; the deployed server reads
 `urlEnv` (or `KRATE_CACHE_URL`).

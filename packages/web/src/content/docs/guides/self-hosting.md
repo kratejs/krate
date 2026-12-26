@@ -18,14 +18,13 @@ one; this page covers what a production server needs.
 | What runs | one Node process (`server.mjs`) | `krate start` in a container | the server, plus Node when something needs it |
 | Needs the `krate` binary on the host | no | no (it is in the image) | yes |
 | JS API routes, middleware, pages per request | in the Node process | Node next to the server, or [inside it](#without-node) | Node next to the server, or [inside it](#without-node) |
-| Go API routes and Go components | not supported | yes | yes |
+| Go API routes | not supported | yes | yes |
 | [Rust API routes](/docs/features/rust-api-routes/) | not supported | yes | yes |
 | Output | `dist/` with a self-contained `dist/.krate/server/` | `Dockerfile` | `dist/` plus `.krate/` and `node_modules` |
 
 If you use only TypeScript/JavaScript server code, `--target node` is Krate's
 equivalent of Next's `.next/standalone`: a directory you copy to the server and
-start with `node`. Use `--target docker` when you use Go or Rust API routes, or Go
-components, or want the image built for you.
+start with `node`. Use `--target docker` when you use Go or Rust API routes or want the image built for you.
 
 ## Without Node
 
@@ -305,11 +304,8 @@ The Node processes are sized to stay flat under load:
   process loads a shared module once and every page or route sees the same
   instance of it (one database pool, one module-level cache), as in Next.js.
   `krate dev` keeps self-contained bundles so a rebuild touches one file.
-- The in-memory render and data caches are bounded by memory as well as by
-  entries: `ssr.cacheMemory` (64 MB per process by default).
-- In a container with a memory limit, each Node process starts with a V8 heap
-  limit derived from it (`ssr.nodeHeapLimit`), so garbage is collected before
-  the container is killed. Without a limit V8's default stands.
+- The Rust server limits its ISR page cache to 64 MiB by default.
+  Change `ssr.cacheMemory` to adjust the budget.
 
 The node target is a single Node process: pages, API routes, actions and
 middleware all run in it, with no cluster. Run several instances (a systemd

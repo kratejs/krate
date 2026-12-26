@@ -422,8 +422,7 @@ added.
 `search_docs` searches **Krate's own framework documentation** - the content
 that powers the docs site - which is embedded into the compiler at build time,
 so it works the same from any project and offline. It is backed by the
-[docfind](https://github.com/microsoft/docfind) WASM engine running in-process
-(the same engine Krate uses for docs search during development builds): results
+[docfind](https://github.com/microsoft/docfind) implementation in Rust. Results
 are ranked, and each hit carries a short `excerpt`, a `slug`, and a `resource`
 (`krate://docs/{slug}`) for reading the whole page.
 
@@ -791,12 +790,6 @@ Prompts package recurring workflows so agents reach for the right tools:
   `compat_check`, verify after the CLI apply.
 - `performance-review` - `bundle_report`, `list_islands` and per-route
   explanations, ranked fixes, no edits.
-
-Prompt quality is evaluated in `internal/mcp/prompt_eval_test.go`. The suite
-checks every registered prompt, required arguments, optional defaults, absence
-of unresolved placeholders, required tool sequence, and safety constraints such
-as dry-run-before-apply and read-only dependency audits. Add a case there
-whenever a prompt is added or its workflow changes.
 
 ## Protocol
 
