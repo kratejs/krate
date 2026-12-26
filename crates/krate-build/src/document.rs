@@ -435,13 +435,24 @@ impl Shell {
         if let Some(block) = self.runtime_config() {
             out.push_str(&block);
         }
-        out.push_str(&self.prefix_head_urls(&head));
+        let head = self.prefix_head_urls(&head);
+        out.push_str(&head);
         for s in doc.stylesheets {
             let _ = writeln!(
                 out,
                 "<link rel=\"stylesheet\" href=\"{}\" data-krate-style>",
                 escape::html_attr(s)
             );
+        }
+        // The page may preload a font itself.
+        let own: Vec<String> = tokenize(&head)
+            .iter()
+            .filter(|t| t.rel_has("preload"))
+            .filter_map(|t| t.attr("href"))
+            .collect();
+        for f in doc.fonts.iter().filter(|f| !own.contains(&f.href)) {
+            out.push_str(&f.link());
+            out.push('\n');
         }
         for s in doc.preloads {
             let _ = writeln!(

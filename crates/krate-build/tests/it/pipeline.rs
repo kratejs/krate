@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use krate_build::{BuildOptions, Builder};
 
+mod fonts;
 mod warm;
 
 fn repo() -> PathBuf {

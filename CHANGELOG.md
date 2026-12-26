@@ -25,6 +25,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   that read `window` left its whole island to the browser.
 - A navigation announces the title of the new page to screen readers again.
 - Two route groups can each have an `error.tsx`, `404.tsx` or another status page. It answers for the pages of its group.
+- Pages preload their web fonts again, and an `@font-face` without a `font-display` gets `swap`: the 0.7 alphas read
+  the [`fonts` config](https://krate.js.org/docs/reference/config/#fonts) and did nothing with it, so text stayed
+  invisible until its font arrived. New: a font your own `<Head>` preloads gets no second link, and `preloadLimit`
+  counts the fonts of a page, not of each stylesheet.
 
 ## 0.7.0-alpha.7 (2026-12-25)
 

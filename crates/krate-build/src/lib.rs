@@ -353,6 +353,7 @@ impl Builder {
         cfg.ua_documents =
             self.config.compat.user_agent && cfg.compat == krate_css::signals::StyleMode::Hybrid;
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
+        cfg.fonts = (&self.config.fonts).into();
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();

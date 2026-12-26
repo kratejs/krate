@@ -619,7 +619,8 @@ intact and serve as the live compatibility oracle throughout the migration.
   the HTML and every bundle); stylesheets (CSS modules scoped by
   krate-css) are collected per page from its chunks and its islands'
   chunks and written as one hashed stylesheet. Pages are written with
-  module preloads of their static imports. Async pages (server
+  module preloads of their static imports. Fonts of the page's
+  stylesheets are preloaded (`fonts.rs`). Async pages (server
   components) ship no hydration entry.
 - **Server bundles** (`server.rs`): `.krate/server-bundles/<page>.server.mjs`
   for request-time pages (a render mode other than SSG, or an async

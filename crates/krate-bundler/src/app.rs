@@ -40,6 +40,7 @@ use crate::bundler::{BundleOutput, BundleRequest, Bundler, EntryPoint, Platform}
 use crate::client::{
     ClientCompiler, ISLANDS_JS, KrateTransform, StyleTransform, runtime_facade, runtime_usage,
 };
+use crate::fonts::{FontPreload, SheetFonts, shows_code, with_font_display};
 use crate::islands::{Island, island_id};
 use crate::tiers::{Tier, TierAnalyzer};
 
@@ -98,6 +99,8 @@ pub struct AppConfig {
     pub actions: Option<Arc<crate::actions::ActionRegistry>>,
     /// Host modules (`krate/content`).
     pub hosts: Option<Arc<dyn crate::sources::HostProvider>>,
+    /// The `fonts` config: `font-display` and the preloads of web fonts.
+    pub fonts: crate::fonts::FontOptions,
     /// CSS every page that renders highlighted code (`class="chroma"`)
     /// links, before its own.
     pub code_css: Option<String>,
@@ -215,6 +218,7 @@ impl AppConfig {
             module_source: None,
             actions: None,
             hosts: None,
+            fonts: Default::default(),
             code_css: None,
             compat: Default::default(),
             ua_documents: false,
@@ -375,6 +379,8 @@ pub struct Document<'d> {
     pub body: &'d str,
     /// Stylesheet URLs.
     pub stylesheets: &'d [String],
+    /// The web fonts the page preloads.
+    pub fonts: &'d [crate::fonts::FontPreload],
     /// Module preload URLs.
     pub preloads: &'d [String],
     /// The script tags at the end of the body.
@@ -396,6 +402,10 @@ pub fn default_document(doc: &Document<'_>) -> String {
         head.push_str(&format!(
             "<link rel=\"stylesheet\" href=\"{s}\" data-krate-style>\n"
         ));
+    }
+    for f in doc.fonts {
+        head.push_str(&f.link());
+        head.push('\n');
     }
     for s in doc.preloads {
         head.push_str(&format!("<link rel=\"modulepreload\" href=\"{s}\">\n"));
@@ -1647,10 +1657,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         .with_hint("set `tailwind: { enabled: true }` in krate.config.ts, or remove the Tailwind config and directives if you do not use it"),
                 );
                     }
+                    let css = with_font_display(cfg, sheet.css);
+                    let fonts = SheetFonts::read(&css);
                     let css = if cfg.minify {
-                        krate_css::minify(&sheet.css)
+                        krate_css::minify(&css)
                     } else {
-                        sheet.css
+                        css
                     };
                     if css.trim().is_empty() {
                         None
@@ -1667,7 +1679,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         let name =
                             format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
                         write_output(cfg, &name, css.as_bytes())?;
-                        Some(name)
+                        Some((name, fonts))
                     }
                 }
                 None => None,
@@ -1690,8 +1702,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 &client,
                 island_out.as_ref(),
                 &compiler,
-                global_css.as_deref(),
+                global_css
+                    .as_ref()
+                    .map(|(name, fonts)| (name.as_str(), fonts)),
                 &names,
+                &mut diagnostics,
             )?;
             let mut built = Vec::new();
             // Pages are written in parallel; the results keep route order.
@@ -4289,6 +4304,14 @@ fn write_page(
         body = mark_json_placeholders(body);
     }
     body = krate_renderer::table_hosts::table_hosts(body);
+    let shows_code = css_plan.fonts.iter().any(|f| f.mono) && shows_code(&body);
+    let fonts: Vec<FontPreload> = css_plan
+        .fonts
+        .iter()
+        .filter(|f| shows_code || !f.mono)
+        .take(cfg.fonts.limit)
+        .cloned()
+        .collect();
 
     let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {
@@ -4393,6 +4416,7 @@ fn write_page(
             heads: &heads,
             body: &body,
             stylesheets: sheets,
+            fonts: &fonts,
             preloads: &preloads,
             scripts: &scripts,
         };

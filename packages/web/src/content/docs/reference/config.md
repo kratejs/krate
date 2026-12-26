@@ -1184,7 +1184,9 @@ contains a `<pre>` or `<code>` element. A face counts as monospace when its fami
 name contains `mono`, `code`, `courier`, `consolas` or `menlo`, or when it is listed
 in a `font-family` stack or custom property (such as `--font-mono`) that includes
 the `monospace` keyword. Code that only appears after client rendering does not
-count, so such a page loads its monospace font on demand. A face whose file the
+count, so such a page loads its monospace font on demand, and neither does code in
+the part of a page that is rendered per request. A font the page's own head
+already preloads gets no second link. A face whose file the
 site does not serve (for example `url('/fonts/x.woff2')` with no `public/fonts/x.woff2`)
 is not preloaded, and the build prints one warning per URL. Reference fonts with a
 relative `url()` to have the build copy and content-hash them.

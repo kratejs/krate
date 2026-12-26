@@ -34,6 +34,7 @@ pub mod defines;
 pub mod embedded;
 pub mod entry_exports;
 pub mod events;
+pub mod fonts;
 mod hook_calls;
 mod html_min;
 mod inert;
