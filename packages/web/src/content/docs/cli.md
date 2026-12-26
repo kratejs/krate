@@ -53,7 +53,7 @@ and delegates to the same release channel as the running core package.
 krate init my-app
 krate create my-app            # alias
 krate init my-app --template krate
-npx create-krate-app@alpha my-app
+npx create-krate-app@latest my-app
 ```
 
 | Flag | Description |
@@ -96,7 +96,7 @@ light and dark theme. It is written like the `react` starter, with
 [`@krate/auth`](/docs/features/authentication/).
 
 ```sh
-npx create-krate-app@alpha my-app --template dashboard
+npx create-krate-app@latest my-app --template dashboard
 ```
 
 It runs without any service. The scaffolder makes a password and a secret for this
@@ -108,8 +108,8 @@ from Settings. The project's README says how to add sign-in providers and deploy
 ### Add-ons
 
 ```sh
-npx create-krate-app@alpha my-app --with auth,drizzle   # a new project
-cd existing-app && npx create-krate-app@alpha add vitest # an existing one
+npx create-krate-app@latest my-app --with auth,drizzle   # a new project
+cd existing-app && npx create-krate-app@latest add vitest # an existing one
 ```
 
 | Add-on | What it adds |

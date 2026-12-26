@@ -27,7 +27,7 @@ and `generateStaticParams` in Opon. Node is the default for server JavaScript.
 ## Create a project
 
 ```sh
-npx create-krate-app@alpha my-app
+npx create-krate-app@latest my-app
 cd my-app
 npm run dev
 ```

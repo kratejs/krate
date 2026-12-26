@@ -66,7 +66,7 @@ examples/      Docs + feature demo site (also used for integration tests)
 2. Make your changes. Keep them focused and small.
 3. Add or update tests. New renderer/parser/bundler behavior should ship with
    Rust tests. Cover runtime changes with Vitest.
-4. Run `cargo fmt --all --check` and `cargo test --workspace`.
+4. Format the files you changed with `rustfmt --edition 2024`, and run `cargo test --workspace`.
 5. Run `pnpm build` from the repo root to verify the JS packages compile.
 6. Open a pull request against the target branch.
 

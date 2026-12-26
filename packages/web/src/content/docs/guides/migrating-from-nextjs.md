@@ -670,7 +670,7 @@ Client components that call `useTranslations` or `useLocale` need `"use client"`
 1. **Scaffold & install**
 
    ```sh
-   npx create-krate-app@alpha my-site
+   npx create-krate-app@latest my-site
    cd my-site && npm install
    ```
 

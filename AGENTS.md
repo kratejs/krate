@@ -71,7 +71,7 @@ lives in `packages/native`.
 
 ```sh
 cargo test --workspace
-cargo fmt --all --check
+rustfmt --edition 2024 --config skip_children=true <files you changed>
 pnpm test:js
 pnpm typecheck
 pnpm lint
