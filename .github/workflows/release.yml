@@ -1,78 +1,77 @@
 name: Release
+run-name: ${{ inputs.dry_run && 'Dry run of a release' || 'Release' }} from ${{ github.ref_name }}
 
-# A release does not re-run the test suites. CI already ran them, in full, on
-# the tagged commit (the push to dev or main that landed it); the ci-gate job
-# requires that run to have passed, dispatches CI on the tag when the commit
-# has none, and fails the release when it failed. What runs here is only what
-# depends on the release version: the platform packages (one job each, in
-# parallel), the version and package checks, the docs site build and the
-# install smoke test of the exact tarballs that get published.
-
+# Started by hand (Actions, Release, Run workflow), or with
 #
-# Started by hand it is a dry run: the same packages are built, checked and
-# installed for the version given, and every step that publishes, tags or
-# releases is skipped. gh workflow run release.yml --ref <branch>
+#   gh workflow run release.yml --ref rust
+#
+# It releases the version at the top of CHANGELOG.md, from the commit the branch
+# is at. The tag is made last, once npm has every package, so a release that
+# fails leaves nothing to clean up. A dry run does all of it but publishing, the
+# tags and the release page, on any branch.
+#
+# The test suites do not run again: the commit must have passed Rust CI
+# (scripts/release-ci-gate.mjs waits for it while the packages build). What runs
+# here depends on the version: the packages, their checks and the docs site.
+# RELEASE.md has the rest.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      version:
-        description: The version of the dry run. Nothing is published
-        default: 0.0.0-dry.0
+      dry_run:
+        description: Dry run (publishes nothing)
+        type: boolean
+        default: false
 
-# A dry run replaces the one before it on the same branch. A release never
-# cancels another.
+# A release waits for the one before it. A dry run replaces the last one of its
+# branch.
 concurrency:
-  group: release-${{ github.event_name == 'push' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: release-${{ inputs.dry_run && github.ref || 'npm' }}
+  cancel-in-progress: ${{ inputs.dry_run }}
 
 permissions:
   contents: read
 
 env:
-  VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
+  npm_config_frozen_lockfile: "false"
 
 jobs:
-  # Fails here, before any build, for a version npm cannot tag (1.0.0-1), keeps
-  # latest from moving backwards for a patch on an older line, and fails for a
-  # package that is not on npm yet (trusted publishing cannot create one) with
-  # the command that creates it.
-  preflight:
-    name: Preflight
+  # Fails here, before any build, for a version npm cannot tag (1.0.0-1) or that
+  # is released already, and for a package that is not on npm yet (trusted
+  # publishing cannot create one) with the command that creates it.
+  version:
+    name: Version
     runs-on: ubuntu-latest
     outputs:
-      dist_tag: ${{ steps.tag.outputs.dist_tag }}
-      prerelease: ${{ steps.tag.outputs.prerelease }}
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      dist_tag: ${{ steps.plan.outputs.dist_tag }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
 
-      - name: Determine npm dist-tag
-        id: tag
-        shell: bash
-        run: node scripts/release-tag.mjs "${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - name: Read the version from the changelog
+        id: plan
+        run: node scripts/release-plan.mjs ${{ inputs.dry_run && '--dry-run' || '' }} >> "$GITHUB_OUTPUT"
 
-      - name: Check every package is on npm
-        run: node scripts/publish-packages.mjs --check-registered
+      - name: Check every package is on npm, and none at this version
+        run: node scripts/publish-packages.mjs --check-registered "$VERSION"
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
 
-  # The compiler, native, browser and JS suites: a full CI run of this commit
-  # must have passed (scripts/release-ci-gate.mjs).
   ci-gate:
-    name: CI passed for this commit
-    if: github.event_name == 'push'
+    name: CI on this commit
+    needs: version
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 250
     permissions:
       contents: read
-      # Dispatches CI on the tag when the commit has no full run yet.
+      # Starts CI when the commit has no full run yet, and cancels the release.
       actions: write
     steps:
       - uses: actions/checkout@v4
@@ -84,100 +83,184 @@ jobs:
           KRATE_CI_WORKFLOW: rust-ci.yml
           KRATE_CI_GATE_TIMEOUT_MIN: "240"
 
-  # One x64 runner builds both Windows packages (it cross-compiles arm64).
-  # Linux builds on Ubuntu 22.04: a program needs the glibc it was linked with.
-  platforms:
-    name: Platform packages (${{ matrix.name }})
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: data-ci-failure
+          path: ci-failure.json
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      # Without CI the builds could not be released. The summary still runs.
+      - name: Stop the builds
+        if: failure()
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The two packages the install checks need. Linux builds on Ubuntu 22.04: a
+  # program needs the glibc it was linked with.
+  linux:
+    name: Build ${{ matrix.label }}
+    needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
+          - label: Linux x64
             runner: ubuntu-22.04
-            rust_targets: x86_64-unknown-linux-gnu
-            packages: core-linux-x64
-          - name: linux-x64-musl
+            package: core-linux-x64
+          - label: Linux x64 (Alpine)
             runner: ubuntu-latest
-            rust_targets: x86_64-unknown-linux-musl
-            packages: core-linux-x64-musl
-          - name: linux-arm64
-            runner: ubuntu-22.04-arm
-            rust_targets: aarch64-unknown-linux-gnu
-            packages: core-linux-arm64
-          - name: windows
-            runner: windows-latest
-            rust_targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
-            packages: core-win32-x64 core-win32-arm64
-    uses: ./.github/workflows/platform-packages.yml
-    with:
-      name: ${{ matrix.name }}
-      runner: ${{ matrix.runner }}
-      rust_targets: ${{ matrix.rust_targets }}
-      packages: ${{ matrix.packages }}
-      version: ${{ github.event_name == 'push' && github.ref_name || inputs.version || '0.0.0-dry.0' }}
+            package: core-linux-x64-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/platform-package
+        with:
+          package: ${{ matrix.package }}
+          version: ${{ needs.version.outputs.version }}
 
-  # macOS runners are scarce, so release-macos.yml builds both macOS packages
-  # on an Intel and an Apple silicon runner at once. This takes the packages
-  # of whichever finishes first and cancels the other.
+  # Both Windows packages build on x64, which cross-compiles arm64.
+  build:
+    name: Build ${{ matrix.label }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux ARM64
+            runner: ubuntu-22.04-arm
+            package: core-linux-arm64
+          - label: Windows x64
+            runner: windows-latest
+            package: core-win32-x64
+          - label: Windows ARM64
+            runner: windows-latest
+            package: core-win32-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/platform-package
+        with:
+          package: ${{ matrix.package }}
+          version: ${{ needs.version.outputs.version }}
+
   macos:
-    name: Platform packages (macos)
-    if: github.event_name == 'push'
+    name: Build macOS
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 250
     permissions:
       contents: read
-      # Reads the other run's artifact, re-queues and cancels that run.
+      # Starts the other run, reads its packages, queues it again and cancels it.
       actions: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: Wait for the first macOS build
+      - name: Wait for both macOS packages
         id: build
         run: node scripts/release-macos.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ steps.build.outputs.artifact }}
-          run-id: ${{ steps.build.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: tarballs
+      - name: Take the packages
+        run: |
+          for name in $(jq -r '.[]' <<< "$ARTIFACTS"); do
+            gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "$name" -D packages
+            gh run download "$RUN_ID" -R "$GITHUB_REPOSITORY" -n "data-${name#platform-}" -D data
+          done
+          ls packages data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.build.outputs.run_id }}
+          ARTIFACTS: ${{ steps.build.outputs.artifacts }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: platform-macos
-          path: tarballs/*.tgz
+          path: packages/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-macos
+          path: data/*.json
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
 
-      - name: Cancel the other macOS build
-        run: gh run cancel "$RUN_ID" -R "$GITHUB_REPOSITORY" || true
+      - name: Stop the other run
+        if: always()
+        run: |
+          run=${RUN_ID:-$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-macos.yml/runs?event=workflow_dispatch&per_page=30" --jq ".workflow_runs[] | select(.display_title == \"macOS packages of release $GITHUB_RUN_ID\") | .id" | head -1)}
+          [ -z "$run" ] || gh run cancel "$run" -R "$GITHUB_REPOSITORY" || true
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ steps.build.outputs.run_id }}
 
-  # A dry run has no tag that release-macos.yml could build.
-  macos-dry-run:
-    name: Platform packages (macos, dry run)
-    if: github.event_name != 'push'
-    uses: ./.github/workflows/platform-packages.yml
-    with:
-      name: macos
-      runner: macos-latest
-      rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-      packages: core-darwin-arm64 core-darwin-x64
-      version: ${{ inputs.version || '0.0.0-dry.0' }}
+  # CI builds the docs site on pull requests through Cloudflare Pages, not in
+  # this repository's checks, so the release keeps building it.
+  docs:
+    name: Docs site and versions
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/release-workspace
+        with:
+          version: ${{ needs.version.outputs.version }}
+      - run: pnpm --filter @krate/web build
+      - run: pnpm run check:version
+      - run: pnpm run check:release
+
+  # Installs and runs the packages as people do, before anyone can.
+  check:
+    name: Install and run the packages
+    needs: [version, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/release-workspace
+        with:
+          version: ${{ needs.version.outputs.version }}
+          platforms: platform-core-linux-*
+
+      - name: Install the release from its tarballs
+        run: node scripts/smoke-install.mjs
+
+      - name: Serve a site on Debian and Alpine without Node
+        run: node scripts/release-verify.mjs --local
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/native/go.mod
+          cache: false
+
+      - name: Build and release a desktop app
+        run: node scripts/rust-native-smoke.mjs dist-platform/core-linux-x64/bin/krate
+        env:
+          KRATE_SMOKE_ONLY: build,release
 
   publish:
-    name: ${{ github.event_name == 'push' && 'Publish' || 'Check the packages (dry run)' }}
-    needs: [preflight, ci-gate, platforms, macos, macos-dry-run]
-    # Written out, because one of the jobs is always skipped.
+    name: ${{ inputs.dry_run && 'Everything but publishing' || 'Publish' }}
+    needs: [version, ci-gate, linux, build, macos, docs, check]
+    # Written out, because a dry run skips the CI gate.
     if: >-
-      ${{ !cancelled() && needs.preflight.result == 'success' && needs.platforms.result == 'success'
-      && (github.event_name == 'push' && needs.ci-gate.result == 'success' && needs.macos.result == 'success'
-      || github.event_name != 'push' && needs.macos-dry-run.result == 'success') }}
+      ${{ !cancelled() && needs.version.result == 'success' && needs.linux.result == 'success'
+      && needs.build.result == 'success' && needs.macos.result == 'success' && needs.docs.result == 'success'
+      && needs.check.result == 'success' && (inputs.dry_run || needs.ci-gate.result == 'success') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
       # npm trusted publishing: publishing exchanges the job's OIDC token for a
@@ -185,78 +268,23 @@ jobs:
       # npmjs.com (scripts/npm-trust.mjs; RELEASE.md, "Trusted publishing").
       id-token: write
     env:
-      npm_config_frozen_lockfile: "false"
+      RELEASE: ${{ needs.version.outputs.release }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DIST_TAG: ${{ needs.version.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: ./.github/actions/release-workspace
         with:
-          go-version-file: packages/compiler/go.mod
-          cache-dependency-path: packages/*/go.sum
+          version: ${{ needs.version.outputs.version }}
+          platforms: platform-*
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Enable pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-          run_install: false
-
-      - name: Sync package versions
-        run: node scripts/set-version.mjs "${VERSION#v}"
-
-      # set-version.mjs above rewrites the workspace versions, so the lockfile
-      # no longer matches by design.
-      - name: Install JS dependencies
-        run: bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
-
-      - name: Build JS packages
-        run: pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
-
-      # CI builds the site on pull requests through Cloudflare Pages, not in
-      # this repository's checks, so the release keeps building it.
-      - name: Build docs site
-        run: pnpm --filter @krate/web build
-
-      - name: Sync framework docs
-        run: pnpm sync:docs
-
-      - name: Check package versions
-        run: pnpm run check:version
-
-      - name: Check release readiness
+      # With dist-platform/ there, the manifests are checked too (no platform
+      # package may declare bin, and each holds the four shells next to krate).
+      - name: Check the platform packages
         run: pnpm run check:release
-
-      - name: Download the platform packages
-        uses: actions/download-artifact@v4
-        with:
-          pattern: platform-*
-          merge-multiple: true
-          path: platform-tarballs
-
-      - name: Unpack the platform packages
-        run: |
-          mkdir -p dist-platform
-          for f in platform-tarballs/*.tgz; do
-            tar -C dist-platform -xzf "$f"
-          done
-          ls dist-platform
-
-      # Re-run now that dist-platform/ exists, so the generated manifests are
-      # checked too (no platform package may declare bin, and each holds the
-      # four shells next to krate).
-      - name: Check generated platform packages
-        run: pnpm run check:release
-
-      - name: Report platform package sizes
-        run: node scripts/report-platform-sizes.mjs
 
       # A dev binary in packages/core/bin would make the wrapper run a
       # non-executable, single-platform file.
@@ -268,225 +296,117 @@ jobs:
             exit 1
           fi
 
-      - name: Install the release from its tarballs
-        run: node scripts/smoke-install.mjs
-
-      - name: Build and release a desktop app with the packed programs
-        run: node scripts/rust-native-smoke.mjs dist-platform/core-linux-x64/bin/krate
-        env:
-          KRATE_SMOKE_ONLY: build,release
-
-      # Both steps skip a version that is already on npm, so a failed release
-      # can be fixed and the job re-run instead of needing a new version. They
-      # publish through trusted publishing (OIDC, see permissions); pnpm falls
-      # back to NODE_AUTH_TOKEN only for a package that does not trust this
+      # Skips a version that is already on npm, so a release that failed half way
+      # can be run again. pnpm publishes with the OIDC token (see permissions) and
+      # falls back to NODE_AUTH_TOKEN only for a package that does not trust this
       # workflow yet. npm stops accepting token publishes in January 2027.
-      - name: Publish platform packages
-        if: github.event_name == 'push'
-        run: >-
-          node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
-          dist-platform/core-win32-x64 dist-platform/core-win32-arm64
-          dist-platform/core-linux-x64 dist-platform/core-linux-x64-musl
-          dist-platform/core-linux-arm64 dist-platform/core-darwin-x64
-          dist-platform/core-darwin-arm64
+      - name: Publish to npm
+        if: ${{ !inputs.dry_run }}
+        run: node scripts/publish-packages.mjs "$DIST_TAG"
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-      # @krate/core goes last: its optional dependencies and @krate/plugin must
-      # already exist when it is installable.
-      - name: Publish npm packages
-        if: github.event_name == 'push'
-        run: >-
-          node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
-          packages/runtime packages/components packages/plugin packages/ts-plugin packages/tsconfig packages/eslint-plugin
-          packages/base-docs-theme packages/simple-docs-theme packages/auth packages/three packages/konva packages/motion packages/scroll packages/3d
-          packages/app packages/create-krate-app packages/create-krate-docs packages/docs packages/core
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Wait until npm serves them
+        if: ${{ !inputs.dry_run }}
+        run: node scripts/publish-packages.mjs --wait "$DIST_TAG"
 
-      - name: Compute compiler SDK changelog
-        if: github.event_name == 'push'
-        id: sdk
-        shell: bash
+      # An app with Go host code requires packages/native at the compiler's
+      # version, which Go finds by the tag packages/native/v<version>. Both steps
+      # leave a tag alone that is on this commit, and fail for one that is not.
+      - name: Tag the release
+        if: ${{ !inputs.dry_run }}
         run: |
-          set -e
-          VERSION="${GITHUB_REF_NAME#v}"
-          RVERSION="v${VERSION}"
+          git tag "v$RELEASE" "$GITHUB_SHA" 2>/dev/null || [ "$(git rev-parse "v$RELEASE^{commit}")" = "$GITHUB_SHA" ]
+          git push origin "refs/tags/v$RELEASE"
+          node scripts/go-module-tag.mjs packages/native "v$RELEASE" --expect "$GITHUB_SHA"
 
-          PREV_RELEASE="$(
-            git tag -l 'v*' \
-              | grep -v -x -F -- "${GITHUB_REF_NAME}" \
-              | sort -V \
-              | tail -n 1 || true
-          )"
-          echo "prev_release=${PREV_RELEASE}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: data-*
+          merge-multiple: true
+          path: release-data
 
-          if [ -n "${PREV_RELEASE}" ]; then
-            RANGE="${PREV_RELEASE}..HEAD"
+      - name: Write the release page
+        run: |
+          node scripts/release-notes.mjs --release "$RELEASE" --version "$VERSION" --tag "$DIST_TAG" --data release-data > notes.md
+          if [ "$DRY_RUN" = true ]; then
+            { echo "# The release page"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+          elif gh release view "v$RELEASE" > /dev/null 2>&1; then
+            gh release edit "v$RELEASE" --notes-file notes.md
           else
-            RANGE="HEAD"
+            gh release create "v$RELEASE" --verify-tag --title "Krate $RELEASE" --prerelease="$PRERELEASE" --notes-file notes.md
           fi
-
-          # Every commit is a squash-merge, so list them all directly - no need
-          # to resolve associated PRs via the GitHub API.
-          : > /tmp/krate-entries.txt
-          git log --no-merges --format='%H%x09%s' "${RANGE}" | while IFS=$'\t' read -r OID SUBJECT; do
-            printf -- '- %s ([%s](https://github.com/%s/commit/%s))\n' "${SUBJECT}" "$(printf '%s' "$OID" | cut -c1-7)" "${GITHUB_REPOSITORY}" "${OID}" >> /tmp/krate-entries.txt
-          done
-
-          : > /tmp/grp-feat.txt
-          : > /tmp/grp-fix.txt
-          : > /tmp/grp-other.txt
-          while IFS= read -r LINE; do
-            case "${LINE}" in
-              "- feat"*)  printf '%s\n' "${LINE}" >> /tmp/grp-feat.txt ;;
-              "- fix"*)   printf '%s\n' "${LINE}" >> /tmp/grp-fix.txt ;;
-              *)          printf '%s\n' "${LINE}" >> /tmp/grp-other.txt ;;
-            esac
-          done < /tmp/krate-entries.txt
-
-          AUTHORS="$(git shortlog -sn "${RANGE}" || true)"
-          DIFF_LINK=""
-          if [ -n "${PREV_RELEASE}" ]; then
-            PREV_SHA="$(git rev-parse "${PREV_RELEASE}")"
-            DIFF_LINK="**Full diff:** [${PREV_RELEASE}...${GITHUB_REF_NAME}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_SHA}...${GITHUB_SHA})"
-          fi
-
-          : > /tmp/pkg-list.txt
-          {
-            printf -- '- `@krate/core@%s`\n' "${VERSION}"
-            printf -- '- `@krate/runtime@%s`\n' "${VERSION}"
-            printf -- '- `@krate/components@%s`\n' "${VERSION}"
-            printf -- '- `@krate/plugin@%s`\n' "${VERSION}"
-            printf -- '- `@krate/ts-plugin@%s`\n' "${VERSION}"
-            printf -- '- `@krate/tsconfig@%s`\n' "${VERSION}"
-            printf -- '- `@krate/eslint-plugin@%s`\n' "${VERSION}"
-            printf -- '- `@krate/base-docs-theme@%s`\n' "${VERSION}"
-            printf -- '- `@krate/simple-docs-theme@%s`\n' "${VERSION}"
-            printf -- '- `@krate/auth@%s`\n' "${VERSION}"
-            printf -- '- `@krate/three@%s`\n' "${VERSION}"
-            printf -- '- `@krate/konva@%s`\n' "${VERSION}"
-            printf -- '- `@krate/motion@%s`\n' "${VERSION}"
-            printf -- '- `@krate/scroll@%s`\n' "${VERSION}"
-            printf -- '- `@krate/3d@%s`\n' "${VERSION}"
-            printf -- '- `@krate/app@%s`\n' "${VERSION}"
-            printf -- '- `create-krate-app@%s`\n' "${VERSION}"
-            printf -- '- `create-krate-docs@%s`\n' "${VERSION}"
-            printf -- '- `@krate/docs@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-win32-x64@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-win32-arm64@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-linux-x64@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-linux-x64-musl@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-linux-arm64@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-darwin-x64@%s`\n' "${VERSION}"
-            printf -- '- `@krate/core-darwin-arm64@%s`\n' "${VERSION}"
-            printf -- '- Go module `github.com/kratejs/krate/packages/compiler@%s`\n' "${RVERSION}"
-          } > /tmp/pkg-list.txt
-
-          MAJOR="$(echo "${RVERSION}" | sed -E 's/^v?([0-9]+).*/\1/')"
-          MODULE_PATH="github.com/kratejs/krate/packages/compiler"
-          if [ "${MAJOR}" -gt 1 ] 2>/dev/null; then
-            MODULE_PATH="${MODULE_PATH}/v${MAJOR}"
-          fi
-
-          {
-            printf '## Released packages\n\n'
-            cat /tmp/pkg-list.txt
-            printf '\n---\n\n'
-            printf '## Compiler SDK released %s\n\n' "${RVERSION}"
-            printf 'The Go module `%s` is published at tag `packages/compiler/%s`.\n\n' "${MODULE_PATH}" "${RVERSION}"
-            printf '```sh\ngo get %s@%s\n```\n\n' "${MODULE_PATH}" "${RVERSION}"
-            printf '## Changelog\n\n'
-            HAVE=false
-            if [ -s /tmp/grp-feat.txt ]; then HAVE=true; printf '### Features\n\n'; cat /tmp/grp-feat.txt; printf '\n'; fi
-            if [ -s /tmp/grp-fix.txt ]; then HAVE=true; printf '### Bug Fixes\n\n'; cat /tmp/grp-fix.txt; printf '\n'; fi
-            if [ -s /tmp/grp-other.txt ]; then HAVE=true; printf '### Other Changes\n\n'; cat /tmp/grp-other.txt; printf '\n'; fi
-            if [ "${HAVE}" = false ]; then printf -- '- No changes in this release.\n\n'; fi
-            if [ -n "${AUTHORS}" ]; then
-              printf '### Authors\n\n'
-              echo "${AUTHORS}" | sed -E 's/^[[:space:]]*([0-9]+)[[:space:]]+(.*)$/- **\2** (\1 commits)/'
-              printf '\n'
-            fi
-            if [ -n "${DIFF_LINK}" ]; then
-              printf '%s\n\n' "${DIFF_LINK}"
-            fi
-            printf '\n---\n\n'
-          } > compiler-sdk-notes.md
-
-      - name: Tag Go module
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          set -e
-          VERSION="v${GITHUB_REF_NAME#v}"
-          GO_TAG="packages/compiler/${VERSION}"
-          if git rev-parse -q --verify "refs/tags/${GO_TAG}" >/dev/null; then
-            echo "tag ${GO_TAG} already exists; skipping"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag "${GO_TAG}" "${GITHUB_SHA}"
-            git push origin "${GO_TAG}"
-            echo "pushed ${GO_TAG}"
-          fi
-
-      # The go.mod of an app with Go host code requires
-      # github.com/kratejs/krate/packages/native at the compiler's version, and
-      # Go resolves that by the tag packages/native/v<version>. Every release
-      # gets it, prereleases too, like the compiler tag. Safe to re-run: a tag
-      # already on this commit is skipped, one on another commit fails the job
-      # and is never moved (RELEASE.md, "Native module tags").
-      - name: Tag native Go module
-        if: github.event_name == 'push'
-        run: node scripts/go-module-tag.mjs packages/native "${GITHUB_REF_NAME}" --expect "${GITHUB_SHA}"
-
-      # Resolves the module straight from GitHub (no proxy or checksum
-      # database, which can lag behind a new tag), the way an app outside the
-      # monorepo resolves it, and checks it is this commit.
-      - name: Check the native Go module resolves
-        if: github.event_name == 'push'
-        shell: bash
-        env:
-          GOPROXY: direct
-          GOSUMDB: "off"
-          GOFLAGS: ""
-        run: |
-          set -euo pipefail
-          cd "${RUNNER_TEMP}"
-          MOD="github.com/kratejs/krate/packages/native@${GITHUB_REF_NAME}"
-          for attempt in 1 2 3; do
-            if GOT="$(go list -m -f '{{.Version}} {{with .Origin}}{{.Hash}}{{end}}' "${MOD}")"; then
-              break
-            fi
-            if [ "${attempt}" = 3 ]; then
-              echo "::error::go list -m ${MOD} failed; is packages/native/${GITHUB_REF_NAME} on origin?"
-              exit 1
-            fi
-            sleep 10
-          done
-          echo "${MOD} -> ${GOT}"
-          if [ "${GOT}" != "${GITHUB_REF_NAME} ${GITHUB_SHA}" ]; then
-            echo "::error::${MOD} resolved to '${GOT}', expected '${GITHUB_REF_NAME} ${GITHUB_SHA}'"
-            exit 1
-          fi
-
-      - name: Create GitHub Release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
+          DRY_RUN: ${{ inputs.dry_run }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+
+  verify:
+    name: Install it from npm
+    needs: [version, publish]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Serve a site on Debian and Alpine without Node
+        run: node scripts/release-verify.mjs "$VERSION"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+
+      # Straight from GitHub (no proxy or checksum database, which can lag behind
+      # a new tag), the way an app outside the monorepo finds the module.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/native/go.mod
+          cache: false
+
+      - name: Find the native Go module
         run: |
-          set -e
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "release ${GITHUB_REF_NAME} already exists; skipping"
-            exit 0
-          fi
-          NOTES="$(mktemp)"
-          cat compiler-sdk-notes.md > "${NOTES}"
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-            -f "tag_name=${GITHUB_REF_NAME}" \
-            --jq .body >> "${NOTES}"
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "Krate ${GITHUB_REF_NAME}" \
-            --prerelease=${{ needs.preflight.outputs.prerelease }} \
-            --notes-file "${NOTES}"
+          cd "$RUNNER_TEMP"
+          got=$(bash "$GITHUB_WORKSPACE/scripts/ci-fetch.sh" go list -m -f '{{.Version}} {{with .Origin}}{{.Hash}}{{end}}' "github.com/kratejs/krate/packages/native@v$VERSION")
+          echo "$got"
+          [ "$got" = "v$VERSION $GITHUB_SHA" ]
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GOPROXY: direct
+          GOSUMDB: "off"
+
+  # What came of it: scripts/release-summary.mjs.
+  summary:
+    name: Summary
+    needs: [version, ci-gate, linux, build, macos, docs, check, publish, verify]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: data-*
+          merge-multiple: true
+          path: release-data
+
+      - name: Say what came of it
+        run: node scripts/release-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.version.outputs.release }}
+          VERSION: ${{ needs.version.outputs.version }}
+          DIST_TAG: ${{ needs.version.outputs.dist_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DATA: release-data

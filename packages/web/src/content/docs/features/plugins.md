@@ -1,30 +1,27 @@
 ---
 title: Plugin System
-description: Extend Krate with Go hooks or JavaScript/TypeScript plugins.
+description: Extend Krate with JavaScript or TypeScript plugins.
 order: 7
 ---
 
 # Plugin System
 
-Krate's plugin system is a single, unified interface with **9 hooks** across
-two runtimes. Built-in plugins are written in Go; community plugins are either
-JavaScript modules executed inside the embedded Opon runtime - no subprocess,
-no stdin/stdout protocol - **or** Go plugins run as a subprocess over HashiCorp
-`go-plugin`.
+Krate's plugin system is one interface with **9 hooks**. Built-in plugins are part of
+the compiler; community plugins are JavaScript modules that run in the engine inside
+Krate, Opon, with no process of their own.
 
 ## Community plugin protocol
 
 Community JS plugins are JavaScript **or TypeScript** modules executed inside
 the embedded Opon runtime. The module is bundled with
-esbuild (which transpiles `.ts`/`.tsx`) into a self-contained IIFE and its hooks
-are called directly from Go. Plugin modules may be plain `.js`, `.mjs`, `.cjs`
+esbuild (which transpiles `.ts`/`.tsx`) into a self-contained IIFE and Krate calls
+its hooks directly. Plugin modules may be plain `.js`, `.mjs`, `.cjs`
 or TypeScript `.ts`/`.tsx`; a plugin *directory* resolves its entry point in the
 same order (`index.js`, `index.ts`, `plugin.tsx`, ...).
 
 Plugins can be authored with full type-safety via the
 **`@krate/plugin`** package, which ships typed hook contexts, outputs, and
-descriptors plus compile-time-only helpers (`definePlugin`, `definePluginHooks`,
-`defineGoPlugin`). The helpers are erased when the module is bundled, so they
+descriptors plus compile-time-only helpers (`definePlugin`, `definePluginHooks`). The helpers are erased when the module is bundled, so they
 add no runtime cost inside Opon.
 
 ```ts
@@ -103,7 +100,7 @@ export default function myPlugin(options: MyPluginOptions = {}) {
   `generatedPages` feed the page pipeline, and
   `html`/`headHTML`/`rawCSS`/`scripts`/`metaTags` mutate the hook context.
   At `AfterParse`, `ctx.program` is the kind-tagged AST document; mutate it and
-  return it as `ast` to rewrite the tree (same capability as Go plugins). Use
+  return it as `ast` to rewrite the tree. Use
   `ASTTypes` / `isAstKind` from `@krate/plugin` for type-safe `kind` checks
   instead of raw strings.
 - **Runtime capabilities** - bundled plugins can use `import fs from 'fs'` /
@@ -113,35 +110,8 @@ export default function myPlugin(options: MyPluginOptions = {}) {
 
 ## Go plugins
 
-Community plugins can also be **Go programs** run as a subprocess via HashiCorp
-`go-plugin`.
-
-:::warning Deprecated
-Go plugins (`runtime: "go"`, HashiCorp `go-plugin`, and `packages/compiler/pluginsdk`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use JavaScript/TypeScript plugins (`definePlugin` / `definePluginHooks`) instead.
-:::
-
-They use the public SDK
-(`github.com/kratejs/krate/packages/compiler/pluginsdk`, package
-`plug`) and are distributed as an npm package whose descriptor reports
-`runtime: 'go'` and per-platform binary paths:
-
-```javascript
-module.exports = function () {
-  return {
-    name: "my-plugin",
-    module: (typeof import.meta !== 'undefined' && import.meta.url) ? import.meta.url : '',
-    runtime: "go",
-    binaries: { "linux-amd64": "bin/my-plugin-linux-amd64" },
-  };
-};
-```
-
-`module` points at the descriptor module itself so the `binaries` paths resolve
-against the package root.
-
-Go plugins are trusted dependencies and run with full subprocess access. They
-can edit the parsed AST (`ctx.Program` is a live `*ast.Program`), and their
-serve hooks handle request-time transforms.
+Krate 0.7 does not run Go plugins (`runtime: "go"`), which were deprecated in 0.6. Use a
+JavaScript or TypeScript plugin.
 
 ## Serve hooks
 
@@ -166,10 +136,8 @@ export default defineConfig({
 ```
 
 Each factory returns a **serializable descriptor**: `{ name, order, options }`
-(built-ins), `{ name, order, module, options }` (JS community plugins), or
-`{ name, order, module, runtime: "go", hooks, binaries }` (Go plugins). The
-`@krate/plugin` helpers type each shape: `definePlugin` for JS community
-plugins, `defineGoPlugin` for Go-plugin descriptors.
+(built-ins) or `{ name, order, module, options }` (community plugins, typed by
+`definePlugin` of `@krate/plugin`).
 
 ## Built-in plugins
 
@@ -183,5 +151,5 @@ plugins, `defineGoPlugin` for Go-plugin descriptors.
 | `docs` | Documentation site generator with WASM search |
 
 See [Guides: Creating Plugins](/docs/guides/creating-plugins/) for an authoring
-walkthrough (JS and Go), [Guides: Customizing Docs](/docs/guides/customizing-docs/),
+walkthrough, [Guides: Customizing Docs](/docs/guides/customizing-docs/),
 and the demo plugins in the examples (`examples/plugins/`).

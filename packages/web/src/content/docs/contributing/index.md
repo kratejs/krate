@@ -78,8 +78,8 @@ Test suites of note:
   built, served, edited and deployed on Ubuntu, Windows and macOS, plus the
   browser, Node and Preact versions. The Go compiler's tests no longer run in CI.
 - `.github/workflows/release.yml` - builds per-platform binary packages via
-  `scripts/build-platform-packages.mjs` and publishes them to npm on a `v*`
-  tag.
+  `scripts/build-platform-packages.mjs` and publishes them to npm.
+  It is started by hand and makes the `v*` tag itself.
 
 ## Updating the vendored docfind WASM
 

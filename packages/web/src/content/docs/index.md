@@ -47,7 +47,7 @@ and a static site needs no Node.js to build (Node is used by the npm wrapper,
 - **Full CSS pipeline** - CSS Modules (FNV-32a scoping), Go-native Tailwind, minification, and `@import` inlining.
 - **SSR, ISR & streaming** - every page is a static shell; ISR revalidates cached page bodies and streaming resolves dynamic regions per request.
 - **SPA router** - client-side navigation with DOM tree reconciliation; state, focus, and scroll survive transitions.
-- **Plugin system** - Go plugin hooks plus community plugins written in JavaScript or TypeScript, executed inside the embedded Opon runtime and typed with `@krate/plugin`.
+- **Plugin system** - plugins written in JavaScript or TypeScript, run by the engine inside Krate and typed with `@krate/plugin`.
 - **Docs search** - the docs plugin ships a search bar that uses [Pagefind](https://pagefind.app) by default for a chunked, streamed index, with the docfind WASM engine used during development builds.
 
 ## A taste

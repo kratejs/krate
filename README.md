@@ -38,7 +38,7 @@ The same compiler also targets desktop apps (Krate Native, in [Labs](#labs)).
 - **Agent-native** - `krate mcp` exposes the compiler, the dev server and the compiled site to AI agents over the Model Context Protocol. See [MCP server](https://krate.js.org/docs/features/mcp/).
 - **Deploy adapters** - `krate deploy` writes host files for Netlify, Vercel, Cloudflare, GitHub Pages, Docker and plain Node.
 - **Krate Native (Labs)** - build a desktop app from the same TSX, with Go or TypeScript host code and the system webview. See [Krate Native](https://krate.js.org/docs/native/).
-- **Plugin system** - Go plugin hooks plus community plugins written in JavaScript, executed inside the embedded engine Opon.
+- **Plugin system** - plugins written in JavaScript or TypeScript, run by the engine inside Krate, Opon.
 - **Docs tooling** - a docs plugin with client-side search (Pagefind in production, docfind as the dev-time and fallback engine) and two docs themes.
 
 ## Benchmarks

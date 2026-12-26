@@ -225,6 +225,23 @@ mod with_tools {
         assert_eq!(calls[5], format!("xcrun stapler staple {APP}"));
         assert_eq!(calls[6], format!("xcrun stapler validate {APP}"));
         assert!(calls[7].starts_with("hdiutil create "));
+        // The volume has room for the files, whatever hdiutil makes of them.
+        let size = calls[7].split(" -size ").nth(1).expect("a size");
+        let size: u64 = size.split('k').next().unwrap().parse().expect("in KB");
+        let files = |dir: &Path| -> u64 {
+            let mut dirs = vec![dir.to_owned()];
+            let mut sum = 0;
+            while let Some(dir) = dirs.pop() {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    match e.metadata().unwrap() {
+                        m if m.is_dir() => dirs.push(e.path()),
+                        m => sum += m.len(),
+                    }
+                }
+            }
+            sum
+        };
+        assert!(size * 1024 > files(&app.root.join(APP)) + (32 << 20));
         assert_eq!(calls[7], calls[8], "once more when it was busy");
         assert!(calls[9].starts_with("codesign --force --sign Developer ID Application: Acme (T) --timestamp out/packages/acme-notes-"));
         assert_eq!(calls.len(), 10, "{calls:#?}");

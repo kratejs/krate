@@ -1,9 +1,6 @@
-#!/usr/bin/env node
 /**
- * Works out the npm dist-tag and the GitHub pre-release flag for a version, and
- * writes them as key=value lines for $GITHUB_OUTPUT.
- *
- *   node scripts/release-tag.mjs 0.5.0-beta.3 >> "$GITHUB_OUTPUT"
+ * Works out the npm dist-tag and the GitHub pre-release flag for a version, for
+ * scripts/release-plan.mjs.
  *
  * Rules:
  * - A pre-release is tagged with its first identifier (alpha, beta, rc). The
@@ -16,7 +13,6 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 
 const VERSION = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -59,7 +55,7 @@ export function distTag(version, currentLatest) {
   return { tag: 'latest', prerelease: false };
 }
 
-function npmLatest(name) {
+export function npmLatest(name) {
   const res = spawnSync('npm', ['view', name, 'dist-tags.latest'], { encoding: 'utf8', shell: process.platform === 'win32' });
   const out = (res.stdout ?? '').trim();
   if (res.status === 0 && out) return out;
@@ -67,18 +63,20 @@ function npmLatest(name) {
   throw new Error(`could not read the latest dist-tag of ${name} from npm: ${(res.stderr || res.error?.message || 'unknown error').trim()}`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const version = (process.argv[2] ?? '').replace(/^v/, '');
-  try {
-    const stable = !version.includes('-');
-    const { tag, prerelease } = distTag(version, stable ? npmLatest('@krate/core') : undefined);
-    if (tag !== 'latest' && !prerelease) {
-      console.error(`release-tag: ${version} is lower than the version npm serves as latest, so it is tagged ${tag} and latest stays where it is`);
-    }
-    console.log(`dist_tag=${tag}`);
-    console.log(`prerelease=${prerelease}`);
-  } catch (err) {
-    console.error(`release-tag: ${err.message}`);
-    process.exit(1);
+/** Orders versions by semver: negative when a comes before b. */
+export function compareVersions(a, b) {
+  const [x, y] = [parse(a), parse(b)];
+  const core = compareCore(x, y);
+  if (core !== 0 || !x.pre) return core;
+  const [p, q] = [x.pre.split('.'), y.pre.split('.')];
+  for (let i = 0; i < Math.max(p.length, q.length); i++) {
+    if (p[i] === undefined) return -1;
+    if (q[i] === undefined) return 1;
+    if (p[i] === q[i]) continue;
+    const [m, n] = [/^\d+$/.test(p[i]), /^\d+$/.test(q[i])];
+    if (m && n) return Number(p[i]) - Number(q[i]);
+    if (m !== n) return m ? -1 : 1;
+    return p[i] < q[i] ? -1 : 1;
   }
+  return 0;
 }

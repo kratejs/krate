@@ -1,0 +1,52 @@
+name: Release workspace
+description: >-
+  The JS packages at the version of a release, built, with the platform packages
+  that earlier jobs built in dist-platform/.
+
+inputs:
+  version:
+    required: true
+  platforms:
+    description: The artifacts to unpack, platform-*; none when empty
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+        registry-url: "https://registry.npmjs.org"
+
+    - uses: pnpm/action-setup@v4
+      with:
+        version: 11.9.0
+        run_install: false
+
+    # set-version.mjs rewrites the workspace versions, so the lockfile no longer
+    # matches by design.
+    - name: Set the version and build the JS packages
+      shell: bash
+      run: |
+        node scripts/set-version.mjs "$VERSION"
+        bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
+        pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
+        pnpm sync:docs
+      env:
+        VERSION: ${{ inputs.version }}
+        npm_config_frozen_lockfile: "false"
+
+    - uses: actions/download-artifact@v4
+      if: inputs.platforms != ''
+      with:
+        pattern: ${{ inputs.platforms }}
+        merge-multiple: true
+        path: platform-tarballs
+
+    - name: Unpack the platform packages
+      if: inputs.platforms != ''
+      shell: bash
+      run: |
+        mkdir -p dist-platform
+        for f in platform-tarballs/*.tgz; do tar -C dist-platform -xzf "$f"; done
+        ls dist-platform
