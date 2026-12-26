@@ -307,7 +307,9 @@ library!(Gtk, "libgtk-3.so.0", "libgtk-3-0" {
     fn gtk_selection_data_set_pixbuf(Ptr, Ptr) -> c_int;
     variadic fn gtk_message_dialog_new(Ptr, c_int, c_int, c_int, Str) -> Ptr;
     variadic fn gtk_message_dialog_format_secondary_text(Ptr, Str) -> ();
-} optional {});
+} optional {
+    fn gtk_action_get_label(Ptr) -> Str;
+});
 
 library!(Gdk, "libgdk-3.so.0", "libgtk-3-0" {
     fn gdk_window_get_state(Ptr) -> c_int;
@@ -464,7 +466,6 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_context_menu_append(Ptr, Ptr);
     fn webkit_context_menu_get_items(Ptr) -> Ptr;
     fn webkit_context_menu_item_get_stock_action(Ptr) -> c_int;
-    fn webkit_context_menu_item_get_title(Ptr) -> Str;
     fn webkit_context_menu_item_get_gaction(Ptr) -> Ptr;
     fn webkit_context_menu_item_new_separator() -> Ptr;
     fn webkit_context_menu_item_new_from_gaction(Ptr, Str, Ptr) -> Ptr;
@@ -488,6 +489,8 @@ library!(WebKit, "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.1-0" {
     fn webkit_user_media_permission_is_for_display_device(Ptr) -> c_int;
     variadic fn webkit_website_data_manager_new(Str) -> Ptr;
 } optional {
+    fn webkit_context_menu_item_get_title(Ptr) -> Str;
+    fn webkit_context_menu_item_get_action(Ptr) -> Ptr;
     fn webkit_clipboard_permission_request_get_type() -> usize;
     fn webkit_settings_set_enable_mock_capture_devices(Ptr, c_int);
     fn webkit_cookie_manager_get_all_cookies(Ptr, Ptr, Option<ReadyFn>, Ptr);

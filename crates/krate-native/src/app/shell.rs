@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(native.can_run_on(&windows), Ok(()));
         let mac = Target::parse("darwin/arm64").expect("a target");
         assert_eq!(native.can_run_on(&mac), Ok(()));
-        let with = file(NATIVE);
+        let with = file(&here.program(NATIVE));
         let real = krate_diag::paths::canonicalize(&with).expect("there");
         assert_eq!(native.find(&here), Ok(real));
         l.asked = dir.path().join("gone").to_string_lossy().into_owned();

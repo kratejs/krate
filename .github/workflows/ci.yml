@@ -200,7 +200,7 @@ jobs:
               libwebkit2gtk-4.1-0 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxcursor1 dbus-daemon \
               xvfb xauth openbox xdotool imagemagick fonts-noto-color-emoji'
             export KRATE_SMOKE_SHOTS="$PWD/installed-shots"
-            dbus-run-session -- crates/krate-native-platform/tests/on-display.sh node scripts/smoke-install.mjs
+            crates/krate-native-platform/tests/on-display.sh dbus-run-session -- node scripts/smoke-install.mjs
           else
             node scripts/smoke-install.mjs
           fi
