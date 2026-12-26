@@ -6,6 +6,10 @@
 //! are markup, not islands. [`Needs`] says which props turn a handler on, and
 //! a tag is asked with the props it has: `onClick={loading === undefined ?
 //! onClick : guard}` is on with `loading`, or with an `onClick` of its own.
+//!
+//! The same goes for a `"use client"` file of plain markup (a styled table):
+//! the directive says where the module may run, and a component that only
+//! draws has nothing to do in the browser.
 
 use krate_ir::analysis::{Component, TierSource};
 use oxc_ast::ast::*;
@@ -51,12 +55,13 @@ enum Is {
 }
 
 impl Needs {
-    pub(crate) fn of(c: &Component<'_>, scoping: &Scoping) -> Needs {
+    pub(crate) fn of(c: &Component<'_>, program: &Program<'_>, scoping: &Scoping) -> Needs {
         let i = c.interactivity;
-        let marked = matches!(
-            c.tier_source,
-            TierSource::UseClient | TierSource::Decorator | TierSource::BodyDirective
-        );
+        let marked = match c.tier_source {
+            TierSource::Decorator | TierSource::BodyDirective => true,
+            TierSource::UseClient => i.context || !only_draws(c, program, scoping),
+            _ => false,
+        };
         if marked || i.state || i.effects || i.refs || i.custom_hooks {
             return Needs::Always;
         }
@@ -87,6 +92,100 @@ impl Needs {
                     || handlers.iter().any(|h| h.is(passed) == Is::Unknown)
             }
         }
+    }
+}
+
+/// Globals only a browser has.
+const BROWSER: &[&str] = &[
+    "window",
+    "document",
+    "navigator",
+    "location",
+    "history",
+    "screen",
+    "localStorage",
+    "sessionStorage",
+    "matchMedia",
+    "self",
+    "globalThis",
+];
+
+/// Whether a component of a `"use client"` module only draws elements: it
+/// renders no component (one may have state, and its place is the island's)
+/// and calls no hook, and its module reads nothing of the browser and does
+/// nothing when it loads.
+fn only_draws(c: &Component<'_>, program: &Program<'_>, scoping: &Scoping) -> bool {
+    let quiet = program.body.iter().all(|s| match s {
+        // `import "./setup"`: what it does is meant for the browser.
+        Statement::ImportDeclaration(i) => {
+            i.specifiers.is_some() || i.source.value.ends_with(".css")
+        }
+        s => {
+            s.is_module_declaration()
+                || matches!(
+                    s,
+                    Statement::VariableDeclaration(_)
+                        | Statement::FunctionDeclaration(_)
+                        | Statement::ClassDeclaration(_)
+                )
+                || s.is_typescript_syntax()
+        }
+    });
+    let mut module = Browserless {
+        scoping,
+        only: quiet,
+    };
+    module.visit_program(program);
+    if !module.only {
+        return false;
+    }
+    let mut v = Draws { only: true };
+    v.visit_formal_parameters(c.function.params());
+    if let Some(body) = c.function.body() {
+        v.visit_function_body(body);
+    } else if let Some(e) = c.function.expression_body() {
+        v.visit_expression(e);
+    }
+    v.only
+}
+
+/// Whether a module names no global of the browser.
+struct Browserless<'s> {
+    scoping: &'s Scoping,
+    only: bool,
+}
+
+impl<'a> Visit<'a> for Browserless<'_> {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        let global = id
+            .reference_id
+            .get()
+            .is_none_or(|r| self.scoping.get_reference(r).symbol_id().is_none());
+        self.only &= !(global && BROWSER.contains(&id.name.as_str()));
+    }
+}
+
+struct Draws {
+    only: bool,
+}
+
+impl<'a> Visit<'a> for Draws {
+    fn visit_jsx_element_name(&mut self, n: &JSXElementName<'a>) {
+        self.only &= matches!(n, JSXElementName::Identifier(_));
+    }
+
+    fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+        let name = match c.callee.without_parentheses() {
+            Expression::Identifier(id) => id.name.as_str(),
+            Expression::StaticMemberExpression(m) => m.property.name.as_str(),
+            _ => "",
+        };
+        let hook = name == "use"
+            || name
+                .strip_prefix("use")
+                .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()));
+        self.only &= !hook && name != "createElement" && name != "cloneElement";
+        walk::walk_call_expression(self, c);
     }
 }
 
@@ -287,7 +386,7 @@ mod tests {
             let m = set.get(at);
             let c = m.components.iter().next().unwrap();
             assert!(c.hydrates(), "{source}");
-            Needs::of(c, m.semantic.scoping()).browser(passed)
+            Needs::of(c, m.program, m.semantic.scoping()).browser(passed)
         })
     }
 
@@ -318,6 +417,27 @@ mod tests {
             assert!(browser(source, &["loading", "onClick"]), "{source}");
             assert!(browser(source, &["onClick"]), "{source}");
             assert!(browser(source, &["onMouseEnter"]), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_client_module_that_only_draws_needs_no_browser() {
+        let table = "'use client'; import * as React from 'react'; import { cn } from './cn'; import './t.css'; export function T({ className, ...props }) { return <div><table className={cn('t', className)} {...props} /></div>; }";
+        assert!(!browser(table, &["className", "children"]));
+        assert!(browser(table, &["onClick"]));
+        assert!(browser(table, &["ref"]));
+        for source in [
+            "'use client'; import { X } from './x'; export function T() { return <X />; }",
+            "'use client'; import { useId } from 'react'; export function T() { return <p id={useId()} />; }",
+            "'use client'; import { C } from './c'; import { useContext } from 'react'; export function T() { return <p>{useContext(C)}</p>; }",
+            "'use client'; import { useThing } from './c'; export function T() { return <p>{useThing()}</p>; }",
+            "'use client'; export function T() { return <p>{window.innerWidth}</p>; }",
+            "'use client'; const client = typeof window !== 'undefined'; export function T({ children }) { return client ? <p /> : children; }",
+            "'use client'; import './setup'; export function T() { return <p />; }",
+            "'use client'; import { start } from './s'; start(); export function T() { return <p />; }",
+            "'use client'; export function T() { return <p onClick={() => {}} />; }",
+        ] {
+            assert!(browser(source, &[]), "{source}");
         }
     }
 

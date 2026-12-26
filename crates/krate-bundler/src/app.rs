@@ -1430,6 +1430,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             }
             req.virtual_modules
                 .insert("krate:islands".into(), ISLANDS_JS.into());
+            req.virtual_modules.insert(
+                "krate:table-hosts".into(),
+                include_str!("js/table-hosts.js").into(),
+            );
             if compiled.iter().any(|c| !c.errors.is_empty()) {
                 req.virtual_modules.insert(
                     ERROR_BOUNDARY.into(),
@@ -3402,7 +3406,7 @@ fn hydration_entry(
     }
     out.push_str(" } from \"krate:client\";\n");
     if !island_entries.is_empty() {
-        out.push_str("import { setIslandEntries } from \"krate:islands\";\n");
+        out.push_str("import { setIslandEntries } from \"krate:islands\";\nimport { restoreHosts } from \"krate:table-hosts\";\n");
     }
     let mut names = Vec::new();
     for (i, l) in c.page.layouts.iter().enumerate() {
@@ -3425,7 +3429,7 @@ fn hydration_entry(
             .map(|(t, url)| format!("{}: () => import({url:?})", t.as_str()))
             .collect();
         out.push_str(&format!(
-            "setIslandEntries({{ {} }});\n",
+            "setIslandEntries({{ {} }});\nrestoreHosts(document);\n",
             loaders.join(", ")
         ));
     }
@@ -4004,6 +4008,7 @@ pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
                     "useEffectEvent",
                     "startTransition",
                     "useTransition",
+                    "useSyncExternalStore",
                 ],
                 has_discrete,
             ),
@@ -4283,6 +4288,7 @@ fn write_page(
     if c.page.pattern.is_some() {
         body = mark_json_placeholders(body);
     }
+    body = krate_renderer::table_hosts::table_hosts(body);
 
     let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {

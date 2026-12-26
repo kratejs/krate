@@ -98,6 +98,11 @@ class Boundary extends Component {
 // (Preact's mangled _dom, __e, and the ancestors' first-node pointers), so
 // Preact moves and removes them as its own and never diffs inside them.
 //
+// An empty text node of the slot's own stays before them. Looking for the
+// place of a new node, Preact 10.24 steps over comments: with a comment first
+// in the slot (an error boundary's marker) it took the node after it, which
+// the update had just removed, and the island failed with the page in it.
+//
 // The nodes stay in the document while the island hydrates: a node that
 // leaves and comes back is painted again, and text that changed size in
 // between (a web font arrived) is reported as a new largest contentful
@@ -159,7 +164,9 @@ function free(n) {
 function settle(slots, keep, peek) {
   let any = false;
   for (const id in slots) {
-    const t = slots[id].tpl;
+    const { tpl: t, first, used } = slots[id];
+    // The text node of a slot that was not asked for.
+    if (first && !used && !keep && !peek) first.remove();
     if (t && t.__krateHeld && !peek) {
       free(t);
       if (!keep && t.parentNode) t.parentNode.removeChild(t);
@@ -204,9 +211,11 @@ function serverSlots(host, hydrating) {
     for (; n && !(n.nodeType === 8 && n.data === close); n = n.nextSibling) nodes.push(n);
     if (!n) continue;
     nodes.forEach(hold);
+    const first = hydrating ? document.createTextNode('') : null;
+    if (first) c.parentNode.insertBefore(first, c);
     c.parentNode.removeChild(c);
     n.parentNode.removeChild(n);
-    out[id] = { nodes };
+    out[id] = { nodes, first };
   }
   return out;
 }
@@ -233,7 +242,7 @@ function nodeKey(n) {
 function place(c) {
   const set = c.__krateSet;
   const v = c.__v;
-  const frag = v && v.__k && v.__k[0];
+  const frag = v && v.__k && v.__k[1];
   const kids = frag && frag.__k;
   let moved = false;
   if (!set || !kids) return;
@@ -320,7 +329,7 @@ function Slot(p, map) {
   c.__krateSlotScope = s;
   // The text is not empty: Preact reads empty old props as none.
   const texts = c.__krateSet.map((n) => h(Fragment, { key: nodeKey(n) }, ' '));
-  return [h(Fragment, { key: 'n' + c.__krateGen }, texts)].concat(f.map((e) => h(Watch, { key: e.k, k: e.k, c: e.c, s })));
+  return ['', h(Fragment, { key: 'n' + c.__krateGen }, texts)].concat(f.map((e) => h(Watch, { key: e.k, k: e.k, c: e.c, s })));
 }
 
 function Watch(p) {
@@ -446,11 +455,15 @@ export function mountWith(Island, host, raw) {
       waitingRoots.splice(waitingRoots.indexOf(w), 1);
       settle(slots, keep);
     };
+    // useSyncExternalStore reads its server snapshot meanwhile.
+    options.__krateHydrating = true;
     try {
       hydrate(tree(raw), host);
     } catch (e) {
       over(true);
       throw e;
+    } finally {
+      options.__krateHydrating = false;
     }
     if (w.n && settle(slots, false, true)) {
       ready = new Promise((r) => {

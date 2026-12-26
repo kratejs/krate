@@ -346,6 +346,8 @@ struct ManifestPage {
     #[serde(default)]
     pattern: Option<String>,
     #[serde(default)]
+    source: String,
+    #[serde(default)]
     mode: String,
     #[serde(default)]
     revalidate: Option<u64>,
@@ -362,12 +364,16 @@ struct ManifestStatus {
     route: String,
     #[serde(default)]
     mode: String,
+    #[serde(default)]
+    source: String,
 }
 
 /// A status page with the directory it answers for.
 struct Status {
     code: u16,
     dir: String,
+    /// The directory of its source.
+    source: String,
     file: PathBuf,
     page: Option<Arc<Page>>,
 }
@@ -391,6 +397,9 @@ pub struct BuiltSite {
     templates: Vec<(RoutePattern, PathBuf)>,
     closed: Vec<RoutePattern>,
     status: Vec<Status>,
+    /// The source directory of each page, when route groups have status pages
+    /// for the same URLs.
+    owners: Vec<(RoutePattern, String)>,
     server: ServerParts,
     shells: Mutex<HashMap<PathBuf, Arc<Shell>>>,
 }
@@ -398,10 +407,27 @@ pub struct BuiltSite {
 impl BuiltSite {
     /// The status page of the directory closest to `path`.
     fn status_of(&self, code: u16, path: &str) -> Option<&Status> {
-        self.status
+        let mut near = self
+            .status
             .iter()
             .filter(|s| s.code == code)
-            .find(|s| status_dir_matches(s.dir.trim_end_matches('/'), path))
+            .filter(|s| status_dir_matches(s.dir.trim_end_matches('/'), path));
+        if self.owners.is_empty() {
+            return near.next();
+        }
+        // The one above the page at this URL, else one outside the groups.
+        let owner = self.owners.iter().find(|(p, _)| p.matches(path).is_some());
+        let rank = |s: &Status| match owner {
+            Some((_, dir)) if in_dir(dir, &s.source) => (2, s.source.len()),
+            _ => (u8::from(!has_group(&s.source)), s.dir.len()),
+        };
+        let mut best = near.next()?;
+        for s in near {
+            if rank(s) > rank(best) {
+                best = s;
+            }
+        }
+        Some(best)
     }
 
     /// Reads the build in `out`. A missing manifest is a site of static
@@ -474,6 +500,7 @@ impl BuiltSite {
             .map(|s| Status {
                 code: s.status,
                 dir: s.dir.clone(),
+                source: source_dir(&s.source).to_owned(),
                 file: out.join(&s.file),
                 page: Mode::parse(&s.mode)
                     .zip(bundles.get(s.route.as_str()))
@@ -491,6 +518,14 @@ impl BuiltSite {
             .collect();
         // Deepest directory first.
         status.sort_by_key(|s| std::cmp::Reverse(s.dir.len()));
+        let mut owners: Vec<(RoutePattern, String)> = Vec::new();
+        if manifest.status_pages.iter().any(|s| has_group(&s.file)) {
+            owners.extend(manifest.pages.iter().chain(&manifest.templates).map(|p| {
+                let dir = source_dir(&p.source).to_owned();
+                (RoutePattern::parse(&p.path), dir)
+            }));
+            owners.sort_by_cached_key(|(p, _)| p.key());
+        }
         Ok(BuiltSite {
             server: ServerParts {
                 api,
@@ -514,6 +549,7 @@ impl BuiltSite {
             prerendered,
             templates,
             status,
+            owners,
             shells: Mutex::new(HashMap::new()),
         })
     }
@@ -638,6 +674,23 @@ impl Site for BuiltSite {
     fn doc_root(&self) -> Option<&Path> {
         Some(&self.out)
     }
+}
+
+/// The directory of a source path.
+fn source_dir(source: &str) -> &str {
+    source.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+/// Whether `dir` is `above` or below it.
+fn in_dir(dir: &str, above: &str) -> bool {
+    dir.strip_prefix(above)
+        .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Whether a path goes through a route group ("(app)").
+fn has_group(path: &str) -> bool {
+    path.split('/')
+        .any(|s| s.len() > 2 && s.starts_with('(') && s.ends_with(')'))
 }
 
 /// Reports whether a status-page directory pattern (e.g. `""`, `"/templates"`,

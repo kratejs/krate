@@ -625,6 +625,7 @@ jobs:
       - name: Run browser tests
         run: |
           cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
+          cargo test -p krate-serve --test it -- islands::
         env:
           KRATE_BROWSER: chromium
           KRATE_REQUIRE_E2E: "1"

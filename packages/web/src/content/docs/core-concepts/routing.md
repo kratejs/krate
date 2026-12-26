@@ -213,6 +213,10 @@ for one role in a directory (`404.tsx` and `not-found.tsx`, `error.tsx` and
 `500.tsx` keep working as the global fallback and are still written to
 `dist/404.html` and `dist/500.html`.
 
+A route group can have its own: `(app)/error.tsx` answers for the pages in
+`(app)`, `(marketing)/error.tsx` for those in `(marketing)`, and a page outside
+both gets the next one above it.
+
 ```tsx
 // src/pages/blog/not-found.tsx
 export default function BlogNotFound() {

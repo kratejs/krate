@@ -123,8 +123,9 @@ pub struct BuiltRoute {
 }
 
 impl BuiltRoute {
-    /// Public directory served by a status page. The reserved suffix is
-    /// needed only for the internal route identifying its server bundle.
+    /// The directory of a status page, with the route groups that tell it from
+    /// another group's. The reserved suffix is needed only for the internal
+    /// route identifying its server bundle.
     pub fn status_dir(&self) -> Option<&str> {
         let PageKind::Status(code) = self.kind else {
             return None;
@@ -1510,6 +1511,7 @@ impl Builder {
                         Vec::new()
                     },
                     errors: Vec::new(),
+                    segment: None,
                 });
             }
         };
@@ -1587,6 +1589,7 @@ impl Builder {
                     Vec::new()
                 },
                 errors: Vec::new(),
+                segment: None,
                 source: g.source,
             })
             .collect();
@@ -2049,8 +2052,8 @@ impl Builder {
             if !r.is_dynamic() || matches!(r.kind, PageKind::Status(_)) {
                 out.push(PlannedPage {
                     rank: 0,
-                    page: page(&r.pattern, slug_of(&r.rel), error_props(r.kind), None),
-                    path: route_path(&r.pattern, r.kind),
+                    page: page(&r.place(), slug_of(&r.rel), error_props(r.kind), None),
+                    path: route_path(&r.place(), r.kind),
                     mode: info.mode.clone(),
                     kind: r.kind,
                     lang: info.lang.clone(),
@@ -2832,7 +2835,11 @@ fn write_manifest(
         match (r.kind, r.template) {
             (PageKind::Status(code), _) => status.push(serde_json::json!({
                 "status": code,
-                "dir": r.status_dir(),
+                "dir": r.status_dir().map(|d| match crate::routes::url_of(d).as_str() {
+                    "/" => "/".to_owned(),
+                    d => format!("{d}/"),
+                }),
+                "source": r.source,
                 "file": r.html_file,
                 "route": r.path,
                 "mode": r.mode,

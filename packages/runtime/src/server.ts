@@ -38,6 +38,7 @@ export { resolveMetadata, renderMetadataTags, metadataHeadTags } from './metadat
 export { renderSitemapXML, renderRobotsTXT, renderManifestJSON } from './metadata-routes.js';
 export type { MetadataRoute, SitemapEntry, RobotsFile, RobotsRule, ManifestFile } from './metadata-routes.js';
 export { ImageResponse } from './og.js';
+export { tableHosts } from './table-hosts.js';
 export type { ImageResponseOptions } from './og.js';
 export type { Metadata, ResolvingMetadata, ResolvingViewport, Viewport, MetadataSegment, MetadataModule, MetadataProps } from './metadata.js';
 

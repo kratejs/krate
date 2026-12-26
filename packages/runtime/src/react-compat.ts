@@ -26,6 +26,7 @@ export interface ReactCompatExtras {
   useEffectEvent: AnyFn;
   startTransition: AnyFn;
   useTransition: AnyFn;
+  useSyncExternalStore: AnyFn;
 }
 
 const IDLE: FormStatus = Object.freeze({ pending: false, data: null, method: null, action: null }) as FormStatus;
@@ -61,7 +62,7 @@ export function createReactCompatExtras(c: any, options: any): ReactCompatExtras
 }
 
 function build(c: any, options: any): ReactCompatExtras {
-  const { useState, useRef, useEffect, useCallback, useContext, createContext, createElement } = c;
+  const { useState, useRef, useEffect, useLayoutEffect, useCallback, useContext, createContext, createElement } = c;
 
   // Action scope: optimistic updates stay applied while any transition or
   // form action is pending and are dropped when the last one settles.
@@ -339,6 +340,39 @@ function build(c: any, options: any): ReactCompatExtras {
     return useCallback((...args: unknown[]) => ref.current(...args), []) as unknown as F;
   }
 
+  // Preact's own takes no getServerSnapshot: a snapshot that reads `window`
+  // failed the server render. As in React, the server and the render that
+  // hydrates its markup (the island host sets options.__krateHydrating) use
+  // the server snapshot, and a layout effect brings the browser's.
+  function useSyncExternalStore<T>(subscribe: (fn: () => void) => () => void, getSnapshot: () => T, getServerSnapshot?: () => T): T {
+    const first = useRef(true);
+    const onServer = getServerSnapshot && first.current && (typeof document === 'undefined' || options.__krateHydrating);
+    const value = onServer ? getServerSnapshot() : getSnapshot();
+    const [{ store }, update] = useState(() => ({ store: { value, getSnapshot } }));
+    const check = () => {
+      let changed = true;
+      try {
+        const now = store.getSnapshot();
+        changed = !Object.is(store.value, now);
+        store.value = now;
+      } catch {
+        // The render that follows throws it, for an error boundary.
+      }
+      if (changed) update({ store });
+    };
+    useLayoutEffect(() => {
+      first.current = false;
+      store.value = value;
+      store.getSnapshot = getSnapshot;
+      check();
+    }, [subscribe, value, getSnapshot]);
+    useEffect(() => {
+      check();
+      return subscribe(check);
+    }, [subscribe]);
+    return value;
+  }
+
   return {
     useOptimistic,
     useActionState,
@@ -350,6 +384,7 @@ function build(c: any, options: any): ReactCompatExtras {
     useEffectEvent,
     startTransition,
     useTransition,
+    useSyncExternalStore,
   };
 }
 

@@ -1,3 +1,5 @@
+import { restoreHosts } from 'krate:table-hosts';
+
 // The entry module can be mounted repeatedly, including on history traversal.
 const selector = 'body > script[type=module][data-krate-page]';
 const root = document.getElementById('root');
@@ -387,6 +389,23 @@ function runMutation(mutate, animate) {
   return Promise.resolve();
 }
 
+// Tells a screen reader the title of the page that came in. The region is
+// there before its first text, or that is not read.
+let region;
+function announcer() {
+  if (region?.isConnected) return region;
+  region = document.createElement('div');
+  region.id = '__krate-route-announcer';
+  region.setAttribute('aria-live', 'assertive');
+  region.setAttribute('aria-atomic', 'true');
+  region.style.cssText = 'position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0';
+  document.body.append(region);
+  return region;
+}
+function announce() {
+  announcer().textContent = document.title || root.querySelector('h1')?.textContent.trim() || location.pathname;
+}
+
 // Shows a URL of the page that is there: only the address changes.
 function stay(url, push, key, opts = {}) {
   pending?.abort();
@@ -430,6 +449,7 @@ async function navigate(url, push, key, opts = {}) {
     const samePage = current.pathname === url.pathname;
     const next = doc.getElementById('root');
     if (!next || (page && !page.startsWith(assets))) throw new Error('Missing page root');
+    restoreHosts(next);
     // A page with nothing to hydrate has no entry: it is swapped in as it is.
     // The same built page behind another query: nothing to swap.
     if (samePage && varies === 'url' && page === shown && data.krateVaries === 'url' && !opts.refresh) {
@@ -462,6 +482,7 @@ async function navigate(url, push, key, opts = {}) {
       dispose = entry ? entry.mount() : () => {};
       markAll();
     }, animate);
+    if (!samePage) announce();
     if (!focused || !refocus(focused)) restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
     else restore(url, mounted, opts.refresh);
@@ -534,6 +555,7 @@ export function start(initial, trigger) {
   // Links the page made before the router was there.
   markAll();
   dispatchEvent(new Event('krate:router-ready'));
+  announcer();
   history.scrollRestoration = 'manual';
   history.replaceState({ ...history.state, krateEntry: mounted }, '');
   document.addEventListener('click', (event) => {
