@@ -563,8 +563,8 @@ ssr: {
   cacheMemory: 64,            // MiB for the Rust server ISR cache
 
   middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
-  apiRuntime: "node",           // API routes: opon | node | bun | deno
-
+  apiRuntime: "node",           // API routes: opon | node | bun | deno | scriptc (experimental)
+  scriptcStrict: false,         // apiRuntime "scriptc": fail the build for a route scriptc cannot compile
   apiWorkers: 1,                // these three: Node processes, or the most engines
   nodeWorkers: 1,               //   with "opon"; the largest one counts
   rendererWorkers: 1,
@@ -585,8 +585,15 @@ ssr: {
   `krate build` again after a change. `"opon"` cannot be combined with `cache.adapter`.
 - **`streaming`** - forces all *static* (SSG) pages into streaming mode.
   Explicit per-page `isr`/`ssr` config still wins.
-- The config parser accepts `"scriptc"` for API routes, but the Rust server
-  has no scriptc route runner. Use Node, Bun, Deno or Opon.
+- **`apiRuntime: "scriptc"`** is experimental and production only. `krate build`
+  compiles the TypeScript routes that [scriptc](https://scriptc.dev) accepts
+  into one native executable (needs `scriptc` on `PATH`, which needs Node 24 or
+  later, and `clang` or `zig`; a missing tool is
+  [`KR7236`](/docs/reference/diagnostics/#kr7236)); `krate serve` runs it as a
+  sidecar. A route scriptc rejects keeps running where it ran and
+  is reported as [`KR7238`](/docs/reference/diagnostics/#kr7238); **`scriptcStrict`**
+  makes that an error. `krate dev` does not compile routes. See
+  [API routes](/docs/features/api-routes/#native-typescript-routes-with-scriptc-experimental).
 
 - **`nodeWorkers`**, **`rendererWorkers`** and **`apiWorkers`**: the largest of them is
   the number of Node processes (`cluster`) the server uses for JavaScript. Default `1`,
