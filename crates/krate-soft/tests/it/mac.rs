@@ -348,10 +348,6 @@ impl User {
             slot.replace(Some(window.clone()));
             window.show();
         });
-        self.hears(
-            "the focus",
-            |h| matches!(h, Heard::Window(w, WindowEvent::Focus(true)) if *w == id),
-        );
     }
 
     fn scale(&self) -> f64 {
@@ -373,6 +369,7 @@ impl User {
 
     fn opens(&self) {
         self.open(WINDOW, "Soft");
+        self.tells("the focus", |e| *e == WindowEvent::Focus(true));
         self.until("drawn", || self.on_app(|app| app.drawn.get()) > 0);
         let s = self.scale() as usize;
         let ((width, height), pixels) = self.on_app(move |_| {
@@ -440,16 +437,24 @@ impl User {
 
     /// The new picture is there when the frame changes, in the same turn.
     fn resizes(&self) {
-        let (size, shown) = self.on_app(|app| {
+        // The first change consumes any outstanding redraw from opens(). The
+        // second must update the surface with no display tick between them.
+        let sizes = [(340, 220), (420, 260)];
+        let frames = self.on_app(move |app| {
             let window = app.window();
-            window.command(&WindowCommand::SetSize(420, 260));
-            let shown = picture("Soft", &[]).expect("a picture").0;
-            (window.size(), shown)
+            sizes.map(|(width, height)| {
+                window.command(&WindowCommand::SetSize(width, height));
+                let shown = picture("Soft", &[]).expect("a picture").0;
+                (window.size(), shown)
+            })
         });
         let s = self.scale();
-        assert_eq!(size, ((420.0 * s) as u32, (260.0 * s) as u32));
-        assert_eq!(shown, (size.0 as usize, size.1 as usize));
-        self.tells("the size", |e| *e == WindowEvent::Resized);
+        let pixels = |points: i32| (f64::from(points) * s) as u32;
+        for ((width, height), (size, shown)) in sizes.into_iter().zip(frames) {
+            assert_eq!(size, (pixels(width), pixels(height)));
+            assert_eq!(shown, (size.0 as usize, size.1 as usize));
+            self.tells("the size", |e| *e == WindowEvent::Resized);
+        }
         let least = self.on_app(|app| {
             app.window().set_min_size(210, 110);
             let size = content("Soft").window().expect("a window").contentMinSize();
@@ -696,8 +701,12 @@ impl User {
 
     fn has_two(&self) {
         self.open(OTHER, "Other");
-        self.tells("that it lost the focus", |e| {
-            *e == WindowEvent::Focus(false)
+        // Waiting for one notification first could discard the other.
+        let (mut lost, mut gained) = (false, false);
+        self.hears("the focus moving to the other window", |h| {
+            lost |= matches!(h, Heard::Window(WINDOW, WindowEvent::Focus(false)));
+            gained |= matches!(h, Heard::Window(OTHER, WindowEvent::Focus(true)));
+            lost && gained
         });
         self.on_app(|app| drop(app.other.take()));
         self.until("the other one is gone", || {

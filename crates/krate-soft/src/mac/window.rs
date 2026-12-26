@@ -4,9 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
+use krate_doc::CursorIcon;
 use krate_doc::editing::transfer::Effect;
 use krate_doc::picker::SystemDate;
-use krate_doc::CursorIcon;
 use krate_native_platform::backend::mac::{MacWindow, main_height, soon};
 use krate_native_platform::chrome::{
     ChromeChange, ChromeState, Edge, Feature, Look, ShareItems, TitleBar,
@@ -127,6 +127,10 @@ impl SoftWindow {
 
     /// The layer follows the view.
     pub fn fit(&self) {
+        // The old surface is invalid after a size or scale change. The resize
+        // callback paints in this AppKit transaction, even if the last display
+        // tick consumed every pending redraw.
+        self.wants.set(true);
         // A picture that is being drawn has its size already.
         if let Ok(picture) = self.picture.try_borrow() {
             picture.fit(self.view.bounds(), self.scale());
