@@ -29,13 +29,11 @@ error boundaries and class components) that the site's pages reference. The
 chunk is bundled from the runtime's ES modules, so within those pieces only the
 functions the site's code calls (and what they use) ship, and only those are
 defined on `window`. The router API (`krateRouter`, `navigate()`) is always
-defined. A counter page ships about 22 KB of gzipped JS (about
-10 KB with `spa: false`); each extra piece adds between 1 and 5 KB gzipped.
+defined. Use `krate build --table` to measure the scripts your pages load.
 `krate dev` always serves the full runtime.
 
 The SPA router is not in the runtime chunk when the build can see all of the
-site's client code. It is a chunk of its own (`chunks/router.<hash>.js`, about
-11 KB gzipped) that the runtime loads once the page has settled, or at the
+site's client code. It is a chunk of its own (`chunks/router.<hash>.js`) that the runtime loads once the page has settled, or at the
 first pointer, touch, key or focus event, whichever comes first. The page
 hydrates without waiting for it, which takes about half of the JS off the
 path to an interactive page. Until the router has loaded, a link click is a
@@ -566,8 +564,8 @@ ssr: {
   cacheMemory: 64,            // MB for the in-memory render and data caches, per process
   nodeHeapLimit: 0,           // MB V8 heap per Node process (0 = from the container limit, -1 = V8 default)
   middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
-  apiRuntime: "node",           // API routes: opon | node | bun | deno | scriptc (experimental)
-  scriptcStrict: false,         // apiRuntime "scriptc": fail the build for a route scriptc cannot compile
+  apiRuntime: "node",           // API routes: opon | node | bun | deno
+
   apiWorkers: 1,                // these three: Node processes, or the most engines
   nodeWorkers: 1,               //   with "opon"; the largest one counts
   rendererWorkers: 1,
@@ -588,15 +586,9 @@ ssr: {
   `krate build` again after a change. `"opon"` cannot be combined with `cache.adapter`.
 - **`streaming`** - forces all *static* (SSG) pages into streaming mode.
   Explicit per-page `isr`/`ssr` config still wins.
-- **`apiRuntime: "scriptc"`** is experimental and production only. `krate build`
-  compiles the TypeScript routes that [scriptc](https://scriptc.dev) accepts
-  into one native executable (needs `scriptc` on `PATH`, which needs Node 24 or
-  later, and `clang` or `zig`; a missing tool is
-  [`KR7236`](/docs/reference/diagnostics/#kr7236)); `krate serve` runs it as a
-  sidecar. A route scriptc rejects keeps running where it ran and
-  is reported as [`KR7238`](/docs/reference/diagnostics/#kr7238); **`scriptcStrict`**
-  makes that an error. `krate dev` does not compile routes. See
-  [API routes](/docs/features/api-routes/#native-typescript-routes-with-scriptc-experimental).
+- The config parser accepts `"scriptc"` for API routes, but the Rust server
+  has no scriptc route runner. Use Node, Bun, Deno or Opon.
+
 - **`nodeWorkers`**, **`rendererWorkers`** and **`apiWorkers`**: the largest of them is
   the number of Node processes (`cluster`) the server uses for JavaScript. Default `1`,
   like `next start`. Each one loads its own copy of the routes, their dependencies and
@@ -913,7 +905,7 @@ works unchanged:
 Matching is case sensitive and, in `redirects`, `/x` does not match `/x/` for a plain
 path. Rewrite sources and patterns with parameters also match a trailing slash.
 
-Regexes run on Go's RE2 engine, which has no lookahead or lookbehind. One form
+Regexes run on Rust's `regex` engine, which has no lookahead or lookbehind. One form
 is supported: a negative lookahead at the start of a parameter's regex, as in
 `:slug((?!compare$)[^/]+)`. Krate checks the parameter value against the
 lookahead's alternatives (`$` means the end of the value). Any other pattern RE2
@@ -1193,9 +1185,8 @@ relative `url()` to have the build copy and content-hash them.
 
 ## Go (components & API routes)
 
-:::warning Deprecated
-Go components (`go.componentDirs`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use TSX Server Components instead. Go API routes (`go.apiDirs`) remain supported.
-:::
+The `go` options configure [Go API routes](/docs/features/api-routes/#go-routes).
+Krate 0.7 removed Go components. Remove `componentDirs` from older configs.
 
 ```typescript
 go: {
@@ -1205,27 +1196,16 @@ go: {
   replaces: [{ from: "example.com/x", to: "../local/x" }],
   exclude: [{ path: "github.com/a/b", version: "v9.9.9" }],
   tidy: false,                            // run `go mod tidy` before building
-  componentDirs: ["src/components"],      // scanned for *.go components
   apiDirs: ["src/api"],                   // Go API routes (first dir is used)
   apiEnabled: true,                       // build Go API routes
 },
 ```
 
-`go` configures the unified Go host that compiles **Go API routes**
-(`src/api/**/*.go`) and **Go components** (`componentDirs/**/*.go`, see
-[Go Components](/docs/features/go-components/)) into one binary. It supersedes
-the older `goApi` block (deprecated; its values are folded into `go`, and a
-config that sets it gets a warning).
-
-Go is **enabled by default** with `componentDirs: ["src/components"]` and
-`apiDirs: ["src/api"]`, so no config is needed for the default layout. Run
-`krate go:init` once to set up editor intellisense (a project `go.mod` +
-`go.work`, the vendored helpers under `.krate/goext`, and `.krate/types` in your
-`tsconfig.json`). Go requires the Go toolchain at build time.
+With the default layout, install Go and put routes under `src/api`.
+Run `krate go:init` to set up the editor workspace and vendor the helpers.
 
 Source trees are preserved: helper files keep their package, and each route file
-compiles into its own generated package. A `src/api/go.mod` or
-`src/components/go.mod` is used verbatim; otherwise a project-root `go.mod` is
+compiles into its own generated package. A `src/api/go.mod` is used when present; otherwise a project-root `go.mod` is
 merged (its `require`/`replace`/`exclude` directives are copied and relative
 `replace` paths rebased), falling back to a generated module. The helper
 packages (`krate`, `runtime`) are vendored under `.krate/goext` and imported via

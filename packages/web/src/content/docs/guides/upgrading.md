@@ -8,7 +8,7 @@ description: Keep Krate, @krate/runtime, and @krate/components in sync and upgra
 
 Krate ships as several packages that must stay on the same minor:
 
-- `@krate/core` - the CLI + Go compiler
+- `@krate/core` - the CLI and Rust compiler
 - `@krate/runtime` - signals, DOM, router, server renderer
 - `@krate/components` - the built-in component library
 
@@ -27,6 +27,36 @@ Then rebuild and check:
 krate build
 krate check
 ```
+
+## From 0.6 to 0.7
+
+The 0.7 alpha uses Rust for the compiler, server and desktop shell. Install
+matching prereleases of the packages your project uses. For example,
+
+```sh
+npm install @krate/core@alpha @krate/runtime@alpha @krate/components@alpha
+npx krate clean --cache
+npx krate typecheck
+npx krate build
+npx krate check --no-build
+```
+
+- Replace `.server.go` and `.runtime.go` components with [TSX components](/docs/features/go-components/).
+  Remove `go.componentDirs`. Keep Go API routes and their helper imports.
+- Move compiler plugins with `runtime: "go"` to [JavaScript or TypeScript](/docs/guides/creating-plugins/).
+- Config files, plugins, checks and `generateStaticParams` run on Opon.
+  Node is the default for server JavaScript. If you used the old embedded
+  engine, set `ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime`
+  to `"opon"` where needed. The old spelling `"quickjs"` still works.
+  Test dependencies that use Node APIs. Mark a file with
+  `export const runtime = "nodejs"` when it needs Node.
+- For desktop apps, keep Go host code. Move [native plugins](/docs/native/plugins/)
+  into the app. Add `"rootDirs": [".", ".krate/native/types"]` to
+  `compilerOptions` for Go and Rust imports. The embedded TypeScript host
+  also accepts `native.host.runtime: "opon"`.
+
+Preview with `npx krate start` and test dynamic pages, API routes and actions
+before deploying. Keep the previous lockfile and build for rollback.
 
 ## From 0.4 to 0.5
 
@@ -529,9 +559,9 @@ When upgrading across a minor:
 
 | Package | Requirement |
 |---------|-------------|
-| Node (npm wrapper, `generateStaticParams`, SSR and API sidecars; not needed for the config file) | 20+ |
+| Node (npm wrapper and default JS sidecar) | 20+ |
 | Bun or Deno (optional sidecar runtimes) | current |
-| Go (to build the compiler from source) | see `packages/compiler/go.mod` |
+| Rust (building the compiler from source) | 1.98 or later |
 | Browsers | see [Browser Support](/docs/core-concepts/browser-support/) |
 
 ## Rolling back

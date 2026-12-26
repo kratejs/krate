@@ -27,8 +27,7 @@ and has no automatic repair; see [Upgrading](/docs/guides/upgrading/).
 
 ## `config uses imports/requires but could not be executed`
 
-The compiler could not evaluate `krate.config.ts` in-process (esbuild plus the
-embedded JS runtime). This usually means a dependency is missing. Run
+The compiler could not evaluate `krate.config.ts` in Opon. This usually means a dependency is missing. Run
 `npm install` in the project root, then retry.
 
 ## `@krate/runtime` / `@krate/components` not found

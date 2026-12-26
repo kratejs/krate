@@ -48,8 +48,7 @@ Beyond editor type-checking, the compiler validates the file when it loads it:
 
 ## What a config file can use
 
-`krate.config.ts` runs in-process (esbuild plus an embedded JavaScript engine),
-not under Node, so it sees a subset of the Node API:
+`krate.config.ts` runs in Opon inside the compiler, so it sees a subset of the Node API:
 
 - `process.env` holds the shell environment overlaid with the project's `.env`
   files (the shell wins), and `NODE_ENV` is `"development"` in `krate dev` and
@@ -68,9 +67,7 @@ not under Node, so it sees a subset of the Node API:
 `crypto`, `net`, `zlib`, `fs/promises`, ...), with or without the `node:`
 prefix, fails with an error that names it (`require("child_process")` reports
 `Module not found: child_process`). The global `crypto.randomUUID()` works; it
-is the import that does not. A named import of something the shims lack, such as
-`import { createRequire } from "node:module"`, reports esbuild's
-`No matching export in "krate-node:module"`. Compute such values in a script
+is the import that does not. Compute such values in a script
 and read them from the environment, or move the logic into a plugin. Packages
 from `node_modules` are bundled as usual.
 
