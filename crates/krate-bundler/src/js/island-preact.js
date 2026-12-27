@@ -405,6 +405,16 @@ function adoptElements(host, raw) {
   return found;
 }
 
+// The server renders a Head as an element where the island has it; the browser
+// renders nothing there. Preact starts at the first node of the parent: with
+// that element first, it put the node after it, the whole page for a provider
+// in a layout, in the document again, and every animation started over.
+function dropHeads(host) {
+  for (const n of host.querySelectorAll('krate-head')) {
+    if (n.parentNode.closest('krate-island') === host) n.remove();
+  }
+}
+
 /** Props with each slot reference made a slot vnode. */
 function revive(v) {
   if (Array.isArray(v)) return v.map(revive);
@@ -448,6 +458,7 @@ export function mountWith(Island, host, raw) {
     host.getAttribute('data-id-prefix') || host.getAttribute('data-island') + '-0',
     0,
   ]);
+  if (host.hasAttribute('data-ssr')) dropHeads(host);
   const adopted = host.hasAttribute('data-ssr') ? adoptElements(host, raw) : {};
   let slots = serverSlots(host, host.hasAttribute('data-ssr'));
   for (const id in adopted) if (slots[id]) clientSlots.set(adopted[id], slots[id]);

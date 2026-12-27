@@ -528,6 +528,8 @@ fn a_page_inside_a_package_provider_hydrates_in_place() {
             r#"import { createContext, createElement as h, useContext, useState } from 'react';
 const Box = createContext(null);
 export function BoxProvider({ children }) { const [n, setN] = useState(1); return h(Box.Provider, { value: { n, add: () => setN(n + 1) } }, h('div', { id: 'box' }, h('b', { id: 'n' }, n), children)); }
+const Outer = createContext(0);
+export function OuterProvider({ children }) { return h(Outer.Provider, { value: 1 }, children); }
 export function useBox() { return useContext(Box); }
 "#,
         ),
@@ -537,11 +539,11 @@ export function useBox() { return useContext(Box); }
         ),
         (
             "src/pages/_layout.tsx",
-            "import { BoxProvider } from 'box-lib';\nexport default function App({ children }: any) { return <BoxProvider>{children}<footer id=\"foot\">foot</footer></BoxProvider>; }\n",
+            "import { BoxProvider, OuterProvider } from 'box-lib';\nimport { Head } from '@krate/runtime';\nexport default function App({ children }: any) { return <OuterProvider><Head><html lang=\"en\" /></Head><BoxProvider>{children}<footer id=\"foot\">foot</footer></BoxProvider></OuterProvider>; }\n",
         ),
         (
             "src/pages/index.tsx",
-            "import { useState } from 'react';\nimport { Link } from '@krate/runtime';\nimport { Add } from '../parts/add';\nexport default function Home() { const [c, setC] = useState(0); return <main><h1 id=\"h1\">one</h1><button id=\"own\" onClick={() => setC(c + 1)}>own {c}</button>{c > 1 ? <i id=\"more\">more</i> : null}<Add /><Link id=\"go\" href=\"/two/\">two</Link><script dangerouslySetInnerHTML={{ __html: \"window.__painted = ['h1', 'own', 'add', 'foot'].map(i => document.getElementById(i))\" }} /></main>; }\n",
+            "import { useState } from 'react';\nimport { Link } from '@krate/runtime';\nimport { Add } from '../parts/add';\nexport default function Home() { const [c, setC] = useState(0); return <main><h1 id=\"h1\">one</h1><button id=\"own\" onClick={() => setC(c + 1)}>own {c}</button>{c > 1 ? <i id=\"more\">more</i> : null}<Add /><Link id=\"go\" href=\"/two/\">two</Link><script dangerouslySetInnerHTML={{ __html: \"window.__painted = ['h1', 'own', 'add', 'foot'].map(i => document.getElementById(i)); window.__moved = []; new MutationObserver(l => l.forEach(m => m.removedNodes.forEach(n => { if (window.__painted.some(e => e && n.contains(e))) window.__moved.push(n.localName); }))).observe(document, { childList: true, subtree: true })\" }} /></main>; }\n",
         ),
         (
             "src/pages/two.tsx",
@@ -560,6 +562,8 @@ export function useBox() { return useContext(Box); }
             { "wait": "#add" },
             { "until": MOUNTED },
             { "eval": "window.__painted.slice(0, 3).every(e => e && e.isConnected && e === document.getElementById(e.id))", "is": true },
+            // A node that leaves and comes back starts its animations again.
+            { "eval": "window.__moved.join()", "is": "" },
             { "eval": "document.querySelector('#box').innerHTML.includes('krate-slot:')", "is": false },
             { "click": "#own" },
             { "click": "#own" },
