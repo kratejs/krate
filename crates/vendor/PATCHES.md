@@ -1312,6 +1312,11 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   Reusing that text after a switch to `white-space: nowrap` kept the old
   breaks at a fixed width. The document test in `sprint_wrap_table.rs`
   changes the mode in both directions.
+- On macOS, `blitz-dom/src/stylo_to_parley.rs` tries the installed
+  `.ThonburiUI` after the author's families for lists starting with
+  `system-ui` or `BlinkMacSystemFont`. A named Thai font anywhere in the
+  list still wins. The regression in `sprint_wrap_table.rs` checks both
+  orders and an Arial-led list at two scales.
 
 ### 82. Vertical and sideways flow
 

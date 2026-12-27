@@ -74,6 +74,27 @@ all six paragraphs collapsed to one line and recovered their original
 heights. Of 24 height readings, 22 matched Chromium, up from 16.
 The same Chinese paragraph accounted for both remaining differences.
 
+A separate local macOS follow-up to `77393a95d` tried the installed
+`.ThonburiUI` after the author's font list when it starts with
+`system-ui` or `BlinkMacSystemFont`. The 20 px Thai phrase measured
+81 CSS px with the UI face in Chromium and 79.765625 px with Thonburi.
+Three repetitions crossed the 240 px limit only with the UI face.
+The regression in `sprint_wrap_table.rs` covers both orders of the
+named and generic families. At each simulated scale, exact Thai line
+breaks rose from 58 to 60 of 60 and matching PostScript names from
+40 to 60. A separate 540-case comparison including mixed scripts
+rose from 439 to 457 exact line matches with no lost matches or missing
+glyph IDs. Some Latin and Thai joins still break differently.
+
+Chinese stayed at 39 of 60 and Japanese at 60 of 60. On this Mac,
+Fontique excludes PingFang SC because its outlines use `hvgl`.
+The renderer still uses Heiti SC. The same six Han characters at 20 px
+measured 122.28125 CSS px in Chromium with PingFang SC and 120 px with
+Heiti SC. In a separate paint sample the Thai system-ui row at 2×
+went from 10,498 unequal pixels to 165. Both named Thai controls and
+the Chinese row retained their previous native pixels. All 397 document
+tests and 17 renderer library tests without scripts passed locally.
+
 ## Native renderer follow-up · 26 December 2026
 
 These local checks follow the alpha candidate on Apple silicon, macOS
