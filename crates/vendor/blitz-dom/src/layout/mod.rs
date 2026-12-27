@@ -538,7 +538,9 @@ impl LayoutPassState<'_> {
                 }
 
                 if *element_data.name.local == *"input" {
-                    match element_data.attr(local_name!("type")) {
+                    let kind = element_data.attr(local_name!("type"));
+                    let range = kind.is_some_and(|t| t.eq_ignore_ascii_case("range"));
+                    match kind {
                         // if the input type is hidden, hide it
                         Some("hidden") => {
                             return taffy::LayoutOutput::HIDDEN;
@@ -566,8 +568,7 @@ impl LayoutPassState<'_> {
                         }
                         // Krate patch: the border box of a checkable input or
                         // slider sits on the baseline whatever the bottom margin.
-                        Some(kind @ ("checkbox" | "radio" | "range")) => {
-                            let range = kind == "range";
+                        _ if range || matches!(kind, Some("checkbox" | "radio")) => {
                             let native = node.primary_styles().is_some_and(|style| {
                                 style.get_box().appearance != style::values::computed::Appearance::None
                             });

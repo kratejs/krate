@@ -302,7 +302,7 @@ fn range(doc: &BaseDocument, id: NodeId, role: Role) -> Option<Range> {
     };
     let value = || crate::dom::value(doc, id).and_then(|v| v.trim().parse::<f64>().ok());
     Some(match (name, kind) {
-        ("input", "range") => {
+        ("input", kind) if kind.eq_ignore_ascii_case("range") => {
             let mut r = own(None, Some(0.0), Some(100.0));
             let (min, max) = (r.min.unwrap_or(0.0), r.max.unwrap_or(100.0));
             let middle = min + (max - min).max(0.0) / 2.0;
