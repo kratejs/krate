@@ -44,6 +44,18 @@ static NSString *sendInput(NSDictionary *command) {
     for (NSWindow *window in NSApp.windows) {
         NSView *view = window.contentView;
         if (![view isKindOfClass:NSClassFromString(@"KrateCanvas")]) continue;
+        if (command[@"keyCode"] && command[@"characters"]) {
+            NSString *characters = command[@"characters"];
+            BOOL down = [command[@"down"] boolValue];
+            NSEvent *event = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+                location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:window.windowNumber context:nil characters:characters
+                charactersIgnoringModifiers:characters isARepeat:NO keyCode:[command[@"keyCode"] unsignedShortValue]];
+            if (!event) return @"could not create key event";
+            if (down) [view keyDown:event];
+            else [view keyUp:event];
+            return @"ok";
+        }
         if (command[@"file"]) return drop(view, command[@"file"]);
         if (command[@"from"] && command[@"to"]) {
             [view mouseDown:mouse(view, NSEventTypeLeftMouseDown, command[@"from"])];
