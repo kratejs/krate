@@ -1,0 +1,36 @@
+name: Native Intel scroll attribution
+on:
+  push:
+    branches: [qa/native-intel-scroll]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  profile:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    env:
+      BENCH: crates/krate-native-shell/tools/bench
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: platform-macos
+          package: core-darwin-x64
+      - name: Measure release frame phases in three list sessions
+        run: |
+          python -B "$BENCH/scroll_phases.py" candidate/core-darwin-x64/bin release-src/packages evidence
+          python -B "$BENCH/frames.py" evidence/*.frames | tee evidence/timing.txt
+      - uses: ./.github/actions/icons-check
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-scroll-${{ github.run_attempt }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 30
