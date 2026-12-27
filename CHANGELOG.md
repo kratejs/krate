@@ -20,6 +20,9 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   Run `krate migrate nextjs` again, or copy the new `src/migrated/next-router.ts`, in a migrated project.
 - **Route in islands.** `krateCurrentRoute()` in an island gave the first page's path in the HTML of every page.
 - **`classnames`.** Its calls are folded at build time, as those of `clsx` are.
+- **Data missing from the HTML.** Values read from an imported file could be missing from a page's HTML, all of them, when
+  code near it formatted a number or a date, added up a total, named the data in a type (`typeof posts`) or drew on a
+  canvas after load. The build now sees that none of these change the data.
 
 ## 0.7.0-alpha.8 (2026-12-26)
 
