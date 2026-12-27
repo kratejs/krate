@@ -1007,6 +1007,13 @@ struct Slot {
     made: u64,
 }
 
+struct Job {
+    key: u64,
+    commands: Vec<u32>,
+    origin: (i32, i32),
+    opaque: bool,
+}
+
 pub struct TileCache {
     tiles: HashMap<u64, Slot>,
     generation: u64,
@@ -1018,6 +1025,8 @@ pub struct TileCache {
     stats: TileStats,
     /// How many threads rasterize the tiles of a frame that are missing.
     pub threads: usize,
+    /// Whether a thin strip can stay on the caller despite available workers.
+    local_strips: bool,
     scratch: Vec<u32>,
     /// Keys dropped since they were last taken; the window frees what it
     /// holds for them.
@@ -1046,13 +1055,15 @@ impl Default for TileCache {
 
 impl TileCache {
     pub fn new() -> Self {
+        let (threads, automatic) = raster_threads();
         Self {
             tiles: HashMap::new(),
             generation: 0,
             keep_frames: 2,
             budget: None,
             stats: TileStats::default(),
-            threads: raster_threads(),
+            threads,
+            local_strips: automatic && cfg!(all(target_os = "macos", target_arch = "x86_64")),
             scratch: Vec::new(),
             evicted: Vec::new(),
             shown: Default::default(),
@@ -1150,8 +1161,8 @@ impl TileCache {
     pub fn page(&mut self, frame: &Frame) -> Vec<Placed> {
         self.begin();
         self.placing.clear();
-        self.count_exposed(frame);
         self.fill(frame);
+        self.count_exposed(frame);
         let (cols, rows) = frame.grid();
         let mut out = Vec::with_capacity((cols * rows) as usize);
         let mut commands = std::mem::take(&mut self.scratch);
@@ -1216,18 +1227,53 @@ impl TileCache {
         self.shown = now;
     }
 
-    /// Rasterizes the tiles of a frame that the cache lacks, on several
-    /// threads when more than one is missing: a tile depends on nothing but
-    /// its commands. `page` then finds every tile in the cache.
+    /// On Intel Macs waking the pool for one new row or column can cost
+    /// more than drawing it. Leave at most two tiles per thread to get().
+    fn simple_strip(&self, frame: &Frame, jobs: &[Job]) -> bool {
+        if self.shown.is_empty() || jobs.len() > self.threads.saturating_mul(2) {
+            return false;
+        }
+        let (x, y) = jobs[0].origin;
+        if !jobs.iter().all(|j| j.origin.1 == y) && !jobs.iter().all(|j| j.origin.0 == x) {
+            return false;
+        }
+        // At most one glyph or small solid fill per scanline on average.
+        let mut budget = jobs.len() * TILE as usize;
+        for job in jobs {
+            let position = (
+                frame.page_origin.0 + i64::from(job.origin.0),
+                frame.page_origin.1 + i64::from(job.origin.1),
+            );
+            if !job.opaque || self.shown.contains(&position) {
+                return false;
+            }
+            for &i in &job.commands {
+                let cost = match &frame.scene.commands[i as usize] {
+                    RenderCommand::GlyphRun(c) if matches!(c.brush, Paint::Solid(_)) => {
+                        c.glyphs.len().max(1)
+                    }
+                    // Four corners and an optional close.
+                    RenderCommand::Fill(c)
+                        if matches!(c.brush, Paint::Solid(_)) && c.shape.elements().len() <= 5 =>
+                    {
+                        1
+                    }
+                    _ => return false,
+                };
+                let Some(left) = budget.checked_sub(cost) else {
+                    return false;
+                };
+                budget = left;
+            }
+        }
+        true
+    }
+
+    /// Fills the cache in parallel unless the batch is small enough for
+    /// get() to rasterize while placing the tiles.
     fn fill(&mut self, frame: &Frame) {
         if self.threads < 2 {
             return;
-        }
-        struct Job {
-            key: u64,
-            commands: Vec<u32>,
-            origin: (i32, i32),
-            opaque: bool,
         }
         let keying = crate::profile::span(crate::profile::Phase::Key);
         let mut jobs: Vec<Job> = Vec::new();
@@ -1280,7 +1326,7 @@ impl TileCache {
         }
         self.scratch = commands;
         drop(keying);
-        if jobs.len() < 2 {
+        if jobs.len() < 2 || (self.local_strips && self.simple_strip(frame, &jobs)) {
             return;
         }
         let pool = pool(self.threads);
@@ -1562,7 +1608,7 @@ fn pool(threads: usize) -> Option<&'static rayon::ThreadPool> {
     }
     let start = || {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(raster_threads().max(2) - 1)
+            .num_threads(raster_threads().0.max(2) - 1)
             .thread_name(|n| format!("tiles {n}"))
             .build()
             .ok()
@@ -1570,19 +1616,19 @@ fn pool(threads: usize) -> Option<&'static rayon::ThreadPool> {
     POOL.get_or_init(start).as_ref()
 }
 
-/// How many threads rasterize tiles: `KRATE_RENDER_THREADS`, or the
+/// Thread count and whether it was automatic: `KRATE_RENDER_THREADS`, or the
 /// machine's cores up to four (more gains little: a frame seldom misses
 /// more tiles than that after the first one).
-fn raster_threads() -> usize {
-    std::env::var("KRATE_RENDER_THREADS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(4)
-        })
-        .clamp(1, 32)
+fn raster_threads() -> (usize, bool) {
+    if let Ok(value) = std::env::var("KRATE_RENDER_THREADS")
+        && let Ok(n) = value.parse::<usize>()
+    {
+        return (n.clamp(1, 32), false);
+    }
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(4);
+    (threads, true)
 }
 
 /// A picture drawn in place of commands: the filtered content of a layer,
@@ -2155,5 +2201,43 @@ impl Frame {
             quantize(item.anchor.y).hash(&mut h);
         }
         h.finish()
+    }
+}
+
+#[test]
+fn local_scroll_strip_matches_parallel_tiles() {
+    let mut options = crate::Options::new("", "index.html");
+    options.viewport = (TILE * 5, TILE * 3);
+    options.fonts.system = true;
+    let rows: String = (0..120).map(|i| format!("<p>Row {i}</p>")).collect();
+    let html = format!(
+        "<style>body {{margin:0}} p {{height:32px;margin:0;border-bottom:1px solid #ccc}}\
+         p:nth-child(59) {{background:linear-gradient(to right, red, blue)}}</style>{rows}"
+    );
+    let mut doc = crate::Doc::load(&html, &options);
+    let mut local = TileCache::new();
+    if std::env::var("KRATE_RENDER_THREADS").is_ok_and(|s| s.parse::<usize>().is_ok()) {
+        assert!(!local.local_strips);
+    }
+    local.local_strips = true;
+    let mut parallel = TileCache::new();
+    parallel.threads = 4;
+    parallel.local_strips = false;
+    // First paint, thin strip, two rows, too many jobs, gradient, clear.
+    for step in [0, 1, 3, 4, 5, 6] {
+        local.threads = if step == 4 { 2 } else { 4 };
+        doc.scroll_viewport_to(0.0, f64::from(step * TILE));
+        doc.resolve();
+        let mut frame = doc.record();
+        frame.clear = step == 6;
+        let before = local.stats().rasterized;
+        let other = parallel.stats().rasterized;
+        local.fill(&frame);
+        parallel.fill(&frame);
+        assert!(parallel.stats().rasterized > other);
+        assert_eq!(local.stats().rasterized == before, step == 1, "step {step}");
+        let actual = compose(&local.page(&frame), frame.width, frame.height);
+        let expected = compose(&parallel.page(&frame), frame.width, frame.height);
+        assert!(actual == expected);
     }
 }
