@@ -7,44 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  # Measure Chromium on the same runner images before changing native shaping.
-  reference:
-    if: startsWith(github.event.head_commit.message, '[reference]')
-    name: Chromium inline edges (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-          run_install: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-      - name: Measure the repository font at both scales
-        shell: bash
-        run: |
-          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
-          bash scripts/ci-fetch.sh node node_modules/playwright/cli.js install --only-shell chromium
-          mkdir -p desktop-evidence
-          node crates/krate-doc/tools/axdiff/inline-edges.mjs desktop-evidence --reference
-      - uses: actions/upload-artifact@v4
-        with:
-          name: chromium-inline-${{ matrix.os }}
-          path: desktop-evidence/inline-reference.json
-          if-no-files-found: error
-          retention-days: 14
-
   desktop:
-    if: ${{ !startsWith(github.event.head_commit.message, '[reference]') }}
     name: Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -193,6 +156,8 @@ jobs:
       - name: Test SVG geometry, conic centres, inline links and compiled DOM moves
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
+        env:
+          KRATE_INLINE_HITS: ${{ github.workspace }}/desktop-evidence/inline-native.tsv
         run: |
           cargo test --locked -p krate-doc --test it -- svg_geometry:: chromium_css::conic_centres_resolve_ sprint_wrap_table::inline_edges_ | tee desktop-evidence/extra-document.log
           grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/extra-document.log
@@ -200,6 +165,10 @@ jobs:
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/extra-logic.log
           cargo test --locked -p krate-native-renderer --test it -- logic::moving_a_focused_row_ | tee desktop-evidence/extra-editing.log
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/extra-editing.log
+
+      - name: Compare all 28 inline targets with Chromium on this runner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node crates/krate-doc/tools/axdiff/inline-edges.mjs desktop-evidence
 
       - uses: ./.github/actions/icons-check
         if: ${{ !cancelled() }}
