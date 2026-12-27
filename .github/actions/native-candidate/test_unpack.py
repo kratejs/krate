@@ -98,6 +98,15 @@ class RehearsalTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match"):
                 unpack.check_desktop(os_name, "ARM64" if arch == "X64" else "X64", artifact, package)
 
+    def test_signature_replay_can_only_schedule_the_two_signing_platforms(self):
+        ref = "qa/native-sign-almost-2026122101"
+        self.assertEqual(unpack.matrix(ref, "sign"), unpack.matrix("qa/native-almost-2026122101", "sign"))
+        for mode in ("paired", "reliability", "install", "pilot"):
+            with self.assertRaisesRegex(ValueError, "no .* desktop jobs"):
+                unpack.matrix(ref, mode)
+        with self.assertRaisesRegex(ValueError, "no sign desktop jobs"):
+            unpack.matrix(ref + "-other", "sign")
+
     def test_zip_must_match_pin_and_contain_only_expected_transfers(self):
         with tempfile.TemporaryDirectory() as scratch:
             directory = Path(scratch)

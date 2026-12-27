@@ -6,11 +6,10 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gpgKey, signtool } from './rust-native-sign.mjs';
+import { checkSigningRun } from './native-sign-ref.mjs';
 
+checkSigningRun(process.platform, process.env);
 const windows = process.platform === 'win32';
-assert.equal(process.env.GITHUB_ACTIONS, 'true');
-assert.equal(process.env.GITHUB_REF_NAME, windows ? 'qa/native-sign-windows' : 'qa/native-sign-linux');
-assert.ok(windows || process.platform === 'linux');
 const cli = resolve(process.argv[2], 'bin', windows ? 'krate.exe' : 'krate');
 const root = mkdtempSync(join(tmpdir(), 'krate-sign-'));
 const project = join(root, 'app');
