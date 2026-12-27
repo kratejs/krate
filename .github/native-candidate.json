@@ -1,0 +1,84 @@
+{
+  "alpha": {
+    "artifacts": {
+      "alpha-core-darwin-arm64": {
+        "digest": "sha256:b5c20fa5fb0f8065cc91870a7d1b85e5933adeacf485c1d77cbc3b0c95b782b5",
+        "expired": false,
+        "id": 17987709747,
+        "name": "alpha-core-darwin-arm64",
+        "size_in_bytes": 55545126
+      },
+      "alpha-core-darwin-x64": {
+        "digest": "sha256:0533ce81eb4c4b8b4fd5ddf6a7ba8cf0f5a36a9731ddbda106408870bdab04d2",
+        "expired": false,
+        "id": 17988014701,
+        "name": "alpha-core-darwin-x64",
+        "size_in_bytes": 58597360
+      },
+      "alpha-core-linux-x64": {
+        "digest": "sha256:d05f441c42cdb9ec5fd8104baffd5914ab4b68b450c4540fb18406df35d4164c",
+        "expired": false,
+        "id": 17987623572,
+        "name": "alpha-core-linux-x64",
+        "size_in_bytes": 61460372
+      },
+      "alpha-core-win32-x64": {
+        "digest": "sha256:8cc405e968efa1f626ba9729ee819c0efaa5905c558e448dec0613e8c040eced",
+        "expired": false,
+        "id": 17987154489,
+        "name": "alpha-core-win32-x64",
+        "size_in_bytes": 60245744
+      }
+    },
+    "head_branch": "qa/native-sprint-3-alpha",
+    "head_sha": "01d92a02fd6c3089dcfe83b796bfa6b4eddc760e",
+    "id": 52136265215,
+    "run_attempt": 1,
+    "source_sha": "c0298889ac9ce9c6243bd1397d1a2e2db9137064",
+    "version": "0.0.0-alpha.2026122601"
+  },
+  "candidate": {
+    "artifacts": {
+      "platform-linux-arm64": {
+        "digest": "sha256:6628f8f5c6b03ee7b2b43aa5a2952f61b6f917b2e38d71ccc35f56b8307015ab",
+        "expired": false,
+        "id": 18004076107,
+        "name": "platform-linux-arm64",
+        "size_in_bytes": 84583949
+      },
+      "platform-linux-x64": {
+        "digest": "sha256:2e4e9f2e317efd54dbee93a6dc1c43cb64079aaf17f70094b5f08807fe46da5e",
+        "expired": false,
+        "id": 18003017745,
+        "name": "platform-linux-x64",
+        "size_in_bytes": 86988923
+      },
+      "platform-linux-x64-musl": {
+        "digest": "sha256:718a8d9aaf3c39746c14b844d7e4121efc4a4283d8e5a36a3b8d1b4ccb3e7c93",
+        "expired": false,
+        "id": 18004925259,
+        "name": "platform-linux-x64-musl",
+        "size_in_bytes": 87613750
+      },
+      "platform-macos": {
+        "digest": "sha256:e9e2579fbc96d42f0ef1a96900bca5fcd5f8c1b833b840e72127fc16101ad6b2",
+        "expired": false,
+        "id": 18006095582,
+        "name": "platform-macos",
+        "size_in_bytes": 157130359
+      },
+      "platform-windows": {
+        "digest": "sha256:1ed7dc2d5e47c7ce1fb94b7ce5728500e66b87ef3722a8bed557ebad46a4c4fb",
+        "expired": false,
+        "id": 18007055678,
+        "name": "platform-windows",
+        "size_in_bytes": 159221903
+      }
+    },
+    "head_branch": "integration/native-almost-202612272137",
+    "head_sha": "e9782da5bb1f6e72e71ecbf0a126d2c9cc05a89a",
+    "id": 52175630323,
+    "run_attempt": 1,
+    "version": "0.0.0-dry.202612272137"
+  }
+}
