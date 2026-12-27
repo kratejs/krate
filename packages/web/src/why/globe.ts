@@ -6,6 +6,8 @@ import { cities, server } from "./data";
 const RAD = Math.PI / 180;
 const SIZE = 820;
 const RADIUS = 318;
+// How far beside the trip the globe is seen from.
+const ASIDE = 24 * RAD;
 const X = 410;
 const Y = 370;
 
@@ -39,12 +41,28 @@ function onSphere(p: Place) {
   return [flat * Math.sin(p.lon * RAD), Math.sin(p.lat * RAD), flat * Math.cos(p.lon * RAD)];
 }
 
-// The middle of the trip, the short way round.
+// A point of the trip from the server, `t` from 0 to 1: along the great
+// circle, lifted off the surface in between. The longer the trip, the higher.
+function along(to: number[], t: number, lift: number) {
+  const from = onSphere(home);
+  const angle = Math.acos(Math.min(1, from[0] * to[0] + from[1] * to[1] + from[2] * to[2]));
+  const a = Math.sin((1 - t) * angle) / Math.sin(angle);
+  const b = Math.sin(t * angle) / Math.sin(angle);
+  const height = 1 + Math.sin(t * Math.PI) * lift * angle;
+  return from.map((v, i) => (v * a + to[i] * b) * height);
+}
+
+// Looks at the middle of the trip from the south side of its line, not from
+// straight above, where a lifted line and a flat one look the same.
 function view(id: string): Place {
-  const to = cityAt(id);
-  let lon = to.lon;
-  if (lon - home.lon > 180) lon -= 360;
-  return { lat: (home.lat + to.lat) / 2, lon: (home.lon + lon) / 2 };
+  const from = onSphere(home);
+  const to = onSphere(cityAt(id));
+  const middle = along(to, 0.5, 0);
+  let side = [from[1] * to[2] - from[2] * to[1], from[2] * to[0] - from[0] * to[2], from[0] * to[1] - from[1] * to[0]];
+  const size = Math.hypot(...side) * (side[1] > 0 ? -1 : 1);
+  side = side.map((v) => v / size);
+  const [x, y, z] = middle.map((v, i) => v * Math.cos(ASIDE) + side[i] * Math.sin(ASIDE));
+  return { lat: Math.asin(y) / RAD, lon: Math.atan2(x, z) / RAD };
 }
 
 export function createGlobe(canvas: HTMLCanvasElement, calm: boolean) {
@@ -89,23 +107,33 @@ export function createGlobe(canvas: HTMLCanvasElement, calm: boolean) {
     }
     ctx.fill();
 
-    const [ax, ay, az] = onSphere(home);
+    const ink = color("--color-fg");
     const to = onSphere(cityAt(id));
-    const [px, py] = project(ax, ay, az);
-    const [qx, qy] = project(to[0], to[1], to[2]);
-    const lift = Math.min(135, Math.hypot(qx - px, qy - py) * 0.55);
-    ctx.strokeStyle = ctx.fillStyle = color("--color-fg");
+    const steps = 96;
+    const path = Array.from({ length: steps + 1 }, (_, i) => {
+      const [x, y, z] = along(to, i / steps, 0.14);
+      return project(x, y, z);
+    });
+    // The far side of the globe hides what is behind it.
+    const hidden = ([x, y, depth]: number[]) => depth < 0 && Math.hypot(x - X, y - Y) < RADIUS;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = ink;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    for (let i = 0; i <= 60; i++) {
-      const k = i / 60;
-      ctx.lineTo(px + (qx - px) * k, py + (qy - py) * k - Math.sin(k * Math.PI) * lift);
-    }
+    path.forEach((p, i) => {
+      if (hidden(p)) return;
+      if (i === 0 || hidden(path[i - 1])) ctx.moveTo(p[0], p[1]);
+      else ctx.lineTo(p[0], p[1]);
+    });
     ctx.stroke();
-    for (const [x, y] of [[px, py], [qx, qy]]) {
+    // The server is a ring, the visitor a dot.
+    for (const [end, r] of [[path[0], 7], [path[steps], 8]] as const) {
+      if (hidden(end)) continue;
       ctx.beginPath();
-      ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.arc(end[0], end[1], r, 0, Math.PI * 2);
+      ctx.fillStyle = end === path[0] ? color("--wy-sea-2") : ink;
       ctx.fill();
+      ctx.stroke();
     }
   }
 
