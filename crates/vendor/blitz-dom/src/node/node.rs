@@ -1429,9 +1429,15 @@ impl Node {
 
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
-            // Form controls keep their intrinsic width when blockified.
+            // Form controls keep their intrinsic width in block layout, but
+            // grid's default alignment stretches auto-sized controls.
             if crate::layout::replaced::is_replaced_element(&el.name.local)
-                || matches!(el.name.local, local_name!("input") | local_name!("textarea") | local_name!("select"))
+                || (matches!(el.name.local, local_name!("input") | local_name!("textarea") | local_name!("select"))
+                    && !self.layout_parent.get().is_some_and(|id| {
+                        self.tree()[id].primary_styles().is_some_and(|parent| {
+                            parent.clone_display().inside() == DisplayInside::Grid
+                        })
+                    }))
             {
                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
             }

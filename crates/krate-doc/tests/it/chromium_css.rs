@@ -10,6 +10,28 @@ fn load(html: &str, scale: f32) -> Doc {
 }
 
 #[test]
+fn grid_stretches_controls_and_their_click_targets() {
+    for scale in [1., 2.] {
+        let mut doc = load(
+            "<!doctype html><style>body{margin:0}label{display:grid;width:300px;grid-auto-rows:50px}\
+             #start{justify-self:start;align-self:start}</style>\
+             <label><input type=number><input type=range id=wide><input type=range id=start></label>",
+            scale,
+        );
+        let number = doc.select("input").unwrap();
+        let wide = doc.select("#wide").unwrap();
+        let start = doc.select("#start").unwrap();
+        assert_eq!(doc.rect(number).unwrap(), [0., 0., 300., 50.]);
+        assert_eq!(doc.rect(wide).unwrap(), [2., 52., 296., 46.]);
+        assert_eq!(doc.rect(start).unwrap(), [2., 102., 129., 16.]);
+        doc.click_at(268., 25.);
+        assert_eq!(doc.focused(), Some(number));
+        doc.click_at(280., 75.);
+        assert!(doc.value(wide).unwrap().parse::<f32>().unwrap() > 90.);
+    }
+}
+
+#[test]
 fn small_caps_preserve_the_text_and_respect_synthesis() {
     for scale in [1., 2.] {
         let draw = |css: &str, text: &str| {

@@ -87,8 +87,6 @@ input[type="color" i] {
 }
 
 input[type="range"] {
-    width: 129px;
-    height: 16px;
     margin: 2px;
     padding: 0;
     border: 0;
