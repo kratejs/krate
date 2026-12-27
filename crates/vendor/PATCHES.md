@@ -720,6 +720,9 @@ cover it.
   text index until a successful parse can rebuild it.
 - In `document.rs`, `get_transformed_bounding_rect` maps their corners from
   SVG user units through the SVG viewport and CSS transforms.
+- In `util.rs`, if the system serif alias names an unavailable face, the
+  SVG font database selects an installed fallback. This keeps labels
+  without an explicit font family in both the picture and the text index.
 - Only whole `<text>` elements with one rendered text node per source
   element and the default object fit are covered. SVGs with instances
   or markers retain the old behavior. Local `getBBox` coordinates and

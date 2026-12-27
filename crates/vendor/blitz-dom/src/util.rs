@@ -47,6 +47,31 @@ use usvg::fontdb;
 pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
+    // usvg appends the generic serif family as its last choice. Fontconfig
+    // may name a family that isn't installed, which drops the whole label.
+    let available = |family| {
+        db.query(&fontdb::Query {
+            families: &[family],
+            ..Default::default()
+        })
+        .is_some()
+    };
+    if !available(fontdb::Family::Serif) {
+        for name in [
+            "Liberation Serif",
+            "Times New Roman",
+            "Times",
+            "DejaVu Serif",
+            "Noto Serif",
+            "DejaVu Sans",
+            "Noto Sans",
+        ] {
+            if available(fontdb::Family::Name(name)) {
+                db.set_serif_family(name);
+                break;
+            }
+        }
+    }
     Arc::new(db)
 });
 

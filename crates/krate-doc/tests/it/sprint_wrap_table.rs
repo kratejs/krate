@@ -93,7 +93,6 @@ fn link_and_closing_padding_follow_the_reflowed_word() {
     }
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn inline_edges_share_the_hit_with_the_following_space() {
     // Chromium 161, at the vertical midpoint of each text fragment.
