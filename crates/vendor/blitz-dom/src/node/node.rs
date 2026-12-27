@@ -1934,7 +1934,7 @@ impl Node {
     }
 
     /// Krate patch: whether a point of the border box is in what `overflow` hides.
-    fn cuts_off(&self, x: f32, y: f32) -> bool {
+    fn cuts_off(&self, outside_x: bool, outside_y: bool) -> bool {
         use style::values::computed::Overflow;
         // The overflow of the root and the body is that of the viewport.
         let tag = self.element_data().map(|e| &*e.name.local);
@@ -1944,9 +1944,8 @@ impl Node {
         let Some(style) = self.primary_styles() else {
             return false;
         };
-        let size = self.final_layout().size;
-        (style.clone_overflow_x() != Overflow::Visible && !(0.0..=size.width).contains(&x))
-            || (style.clone_overflow_y() != Overflow::Visible && !(0.0..=size.height).contains(&y))
+        (outside_x && style.clone_overflow_x() != Overflow::Visible)
+            || (outside_y && style.clone_overflow_y() != Overflow::Visible)
     }
 
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
@@ -1959,6 +1958,17 @@ impl Node {
         y: f32,
         scale: f64,
         scrollbar: &mut Option<crate::ScrollbarHit>,
+    ) -> Option<HitResult> {
+        self.hit_with_axes(x, y, scale, scrollbar, Some([false, false]))
+    }
+
+    fn hit_with_axes(
+        &self,
+        x: f32,
+        y: f32,
+        scale: f64,
+        scrollbar: &mut Option<crate::ScrollbarHit>,
+        mut reversed: Option<[bool; 2]>,
     ) -> Option<HitResult> {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
@@ -1988,16 +1998,27 @@ impl Node {
             if self.hides_backface() {
                 return None;
             }
+            // Exclude the right and bottom edges in screen space. A reflection
+            // exchanges the ends for this node and its descendants. Keep both
+            // edges for projections or mixed axes where this rule would lose ink.
+            reversed = reversed.and_then(|[rx, ry]| {
+                let [a, b, c, d, ..] = t.affine()?.as_coeffs();
+                (b == 0. && c == 0.).then_some([rx ^ (a < 0.), ry ^ (d < 0.)])
+            });
             let p = t.inverse()?.project(kurbo::Point::new(x as f64 * scale, y as f64 * scale))?;
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
         }
 
         let size = self.final_layout().size;
-        let matches_self = !(x < self.scroll_offset().x as f32
-            || x > size.width + self.scroll_offset().x as f32
-            || y < self.scroll_offset().y as f32
-            || y > size.height + self.scroll_offset().y as f32);
+        let outside = |axis: usize, value: f32, start: f32, end: f32| {
+            value < start || value > end
+                || reversed.is_some_and(|flip| value == if flip[axis] { start } else { end })
+        };
+        let scroll = self.scroll_offset();
+        let outside_x = outside(0, x, scroll.x as f32, size.width + scroll.x as f32);
+        let outside_y = outside(1, y, scroll.y as f32, size.height + scroll.y as f32);
+        let matches_self = !outside_x && !outside_y;
 
         let layout = self.final_layout();
         let overflow_rect = layout.scrollable_overflow_rect;
@@ -2057,9 +2078,7 @@ impl Node {
         }
 
         // Krate patch: what a box cuts off is not there for the pointer either.
-        if !matches_hoisted_content
-            && self.cuts_off(x - self.scroll_offset().x as f32, y - self.scroll_offset().y as f32)
-        {
+        if !matches_hoisted_content && !matches_self && self.cuts_off(outside_x, outside_y) {
             return None;
         }
 
@@ -2108,7 +2127,7 @@ impl Node {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+                    if let Some(hit) = child.hit_with_axes(x, y, scale, scrollbar, reversed) {
                         return Some(hit);
                     }
                 }
@@ -2155,7 +2174,7 @@ impl Node {
                 child_x -= offset.x;
                 child_y -= offset.y;
             }
-            if let Some(hit) = child.hit_inner(child_x, child_y, scale, scrollbar) {
+            if let Some(hit) = child.hit_with_axes(child_x, child_y, scale, scrollbar, reversed) {
                 return Some(hit);
             }
         }
@@ -2170,7 +2189,7 @@ impl Node {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
-                    if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
+                    if let Some(hit) = child.hit_with_axes(x, y, scale, scrollbar, reversed) {
                         return Some(hit);
                     }
                 }
@@ -2182,9 +2201,9 @@ impl Node {
             let x = x - self.scroll_offset().x as f32;
             let y = y - self.scroll_offset().y as f32;
             (style.clone_overflow_x() != Overflow::Visible
-                && (x < layout.border.left || x > size.width - layout.border.right))
+                && outside(0, x, layout.border.left, size.width - layout.border.right))
                 || (style.clone_overflow_y() != Overflow::Visible
-                    && (y < layout.border.top || y > size.height - layout.border.bottom))
+                    && outside(1, y, layout.border.top, size.height - layout.border.bottom))
         });
 
         // Inline children
