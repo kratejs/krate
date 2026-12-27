@@ -726,9 +726,16 @@ impl Flow {
         let c = self.chars.get(at).filter(|c| c.root != NO_ROOT)?;
         let layout = layout_of(doc, self.roots[c.root as usize])?;
         let cluster = parley::Cluster::from_byte_index(layout, c.byte as usize)?;
+        let scale = layout.scale();
+        // A fallback glyph can be taller than the span that selected it.
+        // Vertical ranges keep the thickness of the first available font.
+        if doc.get_node(self.roots[c.root as usize])?.writing_mode().is_vertical()
+            && let Some((_, span)) = cluster.line().span_geometry(cluster.style_index())
+        {
+            return Some(f64::from((span.ascent / scale).round() + (span.descent / scale).round()));
+        }
         let run = cluster.run();
         let m = run.font_metrics();
-        let scale = layout.scale();
         Some(f64::from((m.ascent / scale).round() + (m.descent / scale).round()))
     }
 

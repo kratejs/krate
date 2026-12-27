@@ -88,3 +88,34 @@ fn vertical_clicks_carets_and_drags_use_the_painted_column() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn upright_han_uses_vertical_metrics_in_the_latin_span() {
+    for scale in [1., 2.] {
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let mut options = Options::new("/nonexistent", "index.html");
+            options.viewport = (400, 240);
+            options.scale = scale;
+            let mut d = Doc::load(
+                &format!(
+                    "<!doctype html><style>body{{margin:0;font:16px/24px Arial}}\
+                     div{{width:120px;height:180px;writing-mode:{mode}}}</style>\
+                     <div contenteditable=true><span>A日本漢B</span></div>"
+                ),
+                &options,
+            );
+            let span = d.select("span").unwrap();
+            let node = dom::children(d.inner(), span)[0];
+            let place = |offset| Place { node, offset };
+            for index in 1..4 {
+                let mut rects = Vec::new();
+                ranges::rects(d.inner_mut(), place(index), place(index + 1), &mut rects);
+                let [_, y, w, h] = rects[0];
+                assert!((w - 17.).abs() <= 1. && (h - 16.).abs() < 0.02, "{rects:?}");
+                let expected = 10.671875 + (index - 1) as f64 * 16.;
+                assert!((y - expected).abs() < 0.02, "{rects:?}");
+            }
+        }
+    }
+}

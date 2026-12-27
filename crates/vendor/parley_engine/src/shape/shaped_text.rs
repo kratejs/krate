@@ -339,6 +339,28 @@ impl ShapedText {
         cluster.advance = advance;
     }
 
+    /// Vertical metrics for a single upright glyph. The horizontal
+    /// advance can include tracking which does not apply in this axis.
+    pub fn vertical_advance(&self, run: usize, index: u32) -> Option<f32> {
+        use skrifa::raw::TableProvider as _;
+
+        let run = self.runs.get(run)?;
+        let cluster = self.shaped_clusters().get(index as usize)?;
+        if cluster.glyph_len() != 1 {
+            return None;
+        }
+        let id = if cluster.has_inline_glyph() {
+            cluster.glyph_offset
+        } else {
+            self.glyphs.get(cluster.glyph_offset as usize)?.id
+        };
+        let data = &self.fonts[run.font_index].font;
+        let font = skrifa::FontRef::from_index(data.data.as_ref(), data.index).ok()?;
+        let units = font.head().ok()?.units_per_em();
+        let height = font.vmtx().ok()?.advance(skrifa::GlyphId::new(id))?;
+        (units > 0 && height > 0).then(|| run.font_size * f32::from(height) / f32::from(units))
+    }
+
     /// Krate patch: replace an upright cluster's horizontal advance before
     /// line breaking. Keep the sum of stored glyph advances in sync.
     pub fn set_vertical_advance(&mut self, index: u32, advance: f32) {

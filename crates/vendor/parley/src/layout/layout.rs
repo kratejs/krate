@@ -111,7 +111,7 @@ impl<B: Brush> Layout<B> {
                     let height = if (cluster.advance - em).abs() < 0.001 {
                         em
                     } else {
-                        fallback * data.scale
+                        shaped.vertical_advance(i, j).unwrap_or(fallback * data.scale)
                     };
                     shaped.set_vertical_advance(j, height);
                 }
