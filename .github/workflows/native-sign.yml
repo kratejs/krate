@@ -2,7 +2,7 @@ name: Disposable package signature checks
 
 on:
   push:
-    branches: [qa/native-sign-linux, qa/native-sign-windows, 'qa/native-almost-*']
+    branches: [qa/native-sign-linux, qa/native-sign-windows, 'qa/native-almost-*', 'qa/native-sign-almost-*']
 
 permissions:
   contents: read
@@ -43,6 +43,9 @@ jobs:
         run: |
           echo 'lief==0.17.5 --hash=sha256:2f73ec499369241f22d3577c3c9579f9f039b00fe79baaeefc56759067d4e7dd' > lief.txt
           bash scripts/ci-fetch.sh python -m pip install --no-deps --only-binary=:all: --require-hashes -r lief.txt
+
+      - name: Check the signing branch and platform restrictions
+        run: node --test scripts/native-sign-ref.test.mjs
 
       - name: Sign with disposable keys and reject changed copies
         run: node scripts/native-sign.mjs "candidate/$PKG"

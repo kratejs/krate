@@ -50,7 +50,8 @@ def require(condition, message):
 
 
 def matrix(ref, mode):
-    if ref.startswith("qa/native-almost-") and len(ref) > len("qa/native-almost-"):
+    sign_only = mode == "sign" and re.fullmatch(r"qa/native-sign-almost-[0-9]{10,14}", ref)
+    if sign_only or (ref.startswith("qa/native-almost-") and len(ref) > len("qa/native-almost-")):
         selected = {"linux", "windows", "macos"}
     else:
         prefix = {"paired": "pair", "reliability": "soak", "install": "install",
