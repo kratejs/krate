@@ -17,12 +17,13 @@ export default function Note() {
     if (!editor || editor.value !== value || !(await opened(data))) {
       throw new Error('The saved note could not be verified');
     }
-    if ((await status()).unconfirmed) {
+    const update = await status();
+    if (update.unconfirmed) {
       // A new installation may start empty. An upgrade of this pilot
       // must be able to reopen the enrolled note, even when it is blank.
       if (data === null) throw new Error('Saved note missing after update');
       await markHealthy();
-      await confirmed();
+      await confirmed(update.version);
     }
     setReady(true);
     setMessage('Ready');

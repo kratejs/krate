@@ -186,7 +186,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       'src/lib/note.host.load', 'src/lib/note.host.opened', 'krate/updater.status',
       'krate/updater.markHealthy', 'src/lib/note.host.confirmed',
     ]);
-    assert.equal(readFileSync(marker, 'utf8'), 'ok');
+    assert.equal(readFileSync(marker, 'utf8'), '1.1.0');
     report.confirmations = calls.filter(name => name === 'krate/updater.markHealthy').length;
     report.installed = digest(program);
     assert.notEqual(report.installed, before);

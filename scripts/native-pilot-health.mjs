@@ -87,6 +87,8 @@ function install(mode, releases) {
   const note = join(data, 'note.txt');
   const opened = join(data, 'opened.txt');
   const marker = join(data, 'confirmed.txt');
+  // The previous version may have been installed by an earlier upgrade.
+  if (mode === 'healthy') writeFileSync(marker, '1.0.0');
   if (mode === 'read-failure') mkdirSync(note);
   else if (mode !== 'missing-failure') writeFileSync(note, saved);
   if (mode === 'host-failure') mkdirSync(opened);
@@ -188,7 +190,7 @@ async function trial(browser, mode, releases) {
   };
   assert.deepEqual(calls, expected[mode], mode);
   const confirmations = calls.filter(fn => fn === mark).length;
-  if (mode === 'healthy') assert.equal(readFileSync(app.marker, 'utf8'), 'ok');
+  if (mode === 'healthy') assert.equal(readFileSync(app.marker, 'utf8'), '1.1.0');
   else assert.ok(!existsSync(app.marker), 'unexpected update confirmation');
   if (!['read-failure', 'missing-failure'].includes(mode)) assert.equal(readFileSync(app.note, 'utf8'), saved);
   const phase = existsSync(app.state) ? json(app.state).phase : 'absent';
@@ -227,11 +229,11 @@ async function nativeWindow(releases) {
     // State is persisted before the old installation is removed. Receipt
     // of the host marker requires both the real call and its resolution.
     while (Date.now() < deadline && processApp.exitCode === null) {
-      if (existsSync(app.marker) && readFileSync(app.marker, 'utf8') === 'ok' &&
+      if (existsSync(app.marker) && readFileSync(app.marker, 'utf8') === '1.1.0' &&
           !existsSync(app.previous) && json(app.state).phase === '') break;
       await sleep(50);
     }
-    assert.equal(readFileSync(app.marker, 'utf8'), 'ok');
+    assert.equal(readFileSync(app.marker, 'utf8'), '1.1.0');
     assert.match(trace, /renderer=native window=cpu/);
     const state = json(app.state);
     assert.equal(state.phase, '', trace);
