@@ -1,6 +1,8 @@
 // Usage: node scripts/native-keyboard-note.mjs PLATFORM_PACKAGE EVIDENCE_DIR
 // Optional: KRATE_KEYBOARD_ENGINE=chromium|native, KRATE_KEYBOARD_PACKAGES=<built packages>,
-// KRATE_KEYBOARD_PLAYWRIGHT=<Playwright entry point>. Default runs both on macOS.
+// KRATE_KEYBOARD_PLAYWRIGHT=<Playwright entry point>. Default runs both.
+// On Linux use crates/krate-native-platform/tests/on-display.sh for Xvfb.
+// Windows needs Python 3 on PATH. Only the launched shell receives keys.
 // The Mac sender injects AppKit keyboard input into the child PID. The SDK
 // control channel reads state and sets zoom; it does not emulate Tab or text.
 import assert from 'node:assert/strict';
@@ -17,7 +19,10 @@ const repo = resolve(import.meta.dirname, '..');
 const packages = resolve(process.env.KRATE_KEYBOARD_PACKAGES ?? join(repo, 'packages'));
 const selected = process.env.KRATE_KEYBOARD_ENGINE ?? 'both';
 assert.ok(['both', 'chromium', 'native'].includes(selected));
-if (selected !== 'chromium') assert.equal(process.platform, 'darwin', 'the process-local native key sender requires macOS');
+if (selected !== 'chromium') {
+  assert.ok(['darwin', 'linux', 'win32'].includes(process.platform));
+  if (process.platform === 'linux') assert.equal(process.env.KRATE_ON_DISPLAY, '1', 'use on-display.sh for isolated X11 input');
+}
 
 const binary = name => resolve(platformPackage, 'bin', name + (process.platform === 'win32' ? '.exe' : ''));
 const fixture = join(repo, 'scripts', 'fixtures', 'keyboard-note');
@@ -57,6 +62,16 @@ const scenarios = {
     ['Tab', { focus: 'save' }],
     ['Space', { saved: 'notes' }],
   ],
+  validation: [
+    ['Tab', { focus: 'note-tab' }],
+    ['Tab', { focus: 'help' }],
+    ['Tab', { focus: 'editor' }],
+    ['Tab', { focus: 'save' }],
+    ['Enter', { focus: 'editor', invalid: 'true', alert: 'Enter a note before saving.', invalidEvents: 1 }],
+    ['n', { value: 'n', selection: [1, 1], invalid: null, alert: '' }],
+    ['Tab', { focus: 'save' }],
+    ['Enter', { saved: 'n', submissions: 1 }],
+  ],
   table: [
     ['Tab', { focus: 'note-tab' }],
     ['ArrowRight', { focus: 'table-tab', pane: 'table' }],
@@ -74,6 +89,7 @@ const scenarios = {
 function observe() {
   const editor = document.getElementById('editor');
   const active = document.activeElement;
+  const error = document.getElementById('note-error');
   const dialog = document.getElementById('help-dialog');
   const outline = getComputedStyle(active).outlineWidth;
   return {
@@ -83,6 +99,16 @@ function observe() {
     value: editor.value,
     selection: [editor.selectionStart, editor.selectionEnd],
     saved: document.getElementById('saved').textContent,
+    required: editor.hasAttribute('required'),
+    invalid: editor.getAttribute('aria-invalid'),
+    description: editor.getAttribute('aria-describedby'),
+    alert: error.textContent,
+    alertRole: error.getAttribute('role'),
+    alertLive: error.getAttribute('aria-live'),
+    alertVisible: error.offsetHeight > 0 && getComputedStyle(error).visibility === 'visible',
+    savedLive: document.getElementById('saved').getAttribute('aria-live'),
+    invalidEvents: globalThis.keyboardNoteEvents.invalid,
+    submissions: globalThis.keyboardNoteEvents.submit,
     pane: document.getElementById('note-pane').hidden ? 'table' : 'note',
     tabs: Array.from(document.querySelectorAll('[role=tab][aria-selected=true]'), tab => tab.id),
     visiblePanes: Array.from(document.querySelectorAll('[role=tabpanel]:not([hidden])'), pane => pane.id),
@@ -98,6 +124,19 @@ function observe() {
 async function exercise(run, page, press, errors) {
   const { scenario, reduced } = run;
   let expected = { focus: 'body', value: '', saved: '', pane: 'note', tabStop: 'mon', modal: false, cancelled: false };
+  await page.evaluate(() => {
+    const counts = { invalid: 0, submit: 0 };
+    globalThis.keyboardNoteEvents = counts;
+    document.getElementById('editor').addEventListener('invalid', () => counts.invalid++);
+    document.getElementById('note-form').addEventListener('submit', () => counts.submit++);
+    return true;
+  });
+  if (scenario === 'validation') {
+    Object.assign(expected, {
+      required: true, invalid: null, description: 'note-error', alert: '', alertRole: 'alert',
+      alertLive: 'assertive', savedLive: 'polite', invalidEvents: 0, submissions: 0,
+    });
+  }
   for (const [key, change] of [[null, {}], ...scenarios[scenario]]) {
     if (key) await press(key);
     expected = { ...expected, ...change };
@@ -108,6 +147,7 @@ async function exercise(run, page, press, errors) {
     for (const [field, value] of Object.entries(simple)) {
       assert.deepEqual(state[field], value, `${message}: ${field}`);
     }
+    if (scenario === 'validation' && expected.alert) assert.equal(state.alertVisible, true, message);
     assert.deepEqual(state.tabs, [pane + '-tab'], message);
     assert.deepEqual(state.visiblePanes, [pane + '-pane'], message);
     assert.deepEqual(state.tabStop, [tabStop], message);
@@ -153,37 +193,99 @@ async function recorded(engine, scenario, variant, fn) {
   }
 }
 
+const xKeys = { Enter: 'Return', Space: 'space', Backspace: 'BackSpace', ArrowLeft: 'Left',
+  ArrowRight: 'Right', ArrowDown: 'Down', ArrowUp: 'Up' };
+
+async function keyboard(app, page, run) {
+  // The SDK driver owns the process. Check that we have its exact child,
+  // even if several copies of the fixture share a title.
+  const child = app.ch.proc;
+  assert.equal(child.spawnfile, shell);
+  assert.ok(Number.isSafeInteger(child.pid) && child.pid > 0);
+  const pid = String(child.pid);
+  run.pid = child.pid;
+  const tool = (program, ...args) => {
+    assert.equal(child.exitCode, null);
+    assert.equal(child.signalCode, null);
+    return execFileSync(program, args, { encoding: 'utf8', timeout: 60_000, windowsHide: true }).trim();
+  };
+  if (process.platform === 'darwin') {
+    run.input = 'Core Graphics keyboard events posted to child PID';
+    return key => {
+      const id = tool(join(root, 'keys'), pid, String(codes[key]));
+      assert.match(id, /^\d+$/);
+      run.window = id;
+    };
+  }
+
+  let send;
+  if (process.platform === 'linux') {
+    const x = (...args) => tool('xdotool', ...args);
+    const id = x('search', '--sync', '--onlyvisible', '--pid', pid);
+    assert.match(id, /^\d+$/, 'expected one visible window for the test PID');
+    assert.equal(x('getwindowpid', id), pid);
+    x('windowactivate', '--sync', id);
+    run.input = 'X11 key events targeted to child window on isolated display';
+    run.window = id;
+    send = (phase, key) => {
+      assert.equal(x('getwindowpid', id), pid);
+      assert.equal(x('getactivewindow'), id);
+      x(phase, '--window', id, xKeys[key] ?? key);
+    };
+  } else {
+    const win = (...args) => tool('python', join(repo, 'scripts', 'note-input-win.py'), pid, ...args);
+    const id = win();
+    assert.match(id, /^\d+$/);
+    run.input = 'Win32 key messages posted to child window';
+    run.window = id;
+    send = (phase, key) => win(id, phase, key);
+  }
+
+  // Do not queue the release ahead of the character that TranslateMessage
+  // posts for a Windows keydown. Both ports wait for actual DOM delivery.
+  await page.evaluate(() => {
+    const events = [];
+    globalThis.keyboardNoteKeys = events;
+    for (const phase of ['keydown', 'keyup']) {
+      document.addEventListener(phase, event => events.push([event.type, event.key]), true);
+    }
+    return true;
+  });
+  run.delivered = [];
+  return async key => {
+    for (const phase of ['keydown', 'keyup']) {
+      run.pending = [phase, key];
+      send(phase, key);
+      const delivered = await page.waitFor(() => globalThis.keyboardNoteKeys.shift() ?? null, { timeout: 60_000 });
+      run.delivered.push(delivered);
+      assert.deepEqual(delivered, [phase, key === 'Space' ? ' ' : key]);
+      delete run.pending;
+    }
+  };
+}
+
 async function native(appDir) {
   const { launch } = await import(pathToFileURL(join(packages, 'app', 'dist', 'driver.js')));
-  const helper = join(root, 'keys');
-  execFileSync('swiftc', [join(repo, 'scripts', 'note-input.swift'), '-o', helper], { timeout: 30_000 });
-  const wrapper = join(root, 'shell');
-  writeFileSync(wrapper, '#!/bin/sh\necho "$$" > "$KEYBOARD_FIXTURE_PID"\nexec "$KEYBOARD_FIXTURE_SHELL" "$@"\n', { mode: 0o700 });
-  const pidFile = join(root, 'pid');
+  if (process.platform === 'darwin') {
+    execFileSync('swiftc', [join(repo, 'scripts', 'note-input.swift'), '-o', join(root, 'keys')], { timeout: 60_000 });
+  }
   for (const scenario of Object.keys(scenarios)) {
     for (const zoom of [1, 1.5]) {
       await recorded('native', scenario, zoom, async (run) => {
-        const app = await launch({ shell: wrapper, appDir, env: {
-          KEYBOARD_FIXTURE_PID: pidFile, KEYBOARD_FIXTURE_SHELL: shell, KRATE_RENDERER_TRACE: '1',
-        } });
+        const app = await launch({ shell, appDir, env: { KRATE_RENDERER_TRACE: '1' } });
         try {
-          const pid = readFileSync(pidFile, 'utf8').trim();
-          assert.match(pid, /^\d+$/);
           const page = app.page();
           await page.waitFor('main[data-ready]');
           const browser = await page.evaluate(() => navigator.userAgent);
           assert.match(browser, /KrateNative\/.*QuickJS/);
           run.agent = browser;
-          run.input = 'Core Graphics keyboard events posted to child PID';
+          const press = await keyboard(app, page, run);
           const initial = await page.evaluate(() => [innerWidth, innerHeight]);
           assert.equal(await page.evaluate(factor => globalThis.keyboardNoteZoom(factor), zoom), zoom);
           run.viewport = await page.evaluate(() => [innerWidth, innerHeight]);
           assert.deepEqual(run.viewport, initial.map(size => Math.round(size / zoom)));
           run.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
-          await exercise(run, page, key => {
-            const windowID = execFileSync(helper, [pid, String(codes[key])], { encoding: 'utf8', timeout: 5000 });
-            assert.match(windowID.trim(), /^\d+$/);
-          }, () => page.errors());
+          await exercise(run, page, press, () => page.errors());
         } finally {
           run.logs = app.logs();
           await app.close();

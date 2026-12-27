@@ -6,11 +6,24 @@ export default function KeyboardNote() {
   onMount(() => {
     const editor = document.querySelector<HTMLTextAreaElement>('#editor')!;
     const form = document.querySelector<HTMLFormElement>('#note-form')!;
+    const error = document.querySelector<HTMLElement>('#note-error')!;
     const saved = document.querySelector<HTMLOutputElement>('#saved')!;
     const dialog = document.querySelector<HTMLDialogElement>('#help-dialog')!;
     const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role=tab]'));
     const cells = Array.from(document.querySelectorAll<HTMLElement>('[role=gridcell]'));
 
+    editor.addEventListener('invalid', (event) => {
+      event.preventDefault();
+      editor.setAttribute('aria-invalid', 'true');
+      error.textContent = 'Enter a note before saving.';
+      editor.focus();
+    });
+    editor.addEventListener('input', () => {
+      if (editor.value && editor.hasAttribute('aria-invalid')) {
+        editor.removeAttribute('aria-invalid');
+        error.textContent = '';
+      }
+    });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       saved.textContent = editor.value;
@@ -80,7 +93,8 @@ export default function KeyboardNote() {
       <section role="tabpanel" aria-labelledby="note-tab" id="note-pane">
         <form id="note-form">
           <label for="editor">Note text</label>
-          <textarea id="editor" rows={3} />
+          <textarea id="editor" rows={3} required aria-describedby="note-error" />
+          <div id="note-error" role="alert" aria-live="assertive" />
           <button id="save" type="submit">Save note</button>
           <button id="edit" type="button">Edit note</button>
         </form>
