@@ -7,6 +7,19 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Intel Mac display cadence · 27 December 2026
+
+The dry candidate measured 65.162 ms at frame p95 in the Intel
+[comparison](https://github.com/kratejs/krate/actions/runs/52144176599),
+above the 33 ms limit. The [follow-up](https://github.com/kratejs/krate/actions/runs/52148262395)
+measured a nominal 31 fps maximum with 152 windowless AppKit callbacks
+in five seconds. Their p95 interval was 38.764 ms. An experimental
+display-link and tile policy failed to improve the alternating trials
+consistently. It stays on the experiment branch. The workflow now
+captures the independent AppKit timing after each Mac comparison.
+A 60 Hz physical Intel Mac should repeat the original workload before
+any performance approval. The proposed limit is unchanged.
+
 ## Desktop capture clocks · 27 December 2026
 
 The [Apple silicon comparison](https://github.com/kratejs/krate/actions/runs/52144176599)

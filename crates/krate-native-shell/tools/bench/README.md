@@ -43,12 +43,32 @@ Each round in the JSON contains the following measurements.
   next content presentation that resolved layout or rasterized tiles. A
   menu can reuse tiles and a new raster can follow an earlier layout pass.
   Each sample records both counters, commands and presentation duration.
-  The raw timestamps share the Unix epoch in milliseconds.
+  Both timestamps use Unix milliseconds. The script uses elapsed time
+  since its origin and the renderer reads the wall clock at handoff.
+  If a dispatch overlaps the previous handoff or an interval rounds to
+  zero, the capture fails. Keep the failed log and repeat the full pair.
 - `scroll` checks all 10,000 rows on `/list/` and runs the same
   `krateBench.scroll` as X11. The defaults are `--ms 5000 --rate 4000`
   (CSS pixels per second). It records animation callbacks, renderer
   presentations and intervals between presentations. Use `--rounds N`
   to repeat all three launches.
+
+The hosted Mac comparison also records a five-second AppKit display-link
+sample after the benchmark. On a physical Mac running macOS 14 or later,
+use the same probe on the main screen with the test window closed.
+
+```sh
+bench=crates/krate-native-shell/tools/bench
+scratch="$(mktemp -d)"
+clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore "$bench/display-clock.m" -o "$scratch/display-clock"
+"$scratch/display-clock" > "$scratch/display-clock.json"
+```
+
+The three columns in each row are callback arrival, display timestamp
+and target timestamp in seconds. Inspect actual callback intervals and
+the screen's nominal limits separately. Empty samples provide no timing
+evidence. Keep the same scroll deadlines and acceptance limits regardless
+of the reference result.
 
 The clock stops at the renderer's buffer handoff. The driver dispatches DOM
 clicks and input events directly and leaves system input alone. It excludes

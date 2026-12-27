@@ -75,6 +75,13 @@ jobs:
             --bin "candidate/$PKG/bin" --packages release-src/packages --sha "$CANDIDATE_SHA" \
             --out evidence/paired.json 2>&1 | tee evidence/paired.log
 
+      - name: Sample the AppKit clock separately from the renderer
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore \
+            "$BENCH/display-clock.m" -o "$RUNNER_TEMP/display-clock"
+          "$RUNNER_TEMP/display-clock" > evidence/display-clock.json
+
       - name: Record proposed limits and measured rates
         if: always()
         run: |
