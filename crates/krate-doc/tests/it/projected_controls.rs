@@ -113,3 +113,39 @@ fn oversized_gradient_button_stays_visible_under_the_raster_budget() {
         ],
     );
 }
+
+#[test]
+fn hits_stop_at_the_right_and_bottom_of_the_button_and_its_clip() {
+    for scale in [1., 2.] {
+        for (parent, button, right, bottom) in [
+            ("", "", 272, 161),
+            ("", "transform:translate(8px,4px)", 280, 165),
+            ("width:245px;height:142px", "", 245, 142),
+            (
+                "width:175px;height:142px",
+                "transform:perspective(60px) rotateY(60deg)",
+                175,
+                142,
+            ),
+        ] {
+            let mut d = page(parent, button, scale);
+            check(
+                &mut d,
+                &[
+                    (right - 1, bottom - 1, true),
+                    (right, bottom - 1, false),
+                    (right - 1, bottom, false),
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_mirrored_clip_keeps_its_only_visible_pixel_clickable() {
+    for scale in [1., 2.] {
+        // The parent's local right edge is now the left edge on screen.
+        let mut d = page("width:129px;height:80px;transform:scaleX(-1)", "", scale);
+        check(&mut d, &[(0, 79, true), (1, 79, false), (0, 80, false)]);
+    }
+}
