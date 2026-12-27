@@ -50,6 +50,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(2);
 /// How long after a document came its memory is looked at.
 const REST: Duration = Duration::from_secs(2);
+/// Even a page that animates continuously must give back its loading memory.
+const TRIM_LIMIT: Duration = Duration::from_secs(10);
 /// How long a window shows the same before it counts as at rest.
 const STILL: Duration = Duration::from_secs(3);
 /// How long it does before its scripts clear up.
@@ -302,20 +304,42 @@ pub fn still_soon(window: &Win) {
     });
 }
 
-/// Gives back the memory that loading a document took and does not need any more,
-/// a while after it came.
-pub fn trim_soon(view: ViewRef) {
+/// A full collection can stop a scroll for several frames. Look for the same
+/// pause as for compiled scripts, but keep the deadline of this document.
+fn trim_delay(age: Duration, since_draw: Option<Duration>) -> Duration {
+    let quiet = since_draw.unwrap_or(PAUSE);
+    PAUSE
+        .saturating_sub(quiet)
+        .min(TRIM_LIMIT.saturating_sub(age))
+}
+
+/// Gives back the memory that loading a document took and does not need any more.
+pub fn trim_soon(view: ViewRef, document: u64) {
+    trim_after(view, document, Instant::now(), REST);
+}
+
+fn trim_after(id: ViewRef, document: u64, loaded: Instant, delay: Duration) {
     let Some(core) = core() else { return };
     let (runtime, handle) = (core.native.runtime.clone(), core.handle.clone());
     core.native.runtime.spawn(async move {
-        tokio::time::sleep(REST).await;
+        tokio::time::sleep(delay).await;
         handle.post(move |_| {
-            let view = crate::native::core().and_then(|c| c.native.view(view));
-            let Some(view) = view else { return };
-            if let Some(window) = crate::native::core().and_then(|c| c.native.window(view.window)) {
-                window.os.rest();
-            }
+            let Some(view) = crate::native::core().and_then(|c| c.native.view(id)) else {
+                return;
+            };
+            let window = view.window;
             view.with(move |page| {
+                if page.document() != document {
+                    return;
+                }
+                if let Some(window) = crate::native::core().and_then(|c| c.native.window(window)) {
+                    let quiet = window.drawn.get().map(|at| at.elapsed());
+                    let wait = trim_delay(loaded.elapsed(), quiet);
+                    if !wait.is_zero() {
+                        return trim_after(id, document, loaded, wait);
+                    }
+                    window.os.rest();
+                }
                 page.collect_garbage();
                 runtime.spawn_blocking(krate_native_platform::memstat::trim);
             });
@@ -925,5 +949,29 @@ impl App for Events {
     fn key_first(&self, window: WindowRef, key: &KeyPress) -> bool {
         let window = core().and_then(|c| c.native.window(window));
         window.is_some_and(|w| w.key_first(key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, PAUSE, REST, TRIM_LIMIT, trim_delay};
+
+    #[test]
+    fn initial_trim_waits_only_for_the_remaining_pause() {
+        let frame = Duration::from_millis(16);
+        assert_eq!(trim_delay(REST, Some(frame)), PAUSE - frame);
+        assert_eq!(trim_delay(REST, Some(PAUSE)), Duration::ZERO);
+        assert_eq!(trim_delay(REST, None), Duration::ZERO);
+    }
+
+    #[test]
+    fn continuous_redraws_cannot_extend_the_trim_deadline() {
+        let left = Duration::from_millis(5);
+        assert_eq!(trim_delay(TRIM_LIMIT - left, Some(Duration::ZERO)), left);
+        assert_eq!(trim_delay(TRIM_LIMIT, Some(Duration::ZERO)), Duration::ZERO);
+        assert_eq!(
+            trim_delay(TRIM_LIMIT + REST, Some(Duration::ZERO)),
+            Duration::ZERO
+        );
     }
 }

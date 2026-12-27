@@ -41,7 +41,7 @@ pub enum Ask {
     Redraw,
     Cursor(CursorIcon),
     /// A document took the place of the one before.
-    Loaded,
+    Loaded(u64),
     /// Loads an address of the app, under this number.
     Load(u64, String),
     /// An address outside of the app was asked for.
@@ -305,7 +305,7 @@ impl Page {
                 self.at = self.history.len() - 1;
             }
         }
-        self.asks.push(Ask::Loaded);
+        self.asks.push(Ask::Loaded(self.document));
     }
 
     fn adopt(&mut self, doc: Doc, navigation: Option<&Navigation>) {

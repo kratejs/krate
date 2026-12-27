@@ -7,6 +7,24 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native initial cleanup during scroll · 27 December 2026
+
+On macOS arm64 the 10,000-row CPU list paused about two seconds after
+document arrival. Main-thread samples showed QuickJS collection in the
+initial trim callback. That callback now waits for 200 ms without a window
+draw, with a cap at document age ten seconds. A replacement document gets
+its own timer. Tests in `native.rs` check the wait and its upper bound.
+
+Two visible five-second runs per build on the same Mac, in A/B then B/A
+order at 60 Hz and 4,000 CSS px/s, went from 11 skipped updates each to
+zero each. The largest gaps between CPU handoffs were 221.858 and 209.384
+ms before, 20.619 and 20.727 ms after. A patched run with matching debug
+stripping also skipped zero. Sampling caught the collection after the
+scroll stopped. Continuous drawing still reached a 220.383 ms gap near
+the cap in an eleven-second control. Allocation retention and effects on
+other platforms remain unmeasured. These are local follow-up results on
+77393a95d, separate from the frozen candidate.
+
 ## Native text wrapping · 27 December 2026
 
 At 120 CSS px, four repetitions of `ภาษาไทย` without spaces overflowed a
