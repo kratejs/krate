@@ -89,7 +89,7 @@ fn wake() {
 fn frame(id: WindowRef) {
     kit((), |kit| {
         if let Some(window) = kit.window(id) {
-            window.paint(kit);
+            window.display_tick(kit);
         }
     });
 }
