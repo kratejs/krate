@@ -157,6 +157,23 @@ def edit(s, text):
     return state(s, '/', "status === 'Saved'", "document.getElementById('note').value")
 
 
+def wait_idle(proc, idle):
+    # On Windows the process wait rounds to milliseconds. A floating-point
+    # subtraction of absolute timestamps can also put an exact 12 s wait
+    # just below 12. Measure an integer interval before converting to seconds.
+    start = time.perf_counter_ns()
+    target = idle * 1_000_000_000
+    try:
+        proc.wait(timeout=idle)
+    except subprocess.TimeoutExpired:
+        elapsed = time.perf_counter_ns() - start
+        while elapsed < target:
+            time.sleep((target - elapsed) / 1_000_000_000)
+            elapsed = time.perf_counter_ns() - start
+        return elapsed / 1_000_000_000
+    raise RuntimeError(f'early exit {proc.returncode} during idle')
+
+
 def session(shell, app, home, out, log, cycle, token, idle, final=False):
     previous = note(token, cycle - 1)
     text = note(token, cycle)
@@ -196,15 +213,7 @@ def session(shell, app, home, out, log, cycle, token, idle, final=False):
                     editor = loaded(s)
                     require(editor == text, f'editor returned {editor!r}')
                     phase = f'idle {step}'
-                    start = time.monotonic()
-                    try:
-                        proc.wait(timeout=idle)
-                    except subprocess.TimeoutExpired:
-                        # Windows rounds wait timeouts to milliseconds.
-                        time.sleep(max(0, idle - (time.monotonic() - start)))
-                    else:
-                        raise RuntimeError(f'early exit {proc.returncode} during idle')
-                    seconds = time.monotonic() - start
+                    seconds = wait_idle(proc, idle)
                     sizes = members(pid, seen, snapshot(launched))
                     seen.update(map(int, sizes))
                     log('idle', step=step, review=review, editor=editor, idle_seconds=seconds,
