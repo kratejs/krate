@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use krate_doc::CursorIcon;
 use krate_doc::editing::transfer::Effect;
@@ -70,6 +70,7 @@ pub struct SoftWindow {
     /// Whether the page has been told the window is minimized. A window
     /// covered by a different one is still visible to the page.
     minimized: Cell<bool>,
+    minimize_deadline: Cell<Option<Instant>>,
     wants: Cell<bool>,
     painted: Cell<Option<Instant>>,
     secure: SecureInput,
@@ -121,6 +122,7 @@ impl SoftWindow {
             offscreen: spec.offscreen,
             seen: Cell::new(false),
             minimized: Cell::new(false),
+            minimize_deadline: Cell::new(None),
             wants: Cell::new(true),
             painted: Cell::default(),
             secure: SecureInput::default(),
@@ -154,8 +156,8 @@ impl SoftWindow {
     }
 
     pub fn pace(&self) -> Pace {
-        let (wants, seen) = (self.wants.get(), self.seen.get());
-        pace(wants, seen, self.offscreen, self.painted.get())
+        let seen = self.seen.get() && !self.minimized.get();
+        pace(self.wants.get(), seen, self.offscreen, self.painted.get())
     }
 
     /// It is covered whole, or can be seen again.
@@ -178,17 +180,27 @@ impl SoftWindow {
 
     /// AppKit can set isMiniaturized without completing the Dock animation.
     /// Report the actual transition once, even if the delegate runs later.
-    fn check_minimized(&self) {
+    pub(super) fn check_minimized(&self) {
         let minimized = self.frame.frame.isMiniaturized();
-        if self.minimized.get() != minimized {
-            kit((), |kit| self.minimized_changed(kit, minimized));
+        if self.minimized.replace(minimized) != minimized {
+            self.minimize_deadline.set(None);
+            self.redraw();
+            kit((), |kit| {
+                kit.tell(self.id, WindowEvent::Visible(!minimized))
+            });
         }
     }
 
-    pub fn minimized_changed(&self, kit: &Kit, minimized: bool) {
-        if self.minimized.replace(minimized) != minimized {
-            kit.tell(self.id, WindowEvent::Visible(!minimized));
+    /// An idle window may get no more turns. Stop requesting them if
+    /// AppKit declined the command. A timeout never implies a state change.
+    pub(super) fn next_minimize_check(&self) -> Option<Instant> {
+        let deadline = self.minimize_deadline.get()?;
+        let now = Instant::now();
+        if now >= deadline {
+            self.minimize_deadline.set(None);
+            return None;
         }
+        Some(deadline.min(now + Duration::from_millis(50)))
     }
 
     /// Draws it when it wants that.
@@ -267,6 +279,14 @@ impl OsWindow for SoftWindow {
             WindowCommand::Minimize | WindowCommand::Restore | WindowCommand::Focus
         ) {
             self.check_minimized();
+            let requested = matches!(command, WindowCommand::Minimize);
+            if self.minimized.get() != requested {
+                self.minimize_deadline
+                    .set(Some(Instant::now() + Duration::from_secs(2)));
+                super::wake();
+            } else {
+                self.minimize_deadline.set(None);
+            }
         }
     }
 
