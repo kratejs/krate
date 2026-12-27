@@ -153,6 +153,17 @@ jobs:
           cargo test --locked -p krate-native-renderer --test it -- minimizing_and_restoring_ a_right_click_and_a_long_press_ | tee desktop-evidence/pages.log
           grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' desktop-evidence/pages.log
 
+      - name: Test SVG geometry, conic centres, inline links and compiled DOM moves
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          cargo test --locked -p krate-doc --test it -- svg_geometry:: chromium_css::conic_centres_resolve_ sprint_wrap_table::inline_edges_ | tee desktop-evidence/extra-document.log
+          grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/extra-document.log
+          cargo test --locked -p krate-native-logic --test it -- language::only_functions_read_as_source_ | tee desktop-evidence/extra-logic.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/extra-logic.log
+          cargo test --locked -p krate-native-renderer --test it -- logic::moving_a_focused_row_ | tee desktop-evidence/extra-editing.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/extra-editing.log
+
       - uses: ./.github/actions/icons-check
         if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
