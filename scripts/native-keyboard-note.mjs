@@ -3,12 +3,13 @@
 // KRATE_KEYBOARD_PLAYWRIGHT=<Playwright entry point>. Default runs both.
 // On Linux use crates/krate-native-platform/tests/on-display.sh for Xvfb.
 // Windows needs Python 3 on PATH. Only the launched shell receives keys.
-// The Mac sender injects AppKit keyboard input into the child PID. The SDK
+// KRATE_KEYBOARD_APPKIT=1 on Mac links an in-process test shell instead
+// of posting Core Graphics key events to the supplied shell's PID. The SDK
 // control channel reads state and sets zoom; it does not emulate Tab or text.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,11 +39,15 @@ const fixture = join(repo, 'scripts', 'fixtures', 'keyboard-note');
 const root = mkdtempSync(join(tmpdir(), 'krate-keyboard-note-'));
 const project = join(root, 'project');
 const out = join(root, 'build');
-const shell = binary('krate-shell-native');
+const appKit = selected !== 'chromium' && process.env.KRATE_KEYBOARD_APPKIT === '1';
+const command = join(root, 'input');
+const shell = appKit
+  ? resolve(process.env.CARGO_TARGET_DIR ?? join(repo, 'target'), 'debug', 'examples', 'native-input')
+  : binary('krate-shell-native');
 const report = {
   platform: process.platform, arch: process.arch,
   compiler: createHash('sha256').update(readFileSync(binary('krate'))).digest('hex'),
-  shell: createHash('sha256').update(readFileSync(shell)).digest('hex'),
+  shellKind: appKit ? 'native-input with AppKit test helper' : 'supplied krate-shell-native',
   runs: [],
 };
 
@@ -195,6 +200,14 @@ async function exercise(run, page, press, errors) {
 }
 
 function build() {
+  if (appKit) {
+    assert.equal(process.platform, 'darwin');
+    const object = join(root, 'input.o');
+    execFileSync('clang', ['-fobjc-arc', '-fblocks', '-c', 'scripts/native-example-input.m', '-o', object], { cwd: repo });
+    execFileSync('cargo', ['rustc', '--locked', '-p', 'krate-native-shell', '--example', 'native-input',
+      '--', '-C', 'link-arg=' + object], { cwd: repo, stdio: 'inherit' });
+  }
+  report.shell = createHash('sha256').update(readFileSync(shell)).digest('hex');
   cpSync(fixture, project, { recursive: true });
   const scope = join(project, 'node_modules', '@krate');
   mkdirSync(scope, { recursive: true });
@@ -228,7 +241,10 @@ async function recorded(engine, scenario, variant, fn) {
 const xKeys = { Enter: 'Return', Space: 'space', Backspace: 'BackSpace', ArrowLeft: 'Left',
   ArrowRight: 'Right', ArrowDown: 'Down', ArrowUp: 'Up' };
 
-async function keyboard(app, page, run) {
+const macChars = { Tab: '\t', Enter: '\r', Space: ' ', Escape: '\x1B', Backspace: '\x7F',
+  ArrowUp: '\uF700', ArrowDown: '\uF701', ArrowLeft: '\uF702', ArrowRight: '\uF703' };
+
+async function keyboard(app, page, run, poll) {
   // The SDK driver owns the process. Check that we have its exact child,
   // even if several copies of the fixture share a title.
   const child = app.ch.proc;
@@ -241,7 +257,7 @@ async function keyboard(app, page, run) {
     assert.equal(child.signalCode, null);
     return execFileSync(program, args, { encoding: 'utf8', timeout: 60_000, windowsHide: true }).trim();
   };
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' && !appKit) {
     run.input = 'Core Graphics keyboard events posted to child PID';
     return key => {
       const id = tool(join(root, 'keys'), pid, String(codes[key]));
@@ -251,7 +267,20 @@ async function keyboard(app, page, run) {
   }
 
   let send;
-  if (process.platform === 'linux') {
+  if (appKit) {
+    run.input = 'AppKit NSEvents delivered directly to KrateCanvas in the test shell';
+    send = async (phase, key) => {
+      const reply = command + '.reply';
+      writeFileSync(command + '.tmp', JSON.stringify({
+        keyCode: codes[key], characters: macChars[key] ?? key, down: phase === 'keydown',
+      }));
+      renameSync(command + '.tmp', command);
+      await poll(() => existsSync(reply), { timeout: 60_000 });
+      const result = readFileSync(reply, 'utf8');
+      rmSync(reply);
+      assert.equal(result, 'ok');
+    };
+  } else if (process.platform === 'linux') {
     const x = (...args) => tool('xdotool', ...args);
     const id = x('search', '--sync', '--onlyvisible', '--pid', pid);
     assert.match(id, /^\d+$/, 'expected one visible window for the test PID');
@@ -274,7 +303,7 @@ async function keyboard(app, page, run) {
   }
 
   // Do not queue the release ahead of the character that TranslateMessage
-  // posts for a Windows keydown. Both ports wait for actual DOM delivery.
+  // posts for a Windows keydown. Wait for delivery on each platform.
   await page.evaluate(() => {
     const events = [];
     globalThis.keyboardNoteKeys = events;
@@ -287,7 +316,7 @@ async function keyboard(app, page, run) {
   return async key => {
     for (const phase of ['keydown', 'keyup']) {
       run.pending = [phase, key];
-      send(phase, key);
+      await send(phase, key);
       const delivered = await page.waitFor(() => globalThis.keyboardNoteKeys.shift() ?? null, { timeout: 60_000 });
       run.delivered.push(delivered);
       assert.deepEqual(delivered, [phase, key === 'Space' ? ' ' : key]);
@@ -297,8 +326,8 @@ async function keyboard(app, page, run) {
 }
 
 async function native(appDir) {
-  const { launch } = await import(pathToFileURL(join(packages, 'app', 'dist', 'driver.js')));
-  if (process.platform === 'darwin') {
+  const { launch, poll } = await import(pathToFileURL(join(packages, 'app', 'dist', 'driver.js')));
+  if (process.platform === 'darwin' && !appKit) {
     execFileSync('swiftc', [join(repo, 'scripts', 'note-input.swift'), '-o', join(root, 'keys')], { timeout: 60_000 });
   }
   for (const scenario of Object.keys(scenarios)) {
@@ -315,6 +344,7 @@ async function native(appDir) {
             writeFileSync(join(gtk, 'settings.ini'), '[Settings]\ngtk-enable-animations=false\n');
           }
         }
+        if (appKit) env.KRATE_APPKIT_INPUT = command;
         const app = await launch({ shell, appDir, env });
         try {
           const page = app.page();
@@ -322,7 +352,7 @@ async function native(appDir) {
           const browser = await page.evaluate(() => navigator.userAgent);
           assert.match(browser, /KrateNative\/.*QuickJS/);
           run.agent = browser;
-          const press = await keyboard(app, page, run);
+          const press = await keyboard(app, page, run, poll);
           const initial = await page.evaluate(() => [innerWidth, innerHeight]);
           run.displayScale = await page.evaluate(() => devicePixelRatio);
           assert.ok(run.displayScale > 0);
