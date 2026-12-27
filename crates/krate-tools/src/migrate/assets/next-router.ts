@@ -5,6 +5,7 @@
 // in an effect, an event handler and outside components; useRouter() also
 // subscribes the component, so it re-renders on navigation. query keeps its
 // identity while the URL is unchanged. Edit or replace this file freely.
+import { useState } from "react";
 import { usePathname, useSearchParams, krateCurrentRoute, krateRouter } from "@krate/runtime";
 
 type Query = Record<string, string | string[] | undefined>;
@@ -102,24 +103,6 @@ async function go(kind: "push" | "replace", url: Url, as?: Url, options?: Transi
   return true;
 }
 
-const actions = {
-  basePath: "",
-  isReady: true,
-  isFallback: false,
-  isPreview: false,
-  isLocaleDomain: false,
-  events,
-  push: (url: Url, as?: Url, options?: TransitionOptions) => go("push", url, as, options),
-  replace: (url: Url, as?: Url, options?: TransitionOptions) => go("replace", url, as, options),
-  back: () => krateRouter.back(),
-  forward: () => krateRouter.forward(),
-  reload: () => location.reload(),
-  prefetch: async (url: string) => {
-    await krateRouter.prefetch(url);
-  },
-  beforePopState: (_cb: (state: unknown) => boolean) => {},
-};
-
 let queryRoute: ReturnType<typeof krateCurrentRoute> | null = null;
 let queryVal: Query = {};
 
@@ -135,30 +118,67 @@ function queryOf(route: ReturnType<typeof krateCurrentRoute>): Query {
   return query;
 }
 
-/** The Pages Router useRouter(). */
-export function useRouter(): NextRouter {
-  // Subscribe the calling component to URL changes; the fields below are not hooks.
-  usePathname();
-  useSearchParams();
-  return nextRouterSingleton;
+const push = (url: Url, as?: Url, options?: TransitionOptions) => go("push", url, as, options);
+const replace = (url: Url, as?: Url, options?: TransitionOptions) => go("replace", url, as, options);
+const back = () => krateRouter.back();
+const forward = () => krateRouter.forward();
+const reload = () => location.reload();
+const prefetch = async (url: string) => {
+  await krateRouter.prefetch(url);
+};
+const beforePopState = (_cb: (state: unknown) => boolean) => {};
+
+function currentPath(): string {
+  return krateCurrentRoute().pathname;
 }
 
-const nextRouterSingleton: NextRouter = {
-  ...actions,
-  get pathname() {
-    return krateCurrentRoute().pathname;
-  },
-  get route() {
-    return krateCurrentRoute().pathname;
-  },
-  get asPath() {
-    const r = krateCurrentRoute();
-    return r.pathname + (r.search ? "?" + r.search : "");
-  },
-  get query() {
-    return queryOf(krateCurrentRoute());
-  },
-};
+function currentAsPath(): string {
+  const r = krateCurrentRoute();
+  return r.pathname + (r.search ? "?" + r.search : "");
+}
+
+function currentQuery(): Query {
+  const r = krateCurrentRoute();
+  return r.search ? queryOf(r) : r.params;
+}
+
+/** The router: its fields read the current URL when they are read. */
+function createRouter(): NextRouter {
+  return {
+    get pathname() { return currentPath(); },
+    get route() { return currentPath(); },
+    get asPath() { return currentAsPath(); },
+    get query() { return currentQuery(); },
+    basePath: "",
+    isReady: true,
+    isFallback: false,
+    isPreview: false,
+    isLocaleDomain: false,
+    events,
+    push,
+    replace,
+    back,
+    forward,
+    reload,
+    prefetch,
+    beforePopState,
+  };
+}
+
+/**
+ * The Pages Router useRouter(). Each component gets an object of its own and
+ * keeps it: a static page is rendered when the site is built, which can only
+ * follow an object that no other code may change.
+ */
+export function useRouter(): NextRouter {
+  // Subscribe the calling component to URL changes; the fields above are not hooks.
+  usePathname();
+  useSearchParams();
+  const [router] = useState(createRouter);
+  return router;
+}
+
+const nextRouterSingleton = createRouter();
 
 /** The next/router default export: the router outside components. */
 export { nextRouterSingleton as Router };
@@ -167,6 +187,6 @@ export default nextRouterSingleton;
 /** withRouter(Component): renders Component with a router prop. */
 export function withRouter<P extends { router?: NextRouter }>(Component: (props: P) => any) {
   return function WithRouter(props: Omit<P, "router">) {
-    return Component({ ...(props as P), router: nextRouterSingleton });
+    return Component({ ...(props as P), router: useRouter() });
   };
 }

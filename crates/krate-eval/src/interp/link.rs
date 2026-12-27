@@ -440,6 +440,7 @@ impl<'a> Evaluator<'a, '_> {
                 self.modules[id].cyclic = cyclic;
             }
         }
+        self.find_imported_later(&order);
         // Imported functions that leave their arguments alone, so passing
         // module data to them keeps it foldable.
         self.arg_keeping_imports.clear();
@@ -510,6 +511,54 @@ impl<'a> Evaluator<'a, '_> {
         }
         self.instantiated = true;
         Ok(order)
+    }
+
+    /// Records which symbols other modules import, and whether they use them
+    /// only after the first render: a function that draws on a canvas, called
+    /// from onMount, writes to nothing the render reads.
+    fn find_imported_later(&mut self, order: &[usize]) {
+        let mut importers: Vec<Vec<(SymbolId, ModuleId, SymbolId)>> =
+            vec![Vec::new(); self.modules.len()];
+        for i in 0..self.modules.len() {
+            let m = ModuleId(i as u32);
+            let semantic = self.module_rec(m).semantic;
+            if semantic.nodes().is_empty() {
+                continue;
+            }
+            for sym in semantic.scoping().symbol_ids() {
+                let Some((to, name)) = self.imported(m, sym) else {
+                    continue;
+                };
+                let Resolution::Found(cell) = self.resolve(to, name, &mut FxHashSet::default())
+                else {
+                    continue;
+                };
+                match cell {
+                    (t, Binding::Local(s)) => importers[t.index()].push((s, m, sym)),
+                    // Any export can be read off a namespace.
+                    (t, Binding::Namespace) => {
+                        for name in self.names(t).unwrap_or_default() {
+                            if let Resolution::Found((t, Binding::Local(s))) =
+                                self.resolve(t, Some(name), &mut FxHashSet::default())
+                            {
+                                self.module_rec_mut(t).imported_later.insert(s, false);
+                            }
+                        }
+                    }
+                    (_, Binding::Default) => (),
+                }
+            }
+        }
+        // Importers come first, so what is known of them is final. Modules
+        // that import each other have no such order.
+        for &t in order.iter().rev() {
+            let cyclic = self.modules[t].cyclic;
+            for &(s, m, sym) in &importers[t] {
+                let later = !cyclic && self.in_module(m, |ev| ev.used_only_later(sym));
+                let known = self.modules[t].imported_later.entry(s).or_insert(true);
+                *known &= later;
+            }
+        }
     }
 
     /// `written`: it is, or may be; else a method of it is called that would

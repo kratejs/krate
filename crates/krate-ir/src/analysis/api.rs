@@ -216,7 +216,7 @@ impl Api {
 /// A class-name helper the build folds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ClassHelper {
-    /// clsx's join of class values.
+    /// clsx's join of class values, which is classnames' too.
     Clsx,
     /// twMerge of the joined values.
     TwMerge,
@@ -237,11 +237,11 @@ impl ClassHelper {
     pub fn of_import(source: &str, imported: Imported<'_>) -> Option<ClassHelper> {
         let name = match imported {
             Imported::Named(n) => n,
-            Imported::Default if matches!(source, "clsx" | "clsx/lite") => "clsx",
+            Imported::Default if matches!(source, "clsx" | "clsx/lite" | "classnames") => "clsx",
             _ => return None,
         };
         Some(match (source, name) {
-            ("clsx" | "clsx/lite", "clsx") => ClassHelper::Clsx,
+            ("clsx" | "clsx/lite" | "classnames", "clsx") => ClassHelper::Clsx,
             ("tailwind-merge", "twMerge") => ClassHelper::TwMerge,
             ("class-variance-authority", "cva") => ClassHelper::NpmCva,
             ("class-variance-authority", "cx") => ClassHelper::Clsx,

@@ -93,6 +93,9 @@ pub struct ModuleSet<'a> {
     modules: Vec<Rc<Module<'a>>>,
     by_path: FxHashMap<&'a str, usize>,
     links: Vec<Link<'a>>,
+    /// The elements whose component stays external (see
+    /// [`Self::keep_external`]).
+    externals: FxHashSet<(usize, u32)>,
     /// Modules that could not be parsed, with their errors.
     pub errors: Vec<(String, Vec<ParseError>)>,
 }
@@ -128,6 +131,7 @@ impl<'a> ModuleSet<'a> {
             modules: Vec::new(),
             by_path: FxHashMap::default(),
             links: Vec::new(),
+            externals: FxHashSet::default(),
             errors: Vec::new(),
         }
     }
@@ -341,6 +345,18 @@ impl<'a> ModuleSet<'a> {
 
     pub fn index_of(&self, path: &str) -> Option<usize> {
         self.by_path.get(path).copied()
+    }
+
+    /// Lowers the element that starts at `start` in module `i` as a
+    /// component of another module ([`crate::ir::External`]) though its
+    /// module is in the set: the browser renders it as an island, so its
+    /// content is the island's.
+    pub fn keep_external(&mut self, i: usize, start: u32) {
+        self.externals.insert((i, start));
+    }
+
+    pub(crate) fn externals(&self) -> &FxHashSet<(usize, u32)> {
+        &self.externals
     }
 
     pub fn links(&self) -> &[Link<'a>] {

@@ -7,6 +7,38 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## First paint of a migrated Pages Router site · 27 December 2026
+
+The conference site of the page-load comparison (virtual-event-starter-kit)
+painted at 2.25 s on Krate 0.6.0 and at 0.66 s on Next.js. Its `/` had an
+empty body: the providers of `_app` are an island whose `children` had no
+build-time value. The page behind it was lost to four more causes: a CSS
+module in an island, islands the HTML and the browser disagreed on, the
+generated `next/router` helper, and `krateCurrentRoute()` keeping the first
+page's route. Harness, Lighthouse mobile profile, medians, other hosts
+blocked, on a busy machine (load 25 to 35). Each group of rows is a run of
+its own, with the sites taking turns:
+
+| `/` | Runs | First paint | Main content | HTML |
+| --- | --- | --- | --- | --- |
+| Next.js 14.2.35 | 5 | 756 ms | 2,936 ms | 4.2 KB |
+| 0.7.0-alpha.8 | 5 | 2,644 ms | 2,644 ms | 1.1 KB |
+| Next.js 14.2.35 | 9 | 916 ms | 3,316 ms | 4.2 KB |
+| this change | 9 | 976 ms | 2,796 ms | 4.0 KB |
+| this change, one stylesheet | 9 | 892 ms | 2,656 ms | 4.1 KB |
+
+Two more runs of this change against Next.js gave a first paint of 1,004 against
+800 ms (9 loads) and 1,060 against 696 ms (5 loads). The main content is the
+heading on both sites, which fades in once.
+
+Covered by `island_ssr.rs`, `island_browser.rs` (hydration in place, nothing
+leaves the document, state across a navigation), `runtime_apis.rs`,
+`class_helpers.rs` and `navigation-prerender.test.ts`. Remaining: real React wrappers in layouts
+still render the page in the browser only, and a Krate context around a
+Preact island does not reach it at build time. The page links nine
+stylesheets (Next.js: two), more than the six connections a browser opens
+to a host: the last row is the same build with them joined by hand.
+
 ## Rust general build speed · 22 December 2026
 
 Release builds on 12 cores and ext4 with a 6 GB cgroup limit, medians

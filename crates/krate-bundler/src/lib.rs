@@ -40,6 +40,7 @@ mod html_min;
 mod inert;
 pub mod inline_actions;
 mod ir_notes;
+mod island_slots;
 pub mod islands;
 mod jsx_depth;
 mod lean_runtime;

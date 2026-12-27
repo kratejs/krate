@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
+import { krateCurrentRoute } from './navigation.js';
 import { createValueNavigationHooks } from './navigation-react.js';
 
 type PrerenderGlobals = { __KRATE_PRERENDER__?: unknown; __KRATE_PRERENDER_NAV_UNKNOWN__?: boolean };
@@ -20,6 +21,13 @@ describe('router hooks in a build-time island render', () => {
     expect(h.useParams()).toEqual({ slug: 'intro' });
     expect(h.useSelectedLayoutSegment()).toBe('docs');
     expect(g.__KRATE_PRERENDER_NAV_UNKNOWN__).toBeUndefined();
+  });
+
+  it('read each page in turn through krateCurrentRoute()', () => {
+    for (const pathname of ['/a', '/b/', '/a']) {
+      g.__KRATE_PRERENDER__ = { pathname };
+      expect(krateCurrentRoute()).toEqual({ pathname: pathname.replace(/\/$/, ''), search: '', params: {} });
+    }
   });
 
   it('flag a path or query the build cannot know', () => {

@@ -31,9 +31,22 @@ pub struct HtmlOptions {
     /// `<!--/krate:hole:rSLOT-->`, or with `:defer` and the `<Suspense>`
     /// fallback inside a Suspense boundary.
     pub runtime_holes: bool,
+    /// Writes the markup an external component captures
+    /// ([`External::slots`]) after what [`Hooks::external`] gave for it,
+    /// each between [`SLOT_OPEN`]`N:ID-->` and [`slot_close`]: the caller
+    /// moves it into the component's own render.
+    pub island_slots: bool,
     /// Dev builds only: marks component instances for the component
     /// inspector (see [`crate::devmarks`]).
     pub dev_inspect: bool,
+}
+
+/// Starts the markup of a slot ([`HtmlOptions::island_slots`]).
+pub const SLOT_OPEN: &str = "<!--krate:slot:";
+
+/// Ends the markup of the slot numbered `n`.
+pub fn slot_close(n: &str) -> String {
+    format!("<!--/krate:slot:{n}-->")
 }
 
 /// A runtime component written as a hole.
@@ -263,6 +276,8 @@ struct Writer<'f, 'h> {
     /// Rendered fallbacks of the `<Suspense>` boundaries entered.
     suspense: Vec<String>,
     holes: Vec<RuntimeHole>,
+    /// The slots written so far.
+    slots: usize,
     /// Dev inspector: the keys of the instances being written, outermost
     /// first.
     dev_stack: Vec<String>,
@@ -295,6 +310,7 @@ impl<'f, 'h> Writer<'f, 'h> {
             hooks,
             suspense: Vec::new(),
             holes: Vec::new(),
+            slots: 0,
             dev_stack: Vec::new(),
         }
     }
@@ -581,6 +597,15 @@ impl<'f, 'h> Writer<'f, 'h> {
                     && let Some(html) = (self.hooks.external)(x)
                 {
                     self.out.push_str(&html);
+                    if self.opts.island_slots {
+                        for (id, nodes) in x.slots {
+                            let n = self.slots.to_string();
+                            self.slots += 1;
+                            self.out.push_str(&format!("{SLOT_OPEN}{n}:{id}-->"));
+                            self.nodes(nodes, raw);
+                            self.out.push_str(&slot_close(&n));
+                        }
+                    }
                 }
             }
             Node::Portal(p) => {

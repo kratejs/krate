@@ -332,7 +332,8 @@ impl<'a> Obj<'a> {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
-    pub(crate) fn ptr(&self) -> *const () {
+    /// The object's identity, valid while it lives.
+    pub fn ptr(&self) -> *const () {
         Rc::as_ptr(&self.0).cast()
     }
 

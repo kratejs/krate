@@ -871,10 +871,8 @@ fn server_request_in(
         crate::context_keys::SOURCE.into(),
     );
     if !ids.preact.is_empty() {
-        req.virtual_modules.insert(
-            PREACT_SSR.into(),
-            include_str!("js/island-ssr-preact.js").into(),
-        );
+        req.virtual_modules
+            .insert(PREACT_SSR.into(), PREACT_SSR_JS.into());
         req.virtual_modules.insert(
             "preact-render-to-string".into(),
             crate::ssr::RENDER_TO_STRING.into(),
@@ -941,7 +939,8 @@ struct ServerIslandContexts {
 const SERVER_CONTEXT: &str = "server.tsx";
 const SERVER_JSX: &str = "@krate/runtime/server/jsx-runtime";
 /// The server renders of Preact and React islands (`js/island-ssr-*.js`).
-const PREACT_SSR: &str = "krate:island-ssr-preact";
+pub(crate) const PREACT_SSR: &str = "krate:island-ssr-preact";
+pub(crate) const PREACT_SSR_JS: &str = include_str!("js/island-ssr-preact.js");
 const REACT_SSR: &str = "krate:island-ssr-react";
 
 fn alias_in(list: &[(String, String)], spec: &str) -> Option<String> {
@@ -1506,6 +1505,7 @@ pub(crate) fn prerender(
                             key: String::new(),
                             call: String::new(),
                             props: None,
+                            within: None,
                             cap: None,
                             id_prefix: None,
                             waiting: None,
@@ -1768,6 +1768,7 @@ impl PagePrerender<'_> {
             key: key.clone(),
             call: String::new(),
             props: None,
+            within: None,
             cap: None,
             id_prefix: None,
             waiting: None,
@@ -2055,7 +2056,8 @@ impl PagePrerender<'_> {
                 react_key: x.key.map(str::to_owned),
                 key: k.clone(),
                 call: x.call.to_owned(),
-                props: crate::app::server_props(inner, x),
+                props: crate::app::server_props(inner, x, false),
+                within: None,
                 cap: None,
                 id_prefix: None,
                 waiting: None,
@@ -2094,6 +2096,7 @@ impl PagePrerender<'_> {
                     key: String::new(),
                     call: String::new(),
                     props: None,
+                    within: None,
                     cap: None,
                     id_prefix: None,
                     waiting: None,

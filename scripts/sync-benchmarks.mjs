@@ -449,11 +449,40 @@ The config format and what each profile field means are in the
 [harness README](https://github.com/kratejs/krate/tree/main/packages/benchmark#page-load-on-migrated-apps).
 `;
 
+// The part of the run that the /why/ page replays: small enough to send to a
+// browser. Places are text, "latitude,longitude": the page needs them only to
+// draw the globe.
+const whyTarget = path.join(root, "packages/web/src/data/why.json");
+function whyData(run) {
+  const migrated = run.apps.filter((a) => !a.native && !a.signedIn);
+  const place = (p) => `${p.lat},${p.lon}`;
+  const { date, krate, migratedWith, runs } = run.meta;
+  const times = (results) =>
+    Object.fromEntries(
+      run.profiles.map(({ id }) => {
+        const { fcpMs, lcpMs, fullyLoadedMs, blockingMs } = results[id];
+        return [id, { fcpMs, lcpMs, fullyLoadedMs, blockingMs }];
+      }),
+    );
+  const bytes = (results) => ({ total: results["lighthouse-mobile"].bytes.total, js: results["lighthouse-mobile"].bytes.js });
+  return {
+    meta: { date, krate, migratedWith, runs },
+    server: { name: run.server.name, place: place(run.server) },
+    cities: run.profiles.filter((p) => typeof p.lat === "number").map((p) => ({ id: p.id, name: p.name, place: place(p) })),
+    sites: migrated.map(({ id, name, kind, repo, commit, changes, pages: [{ results }] }) => ({
+      id, name, kind, repo, commit, changes,
+      next: { times: times(results.next), bytes: bytes(results.next) },
+      krate: { times: times(results.krate), bytes: bytes(results.krate) },
+    })),
+  };
+}
+
 const agentEvalSource = path.join(root, "packages/web/src/data/agent-eval.json");
 const agentEvalTarget = path.join(root, "packages/web/src/content/docs/guides/agent-eval.md");
 const outputs = [
   [target, page],
   ...(fs.existsSync(agentEvalSource) ? [[agentEvalTarget, agentEvalPage(JSON.parse(fs.readFileSync(agentEvalSource, "utf8")))]] : []),
+  [whyTarget, JSON.stringify(whyData(JSON.parse(fs.readFileSync(pageloadSource, "utf8"))), null, 1) + "\n"],
   [pageloadTarget, pageloadPage],
   [readme, readmeNext],
   ...charts,

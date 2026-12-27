@@ -407,3 +407,143 @@ fn records_of_functions_are_known_next_to_unrelated_writes() {
         "<declined: property of unknown value>"
     );
 }
+
+/// The data of a module (`meta`) next to a helper that another module passes
+/// more of that data to.
+fn data_next_to(helper: &str) -> String {
+    run(&[
+        (
+            "page",
+            "import { meta } from './data';\nimport { LABEL } from './label';\n[meta.runs, typeof LABEL]",
+        ),
+        (
+            "label",
+            "import { sizes, show } from './data';\nexport const LABEL = show(sizes('a').js);",
+        ),
+        (
+            "data",
+            &format!(
+                "import run from './run';\nexport const meta = run.meta;\nexport function sizes(id) {{ return run.sites.find((s) => s.id === id).bytes; }}\nexport const show = {helper};"
+            ),
+        ),
+        (
+            "run",
+            "export default { meta: { runs: 3 }, sites: [{ id: 'a', bytes: { js: 232911 } }] };",
+        ),
+    ])
+}
+
+#[test]
+fn formatting_helpers_keep_the_data_they_are_passed_known() {
+    for helper in [
+        r#"(n) => String(Math.round(n)).replace(/\B(?=(\d{3})+$)/g, ",") + " KB""#,
+        "(n) => `${n}`.replaceAll('1', `one`)",
+        "(n) => JSON.stringify({ n }, null, 2)",
+        "(n) => new Date(n).toISOString()",
+        "(n) => String(n).match(/2/g).length + ''",
+        "(n) => `${n},1`.split(',').map(Number).join()",
+    ] {
+        assert_eq!(data_next_to(helper), r#"[3,"string"]"#, "{helper}");
+    }
+}
+
+#[test]
+fn totals_and_the_best_row_keep_the_rows_known() {
+    let rows = "export const rows = [{ n: 1 }, { n: 3 }];\nexport const count = rows.length;";
+    let run = |body: &str| {
+        run(&[
+            (
+                "page",
+                "import { rows } from './data';\nimport { x } from './stats';\n[rows[1].n, typeof x]",
+            ),
+            (
+                "stats",
+                &format!(
+                    "import {{ rows }} from './data';\nfunction f() {{ {body} }}\nexport const x = f();"
+                ),
+            ),
+            ("data", rows),
+        ])
+    };
+    for body in [
+        "let sum = 0; for (const r of rows) sum += r.n; return sum;",
+        "let best = rows[0]; for (const r of rows) if (r.n > best.n) best = r; return best.n;",
+        "let n = rows[0].n; n++; n -= 4; return n;",
+    ] {
+        assert_eq!(run(body), r#"[3,"number"]"#, "{body}");
+    }
+    for body in [
+        "let best = rows[0]; best = rows[1]; best.n = 9; return 1;",
+        "let best; (best = rows[1]).n = 9; return 1;",
+        "let best = rows[1]; (best ??= {}).n = 9; return 1;",
+        "let best = rows[1]; best.n++; return 1;",
+    ] {
+        let out = run(body);
+        assert!(!out.starts_with("[3"), "{body}: {out}");
+    }
+}
+
+#[test]
+fn functions_imported_for_after_the_render_change_nothing_in_it() {
+    let run = |user: &str| {
+        run(&[
+            (
+                "page",
+                "import { rows } from './data';\nimport './user';\n[rows[0].n]",
+            ),
+            ("user", user),
+            ("barrel", "export { draw } from './draw';"),
+            (
+                "draw",
+                "import { rows } from './data';\nexport function draw(ctx) { const row = rows[0]; ctx.paint(row); row.n = 5; }",
+            ),
+            ("data", "export const rows = [{ n: 1 }];"),
+        ])
+    };
+    for user in [
+        "import { onMount } from 'x';\nimport { draw } from './draw';\nexport function C() { onMount(() => draw(1)); }",
+        "import { draw } from './barrel';\nlet made: ReturnType<typeof draw>;\nexport function C() { return <p onClick={() => draw(1)} />; }",
+    ] {
+        assert_eq!(run(user), "[1]", "{user}");
+    }
+    for user in [
+        "import { draw } from './draw';\nexport function C() { draw(1); }",
+        "import { onMount } from 'x';\nimport { draw } from './barrel';\nexport function C() { onMount(() => draw(1)); draw(2); }",
+        "import * as all from './draw';\nexport function C() { all.draw(1); }",
+    ] {
+        let out = run(user);
+        assert!(!out.starts_with("[1"), "{user}: {out}");
+    }
+}
+
+#[test]
+fn naming_data_in_a_type_keeps_it_known() {
+    let out = run(&[
+        (
+            "page",
+            "import { rows } from './data';\nimport './user';\n[rows[0].n]",
+        ),
+        (
+            "user",
+            "import * as all from './data';\nimport { rows, make } from './data';\ntype Row = (typeof rows)[number];\nlet made: ReturnType<typeof make> | undefined;\ntype Rows = typeof all.rows;",
+        ),
+        (
+            "data",
+            "export const rows = [{ n: 1 }];\nexport function make() { return rows; }",
+        ),
+    ]);
+    assert_eq!(out, "[1]");
+}
+
+#[test]
+fn helpers_that_may_write_to_their_argument_make_the_data_unknown() {
+    for helper in [
+        "(n) => 'x'.replace(/x/, n)",
+        "(n) => { n.count = 1; return 'x'; }",
+        "(n) => new Counter(n).text",
+        "(n) => JSON.stringify(n, globalThis.replacer)",
+    ] {
+        let out = data_next_to(helper);
+        assert!(!out.starts_with("[3"), "{helper}: {out}");
+    }
+}

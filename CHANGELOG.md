@@ -5,6 +5,25 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Fixed
+
+- **First paint under a provider.** A page in a layout that wraps `{children}` in a provider of an npm package (every
+  Next.js `_app` with providers) had no content in its HTML, and the build did not say so. The page, its title and its
+  islands are now rendered at build time and hydrated in place. When a prop of the provider is not known at build time,
+  the build warns with `KR8008`.
+- **Islands with stylesheets.** One island that imported a CSS module took the HTML of all islands on static pages away.
+- **Client components over packages.** A `"use client"` component whose own imports need Preact was rendered as other
+  islands than the browser mounts, which threw its HTML away.
+- **`next/router` after a migration.** `useRouter()` of the generated helper has its values when a static page is built.
+  Run `krate migrate nextjs` again, or copy the new `src/migrated/next-router.ts`, in a migrated project.
+- **Route in islands.** `krateCurrentRoute()` in an island gave the first page's path in the HTML of every page.
+- **`classnames`.** Its calls are folded at build time, as those of `clsx` are.
+- **Data missing from the HTML.** Values read from an imported file could be missing from a page's HTML, all of them, when
+  code near it formatted a number or a date, added up a total, named the data in a type (`typeof posts`) or drew on a
+  canvas after load. The build now sees that none of these change the data.
+
 ## 0.7.0-alpha.8 (2026-12-26)
 
 A security fix for pages cached with `revalidate`, API routes on scriptc, and fixes for what 0.7.0-alpha.7 did worse than

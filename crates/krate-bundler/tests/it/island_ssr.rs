@@ -167,3 +167,174 @@ fn same_file_component_inside_an_island_warns() {
     );
     assert!(read(&root, "dist/index.html").contains("<p>after</p>"));
 }
+
+/// A package with a context provider, a hook that reads it and a counter.
+const BOX: &[(&str, &str)] = &[
+    (
+        "node_modules/box-lib/package.json",
+        r#"{"name":"box-lib","version":"1.0.0","type":"module","main":"index.js"}"#,
+    ),
+    (
+        "node_modules/box-lib/index.js",
+        r#"import { createContext, createElement as h, useContext, useState } from 'react';
+const Box = createContext('nothing');
+export function BoxProvider({ value, children }) { const [v] = useState(value); return h(Box.Provider, { value: v }, h('div', { className: 'box' }, children)); }
+export function useBox() { return useContext(Box); }
+"#,
+    ),
+    (
+        "src/parts/shown.tsx",
+        "'use client';\nimport { useBox } from 'box-lib';\nexport function Shown() { return <p>box: {useBox()}</p>; }\n",
+    ),
+];
+
+fn box_site(name: &str, files: &[(&str, &str)]) -> Option<(PathBuf, krate_bundler::AppOutput)> {
+    if !runtime_built() || !has_node() {
+        eprintln!("skipped: needs the built runtime and node");
+        return None;
+    }
+    let root = project(name);
+    link_package(&root, "preact", &preact());
+    for (rel, text) in BOX.iter().chain(files) {
+        write(&root, rel, text);
+    }
+    let out = build(&config(&root)).expect("build");
+    Some((root, out))
+}
+
+/// What a migrated Pages Router `_app` is: a layout with a package's
+/// provider around the page. The page's markup and head are in the HTML,
+/// inside the provider's own markup, and its islands render under the
+/// provider's context.
+#[test]
+fn a_page_inside_a_package_provider_is_prerendered() {
+    let page = "import { Shown } from '../parts/shown';\nexport default function Home() { return <main><Head><title>Box home</title></Head><h1>Hello page</h1><Shown /></main>; }\n";
+    let kinds = [
+        (
+            "children",
+            "export default function App({ children }: any) { return <BoxProvider value=\"from layout\">{children}<footer>foot</footer></BoxProvider>; }\n",
+        ),
+        (
+            "props",
+            "export default function App(props: any) { return <BoxProvider value=\"from layout\">{props.children}<footer>foot</footer></BoxProvider>; }\n",
+        ),
+    ];
+    for (name, layout) in kinds {
+        let layout = format!("import {{ BoxProvider }} from 'box-lib';\n{layout}");
+        let files = [
+            ("src/pages/_layout.tsx", layout.as_str()),
+            ("src/pages/index.tsx", page),
+        ];
+        let Some((root, out)) = box_site(&format!("island-provider-{name}"), &files) else {
+            return;
+        };
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let html = read(&root, "dist/index.html");
+        assert!(html.contains("<title>Box home</title>"), "{html}");
+        let open = html.find("<div class=\"box\">").expect("the provider");
+        let main = html.find("<main><h1>Hello page</h1>").expect("the page");
+        let foot = html.find("<footer>foot</footer></div>").expect("the rest");
+        assert!(open < main && main < foot, "{html}");
+        assert!(html.contains("<p>box: from layout</p>"), "{html}");
+        // The build's own marks are gone.
+        assert!(!html.contains("krate:slot"), "{html}");
+        assert!(!html.contains("<krate-slot"), "{html}");
+    }
+}
+
+/// A provider that needs a value the build does not know leaves the page to
+/// the browser, and the build says so.
+#[test]
+fn a_page_the_provider_keeps_from_the_html_warns() {
+    let files = [
+        (
+            "src/pages/_layout.tsx",
+            "import { BoxProvider } from 'box-lib';\nexport default function App({ children }: any) { const now = Math.random(); return <BoxProvider value={'v'}>{children}<i>{now}</i></BoxProvider>; }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <h1>Hello page</h1>; }\n",
+        ),
+    ];
+    let Some((root, out)) = box_site("island-provider-warns", &files) else {
+        return;
+    };
+    assert!(!read(&root, "dist/index.html").contains("Hello page"));
+    let said = |d: &krate_diag::Diagnostic| {
+        d.code == krate_diag::Code::from("KR8008")
+            && d.message.contains("<BoxProvider>")
+            && d.message.contains("`now`")
+    };
+    assert!(out.diagnostics.iter().any(said), "{:?}", out.diagnostics);
+}
+
+/// An island whose module imports stylesheets renders with its class names,
+/// and does not take the other islands of the site out of the HTML.
+#[test]
+fn islands_with_stylesheets_are_prerendered() {
+    let files = [
+        ("src/parts/button.module.css", ".big { font-size: 40px }\n"),
+        ("src/parts/plain.css", "button { color: red }\n"),
+        (
+            "src/parts/button.tsx",
+            "'use client';\nimport { useBox } from 'box-lib';\nimport styles from './button.module.css';\nimport './plain.css';\nexport function Button() { return <button className={styles.big}>{useBox()}</button>; }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "import { Button } from '../parts/button';\nimport { Shown } from '../parts/shown';\nexport default function Home() { return <main><Button /><Shown /></main>; }\n",
+        ),
+    ];
+    let Some((root, out)) = box_site("island-css", &files) else {
+        return;
+    };
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    let html = read(&root, "dist/index.html");
+    assert!(html.contains("<button class=\"big_"), "{html}");
+    assert!(html.contains(">nothing</button>"), "{html}");
+    assert!(html.contains("<p>box: nothing</p>"), "{html}");
+}
+
+/// A client component of the project whose own imports need Preact is one
+/// island, in the HTML as in the browser: its state, the context it provides
+/// and the client components in it render at build time.
+#[test]
+fn a_client_component_over_package_components_is_one_island() {
+    let files = [
+        (
+            "src/parts/conf.ts",
+            "import { createContext, useContext } from 'react';\nexport const Conf = createContext<any>(null);\nexport function useConf() { const v = useContext(Conf); if (!v) throw new Error('no conf'); return v; }\n",
+        ),
+        (
+            "src/parts/shell.tsx",
+            "'use client';\nimport { BoxProvider } from 'box-lib';\nexport default function Shell({ children }: any) { return <BoxProvider value=\"s\">{children}</BoxProvider>; }\n",
+        ),
+        (
+            "src/parts/form.tsx",
+            "'use client';\nimport { useConf } from './conf';\nexport default function Form() { const { user } = useConf(); return <b>user {user}</b>; }\n",
+        ),
+        (
+            "src/parts/panel.tsx",
+            "'use client';\nimport { useState } from 'react';\nimport { Conf } from './conf';\nimport Shell from './shell';\nimport Form from './form';\nexport default function Panel({ user }: any) { const [u, set] = useState(user); return <Conf.Provider value={{ user: u, set }}><Shell><Form /></Shell></Conf.Provider>; }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "import Panel from '../parts/panel';\nexport default function Home() { return <main><Panel user=\"ann\" /></main>; }\n",
+        ),
+    ];
+    let Some((root, out)) = box_site("island-client-component", &files) else {
+        return;
+    };
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    let html = read(&root, "dist/index.html");
+    assert!(html.contains("<b>user ann</b>"), "{html}");
+    assert_eq!(html.matches("<krate-island").count(), 1, "{html}");
+    // The browser looks for the same island.
+    let (_, rest) = html.split_once("data-island=\"").expect("an island");
+    let (id, _) = rest.split_once('"').unwrap();
+    let own = &out.pages[0].scripts;
+    assert!(
+        own.iter()
+            .any(|f| read(&root, &format!("dist/{f}")).contains(id)),
+        "{own:?} {id}"
+    );
+}
