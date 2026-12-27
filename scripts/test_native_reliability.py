@@ -16,6 +16,24 @@ spec.loader.exec_module(runner)
 
 
 class Processes(unittest.TestCase):
+    @patch.object(runner.time, 'sleep')
+    @patch.object(runner.time, 'perf_counter_ns')
+    def test_idle_uses_an_integer_deadline(self, now, sleep):
+        proc = Mock()
+        proc.wait.side_effect = runner.subprocess.TimeoutExpired('test', 12)
+        start = 8_000_000_249_266_000
+        now.side_effect = [start, start + 12_000_000_000]
+        self.assertEqual(runner.wait_idle(proc, 12), 12)
+        sleep.assert_not_called()
+        now.side_effect = [start, start + 11_999_000_000, start + 11_999_999_999, start + 12_000_000_001]
+        self.assertEqual(runner.wait_idle(proc, 12), 12.000000001)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_idle_rejects_an_early_exit(self):
+        with self.assertRaisesRegex(RuntimeError, 'early exit 0'):
+            runner.wait_idle(Mock(returncode=0), 12)
+
+
     def test_process_group_and_reparented_children(self):
         rows = [(8, 1, 100, 8), (9, 8, 10, 9), (10, 9, 10, 10), (11, 1, 8, 11)]
         tree = runner.members(8, set(), rows)
