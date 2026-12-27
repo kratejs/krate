@@ -1,6 +1,6 @@
 //! Chromium default styles and the native controls drawn over them.
 
-use krate_doc::{Doc, Options};
+use krate_doc::{Doc, Options, Scheme};
 
 fn load(body: &str) -> Doc {
     let mut opts = Options::new("/nonexistent", "index.html");
@@ -9,6 +9,53 @@ fn load(body: &str) -> Doc {
         &format!("<!doctype html><body style='margin:0'>{body}"),
         &opts,
     )
+}
+
+#[test]
+fn system_colours_follow_the_schemes_the_page_supports() {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.scheme = Scheme::Dark;
+    let mut doc = Doc::load(
+        "<!doctype html><style>
+         @media (prefers-color-scheme:dark) { #media { color: red } }
+         #dual { color-scheme:light dark; color:CanvasText; background:Canvas }
+         #dark { color-scheme:only dark; color:ButtonText; background:ButtonFace }
+         #light { color-scheme:only light; color:FieldText; background:Field }
+         #normal { color-scheme:normal; color:light-dark(black,white) }
+         </style><h1>Tasks</h1><button>Add</button><input><i id=media></i>
+         <div id=dual><input><b id=normal></b></div>
+         <div id=dark><span id=light></span></div>",
+        &opts,
+    );
+    let black = "rgb(0, 0, 0)";
+    let white = "rgb(255, 255, 255)";
+    for scheme in [Scheme::Dark, Scheme::Light, Scheme::Dark] {
+        doc.set_scheme(scheme);
+        doc.resolve();
+        let style = |sel: &str, key: &str| doc.style(doc.select(sel).unwrap(), key);
+        let dark = scheme == Scheme::Dark;
+        for sel in ["h1", "button", "body > input", "#light", "#normal"] {
+            assert_eq!(style(sel, "color"), black, "{sel}");
+        }
+        assert_eq!(style("body > input", "background-color"), white);
+        assert_eq!(style("button", "background-color"), "rgb(239, 239, 239)");
+        assert_eq!(style("#dark", "color"), white);
+        assert_eq!(style("#dark", "background-color"), "rgb(107, 107, 107)");
+        assert_eq!(style("#light", "background-color"), white);
+        assert_eq!(
+            style("#media", "color"),
+            if dark { "rgb(255, 0, 0)" } else { black }
+        );
+        assert_eq!(style("#dual", "color"), if dark { white } else { black });
+        assert_eq!(
+            style("#dual input", "color"),
+            if dark { white } else { black }
+        );
+        assert_eq!(
+            style("#dual", "background-color"),
+            if dark { "rgb(18, 18, 18)" } else { white }
+        );
+    }
 }
 
 #[test]
