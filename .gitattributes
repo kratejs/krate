@@ -13,6 +13,10 @@
 *.d.ts text eol=lf
 *.json text eol=lf
 
+# Keep distribution metadata identical in every checkout.
+/LICENSE text eol=lf
+/NOTICE text eol=lf
+
 # Config / docs
 *.md text eol=lf
 *.yml text eol=lf
