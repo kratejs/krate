@@ -262,7 +262,7 @@ impl Embed {
     /// Runs the garbage collector of the engine once.
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         if let Some(script) = self.script.as_mut() {
-            script.collect_once(doc);
+            script.collect_idle(doc);
         }
     }
 
@@ -369,4 +369,47 @@ pub fn console_json(entries: &[ConsoleEntry]) -> String {
     }
     out.push(']');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rquickjs::qjs;
+
+    fn threshold(embed: &mut Embed, doc: &mut Doc) -> usize {
+        let script = embed.script.as_mut().unwrap();
+        script
+            .with(doc, |ctx| {
+                // SAFETY: the runtime belongs to this live context on its own thread.
+                #[allow(unsafe_code)]
+                unsafe {
+                    qjs::JS_GetGCThreshold(qjs::JS_GetRuntime(ctx.as_raw().as_ptr())) as usize
+                }
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn first_idle_resets_the_loading_threshold_once_per_document() {
+        let mut embed = Embed::new(true, None);
+        for _ in 0..2 {
+            let options = krate_doc::Options::new("", "index.html");
+            let mut doc = Doc::load("<!doctype html><body>Hello", &options);
+            embed.loaded(&mut doc, None);
+            assert_eq!(threshold(&mut embed, &mut doc), crate::LOADING_COLLECTION);
+            embed.collect_garbage(&mut doc);
+            let idle = threshold(&mut embed, &mut doc);
+            assert!(
+                (crate::FIRST_COLLECTION..crate::LOADING_COLLECTION).contains(&idle),
+                "{idle}"
+            );
+
+            // A later collection must respect the engine's new threshold.
+            let runtime = embed.script.as_ref().unwrap().runtime.as_ref().unwrap();
+            runtime.set_gc_threshold(idle + 1024);
+            embed.collect_garbage(&mut doc);
+            assert_eq!(threshold(&mut embed, &mut doc), idle + 1024);
+            embed.unloading(&mut doc);
+        }
+    }
 }
