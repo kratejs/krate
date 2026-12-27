@@ -79,16 +79,33 @@ class Pictures(unittest.TestCase):
             desktop.inputs(shell, 1)
         shell.paint.assert_not_called()
 
+    def test_rejects_dispatch_before_previous_handoff(self):
+        for offset in (-4.504, 0):
+            with self.subTest(offset=offset):
+                shell = Mock()
+                shell.query.side_effect = [{"start": 100, "ok": True}, {"start": 117 + offset, "ok": True}]
+                shell.paint.return_value = {"ended": 117}
+                with self.assertRaisesRegex(RuntimeError, "overlaps the previous handoff"):
+                    desktop.inputs(shell, 1)
+                shell.paint.assert_called_once_with(100, changed=True)
+
+    def test_rejects_zero_length_input(self):
+        shell = Mock()
+        shell.query.return_value = {"start": 100, "ok": True}
+        shell.paint.return_value = {"ended": 100.0001}
+        with self.assertRaisesRegex(RuntimeError, "invalid dispatch"):
+            desktop.inputs(shell, 1)
+
     def test_inputs_validate_resets_and_count_burst_separately(self):
         shell = Mock()
-        shell.query.return_value = {"start": 1234.125, "ok": True}
-        shell.paint.return_value = {"ended": 1244.625}
+        shell.query.side_effect = [{"start": 1234.125 + i * 20, "ok": True} for i in range(15)]
+        shell.paint.side_effect = [{"ended": 1244.625 + i * 20} for i in range(15)]
         result = desktop.inputs(shell, 1)
         self.assertEqual(len(result["samples"]), 10)
         self.assertEqual(result["burst"]["name"], "burst200")
         self.assertEqual(result["burst"]["input_to_paint_ms"], 10.5)
         self.assertEqual(shell.paint.call_count, 15)
-        shell.paint.assert_called_with(1234.125, changed=True)
+        shell.paint.assert_called_with(1514.125, changed=True)
 
     def test_scroll_excludes_hydration(self):
         shell = Mock()

@@ -252,12 +252,23 @@ def launch(binary, app, page, dev):
 
 
 def inputs(s, times):
+    # The script epoch adds monotonic elapsed time to a fixed time origin.
+    # The frame log takes wall time on each submission. Reject clock skew
+    # instead of attributing an earlier handoff to the next action.
+    previous = None
+
     def one(name):
+        nonlocal previous
         event = s.query(f"krateBench.input('{name}')")
         if event.get("ok") is not True:
             raise RuntimeError(f"{name}: the expected DOM state did not change")
         at = event["start"]
+        if previous is not None and not previous < at:
+            raise RuntimeError(f"{name}: dispatch {at} overlaps the previous handoff {previous}")
         frame = s.paint(at, changed=True)
+        previous = frame["ended"]
+        if not at < previous or round(previous - at, 3) <= 0:
+            raise RuntimeError(f"{name}: invalid dispatch {at} and handoff {previous}")
         return {"name": name, "dispatch_epoch_ms": at, "paint_epoch_ms": frame["ended"],
                 "input_to_paint_ms": round(frame["ended"] - at, 3),
                 "submission": {k: frame[k] for k in ("commands", "present", "resolves", "rasters") if k in frame}}
