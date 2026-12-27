@@ -84,3 +84,34 @@ fn stylesheet_family_weight_and_style_reach_the_svg_painter() {
         assert!(inherited.rgba != paint("", "", label, scale).rgba);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn solid_svg_labels_use_the_same_masks_as_html() {
+    for scale in [1., 2.] {
+        let css = "body{font:16px/30px Arial}";
+        let svg = paint(
+            css,
+            "",
+            "<g transform='translate(6 0)'><text y='32'>Metro 84</text></g>",
+            scale,
+        );
+        let html = paint(
+            "body{font:16px/30px Arial}body::before{content:'Metro 84';padding-left:6px}",
+            "",
+            "",
+            scale,
+        );
+        let ink_rows = |img: Image| {
+            let row = (img.width * 4) as usize;
+            img.rgba
+                .chunks_exact(row)
+                .filter(|r| r.iter().any(|&v| v != 255))
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let expected = ink_rows(html);
+        assert!(!expected.is_empty() && ink_rows(svg) == expected);
+    }
+}
