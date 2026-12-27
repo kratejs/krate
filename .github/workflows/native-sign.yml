@@ -2,29 +2,40 @@ name: Disposable package signature checks
 
 on:
   push:
-    branches: [qa/native-sign-linux, qa/native-sign-windows]
+    branches: [qa/native-sign-linux, qa/native-sign-windows, 'qa/native-almost-*']
 
 permissions:
   contents: read
   actions: read
 
 jobs:
-  sign:
+  inputs:
     if: github.repository == 'kratejs/krate' && !github.event.deleted
-    runs-on: ${{ github.ref_name == 'qa/native-sign-linux' && 'ubuntu-24.04' || 'windows-latest' }}
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: sign
+
+  sign:
+    needs: inputs
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     env:
-      PKG: ${{ github.ref_name == 'qa/native-sign-linux' && 'core-linux-x64' || 'core-win32-x64' }}
+      PKG: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/native-candidate
         with:
-          artifact: ${{ runner.os == 'Linux' && 'platform-linux-x64' || 'platform-windows' }}
+          artifact: ${{ matrix.artifact }}
           package: ${{ env.PKG }}
 
       - name: Prepare an offline Authenticode verifier
@@ -40,9 +51,6 @@ jobs:
         if: always()
         with:
           name: signature-${{ env.PKG }}-${{ github.run_attempt }}
-          path: |
-            evidence/candidate.json
-            evidence/runner.txt
-            evidence/signatures.json
+          path: evidence/
           if-no-files-found: error
           retention-days: 30

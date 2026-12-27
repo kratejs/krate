@@ -2,7 +2,7 @@ name: Native GTK motion and Orca checks
 
 on:
   push:
-    branches: [qa/native-motion-linux]
+    branches: [qa/native-motion-linux, 'qa/native-almost-*']
 
 permissions:
   contents: read

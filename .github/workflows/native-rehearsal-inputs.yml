@@ -1,0 +1,39 @@
+name: Select native rehearsal runners
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: Desktop rehearsal and historical branch filter
+        type: string
+        required: true
+    outputs:
+      matrix:
+        value: ${{ jobs.select.outputs.matrix }}
+      source-sha:
+        value: ${{ jobs.select.outputs.source-sha }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.inputs.outputs.matrix }}
+      source-sha: ${{ steps.inputs.outputs.CANDIDATE_SHA }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the rehearsal manifest and select runners
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+        run: python .github/actions/native-candidate/unpack.py outputs "$MODE" GITHUB_OUTPUT

@@ -1,21 +1,16 @@
-name: Native Sprint 3 package rehearsal
+name: Native release package rehearsal
 
 on:
   push:
-    branches: [qa/native-sprint-3]
+    branches: [qa/native-sprint-3, 'qa/native-almost-*']
 
 permissions:
   actions: read
   contents: read
 
-env:
-  RELEASE_RUN_ID: "52136137593"
-  RELEASE_SHA: "5c1634e1338fdf7bd076745d81215ec4dae4b33c"
-  RELEASE_REF: qa/native-sprint-3-dispatch
-  RELEASE_VERSION: 0.0.0-dry.2026122703
-
 jobs:
   audit:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
     name: Audit the seven release platform packages
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -24,29 +19,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Verify the manual release run and its artifacts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify the release run and the seven transfer archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p package-audit
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID" \
-            --jq '{id,run_attempt,event,head_branch,head_sha,path,html_url,status,conclusion}' > package-audit/source-run.json
-          jq -e --arg sha "$RELEASE_SHA" --arg branch "$RELEASE_REF" --argjson id "$RELEASE_RUN_ID" '
-            .id == $id and .run_attempt == 1 and .event == "workflow_dispatch" and .head_branch == $branch
-            and .head_sha == $sha
-            and (.path == ".github/workflows/release.yml" or .path == (".github/workflows/release.yml@" + $branch))
-          ' package-audit/source-run.json
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID/artifacts?per_page=100" \
-            --jq '[.artifacts[] | select(.name | startswith("platform-")) | {id,name,digest,size_in_bytes,expired}]' \
-            > package-audit/source-artifacts.json
-          jq -e '
-            (map(.name) | sort) == ["platform-linux-arm64","platform-linux-x64","platform-linux-x64-musl","platform-macos","platform-windows"]
-            and all(.[]; .expired == false and (.digest | test("^sha256:[0-9a-f]{64}$")))
-          ' package-audit/source-artifacts.json
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee package-audit/runner.log
+          python .github/actions/native-candidate/unpack.py outputs audit GITHUB_ENV
+          python .github/actions/native-candidate/unpack.py fetch audit --output platform-tarballs --evidence package-audit
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.RELEASE_SHA }}
+          ref: ${{ env.CANDIDATE_SHA }}
           path: release-source
           persist-credentials: false
 
@@ -62,30 +50,22 @@ jobs:
       - name: Build the packages used by the shell selection fixture
         working-directory: release-source
         run: |
-          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-          node scripts/set-version.mjs "$RELEASE_VERSION"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          node scripts/set-version.mjs "$CANDIDATE_VERSION"
           bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
           pnpm --filter @krate/runtime --filter @krate/app build
 
       - name: Set up binary inspection tools
         run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y llvm'
 
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: ${{ env.RELEASE_RUN_ID }}
-          github-token: ${{ github.token }}
-          pattern: platform-*
-          merge-multiple: true
-          path: platform-tarballs
-
       - name: Pack and verify every platform
         env:
           KRATE_AUDIT_SOURCE: release-source
-          KRATE_AUDIT_SOURCE_COMMIT: ${{ env.RELEASE_SHA }}
+          KRATE_AUDIT_SOURCE_COMMIT: ${{ env.CANDIDATE_SHA }}
         run: |
           set -o pipefail
           status=0
-          node scripts/native-sprint-package-audit.mjs platform-tarballs package-audit "$RELEASE_VERSION" 2>&1 | tee package-audit/audit.log || status=$?
+          node scripts/native-sprint-package-audit.mjs platform-tarballs package-audit "$CANDIDATE_VERSION" 2>&1 | tee package-audit/audit.log || status=$?
           if [ -f package-audit/summary.md ]; then cat package-audit/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
 
