@@ -73,3 +73,14 @@ fn a_reused_label_inherits_from_its_instance() {
     assert!(label("font-size='1.2em'", "font-size='20'") == large);
     assert!(label("", "") != large);
 }
+
+#[test]
+fn stylesheet_family_weight_and_style_reach_the_svg_painter() {
+    for scale in [1., 2.] {
+        let label = "<text x='4' y='32'>Release 17</text>";
+        let explicit = "<text x='4' y='32' font-family='Arial, Liberation Sans, DejaVu Sans' font-weight='bold' font-style='italic'>Release 17</text>";
+        let inherited = paint("body{font-family:Arial,Liberation Sans,DejaVu Sans}text{font-weight:bold;font-style:italic}", "", label, scale);
+        assert!(inherited.rgba == paint("", "", explicit, scale).rgba);
+        assert!(inherited.rgba != paint("", "", label, scale).rgba);
+    }
+}

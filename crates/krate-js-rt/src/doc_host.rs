@@ -641,6 +641,10 @@ impl Host for DocHost {
         self.tick();
         self.doc.borrow_mut().resolve_for_script();
     }
+    fn svg_text_metrics(&self, n: Node) -> Vec<f64> {
+        self.flush();
+        d::svg_text_metrics(self.doc.borrow().inner(), id(n))
+    }
     fn rect(&self, n: Node) -> Vec<f64> {
         self.flush();
         let doc = self.doc.borrow();

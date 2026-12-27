@@ -1042,6 +1042,9 @@ impl Host for Bridge {
     fn flush(&self) {
         self.0.layout();
     }
+    fn svg_text_metrics(&self, n: Node) -> Vec<f64> {
+        d::svg_text_metrics(self.0.layout(), id(n))
+    }
     fn rect(&self, n: Node) -> Vec<f64> {
         let doc = self.0.layout();
         let found = doc.get_transformed_bounding_rect(id(n));

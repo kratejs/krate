@@ -65,6 +65,15 @@ pub fn displayed(doc: &BaseDocument, id: NodeId) -> bool {
     true
 }
 
+pub fn svg_text_metrics(doc: &BaseDocument, id: NodeId) -> Vec<f64> {
+    if connected(doc, id) && displayed(doc, id)
+        && let Some(metrics) = doc.svg_text_metrics(id)
+    {
+        return metrics.to_vec();
+    }
+    vec![0.0; 5]
+}
+
 /// Whether an element itself is `display: none`. Asked of every ancestor of a
 /// node, so without writing the style as text.
 pub fn undisplayed(doc: &BaseDocument, id: NodeId) -> bool {

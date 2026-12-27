@@ -123,3 +123,21 @@ fn a_failed_svg_parse_discards_label_bounds_until_recovery() {
     near(new_w, w);
     near(new_h, h);
 }
+
+#[test]
+fn inline_svg_without_a_viewbox_keeps_css_user_units() {
+    for scale in [1., 2.] {
+        let label = "<text x='32' y='24' transform='scale(2)'>Sample</text>";
+        let mut explicit = page(&format!("<svg width='300' height='150'>{label}</svg>"), scale);
+        let reference = bounds(&explicit, "text");
+        near(reference[0], 64.);
+        assert!(reference[2] > 0.);
+        for root in ["<svg>", "<svg style='width:250px;height:110px'>"] {
+            let mut auto = page(&format!("{root}{label}</svg>"), scale);
+            for (found, wanted) in bounds(&auto, "text").into_iter().zip(reference) {
+                near(found, wanted);
+            }
+            assert!(auto.render_viewport().rgba == explicit.render_viewport().rgba);
+        }
+    }
+}

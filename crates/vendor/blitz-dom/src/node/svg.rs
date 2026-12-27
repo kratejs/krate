@@ -68,7 +68,47 @@ impl SvgIntrinsicDimensions {
     }
 }
 
-type TextBoxes = HashMap<NodeId, (usvg::Rect, usvg::Transform)>;
+type TextMetrics = (usvg::Rect, usvg::Transform, f32);
+type TextBoxes = HashMap<NodeId, TextMetrics>;
+
+// Absolute x/y on a tspan starts a new text chunk. Its displacement
+// contributes to the local box but never to the sum of advances. usvg
+// exposes the shaped origins, so only the final glyph needs a font lookup.
+fn chunk_advance(tree: &usvg::Tree, text: &usvg::Text) -> Option<f32> {
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::metrics::GlyphMetrics;
+
+    let chunks = text.chunks();
+    if chunks.len() < 2 || text.rotate().iter().any(|&a| a != 0.0) {
+        return None;
+    }
+    let mut runs = text.layouted().iter();
+    let mut total = 0.0;
+    for chunk in chunks {
+        if !matches!(chunk.text_flow(), usvg::TextFlow::Linear) {
+            return None;
+        }
+        let mut glyphs = runs
+            .by_ref()
+            .take(chunk.spans().len())
+            .flat_map(|run| &run.positioned_glyphs);
+        let first = glyphs.next()?;
+        let last = glyphs.last().unwrap_or(first);
+        let end = last.transform();
+        let advance = tree.fontdb().with_face_data(last.font, |bytes, index| {
+            let font = skrifa::FontRef::from_index(bytes, index).ok()?;
+            let metrics = GlyphMetrics::new(&font, Size::unscaled(), LocationRef::default());
+            metrics.advance_width(skrifa::GlyphId::new(last.id.0))
+        })??;
+        let width = end.tx - first.transform().tx + advance * end.sx
+            + chunk.spans().last()?.letter_spacing();
+        if !width.is_finite() || width < 0.0 {
+            return None;
+        }
+        total += width;
+    }
+    runs.next().is_none().then_some(total)
+}
 
 /// A parsed SVG image.
 ///
@@ -124,17 +164,24 @@ impl SvgImageData {
     /// unshapable labels. In that case we cannot safely identify anonymous
     /// nodes. Do not change the source with synthetic ids that affect CSS.
     pub(crate) fn index_text(&mut self, labels: Vec<NodeId>) {
-        fn visit(group: &usvg::Group, boxes: &mut Vec<(usvg::Rect, usvg::Transform)>) {
+        fn visit(tree: &usvg::Tree, group: &usvg::Group, boxes: &mut Vec<TextMetrics>) {
             for node in group.children() {
                 match node {
-                    usvg::Node::Group(g) => visit(g, boxes),
-                    usvg::Node::Text(t) => boxes.push((t.bounding_box(), t.abs_transform())),
+                    usvg::Node::Group(g) => visit(tree, g, boxes),
+                    usvg::Node::Text(t) => {
+                        let r = t.bounding_box();
+                        let advance = match t.writing_mode() {
+                            usvg::WritingMode::LeftToRight => chunk_advance(tree, t).unwrap_or(r.width()),
+                            usvg::WritingMode::TopToBottom => r.height(),
+                        };
+                        boxes.push((r, t.abs_transform(), advance));
+                    }
                     _ => {}
                 }
             }
         }
         let mut boxes = Vec::with_capacity(labels.len());
-        visit(self.tree.root(), &mut boxes);
+        visit(&self.tree, self.tree.root(), &mut boxes);
         if labels.len() == boxes.len() {
             self.text_boxes = Some(Arc::new(labels.into_iter().zip(boxes).collect()));
         }
@@ -167,6 +214,16 @@ impl SvgImageData {
         self.intrinsic_dimensions
             .view_box
             .map(|view_box| view_box.width() / view_box.height())
+    }
+
+    // With no viewBox an inline SVG user unit is one CSS pixel. usvg can
+    // infer a tree size from its ink, which must not scale the text to fit.
+    pub fn inline_viewport_transform(&self, width: f32, height: f32, scale: f32) -> usvg::Transform {
+        if self.intrinsic_dimensions.view_box.is_some() {
+            self.viewport_transform(width, height)
+        } else {
+            usvg::Transform::from_scale(scale, scale)
+        }
     }
 
     /// The transform from the rendered tree (in [`usvg::Tree::size`] units) to a

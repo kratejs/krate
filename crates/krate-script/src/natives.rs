@@ -1750,6 +1750,10 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
             _ => vec![0.0; 4],
         }
     });
+    def!("svgTextMetrics", |s, id: f64| -> Vec<f64> {
+        s.flush();
+        krate_doc::dom::svg_text_metrics(s.doc(), nid(id))
+    });
     def!("offsets", |s, id: f64| -> Vec<f64> {
         s.flush();
         let doc = s.doc();

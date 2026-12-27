@@ -333,6 +333,10 @@ static NATIVE: &[FnInfo] = methods! {
         let id = id_of(cx, arg(args, 0))?;
         Ok(some(cx, host(cx).boxes(id), 6))
     };
+    "svgTextMetrics" 1 |cx, _, args| {
+        let id = id_of(cx, arg(args, 0))?;
+        Ok(some(cx, host(cx).svg_text_metrics(id), 5))
+    };
     "rect" 1 |cx, _, args| {
         let id = id_of(cx, arg(args, 0))?;
         Ok(some(cx, host(cx).rect(id), 4))

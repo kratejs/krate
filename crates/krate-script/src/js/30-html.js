@@ -289,6 +289,18 @@ defineHandlers(SVGElement.prototype, HANDLER_NAMES);
 SVGProto = SVGElement.prototype;
 class SVGGraphicsElement extends SVGElement {}
 class SVGSVGElement extends SVGGraphicsElement {}
+class SVGTextContentElement extends SVGGraphicsElement {
+  getComputedTextLength() {
+    return n.svgTextMetrics(this[kId])[4];
+  }
+}
+class SVGTextPositioningElement extends SVGTextContentElement {}
+class SVGTextElement extends SVGTextPositioningElement {
+  getBBox() {
+    const r = n.svgTextMetrics(this[kId]);
+    return new DOMRect(r[0], r[1], r[2], r[3]);
+  }
+}
 class MathMLElement extends Element {}
 
 // Path measuring as Blink does it (its path traversal state), in single
@@ -541,6 +553,7 @@ class SVGGeometryElement extends SVGGraphicsElement {
 }
 class SVGPathElement extends SVGGeometryElement {}
 svgClasses.set('svg', SVGSVGElement.prototype);
+svgClasses.set('text', SVGTextElement.prototype);
 svgClasses.set('path', SVGPathElement.prototype);
 
 function define(names, cls) {

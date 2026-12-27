@@ -1533,12 +1533,18 @@ impl ElementCx<'_, '_> {
         let x = x + x_offset.px() as f64;
         let y = y + y_offset.px() as f64;
 
-        let viewport = svg_viewport_affine(svg, paint_size.width, paint_size.height);
+        let inline = self.node.data.is_element_with_tag_name(&local_name!("svg"));
+        let t = if inline && object_fit == ObjectFit::Fill {
+            svg.inline_viewport_transform(paint_size.width, paint_size.height, self.scale as f32)
+        } else {
+            svg.viewport_transform(paint_size.width, paint_size.height)
+        };
+        let viewport = Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from));
         let transform = (self.transform * viewport).then_translate(Vec2 { x, y });
 
         // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
         // viewport clip is left to `overflow`.
-        if self.node.data.is_element_with_tag_name(&local_name!("svg")) {
+        if inline {
             self.with_replaced_content_clip(
                 scene,
                 container_size,

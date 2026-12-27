@@ -31,3 +31,13 @@ Object.defineProperty(both, 'className', { configurable: true, get() { return th
 const seen = [];
 for (const k in both) seen.push(k);
 console.log(seen.join(","));
+const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+label.setAttribute('x', '32');
+label.setAttribute('y', '24');
+label.setAttribute('transform', 'scale(2)');
+label.textContent = 'Sample';
+svg.appendChild(label);
+const box = label.getBBox();
+const width = label.getComputedTextLength();
+console.log(label instanceof SVGTextElement, box.x === 32, width > 0, box.width === width,
+  Math.abs(label.getBoundingClientRect().width - width * 2) < 0.01);

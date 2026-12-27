@@ -235,6 +235,17 @@ impl Node {
             }) {
                 let _ = write!(out, "font-size:{size}px;");
             }
+            let font = style.get_font();
+            let inherited = parent.as_ref().map(|p| p.get_font());
+            if is_root || says("font-family") || inherited.is_some_and(|p| p.font_family != font.font_family) {
+                let _ = write!(out, "font-family:{};", font.font_family.to_css_string());
+            }
+            if is_root || says("font-weight") || inherited.is_some_and(|p| p.font_weight != font.font_weight) {
+                let _ = write!(out, "font-weight:{};", font.font_weight.to_css_string());
+            }
+            if is_root || says("font-style") || inherited.is_some_and(|p| p.font_style != font.font_style) {
+                let _ = write!(out, "font-style:{};", font.font_style.to_css_string());
+            }
         }
         let inherits = !is_root
             && parent.is_some_and(|parent| {

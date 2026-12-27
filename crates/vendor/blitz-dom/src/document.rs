@@ -2996,12 +2996,8 @@ impl BaseDocument {
         })
     }
 
-    /// The SVG renderer shapes text inside the outer image. Apply its transforms
-    /// to the four original corners before projecting through CSS ancestors.
     #[cfg(feature = "svg")]
-    fn svg_text_corners(&self, node: &Node) -> Option<(NodeId, [kurbo::Point; 4])> {
-        use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
-
+    fn svg_text_root(&self, node: &Node) -> Option<(&Node, &crate::node::SvgImageData)> {
         let e = node.element_data()?;
         if e.name.ns != markup5ever::ns!(svg) || e.name.local.as_str() != "text" {
             return None;
@@ -3013,7 +3009,24 @@ impl BaseDocument {
             }
             root = self.get_node(root.parent?)?;
         };
-        let &(r, transform) = svg.text_boxes.as_ref()?.get(&node.id)?;
+        Some((root, svg))
+    }
+
+    #[cfg(feature = "svg")]
+    pub fn svg_text_metrics(&self, id: NodeId) -> Option<[f64; 5]> {
+        let (_, svg) = self.svg_text_root(self.get_node(id)?)?;
+        let &(r, _, advance) = svg.text_boxes.as_ref()?.get(&id)?;
+        Some([r.x(), r.y(), r.width(), r.height(), advance].map(f64::from))
+    }
+
+    /// The SVG renderer shapes text inside the outer image. Apply its transforms
+    /// to the four original corners before projecting through CSS ancestors.
+    #[cfg(feature = "svg")]
+    fn svg_text_corners(&self, node: &Node) -> Option<(NodeId, [kurbo::Point; 4])> {
+        use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
+
+        let (root, svg) = self.svg_text_root(node)?;
+        let &(r, transform, _) = svg.text_boxes.as_ref()?.get(&node.id)?;
         if root.primary_styles()?.clone_object_fit() != ObjectFit::Fill {
             return None;
         }
@@ -3022,7 +3035,7 @@ impl BaseDocument {
         if w <= 0.0 || h <= 0.0 || svg.intrinsic_dimensions.degenerate_view_box {
             return None;
         }
-        let t = svg.viewport_transform(w, h).pre_concat(transform);
+        let t = svg.inline_viewport_transform(w, h, 1.0).pre_concat(transform);
         let affine = kurbo::Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from));
         let scroll = self.viewport_scroll();
         let offset = kurbo::Vec2::new(

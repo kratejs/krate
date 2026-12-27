@@ -35,7 +35,7 @@ pub use pack::{pack, unpack};
 pub use wire::{Arg, Fault, Reply, Table, Word, panic_message};
 
 /// Changes with every change of an interface here.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The function a library of page logic exports, by this name.
 pub const ENTRY: &str = "krate_logic_entry";
@@ -342,6 +342,7 @@ interface! {
         fn has_pointer_capture(node: Node, pointer: u32) -> bool;
         /// Opens the picker of a date or time field.
         fn show_picker(node: Node) -> ();
+        fn svg_text_metrics(node: Node) -> Vec<f64>;
     }
 }
 

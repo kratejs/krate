@@ -1226,3 +1226,50 @@ fn change_is_said_for_what_the_user_typed() {
     }
     assert_eq!(eval(&mut page, "said.join(';')"), "\"typed x;masked Ma;again a\"");
 }
+
+#[test]
+fn svg_text_measures_in_local_units_before_ancestor_transforms() {
+    let mut page = open_page(
+        "svg-text-local",
+        "<svg width='480' height='160' viewBox='0 0 240 80'>\
+         <g transform='translate(7 3) scale(1.1)'>\
+         <text id='label' x='100' y='25' text-anchor='middle'>Release 17</text>\
+         </g></svg>",
+    );
+    let check = r#"(() => {
+      const label = document.getElementById('label');
+      const box = label.getBBox(), len = label.getComputedTextLength();
+      const view = label.getBoundingClientRect();
+      const near = (a,b) => Math.abs(a-b) < 0.01;
+      label.setAttribute('x','140');
+      const moved = label.getBBox();
+      label.setAttribute('transform','rotate(25)');
+      const unchanged = label.getComputedTextLength();
+      label.remove();
+      return [label instanceof SVGTextElement, label instanceof SVGTextContentElement,
+              len > 0, near(box.width, len), near(box.x + len/2, 100),
+              box.y > 0, box.y < 25, near(view.width, len * 2.2),
+              near(moved.x-box.x, 40), near(unchanged,len), label.getComputedTextLength()];
+    })()"#;
+    assert_eq!(eval(&mut page, check), "[true,true,true,true,true,true,true,true,true,true,0]");
+}
+
+#[test]
+fn positioned_spans_contribute_their_advances_without_the_gap() {
+    let mut page = open_page(
+        "svg-chunk-advance",
+        "<style>text { font-family: Arial; font-size: 16px; }</style>\
+         <svg width='320' height='80'>\
+         <text id='single' x='5' y='20'>ABC</text>\
+         <text id='split' x='5' y='40'>ABC<tspan x='130'>ABC</tspan></text>\
+         <text id='explicit' x='5' y='60' style='font:16px Arial'>ABC</text>\
+         </svg>",
+    );
+    let check = r#"(() => {
+      const len = id => document.getElementById(id).getComputedTextLength();
+      const gap = document.getElementById('split').getBBox().width;
+      return [len('single') > 0, Math.abs(len('split') - 2*len('single')) < .05,
+              gap > len('split'), len('single') === len('explicit')];
+    })()"#;
+    assert_eq!(eval(&mut page, check), "[true,true,true,true]");
+}

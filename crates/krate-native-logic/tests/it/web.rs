@@ -29,6 +29,7 @@ fn an_app_gets_the_parts_it_names_and_what_they_need() {
 #[test]
 fn a_member_only_a_part_has_brings_the_part() {
     for source in [
+        "label.getComputedTextLength()",
         "v.loop = true",
         "if (v.muted) f()",
         "const { muted } = v",

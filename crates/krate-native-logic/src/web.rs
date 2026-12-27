@@ -421,6 +421,7 @@ fn elements() -> String {
         "HTMLElement",
         "draggable inert innerText outerText nonce autofocus",
     );
+    let text_classes = passage(HTML, "class SVGTextContentElement extends", "class MathMLElement extends");
     let svg = members(
         HTML,
         "SVGElement",
@@ -497,6 +498,7 @@ reflect(HTMLDialogElement.prototype, 'open', 'open', 'bool');
 define('dialog', HTMLDialogElement);
 class SVGGraphicsElement extends SVGElement {{}}
 class SVGSVGElement extends SVGGraphicsElement {{}}
+{text_classes}
 class MathMLElement extends Element {{}}
 // The part of the paths has its members on `SVGElement`; theirs is between.
 Object.setPrototypeOf(SVGGeometryElement.prototype, SVGGraphicsElement.prototype);
@@ -506,6 +508,7 @@ for (const name of Object.getOwnPropertyNames(SVGGeometryElement.prototype)) {{
   if (name !== 'constructor') delete SVGElement.prototype[name];
 }}
 define('svg:svg', SVGSVGElement);
+define('svg:text', SVGTextElement);
 define('svg:path', SVGPathElement);
 add(globalThis, {constructors});
 globalThis.Option.prototype = HTMLOptionElement.prototype;
@@ -532,7 +535,7 @@ move(Element.prototype, 'form', [HTMLInputElement, HTMLTextAreaElement, HTMLSele
 for (const name of 'checked defaultChecked defaultSelected defaultValue disabled hash host hostname href htmlFor multiple name open origin pathname placeholder port protocol readOnly rel required search selected src type value download'.split(' ')) {{
   delete Element.prototype[name];
 }}
-expose({{ HTMLUnknownElement, HTMLAnchorElement, HTMLAreaElement, HTMLLinkElement, HTMLTemplateElement, HTMLScriptElement, HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, HTMLDetailsElement, HTMLDialogElement, SVGGraphicsElement, SVGSVGElement, SVGPathElement, MathMLElement }});
+expose({{ HTMLUnknownElement, HTMLAnchorElement, HTMLAreaElement, HTMLLinkElement, HTMLTemplateElement, HTMLScriptElement, HTMLMediaElement, HTMLVideoElement, HTMLAudioElement, HTMLDetailsElement, HTMLDialogElement, SVGGraphicsElement, SVGSVGElement, SVGPathElement, SVGTextElement, SVGTextContentElement, SVGTextPositioningElement, MathMLElement }});
 "
     )
 }
@@ -1437,6 +1440,10 @@ pub static PARTS: &[Part] = &[
             "assignedElements",
             "SVGGraphicsElement",
             "SVGSVGElement",
+            "SVGTextElement",
+            "SVGTextContentElement",
+            "SVGTextPositioningElement",
+            "getComputedTextLength",
             "MathMLElement",
             "Option",
             "draggable",
