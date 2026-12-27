@@ -89,7 +89,7 @@ const scenarios = {
   ],
 };
 
-function observe() {
+function observe(cssZoom) {
   const editor = document.getElementById('editor');
   const active = document.activeElement;
   const error = document.getElementById('note-error');
@@ -120,7 +120,7 @@ function observe() {
     cancelled: dialog.dataset.dismissed === 'escape',
     motionReduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
     modalAnimationSeconds: parseFloat(getComputedStyle(dialog).animationDuration),
-    viewport: [innerWidth, innerHeight],
+    viewport: [innerWidth, innerHeight].map(size => Math.round(size / cssZoom)),
   };
 }
 
@@ -144,8 +144,9 @@ async function exercise(run, page, press, errors) {
     const offset = orca?.mark();
     if (key) await press(key);
     expected = { ...expected, ...change };
-    const state = await page.evaluate(observe);
+    const state = await page.evaluate(observe, run.cssZoom);
     run.steps.push({ key, state });
+    assert.deepEqual(state.viewport, run.viewport);
     const message = `${run.engine}/${scenario}/${run.variant} after ${key ?? 'load'} at step ${run.steps.length - 1}`;
     const { pane, tabStop, selection, ...simple } = expected;
     for (const [field, value] of Object.entries(simple)) {
@@ -158,7 +159,13 @@ async function exercise(run, page, press, errors) {
     if (change.selection) assert.deepEqual(state.selection, selection, message);
     if (key) {
       assert.equal(state.focusVisible, true, message);
-      assert.equal(state.outline, 3, message);
+      if (run.engine === 'chromium') {
+        assert.equal(state.outline, run.referenceOutline, message);
+      } else if (selected === 'native') {
+        // No Chromium peer in standalone mode. The renderer snaps down to
+        // physical pixels and returns CSS values to six significant digits.
+        assert.equal(state.outline, Number((Math.floor(3 * run.dpr) / run.dpr).toPrecision(6)), message);
+      }
     }
     assert.equal(state.motionReduced, reduced, message);
     assert.ok(Math.abs(state.modalAnimationSeconds - (reduced ? 0 : 0.12)) < 0.001, message);
@@ -290,8 +297,13 @@ async function native(appDir) {
           run.agent = browser;
           const press = await keyboard(app, page, run);
           const initial = await page.evaluate(() => [innerWidth, innerHeight]);
+          run.displayScale = await page.evaluate(() => devicePixelRatio);
+          assert.ok(run.displayScale > 0);
+          run.cssZoom = 1;
           assert.equal(await page.evaluate(factor => globalThis.keyboardNoteZoom(factor), zoom), zoom);
           run.viewport = await page.evaluate(() => [innerWidth, innerHeight]);
+          run.dpr = await page.evaluate(() => devicePixelRatio);
+          assert.equal(run.dpr, run.displayScale * zoom);
           assert.deepEqual(run.viewport, initial.map(size => Math.round(size / zoom)));
           run.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
           await exercise(run, page, press, () => page.errors());
@@ -315,10 +327,16 @@ async function chromium(assets) {
         await recorded('chromium', scenario, variant, async run => {
           run.reduced = reduced;
           run.input = 'Playwright keyboard through Chromium';
-          const zoomPeer = report.runs.find(r => r.engine === 'native' && r.variant === variant);
+          const zoomPeer = report.runs.find(r => r.engine === 'native' && r.scenario === scenario && r.variant === variant);
           const [width, height] = zoomPeer?.viewport ?? [720, 500].map(size => Math.round(size / variant));
+          // Playwright's deviceScaleFactor alone does not snap CSS outline
+          // widths. Use one backing pixel per layout pixel and apply the
+          // full display and page scale as CSS zoom to the root.
+          run.displayScale = zoomPeer?.displayScale ?? 1;
+          const scale = run.displayScale * variant;
           const page = await browser.newPage({
-            viewport: { width, height }, deviceScaleFactor: variant,
+            viewport: { width: Math.round(width * scale), height: Math.round(height * scale) },
+            deviceScaleFactor: 1,
             reducedMotion: reduced ? 'reduce' : 'no-preference',
           });
           const errors = [];
@@ -338,6 +356,19 @@ async function chromium(assets) {
             });
             await page.goto('http://keyboard-note.test/');
             await page.waitForSelector('main[data-ready]');
+            const measured = await page.evaluate(scale => {
+              const root = document.documentElement;
+              root.style.zoom = String(scale);
+              const probe = document.createElement('span');
+              probe.style.cssText = 'position:absolute;visibility:hidden;outline:3px solid';
+              document.body.append(probe);
+              const referenceOutline = parseFloat(getComputedStyle(probe).outlineWidth);
+              probe.remove();
+              return { dpr: devicePixelRatio, cssZoom: Number(getComputedStyle(root).zoom), referenceOutline };
+            }, scale);
+            Object.assign(run, measured);
+            assert.equal(run.dpr * run.cssZoom, scale);
+            assert.ok(run.referenceOutline > 0);
             run.viewport = [width, height];
             await exercise(run, page, key => page.keyboard.press(key), () => errors);
           } finally {
@@ -355,6 +386,25 @@ try {
   const { app, assets } = build();
   if (selected !== 'chromium') await native(app);
   if (selected !== 'native') await chromium(assets);
+  if (selected === 'both') {
+    for (const run of report.runs.filter(r => r.engine === 'native' && r.ok)) {
+      const peer = report.runs.find(r => r.engine === 'chromium' && r.scenario === run.scenario && r.variant === run.variant);
+      try {
+        assert.ok(peer?.ok, 'missing successful Chromium reference');
+        assert.equal(peer.steps.length, run.steps.length);
+        for (const [i, { key, state }] of run.steps.entries()) {
+          if (!key) continue;
+          const message = `native/${run.scenario}/${run.variant} after ${key} at step ${i}`;
+          assert.equal(peer.steps[i].key, key, message);
+          assert.equal(state.outline, peer.steps[i].state.outline, message);
+        }
+      } catch (error) {
+        run.ok = false;
+        run.error = error.stack;
+        console.error(error.message);
+      }
+    }
+  }
   const failures = report.runs.filter(run => !run.ok);
   console.log(`Keyboard note: ${report.runs.length - failures.length}/${report.runs.length} scenarios passed`);
   if (failures.length) process.exitCode = 1;
