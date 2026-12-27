@@ -79,6 +79,17 @@ impl State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateDir(PathBuf);
 
+#[derive(Debug)]
+pub(crate) struct InstallLock(File);
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        // A child forked by another thread can hold a duplicate until exec.
+        // Release the lock as soon as this owner finishes.
+        let _ = self.0.unlock();
+    }
+}
+
 /// One at a time in this process, for all directories.
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -106,13 +117,13 @@ impl StateDir {
     }
 
     /// Keeps other copies of the app from working on the installed files, for as
-    /// long as the file is open. `None` when one of them does right now.
-    pub(crate) fn lock(&self) -> Result<Option<File>> {
+    /// long as the lock is held. `None` when one of them does right now.
+    pub(crate) fn lock(&self) -> Result<Option<InstallLock>> {
         let at = || Error::at("locking the installed files");
         make_private(&self.0).map_err(at())?;
         let file = File::create(self.0.join("lock")).map_err(at())?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(InstallLock(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(at()(e)),
         }
@@ -186,6 +197,19 @@ impl StateDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_install_lock_releases_it_even_with_a_duplicate() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state = StateDir::new(dir.path());
+        let held = state.lock().expect("lock").expect("available");
+        let inherited = held.0.try_clone().expect("duplicate");
+        assert!(state.lock().expect("try again").is_none());
+        drop(held);
+        let _next = state.lock().expect("lock again").expect("released");
+        drop(inherited);
+    }
 
     #[test]
     fn what_go_wrote_is_understood() {

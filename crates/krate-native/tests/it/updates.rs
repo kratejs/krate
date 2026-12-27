@@ -243,7 +243,12 @@ fn a_release_replaces_the_one_before_and_goes_back() {
         panic!("a new version is watched");
     };
     drop(guard);
-    assert!(matches!(start(), Boot::RolledBack(_)));
+    let second = start();
+    assert!(
+        matches!(second, Boot::RolledBack(_)),
+        "second start: {second:?}, state: {:?}",
+        state.load()
+    );
     let mut now = files(&place);
     now.retain(|name, _| !name.starts_with(".krate-"));
     assert!(now == before, "the files of 1.0.0 are back");
