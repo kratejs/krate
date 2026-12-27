@@ -15,20 +15,29 @@ empty body: the providers of `_app` are an island whose `children` had no
 build-time value. The page behind it was lost to four more causes: a CSS
 module in an island, islands the HTML and the browser disagreed on, the
 generated `next/router` helper, and `krateCurrentRoute()` keeping the first
-page's route. Harness, Lighthouse mobile profile, median of 5, other hosts
-blocked, on a busy machine (load 25 to 30):
+page's route. Harness, Lighthouse mobile profile, medians, other hosts
+blocked, on a busy machine (load 25 to 35). Each group of rows is a run of
+its own, with the sites taking turns:
 
-| `/` | First paint | Main content | HTML |
-| --- | --- | --- | --- |
-| Next.js 14.2.35 | 756 ms | 2,936 ms | 4.2 KB |
-| 0.7.0-alpha.8 | 2,644 ms | 2,644 ms | 1.1 KB |
-| this change | 844 ms | 2,412 ms | 3.9 KB |
+| `/` | Runs | First paint | Main content | HTML |
+| --- | --- | --- | --- | --- |
+| Next.js 14.2.35 | 5 | 756 ms | 2,936 ms | 4.2 KB |
+| 0.7.0-alpha.8 | 5 | 2,644 ms | 2,644 ms | 1.1 KB |
+| Next.js 14.2.35 | 9 | 916 ms | 3,316 ms | 4.2 KB |
+| this change | 9 | 976 ms | 2,796 ms | 4.0 KB |
+| this change, one stylesheet | 9 | 892 ms | 2,656 ms | 4.1 KB |
 
-Covered by `island_ssr.rs`, `island_browser.rs` (hydration in place, state
-across a navigation), `runtime_apis.rs`, `class_helpers.rs` and
-`navigation-prerender.test.ts`. Remaining: real React wrappers in layouts
+Two more runs of this change against Next.js gave a first paint of 1,004 against
+800 ms (9 loads) and 1,060 against 696 ms (5 loads). The main content is the
+heading on both sites, which fades in once.
+
+Covered by `island_ssr.rs`, `island_browser.rs` (hydration in place, nothing
+leaves the document, state across a navigation), `runtime_apis.rs`,
+`class_helpers.rs` and `navigation-prerender.test.ts`. Remaining: real React wrappers in layouts
 still render the page in the browser only, and a Krate context around a
-Preact island does not reach it at build time.
+Preact island does not reach it at build time. The page links nine
+stylesheets (Next.js: two), more than the six connections a browser opens
+to a host: the last row is the same build with them joined by hand.
 
 ## Rust general build speed · 22 December 2026
 
