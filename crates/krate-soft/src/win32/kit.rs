@@ -38,6 +38,16 @@ pub fn probe() -> report::Display {
 }
 
 pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
+    start_with(options, Graphics::Gdi)
+}
+
+pub(super) enum Graphics {
+    Gdi,
+    #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+    Gpui(gpui_renderer_d3d11::D3D11Session),
+}
+
+pub(super) fn start_with(options: &Options, graphics: Graphics) -> Result<Box<dyn Loop>> {
     super::text::apply();
     let hub = Hub::new();
     let icon = options.icon.as_deref();
@@ -45,10 +55,11 @@ pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
     surface::register_classes()?;
     desk.listen();
     hub.set_desk(desk);
-    Ok(Box::new(WinLoop(Rc::new(Kit { hub }))))
+    Ok(Box::new(WinLoop(Rc::new(Kit { hub, graphics }))))
 }
 
 struct Kit {
+    graphics: Graphics,
     hub: Rc<Hub>,
 }
 
@@ -88,7 +99,7 @@ impl Toolkit for Kit {
     }
 
     fn open(&self, id: WindowRef, spec: &WindowSpec<'_>) -> Result<Rc<dyn OsWindow>> {
-        Ok(WinWindow::open(&self.hub, id, spec)?)
+        Ok(WinWindow::open(&self.hub, id, spec, &self.graphics)?)
     }
 
     fn surface(
@@ -254,7 +265,7 @@ impl Loop for WinLoop {
 
     fn run(self: Box<Self>, app: Rc<dyn App>) -> Result<()> {
         self.0.hub.run(app);
-        Ok(())
+        self.0.hub.failure.take().map_or(Ok(()), Err)
     }
 }
 

@@ -166,8 +166,15 @@ pub fn run(user: impl FnOnce(Line) + Send + 'static) {
         agent: false,
         renderer: Default::default(),
     };
-    assert!(Cpu.probe().available, "{:?}", Cpu.probe());
-    let ends = Cpu.start(&options).expect("a display");
+    let system: &dyn WindowSystem = &Cpu;
+    #[cfg(all(feature = "gpui", windows, target_arch = "x86_64"))]
+    let system: &dyn WindowSystem = if std::env::args().any(|arg| arg == "gpui") {
+        &krate_soft::Gpui
+    } else {
+        system
+    };
+    assert!(system.probe().available, "{:?}", system.probe());
+    let ends = system.start(&options).expect("a display");
     let kit = ends.toolkit();
     let (heard, hears) = channel();
     let (ask, jobs) = channel();
@@ -183,7 +190,9 @@ pub fn run(user: impl FnOnce(Line) + Send + 'static) {
     });
     let line = Line { ask, hears, wake };
     let user = std::thread::spawn(move || user(line));
+    let recorder = Rc::downgrade(&app);
     ends.run(app).expect("the loop ran");
+    assert!(recorder.upgrade().is_none(), "loop retained the app after quit");
     if user.join().is_err() {
         std::process::exit(1);
     }

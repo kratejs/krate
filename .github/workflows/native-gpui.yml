@@ -44,6 +44,29 @@ jobs:
           cp target/debug/krate-shell-native.exe target/debug/without-gpui.exe
           cargo build --locked -p krate-native-shell --features gpui
           sha256sum target/debug/*.exe | tee evidence/bin.sha256
+      - name: Test selection, WebView defaults and GPUI image format
+        run: |
+          cargo test --locked -p krate-native-shell
+          cargo test --locked -p krate-native-shell --features gpui
+          cargo test --locked -p krate-config --lib the_renderer_and_its_window
+          cargo test --locked -p krate-native-proto --test it the_renderer_of_a_run
+          cargo test --locked -p krate-soft --features gpui --lib win32::
+      - name: Exercise real GPUI window input, resize, clipboard and shutdown
+        env:
+          KRATE_NATIVE_GUI: "1"
+          KRATE_RENDERER_TRACE: "1"
+          KRATE_PRESENT_TRACE: "1"
+        run: |
+          cargo test --locked -p krate-soft --features gpui --test it -- gpui 2>&1 | tee evidence/gpui-loop.txt
+          grep -F 'presented window=gpui' evidence/gpui-loop.txt
+          grep -F 'ok: windows, input' evidence/gpui-loop.txt
+      - name: Drive the GPUI shell through Windows input
+        env:
+          KRATE_NATIVE_WINDOW: gpui
+          KRATE_RENDERER_TRACE: "1"
+        run: |
+          node crates/krate-native-shell/tests/windows-input.mjs target/debug/krate-shell-native.exe evidence/windows-input.txt
+          grep -Fq '22 ok, 0 failed by the shell, 0 by the test itself' evidence/windows-input.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
