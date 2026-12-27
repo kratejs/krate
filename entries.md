@@ -7,6 +7,17 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native Mac display link experiment · 27 December 2026
+
+In [Intel Mac controls](https://github.com/kratejs/krate/actions/runs/52146464544)
+the 10,000-row scroll had a pooled p95 handoff interval of 96.7 ms under
+ordinary scheduling and 65.9 ms with continuous animation frame requests.
+The experiment leaves the display link running after a visible paint.
+The first callback without a redraw pauses the link without painting.
+Hidden, minimized and offscreen windows use timers. The `krate-soft` tests
+cover request consumption and late callbacks. Timing and idle wakeups
+with this change remain unmeasured.
+
 ## Native sustained scroll and idle cleanup · 27 December 2026
 
 At 84a921d59 a ten-second deadline could still interrupt a continuous
