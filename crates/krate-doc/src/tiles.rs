@@ -1766,14 +1766,16 @@ fn raster(
     renderer.render_to_vec(
         |painter| {
             let mut skip_to = 0u32;
-            for &i in commands {
+            for (pos, &i) in commands.iter().enumerate() {
                 if i < skip_to {
                     continue;
                 }
                 let cmd = &frame.scene.commands[i as usize];
                 if let RenderCommand::Fill(fill) = cmd
-                    && gradient::fill(painter, fill, frame, i, origin, size)
+                    && let Some(next) =
+                        gradient::fill(painter, fill, frame, &commands[pos..], origin, size)
                 {
+                    skip_to = next;
                     continue;
                 }
                 if let RenderCommand::PushMaskLayer(mask) = cmd

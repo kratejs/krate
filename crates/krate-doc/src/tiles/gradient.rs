@@ -2,7 +2,7 @@
 //! but keep interpolation at floating-point precision until the final
 //! ordered dither. Only allocate the portion of the ramp in this raster.
 use super::{Frame, picture};
-use anyrender::recording::FillCommand;
+use anyrender::recording::{FillCommand, RenderCommand};
 use anyrender::{Paint, PaintScene};
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
 use peniko::color::{ColorSpaceTag, Interpolator, Srgb};
@@ -121,14 +121,138 @@ fn premultiply(r: f32, g: f32, b: f32, a: f32) -> [f64; 4] {
     [r, g, b, 1.].map(|v| f64::from(v) * f64::from(a) * 255.)
 }
 
+// Two consecutive CSS backgrounds can share a raster when they cover the
+// same whole pixels. Retain the normal painter for partial coverage,
+// blending, non-rectangular clips and independently composited layers.
+fn overlay<'a>(frame: &'a Frame, commands: &[u32]) -> Option<&'a FillCommand> {
+    let &i = commands.first()?;
+    let scene = &frame.scene.commands;
+    let RenderCommand::Fill(base) = &scene[i as usize] else {
+        return None;
+    };
+    // A solid colour has no clip of its own. A gradient has an extra
+    // PushClipLayer/PopLayer around the fill, which we reuse for both.
+    let offset = match &base.brush {
+        Paint::Solid(color) if color.components[3] == 1. => 1,
+        Paint::Gradient(bg) if i > 0 => {
+            let RenderCommand::PushClipLayer(a) = &scene[i as usize - 1] else {
+                return None;
+            };
+            if !matches!(scene.get(i as usize + 1), Some(RenderCommand::PopLayer))
+                || a.transform != base.transform
+                || a.clip != base.shape
+                || !bg.stops.iter().all(|s| s.color.components[3] == 1.)
+            {
+                return None;
+            }
+            2
+        }
+        _ => return None,
+    };
+    if !commands
+        .get(..offset + 3)?
+        .iter()
+        .copied()
+        .eq(i..i + offset as u32 + 3)
+    {
+        return None;
+    }
+    let start = i as usize + offset;
+    let [
+        RenderCommand::PushClipLayer(b),
+        RenderCommand::Fill(top),
+        RenderCommand::PopLayer,
+    ] = &scene[start..start + 3]
+    else {
+        return None;
+    };
+    let Paint::Gradient(fg) = &top.brush else {
+        return None;
+    };
+    let [_, xy, yx, _, _, _] = base.transform.as_coeffs();
+    if xy != 0.
+        || yx != 0.
+        || base.transform != top.transform
+        || b.transform != base.transform
+        || b.clip != base.shape
+        || base.shape != top.shape
+        || !super::is_rect(&base.shape)
+        || anchor(frame, i) != anchor(frame, i + offset as u32 + 1)
+        || !fg.stops.iter().any(|s| s.color.components[3] < 1.)
+    {
+        return None;
+    }
+    let bounds = base
+        .transform
+        .transform_rect_bbox(base.shape.bounding_box());
+    (bounds == bounds.round()).then_some(top)
+}
+
 pub(super) fn fill(
     painter: &mut impl PaintScene,
     cmd: &FillCommand,
     frame: &Frame,
-    index: u32,
+    commands: &[u32],
     origin: (i32, i32),
     size: (u32, u32),
-) -> bool {
+) -> Option<u32> {
+    let backing = match &cmd.brush {
+        Paint::Solid(color) => Some((overlay(frame, commands)?, color.to_rgba8())),
+        Paint::Gradient(_) => None,
+        _ => return None,
+    };
+    let index = commands[0];
+    let area = Rect::from_origin_size(
+        (f64::from(origin.0), f64::from(origin.1)),
+        (f64::from(size.0), f64::from(size.1)),
+    )
+    .intersect(cmd.transform.transform_rect_bbox(cmd.shape.bounding_box()))
+    .expand();
+    if area.is_zero_area() {
+        return Some(index + 1);
+    }
+    let (w, h) = (area.width() as u32, area.height() as u32);
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 1_048_576 {
+        return None;
+    }
+    let anchor = anchor(frame, index);
+    let mut data = Vec::new();
+    let next = if let Some((top, color)) = backing {
+        data = [color.r, color.g, color.b, 255].repeat((w * h) as usize);
+        if !raster(top, area, anchor, &mut data) {
+            return None;
+        }
+        index + 4
+    } else {
+        if !raster(cmd, area, anchor, &mut data) {
+            return None;
+        }
+        // The final PopLayer closes the identical clip that is already open.
+        if let Some(top) = overlay(frame, commands)
+            && raster(top, area, anchor, &mut data)
+        {
+            index + 4
+        } else {
+            index + 1
+        }
+    };
+    let image = picture(data, w, h, (0., 0.))
+        .image
+        .with_quality(ImageQuality::Low);
+    let shift = Affine::translate((-f64::from(origin.0), -f64::from(origin.1)));
+    let brush = cmd.transform.inverse() * Affine::translate(area.origin().to_vec2());
+    painter.fill(
+        cmd.fill,
+        shift * cmd.transform,
+        Paint::Image(image.as_ref()),
+        Some(brush),
+        &cmd.shape,
+        cmd.anti_aliasing,
+    );
+    Some(next)
+}
+
+fn raster(cmd: &FillCommand, area: Rect, (ax, ay): (i64, i64), data: &mut Vec<u8>) -> bool {
     let Paint::Gradient(g) = &cmd.brush else {
         return false;
     };
@@ -158,21 +282,11 @@ pub(super) fn fill(
     if !inverse.is_finite() {
         return false;
     }
-    let area = Rect::from_origin_size(
-        (f64::from(origin.0), f64::from(origin.1)),
-        (f64::from(size.0), f64::from(size.1)),
-    )
-    .intersect(cmd.transform.transform_rect_bbox(cmd.shape.bounding_box()))
-    .expand();
-    if area.is_zero_area() {
-        return true;
-    }
     let (w, h) = (area.width() as u32, area.height() as u32);
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 1_048_576 {
-        return false;
+    let over = !data.is_empty();
+    if !over {
+        data.reserve_exact((w * h * 4) as usize);
     }
-    let (ax, ay) = anchor(frame, index);
-    let mut data = Vec::with_capacity((w * h * 4) as usize);
     let start = inverse * Point::new(area.x0 + 0.5, area.y0 + 0.5);
     let [a, b, c, d, _, _] = inverse.as_coeffs();
     let (dx, dy) = (kurbo::Vec2::new(a, b), kurbo::Vec2::new(c, d));
@@ -220,6 +334,16 @@ pub(super) fn fill(
                 lookup(geometry.position(x as f64, fy, dx, dy))
             };
             let bias = threshold(phase, row);
+            if over {
+                // Keep foreground colour and alpha at full precision until
+                // source-over on the already dithered, opaque backing ramp.
+                let at = (y as usize * w as usize + x) * 4;
+                for (dst, channel) in data[at..at + 3].iter_mut().zip([r, g, b]) {
+                    let src = (channel + bias - 0.5).clamp(0., alpha);
+                    *dst = (src + f64::from(*dst) * (1. - alpha / 255.)).round() as u8;
+                }
+                continue;
+            }
             // Dither premultiplied colour, never opacity. Compensate
             // for alpha rounding against a neutral background so the
             // error stays bounded on both dark and light surfaces.
@@ -231,18 +355,5 @@ pub(super) fn fill(
             data.push(opacity as u8);
         }
     }
-    let image = picture(data, w, h, (0., 0.))
-        .image
-        .with_quality(ImageQuality::Low);
-    let shift = Affine::translate((-f64::from(origin.0), -f64::from(origin.1)));
-    let brush = cmd.transform.inverse() * Affine::translate(area.origin().to_vec2());
-    painter.fill(
-        cmd.fill,
-        shift * cmd.transform,
-        Paint::Image(image.as_ref()),
-        Some(brush),
-        &cmd.shape,
-        cmd.anti_aliasing,
-    );
     true
 }

@@ -608,3 +608,22 @@ fn conic_centres_resolve_lengths_in_css_pixels_before_scaling() {
         }
     }
 }
+
+#[test]
+fn translucent_radial_gradient_over_an_opaque_ramp_keeps_sub_byte_precision() {
+    let page = "<!doctype html><style>body{margin:0}div{width:128px;height:64px;\
+        background:radial-gradient(circle at 10% 20%,#47e,transparent 75%),\
+        linear-gradient(to bottom right,#fa0,#5ae)}</style><div></div>";
+    let img = load(page, 2.).render_viewport();
+    check(&img, 19, 19, [75, 121, 228], 1);
+    check(&img, 8, 19, [85, 124, 217], 1);
+    check(&load(page, 1.).render_viewport(), 15, 10, [74, 121, 231], 1);
+}
+
+#[test]
+fn translucent_gradient_preserves_a_dark_solid_backdrop() {
+    let page = "<!doctype html><style>body{margin:0}div{width:128px;height:128px;\
+        background:radial-gradient(circle at 32.5px 32.5px,#47e,transparent 75%),#111}</style><div></div>";
+    check(&load(page, 1.).render_viewport(), 68, 0, [43, 70, 132], 1);
+    check(&load(page, 2.).render_viewport(), 98, 0, [49, 82, 158], 1);
+}
