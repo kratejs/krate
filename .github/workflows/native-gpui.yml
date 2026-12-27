@@ -87,6 +87,7 @@ jobs:
         run: |
           cargo test --locked -p krate-soft --features gpui --test it -- gpui 2>&1 | tee evidence/gpui-loop.txt
           grep -F 'presented window=gpui' evidence/gpui-loop.txt
+          grep -F 'ok: IME reconversion' evidence/gpui-loop.txt
           grep -F 'ok: windows, input' evidence/gpui-loop.txt
       - name: Drive the GPUI shell through Windows input
         if: ${{ !cancelled() && steps.shells.outcome == 'success' }}

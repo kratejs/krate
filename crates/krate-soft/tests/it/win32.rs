@@ -169,6 +169,48 @@ impl User {
         self.draws_its_own_title_bar(w);
         println!("--- controls the window");
         self.controls_the_window();
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        if std::env::args().any(|arg| arg == "gpui") {
+            self.reconverts_and_closes(w);
+        }
+    }
+
+    #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+    fn reconverts_and_closes(&self, w: HWND) {
+        use windows::Win32::Foundation::WPARAM;
+        use windows::Win32::UI::Input::Ime::{IMR_CONFIRMRECONVERTSTRING, IMR_RECONVERTSTRING};
+
+        self.on_window(|window| {
+            window.text_input(Some([50., 50., 1., 16.]));
+            window.text_around(Some(&krate_doc::Around {
+                text: "a\u{1f600}\u{6f22}b".into(),
+                selected: 5..8,
+            }));
+        });
+        let mut buffer = [0u32; 11];
+        buffer[0] = std::mem::size_of_val(&buffer) as u32;
+        let address = LPARAM(buffer.as_mut_ptr() as isize);
+        // SAFETY: both calls are synchronous and in this process. The buffer
+        // holds the reconversion header, five UTF-16 units and a terminator.
+        let request = |kind: u32| unsafe {
+            SendMessageW(w, WM_IME_REQUEST, Some(WPARAM(kind as usize)), Some(address)).0
+        };
+        assert_eq!(request(IMR_RECONVERTSTRING), 44);
+        assert_eq!(&buffer[..8], &[44, 0, 5, 32, 1, 6, 1, 6]);
+        assert_eq!(request(IMR_CONFIRMRECONVERTSTRING), 1);
+        let select = Heard::Window(WindowEvent::Ime(Ime::Select(5..8)));
+        self.hears("the IME selection", |event| *event == select);
+        self.on_window(|window| {
+            window.text_around(None);
+            window.text_input(None);
+        });
+        // SAFETY: this is the test's own live top-level window.
+        unsafe { SendMessageW(w, WM_CLOSE, None, None) };
+        self.hears("close", |event| *event == Heard::Window(WindowEvent::CloseRequested));
+        self.on_app(|app| drop(app.window.take()));
+        // SAFETY: only tests the handle, which is no longer owned.
+        until("the GPUI window is destroyed", || !unsafe { IsWindow(Some(w)) }.as_bool());
+        println!("ok: IME reconversion, close request and GPUI window destruction");
     }
 
     fn on_window<T: Send + 'static>(
