@@ -146,6 +146,13 @@ the default. This is a preview, with no installer or hardware sign-off.
   passed afterward. All 45 updater tests and three release update cases
   passed locally. The release test now records the boot result and saved
   state on failure.
+- With a 105-byte HOME and no XDG runtime directory, a second file
+  launch on Apple silicon opened another copy. After exhausting the
+  normal paths, macOS can use a short socket under an existing private
+  temporary directory. Both processes need the same temporary root.
+  A process-local file handoff passed twice with short and long homes,
+  including denial of an unrelated file. All 150 shell tests passed.
+  Finder launches and a signed sandboxed build remain open in #174.
 - On the hosted Intel Mac, AppKit reported a minimized window without
   completing the Dock animation within 40 seconds. The CPU backend now
   checks the minimized flag after window commands and occlusion changes.

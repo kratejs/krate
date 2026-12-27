@@ -7,6 +7,7 @@
 // states as examples.json alongside the installed-note evidence.
 // Set KRATE_EXAMPLE_CHROMIUM=1 to replay the same Tasks steps in
 // Playwright Chromium, using a separate instance of the real host.
+// Set KRATE_LONG_HOME=1 to repeat the file handoff with a 105-byte home.
 // All fixtures, HOME directories and app builds are temporary.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -218,8 +219,7 @@ async function compareTasks(appDir, reference) {
   }
 }
 
-async function files() {
-  const appDir = build('files');
+async function files(appDir, fileEnv, prefix) {
   const [first, second, drop, denied] = ['launch', 'second launch', 'drop', 'sibling'].map(text => {
     const path = join(root, text + '.krnote');
     writeFileSync(path, text);
@@ -229,7 +229,7 @@ async function files() {
   // document argument and keep the driver connected to the same process.
   const wrapper = join(root, 'launch');
   writeFileSync(wrapper, '#!/bin/sh\nexec "$SHELL_UNDER_TEST" "$@" "$DOCUMENT"\n', { mode: 0o700 });
-  const app = await launch({ shell: wrapper, appDir, env: { ...env, SHELL_UNDER_TEST: shell, DOCUMENT: first } });
+  const app = await launch({ shell: wrapper, appDir, env: { ...fileEnv, SHELL_UNDER_TEST: shell, DOCUMENT: first } });
   try {
     const page = app.page();
     await page.waitFor('#opened li');
@@ -247,10 +247,10 @@ async function files() {
       assert.deepEqual(await page.evaluate(() =>
         Array.from(document.querySelectorAll('li'), l => [l.parentElement.id, l.textContent])), rows.slice(0, count));
       assert.equal(await page.text('#problems'), '');
-      await record(page, 'files/' + action, { reads });
+      await record(page, prefix + action, { reads });
     };
     await check('launch', 1);
-    execFileSync(shell, ['--dev', appDir, second], { env: { ...process.env, ...env }, timeout: 10_000 });
+    execFileSync(shell, ['--dev', appDir, second], { env: { ...process.env, ...fileEnv }, timeout: 10_000 });
     await page.waitFor(() => document.querySelectorAll('#opened li').length === 2);
     await check('second-launch', 2);
     await send({ file: drop });
@@ -335,7 +335,17 @@ try {
   run('clang', '-fobjc-arc', '-fblocks', '-c', 'scripts/native-example-input.m', '-o', object);
   run('cargo', 'rustc', '--locked', '-p', 'krate-native-shell', '--example', 'native-input', '--', '-C', 'link-arg=' + object);
   await tasks();
-  await files();
+  const appDir = build('files');
+  await files(appDir, env, 'files/');
+  if (process.env.KRATE_LONG_HOME === '1') {
+    const longHome = join(root, 'h'.repeat(104 - Buffer.byteLength(root)));
+    const privateTemp = join(root, 'temp');
+    mkdirSync(longHome, { mode: 0o700 });
+    mkdirSync(privateTemp, { mode: 0o700 });
+    assert.equal(Buffer.byteLength(longHome), 105);
+    console.log('second launch with a 105-byte home and no runtime directory');
+    await files(appDir, { ...env, HOME: longHome, XDG_RUNTIME_DIR: '', TMPDIR: privateTemp }, 'long-home/');
+  }
   await views();
   console.log('verified', steps.length, 'hydrated page states');
 } finally {
