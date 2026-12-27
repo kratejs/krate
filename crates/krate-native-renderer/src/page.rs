@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use krate_doc::ax::{Action, Target};
@@ -121,7 +122,7 @@ pub struct Page {
     shown: u64,
     asks: Vec<Ask>,
     composer: Composer,
-    /// Counts the documents.
+    /// The identity of the current document, or zero before the first load.
     document: u64,
     queries: Vec<(Evaluation, Asked)>,
 }
@@ -310,7 +311,10 @@ impl Page {
 
     fn adopt(&mut self, doc: Doc, navigation: Option<&Navigation>) {
         self.leave();
-        self.document += 1;
+        // A restored view reuses its ViewRef with a fresh Page. A pending
+        // trim or accessibility action must still name the old document.
+        static NEXT_DOCUMENT: AtomicU64 = AtomicU64::new(1);
+        self.document = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
         self.ticked = false;
         self.composer = Composer::default();
         let doc = self.doc.insert(doc);
@@ -1173,4 +1177,45 @@ impl Drop for Page {
     fn drop(&mut self) {
         self.leave();
     }
+}
+
+#[test]
+fn a_restored_view_cannot_match_a_pending_trim() {
+    use crate::net::Server;
+    use crate::script::LocalStore;
+    use krate_native_platform::{Handler, Request, ResponseFuture, ViewRef};
+
+    struct NoRequests;
+
+    impl Handler for NoRequests {
+        fn handle(self: Arc<Self>, _: Request) -> ResponseFuture {
+            unreachable!("the document is supplied directly")
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let restore = || {
+        let server = Server {
+            view: ViewRef(1),
+            handler: Arc::new(NoRequests),
+            runtime: runtime.handle().clone(),
+        };
+        let net = Rc::new(PageNet::new(server, Arc::new(|| {}), false));
+        let scripts = Scripts::new(None, net.clone(), Rc::new(LocalStore::new(None)));
+        Page::new(net, scripts, Scheme::Light, 1.0)
+    };
+    let load = |page: &mut Page| {
+        page.adopt(
+            Doc::load("<p>one</p>", &krate_doc::Options::new("", "index.html")),
+            None,
+        );
+        page.document()
+    };
+    let pending = load(&mut restore());
+    let mut restored = restore();
+    let current = load(&mut restored);
+    assert_ne!(pending, current);
+    assert_ne!(current, load(&mut restored));
 }
