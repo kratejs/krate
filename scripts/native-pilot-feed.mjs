@@ -74,7 +74,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       damaged[damaged.length >> 1] ^= 1;
       res.writeHead(200).end(damaged);
     } else {
-      if (start) res.writeHead(206, { 'Content-Range': 'bytes ' + start + '-' + (binary.length-1) + '/' + binary.length });
+      if (start) res.writeHead(206, { 'Content-Length': binary.length - start, 'Content-Range': 'bytes ' + start + '-' + (binary.length-1) + '/' + binary.length });
       res.end(binary.subarray(start));
     }
   });
@@ -126,7 +126,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       } finally { await page.close(); }
     });
     assert.equal(readFileSync(note, 'utf8'), saved);
-    for (const trial of ['halted', 'interrupted', 'corrupt', 'retry']) {
+    for (const trial of ['halted', 'corrupt', 'interrupted', 'retry']) {
       mode = trial;
       await session(app, async url => {
         const {call, download} = await updater(url);
@@ -154,7 +154,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       }
       assert.equal(readFileSync(note, 'utf8'), saved);
     }
-    assert.ok(requests.some(r => r.mode === 'corrupt' && r.start > 0), 'resume was not attempted');
+    assert.ok(requests.some(r => r.mode === 'retry' && r.start > 0), 'resume was not attempted');
     assert.equal(version(), 'Pilot Note 1.1.0');
     assert.equal(JSON.parse(readFileSync(state,'utf8')).phase, 'pending');
     await session(app, async url => {

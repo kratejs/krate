@@ -87,7 +87,7 @@ function install(mode, releases) {
   const note = join(data, 'note.txt');
   const opened = join(data, 'opened.txt');
   if (mode === 'read-failure') mkdirSync(note);
-  else writeFileSync(note, saved);
+  else if (mode !== 'missing-failure') writeFileSync(note, saved);
   if (mode === 'host-failure') mkdirSync(opened);
   return { home, program, state, note, opened, previous };
 }
@@ -181,12 +181,13 @@ async function trial(browser, mode, releases) {
     'served-only': [],
     'read-failure': [load],
     'host-failure': [load, opened],
+    'missing-failure': [load, opened, status],
     healthy: [load, opened, status, mark, load, opened, status],
     ordinary: [load, opened, status],
   };
   assert.deepEqual(calls, expected[mode], mode);
   const confirmations = calls.filter(fn => fn === mark).length;
-  if (mode !== 'read-failure') assert.equal(readFileSync(app.note, 'utf8'), saved);
+  if (!['read-failure', 'missing-failure'].includes(mode)) assert.equal(readFileSync(app.note, 'utf8'), saved);
   const phase = existsSync(app.state) ? json(app.state).phase : 'absent';
   const result = { mode, calls, confirmations, phase, errors };
   if (!['healthy', 'ordinary'].includes(mode)) {
@@ -202,7 +203,7 @@ async function trial(browser, mode, releases) {
     assert.deepEqual(after.failed, ['1.1.0']);
     assert.equal(digest(app.program), digest(releases['1.0.0']));
     assert.equal(execFileSync(app.program, ['--version'], opts).trim(), title + ' 1.0.0');
-    if (mode !== 'read-failure') assert.equal(readFileSync(app.note, 'utf8'), saved);
+    if (!['read-failure', 'missing-failure'].includes(mode)) assert.equal(readFileSync(app.note, 'utf8'), saved);
     result.rollback = { phase: after.phase, version: after.event.restored, excluded: after.failed };
   }
   return result;
@@ -254,12 +255,13 @@ try {
   const report = { platform: process.platform, arch: process.arch, version: json(join(pkg,'package.json')).version,
     cli: digest(cli), shell: digest(shell), chromium: browser.version(), trials: [] };
   try {
-    for (const mode of ['served-only','read-failure','host-failure','healthy','ordinary']) {
+    for (const mode of ['served-only','read-failure','host-failure','missing-failure','healthy','ordinary']) {
       report.trials.push(await trial(browser, mode, releases));
     }
     if (process.env.KRATE_PILOT_FEED === '1') {
       const { rehearse } = await import('./native-pilot-feed.mjs');
-      report.feed = await rehearse({project, fresh, cli, shell, template, key, session, environment, browser, saved, digest});
+      report.feed = await rehearse({ project, fresh, cli, shell, template, key, session, environment, browser, saved, digest });
+      if (mac) assert.equal(report.feed.installed, digest(releases['1.1.0']));
     }
   } finally { await browser.close(); }
   report.binaries = Object.fromEntries(Object.entries(releases).map(([version, file]) => [version, digest(file)]));

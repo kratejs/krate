@@ -9,14 +9,20 @@ export default function Note() {
   const [ready, setReady] = createSignal(false);
   let started = false;
   async function start() {
-    const value = await load();
+    const data = await load();
+    const value = data ?? '';
     setText(value);
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     const editor = document.getElementById('note') as HTMLInputElement;
-    if (!editor || editor.value !== value || !(await opened(value))) {
+    if (!editor || editor.value !== value || !(await opened(data))) {
       throw new Error('The saved note could not be verified');
     }
-    if ((await status()).unconfirmed) await markHealthy();
+    if ((await status()).unconfirmed) {
+      // A new installation may start empty. An upgrade of this pilot
+      // must be able to reopen the enrolled note, even when it is blank.
+      if (data === null) throw new Error('Saved note missing after update');
+      await markHealthy();
+    }
     setReady(true);
     setMessage('Ready');
   }
