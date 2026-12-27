@@ -12,10 +12,10 @@ import desktop
 import paired
 
 
-def observe(clock, operation):
+def observe(clock, operation, *options):
     if clock is None:
         return operation(), None
-    with subprocess.Popen([clock], stdout=subprocess.PIPE) as process:
+    with subprocess.Popen([clock, *options], stdout=subprocess.PIPE) as process:
         try:
             if process.stdout.readline() != b"ready\n":
                 raise RuntimeError("independent run loop did not start")
@@ -34,6 +34,7 @@ def main(folder, packages, clock, out):
         program, build = paired.prepare(Path(root) / "dry", folder, os.environ["CANDIDATE_SHA"], packages)
         report = dict(hardware=desktop.hardware(), build=build, trials=[])
         _, report["quiet_before"] = observe(clock, lambda: None)
+        _, report["queue_before"] = observe(clock, lambda: None, "--main-queue")
         for idle in (0, 5):
             for enabled in (False, True, True, False):
                 with desktop.launch(*program, "/list/", True) as (shell, trial):
@@ -51,6 +52,7 @@ def main(folder, packages, clock, out):
                     report["trials"].append(trial)
                     print(idle, enabled, paired.p95(trace["frame_intervals_ms"]), trace["skipped_slots"], flush=True)
                     out.write_text(json.dumps(report) + "\n", encoding="utf-8")
+        _, report["queue_after"] = observe(clock, lambda: None, "--main-queue")
         _, report["quiet_after"] = observe(clock, lambda: None)
         out.write_text(json.dumps(report) + "\n", encoding="utf-8")
 
