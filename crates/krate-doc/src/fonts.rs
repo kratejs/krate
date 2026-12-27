@@ -1,6 +1,9 @@
 //! Font setup: which installed families the generic families and well-known
 //! names resolve to.
 
+#[cfg(target_os = "macos")]
+pub(crate) mod han;
+
 use blitz_dom::FontContext;
 use parley::fontique::{
     Blob, Collection, CollectionOptions, FontInfoOverride, GenericFamily, Script, SourceCache,
@@ -157,7 +160,10 @@ pub(crate) fn installed() -> &'static Collection {
             system_fonts: true,
         });
         #[cfg(target_os = "macos")]
-        name_generics(&mut fonts, &MAC_UI);
+        {
+            name_generics(&mut fonts, &MAC_UI);
+            han::install(&mut fonts);
+        }
         fonts
     })
 }
@@ -179,6 +185,10 @@ pub fn build(config: &FontConfig) -> (FontContext, Resolver) {
         collection: collection.into(),
     };
     let c = &mut ctx.collection;
+    #[cfg(target_os = "macos")]
+    if config.system {
+        c.system_fallback = Some(han::fallback);
+    }
     // List markers are drawn with this font.
     c.register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);
     if !config.paths.is_empty() {

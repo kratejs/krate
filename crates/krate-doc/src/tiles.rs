@@ -838,6 +838,10 @@ pub fn replay(painter: &mut impl PaintScene, cmd: &RenderCommand, transform: Aff
             &c.shape,
             c.anti_aliasing,
         ),
+        #[cfg(target_os = "macos")]
+        RenderCommand::GlyphRun(c) if crate::fonts::han::is_native(&c.font_data) => {
+            glyphs::mac::draw_paths(painter, c, transform);
+        }
         RenderCommand::GlyphRun(c) => painter.draw_glyphs(
             &c.font_data,
             c.font_size,

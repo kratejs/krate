@@ -24,6 +24,17 @@ impl FontContext {
     }
 }
 
+// A platform renderer can supply a system fallback with native-only
+// outlines. This runs only after the requested families miss a cluster.
+#[cfg(target_os = "macos")]
+pub(crate) type SystemFallback = fn(
+    &fontique::QueryFont,
+    fontique::Attributes,
+    Option<&str>,
+    Option<FamilyId>,
+    f32,
+) -> Option<fontique::QueryFont>;
+
 /// Krate patch: a [`Collection`] with the families that `font-family` lists came to. Each text
 /// of a page asks for one of a few lists, and looking a name up makes a copy of it in lower case.
 ///
@@ -32,6 +43,8 @@ impl FontContext {
 #[derive(Default, Clone)]
 pub struct Fonts {
     collection: Collection,
+    #[cfg(target_os = "macos")]
+    pub system_fallback: Option<SystemFallback>,
     known: Vec<(FontFamily<'static>, Vec<FamilyId>)>,
 }
 
@@ -43,6 +56,8 @@ impl From<Collection> for Fonts {
         Self {
             collection,
             known: Vec::new(),
+            #[cfg(target_os = "macos")]
+            system_fallback: None,
         }
     }
 }

@@ -4,14 +4,17 @@
 #![allow(unsafe_code)]
 
 use super::{Face, Mask};
+use anyrender::{PaintScene, recording::GlyphRunCommand};
 use kurbo::Rect;
+use kurbo::{Affine, BezPath};
 use objc2_core_foundation::{CFArray, CFData, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextGetData, CGColorSpace, CGContext, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
+use objc2_core_graphics::{CGPath, CGPathElement, CGPathElementType};
 use objc2_core_text::{CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData};
-use skrifa::MetadataProvider;
+use skrifa::{FontRef, MetadataProvider, instance::NormalizedCoord};
 use std::{collections::HashMap, ptr::NonNull};
 
 #[derive(Default)]
@@ -36,15 +39,20 @@ fn descriptor(bytes: &[u8], index: u32) -> Option<CFRetained<CTFontDescriptor>> 
     list.get(index as usize)
 }
 
-fn sized(face: &Face<'_>, mut desc: CFRetained<CTFontDescriptor>) -> Option<CFRetained<CTFont>> {
+fn sized(
+    font: &FontRef<'_>,
+    coords: &[NormalizedCoord],
+    size: f32,
+    mut desc: CFRetained<CTFontDescriptor>,
+) -> Option<CFRetained<CTFont>> {
     // Core Text takes design coordinates. Undo the normalization used by
     // the shaper, including a possible non-linear avar mapping.
-    let axes = face.font.axes();
+    let axes = font.axes();
     if axes.len() > 16 {
         return None;
     }
     for (i, axis) in axes.iter().enumerate() {
-        let coord = face.coords.get(i).copied().unwrap_or_default();
+        let coord = coords.get(i).copied().unwrap_or_default();
         let t = coord.to_f32();
         let def = axis.default_value();
         let (mut low, mut high) = if t < 0.0 {
@@ -53,7 +61,7 @@ fn sized(face: &Face<'_>, mut desc: CFRetained<CTFontDescriptor>) -> Option<CFRe
             (def, axis.max_value())
         };
         let mut value = def + t * (high - low);
-        if face.font.table_data(skrifa::Tag::new(b"avar")).is_some() && t != 0.0 {
+        if font.table_data(skrifa::Tag::new(b"avar")).is_some() && t != 0.0 {
             let mut result = [Default::default(); 16];
             for _ in 0..20 {
                 axes.location_to_slice([(axis.tag(), value)], &mut result[..axes.len()]);
@@ -83,16 +91,36 @@ fn sized(face: &Face<'_>, mut desc: CFRetained<CTFontDescriptor>) -> Option<CFRe
         desc = unsafe { desc.copy_with_variation(&id, value as f64) };
     }
     // SAFETY: a live descriptor, finite point size and no custom matrix.
-    Some(unsafe { CTFont::with_font_descriptor(&desc, f64::from(face.size), std::ptr::null()) })
+    Some(unsafe { CTFont::with_font_descriptor(&desc, f64::from(size), std::ptr::null()) })
 }
 
 impl Fonts {
-    fn font(&mut self, face: &Face<'_>) -> Option<CFRetained<CTFont>> {
+    pub(super) fn bounds(&mut self, face: &Face<'_>, glyph: u32) -> Option<Rect> {
+        let font = self.font(face)?;
+        // SAFETY: The font is retained and the transform is the identity.
+        let path = unsafe { font.path_for_glyph(glyph.try_into().ok()?, std::ptr::null())? };
+        let rect = CGPath::bounding_box(Some(&path));
+        let x = rect.origin.x;
+        let y = -rect.origin.y;
+        let bounds = Rect::new(x, y - rect.size.height, x + rect.size.width + 1., y).expand();
+        (bounds.is_finite() && bounds.width() <= 1024. && bounds.height() <= 1024.)
+            .then_some(bounds)
+    }
+
+    pub(super) fn font(&mut self, face: &Face<'_>) -> Option<CFRetained<CTFont>> {
         if let Some(font) = self.fonts.get(&face.key) {
             return font.clone();
         }
         let bytes = face.data.data.data();
         let key = (face.data.data.id(), face.data.index);
+        if let Some(d) = crate::fonts::han::descriptor(face.data) {
+            let font = sized(&face.font, &face.coords, face.size, d);
+            if self.fonts.len() >= MAX_FACES {
+                self.fonts.clear();
+            }
+            self.fonts.insert(face.key, font.clone());
+            return font;
+        }
         if bytes.len() > MAX_BYTES {
             return None;
         }
@@ -110,7 +138,7 @@ impl Fonts {
             .descriptors
             .get(&key)?
             .clone()
-            .and_then(|d| sized(face, d));
+            .and_then(|d| sized(&face.font, &face.coords, face.size, d));
         if self.fonts.len() >= MAX_FACES {
             self.fonts.clear();
         }
@@ -288,4 +316,87 @@ pub(super) fn transfer(color: [u8; 4], how: super::TextRendering) -> std::sync::
         (color, how)
     };
     super::table(super::table_values(rgb, false)[1], settings)
+}
+
+// Rotations, strokes and large text go through the normal scene painter.
+// A native-only face needs Core Text to supply the outlines there too.
+pub(crate) fn draw_paths(painter: &mut impl PaintScene, cmd: &GlyphRunCommand, transform: Affine) {
+    let data = &cmd.font_data;
+    let Ok(face) = FontRef::from_index(data.data.data(), data.index) else {
+        return;
+    };
+    let coords: Vec<_> = cmd
+        .normalized_coords
+        .iter()
+        .map(|v| NormalizedCoord::from_bits(*v))
+        .collect();
+    let Some(font) =
+        crate::fonts::han::descriptor(data).and_then(|d| sized(&face, &coords, cmd.font_size, d))
+    else {
+        return;
+    };
+    for glyph in &cmd.glyphs {
+        let Ok(id) = glyph.id.try_into() else {
+            continue;
+        };
+        // SAFETY: font is retained, and a null transform requests the original path.
+        let Some(path) = (unsafe { font.path_for_glyph(id, std::ptr::null()) }) else {
+            continue;
+        };
+        let mut shape = BezPath::new();
+        // SAFETY: apply calls the function synchronously with this exclusive
+        // borrow. The callback does not retain the pointer or any CG elements.
+        unsafe {
+            CGPath::apply(
+                Some(&path),
+                std::ptr::from_mut(&mut shape).cast(),
+                Some(path_element),
+            )
+        };
+        let tr = transform
+            * cmd.transform
+            * Affine::translate((f64::from(glyph.x), f64::from(glyph.y)))
+            * cmd.glyph_transform.unwrap_or(Affine::IDENTITY);
+        match &cmd.style {
+            peniko::Style::Fill(fill) => painter.fill(
+                *fill,
+                tr,
+                cmd.brush.as_ref(),
+                None,
+                &shape,
+                cmd.anti_aliasing,
+            ),
+            peniko::Style::Stroke(stroke) => painter.stroke(
+                stroke,
+                tr,
+                cmd.brush.as_ref(),
+                None,
+                &shape,
+                cmd.anti_aliasing,
+            ),
+        }
+    }
+}
+
+unsafe extern "C-unwind" fn path_element(
+    info: *mut std::ffi::c_void,
+    element: NonNull<CGPathElement>,
+) {
+    use CGPathElementType as Kind;
+    // SAFETY: CGPathApply guarantees a live element and the documented
+    // point count for each kind. The context is the borrowed destination.
+    let out = unsafe { &mut *info.cast::<BezPath>() };
+    let el = unsafe { element.as_ref() };
+    let p = |i| {
+        let point = unsafe { *el.points.as_ptr().add(i) };
+        (point.x, -point.y)
+    };
+    match el.r#type {
+        Kind::MoveToPoint => out.move_to(p(0)),
+        Kind::AddLineToPoint => out.line_to(p(0)),
+        Kind::AddQuadCurveToPoint => out.quad_to(p(0), p(1)),
+        Kind::AddCurveToPoint => out.curve_to(p(0), p(1), p(2)),
+        Kind::CloseSubpath => out.close_path(),
+        _ => {}
+    }
 }

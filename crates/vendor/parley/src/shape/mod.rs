@@ -64,6 +64,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
         return;
     }
 
+    #[cfg(target_os = "macos")]
+    let system_fallback = fcx.collection.system_fallback;
     let mut fq = fcx.collection.to_ask().query(&mut fcx.source_cache);
 
     let mut out_of_flow_box_iter = inline_boxes
@@ -178,7 +180,13 @@ pub(crate) fn shape_text<'a, B: Brush>(
         })
     };
 
-    let font_selector = FontSelector::new(&mut fq, rcx, styles);
+    let font_selector = FontSelector::new(
+        &mut fq,
+        rcx,
+        styles,
+        #[cfg(target_os = "macos")]
+        system_fallback,
+    );
 
     scx.shape_text(
         text,
@@ -261,6 +269,10 @@ enum LastResortFont {
 
 struct FontSelector<'a, 'b, B: Brush> {
     query: &'b mut Query<'a>,
+    #[cfg(target_os = "macos")]
+    system_fallback: Option<crate::font::SystemFallback>,
+    #[cfg(target_os = "macos")]
+    native: Option<QueryFont>,
     fonts_id: Option<usize>,
     rcx: &'a ResolveContext,
     styles: &'a [ResolvedStyle<B>],
@@ -283,11 +295,16 @@ impl<'a, 'b, B: Brush> FontSelector<'a, 'b, B> {
         query: &'b mut Query<'a>,
         rcx: &'a ResolveContext,
         styles: &'a [ResolvedStyle<B>],
+        #[cfg(target_os = "macos")] system_fallback: Option<crate::font::SystemFallback>,
     ) -> Self {
         let attrs = fontique::Attributes::default();
 
         Self {
             query,
+            #[cfg(target_os = "macos")]
+            system_fallback,
+            #[cfg(target_os = "macos")]
+            native: None,
             fonts_id: None,
             rcx,
             styles,
@@ -427,6 +444,25 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                 fontique::QueryStatus::Continue
             }
         });
+
+        #[cfg(target_os = "macos")]
+        if _segment.script.to_bytes() == *b"Hani"
+            && let Some(fallback) = self.system_fallback
+            && let Some(font) = selected_font
+            && let Some(stack) = self.rcx.stack(self.styles[style_index as usize].font_family)
+            && !stack.contains(&font.family.0)
+            && let Some(native) = fallback(
+                font,
+                self.attrs,
+                _options.language.as_ref().map(|l| l.as_str()),
+                stack.first().copied(),
+                _options.point_size,
+            )
+            && let Some(map) = native.charmap()
+            && cluster.calculate_coverage(|c| map.map(c).is_some_and(|g| g != 0)).is_complete()
+        {
+            selected_font = Some(self.native.insert(native));
+        }
 
         selected_font.map(|font| FontInstanceRef {
             data: &font.blob,

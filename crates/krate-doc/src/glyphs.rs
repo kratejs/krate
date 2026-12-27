@@ -10,7 +10,7 @@
 //! other run is drawn as an image in its place among the commands.
 
 #[cfg(target_os = "macos")]
-mod mac;
+pub(crate) mod mac;
 
 use anyrender::recording::{GlyphRunCommand, RenderCommand};
 use anyrender::{Paint, PaintScene};
@@ -392,6 +392,11 @@ impl Cache {
 
     /// `None` for a glyph with no ink.
     fn make(&mut self, face: &Face, glyph: u32, phase: u8) -> Option<Mask> {
+        #[cfg(target_os = "macos")]
+        if crate::fonts::han::is_native(face.data) {
+            let bounds = self.native.bounds(face, glyph)?;
+            return self.native.mask(face, glyph, phase, bounds);
+        }
         let outlines = face.font.outline_glyphs();
         let outline = outlines.get(GlyphId::new(glyph))?;
         let location = LocationRef::new(&face.coords);
@@ -572,6 +577,12 @@ fn run(
         embolden,
         lcd: lcd.is_some(),
     };
+    #[cfg(target_os = "macos")]
+    if crate::fonts::han::is_native(face.data)
+        && (face.lcd || face.embolden != 0. || face.skew != 0. || cache.native.font(&face).is_none())
+    {
+        return None;
+    }
     let mut out = Run {
         glyphs: Vec::with_capacity(cmd.glyphs.len()),
         ink: Box2 {

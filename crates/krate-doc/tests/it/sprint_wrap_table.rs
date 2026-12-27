@@ -317,3 +317,42 @@ fn returning_a_header_to_normal_flow_rebuilds_the_table() {
     }
     assert_eq!(rect(&doc, "tbody"), [5.0, 38.0, 290.0, 61.0]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn han_fallback_respects_language_and_explicit_faces() {
+    for scale in [1., 2.] {
+        let doc = scaled_page(
+            "<!doctype html><style>body{margin:0}div{font:20px/32px Arial,sans-serif;width:120px}\
+             #named{font-family:'Heiti SC'}</style>\
+             <div lang=zh-CN id=zh>中文排版测试中文排版测试</div>\
+             <div lang=zh-TW id=tc>中文排版測試中文排版測試</div>\
+             <div lang=zh-CN id=named>中文排版测试中文排版测试</div>\
+             <div lang=ja id=ja>東京大阪東京大阪東京大阪</div>",
+            scale,
+        );
+        // With the system's PingFang tracking six Han characters exceed
+        // 120 CSS pixels. Named Heiti and Japanese kana/kanji stay full-em.
+        for (selector, lines) in [("#zh", 3.), ("#tc", 3.), ("#named", 2.), ("#ja", 2.)] {
+            assert_eq!(rect(&doc, selector)[3], 32. * lines, "{selector} at {scale}x");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_han_glyphs_survive_transforms_and_direction_changes() {
+    for style in ["", "transform:rotate(13deg)", "font-style:italic", "writing-mode:vertical-rl"] {
+        for scale in [1., 2.] {
+            let mut doc = scaled_page(
+                &format!("<!doctype html><style>body{{margin:60px;background:white}}\
+                   div{{font:28px/40px Arial;width:140px;height:140px;color:black;{style}}}</style>\
+                   <div lang=zh-CN>城市风景</div>"),
+                scale,
+            );
+            let image = doc.render_viewport();
+            let ink = image.rgba.as_chunks::<4>().0.iter().filter(|p| p[0] < 150 && p[3] > 0).count();
+            assert!(ink > 150, "missing glyphs for {style:?} at {scale}x ({ink})");
+        }
+    }
+}
