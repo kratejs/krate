@@ -150,7 +150,11 @@ def capture(proc, hwnd, n, path):
         image.save(path)
         return image
 
-    return wait(proc, frame, 'no rendered note at ' + str(path))
+    try:
+        return wait(proc, frame, 'no rendered note at ' + str(path))
+    except RuntimeError:
+        ImageGrab.grab(bbox=bounds).save(path.with_suffix('.failed.png'))
+        raise
 
 
 def accessibility(hwnd):
@@ -250,7 +254,9 @@ def run(exe, backend, home, env, phase, row):
     check(row['submit_us'], 'no successful presentation')
     if backend == 'gpui':
         row['adapter'] = next(line for line in trace.splitlines() if 'gpui d3d11 adapter=' in line)
-        row['physical_gpu'] = 'unverified' if 'software=true' in row['adapter'] else 'hardware adapter reported'
+        row['physical_gpu'] = 'unverified on hosted Windows'
+        if 'Microsoft Basic Render Driver' in row['adapter'] or 'software=true' in row['adapter']:
+            row['physical_gpu'] = 'unverified, software adapter'
     print(label, 'submit_us', row['submit_us'], 'idle', row['idle_working_set_bytes'])
 
 
@@ -299,17 +305,26 @@ def main():
                         'No physical DPI switch, IME candidate UI or screen reader speech test.')
     try:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            # Windows TEMP can contain an 8.3 alias. The extraction check
+            # compares a resolved executable with its parent directory.
+            root = Path(temp).resolve()
             selection(root)
+            failures = []
             for backend in ['cpu', 'gpui']:
-                exe, row = build(root, backend)
-                report[backend] = row
-                home = root / ('profile-' + backend)
-                env = install.environment(home)
-                env['KRATE_PRESENT_TRACE'] = '1'
-                for phase in ('edit', 'reopen'):
-                    row[phase] = {}
-                    run(exe, backend, home, env, phase, row[phase])
+                try:
+                    exe, row = build(root, backend)
+                    report[backend] = row
+                    home = root / ('profile-' + backend)
+                    env = install.environment(home)
+                    env['KRATE_PRESENT_TRACE'] = '1'
+                    for phase in ('edit', 'reopen'):
+                        row[phase] = {}
+                        run(exe, backend, home, env, phase, row[phase])
+                except Exception as exc:
+                    report.setdefault(backend, {})['failure'] = str(exc)
+                    failures.append(exc)
+            if failures:
+                raise ExceptionGroup('note package checks', failures)
             check(report['cpu']['source'] == report['gpui']['source'], 'fixture drift')
             compare(report)
             for backend in ['cpu', 'gpui']:

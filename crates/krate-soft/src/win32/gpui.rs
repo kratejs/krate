@@ -65,9 +65,15 @@ impl Picture {
             .map_err(unavailable)?;
         if std::env::var_os("KRATE_RENDERER_TRACE").as_deref() == Some("1".as_ref()) {
             let specs = renderer.gpu_specs().map_err(unavailable)?;
+            // Basic Render Driver can report a zero DXGI software flag on
+            // Windows Server. Preserve the adapter name for diagnostics.
+            let software = specs.is_software_emulated
+                || specs
+                    .device_name
+                    .eq_ignore_ascii_case("Microsoft Basic Render Driver");
             eprintln!(
                 "krate: gpui d3d11 adapter={:?} software={} driver={:?} version={:?}",
-                specs.device_name, specs.is_software_emulated, specs.driver_name, specs.driver_info
+                specs.device_name, software, specs.driver_name, specs.driver_info
             );
         }
         Ok(Self {
