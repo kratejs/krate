@@ -1,7 +1,7 @@
 name: Native desktop probes
 on:
   push:
-    branches: [qa/native-desktop-probes]
+    branches: [qa/native-desktop-probes, qa/native-sprint-3-followups]
 
 permissions:
   contents: read
@@ -159,6 +159,20 @@ jobs:
           grep -Fq 'test sprint_wrap_table::thai_wraps_between_words_without_spaces ... ok' desktop-evidence/thai.log
           if grep -Fq 'No segmentation model for complex script' desktop-evidence/thai.log; then exit 1; fi
 
+      - name: Check Thai system UI wrapping against the named face
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: |
+          cargo test --locked -p krate-doc --test it -- sprint_wrap_table::thai_system_ui_wraps_differently_from_named_thonburi --exact | tee desktop-evidence/thai-ui.log
+          grep -Fq 'test sprint_wrap_table::thai_system_ui_wraps_differently_from_named_thonburi ... ok' desktop-evidence/thai-ui.log
+
+      - name: Verify initial cleanup under redraws
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          cargo test --locked -p krate-native-renderer --lib -- initial_trim_waits_only_ only_an_active_watched_ | tee desktop-evidence/trim.log
+          grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' desktop-evidence/trim.log
+
       - name: Verify document keyboard modifiers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
@@ -215,6 +229,24 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display bash -ec 'node scripts/native-runtime.mjs "$1" packages > desktop-evidence/runtime.json' _ "$dir"
           test -s desktop-evidence/runtime.json
+
+      - name: Compare the desktop keyboard fixture with Chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          # Use in-process AppKit events on hosted Macs. This exercise checks
+          # the debug test shell and leaves the dry-run binary tests separate.
+          exe=
+          display=()
+          case "$RUNNER_OS" in
+            macOS) export KRATE_KEYBOARD_APPKIT=1 ;;
+            Windows) exe=.exe ;;
+            Linux) display=(crates/krate-native-platform/tests/on-display.sh) ;;
+          esac
+          mkdir -p debug-package/bin
+          cp "target/debug/krate-rs$exe" "debug-package/bin/krate$exe"
+          cp "target/debug/krate-shell-native$exe" debug-package/bin/
+          "${display[@]}" node scripts/native-keyboard-note.mjs debug-package desktop-evidence/keyboard
 
       - name: Set up Go for the Mac Tasks host
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
