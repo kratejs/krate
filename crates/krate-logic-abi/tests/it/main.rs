@@ -192,7 +192,8 @@ fn a_script_with_only_a_text_has_an_address() {
 /// at its end, and `VERSION` with it.
 #[test]
 fn numbers_stay() {
-    assert_eq!(VERSION, 7);
-    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 127));
+    assert_eq!(VERSION, 8);
+    assert_eq!((HostOp::ALL[0], HostOp::ALL.len()), ("node_type", 128));
+    assert_eq!(&HostOp::ALL[126..], &["show_picker", "svg_text_metrics"]);
     assert_eq!((LogicOp::ALL[0], LogicOp::ALL.len()), ("open", 17));
 }
