@@ -431,7 +431,8 @@ impl Host for DocHost {
             if anchor == Some(node) {
                 anchor = sibling(doc, node, 1, false);
             }
-            let nodes: Vec<NodeId> = if node_type(doc, node) == 11 {
+            let fragment = node_type(doc, node) == 11;
+            let nodes: Vec<NodeId> = if fragment {
                 // Taken at once: one by one, each looks for its place.
                 doc.get_node_mut(node)
                     .map(|n| n.children.drain(..).collect())
@@ -440,7 +441,11 @@ impl Host for DocHost {
                 vec![node]
             };
             if !nodes.is_empty() {
+                let detach = !fragment && d::parent(doc, node).is_some();
                 let mut m = doc.mutate();
+                if detach {
+                    m.prepare_dom_move(node);
+                }
                 match anchor {
                     Some(a) => m.insert_nodes_before(a, &nodes),
                     None => m.append_children(parent, &nodes),

@@ -587,3 +587,24 @@ fn gradient_dither_respects_transparency_and_conic_seams() {
     check(&sweep, 63, 0, [253, 0, 2], 1);
     check(&sweep, 64, 63, [0, 129, 126], 1);
 }
+
+#[test]
+fn conic_centres_resolve_lengths_in_css_pixels_before_scaling() {
+    for scale in [1., 1.5, 2.] {
+        for ramp in ["conic-gradient", "repeating-conic-gradient"] {
+            let render = |at: &str| {
+                image(
+                    &format!("background:{ramp}(at {at},red 0deg 30deg,lime 30deg 90deg)"),
+                    scale,
+                )
+            };
+            let percent = render("25% 75%");
+            for at in ["32px 48px", "calc(50% - 32px) calc(50% + 16px)"] {
+                assert!(
+                    render(at).rgba == percent.rgba,
+                    "{ramp} at {at} with scale {scale}"
+                );
+            }
+        }
+    }
+}

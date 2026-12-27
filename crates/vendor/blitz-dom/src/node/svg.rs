@@ -1,5 +1,7 @@
 //! SVG image data and CSS intrinsic sizing for SVG.
 
+use crate::NodeId;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use usvg::roxmltree;
@@ -66,6 +68,8 @@ impl SvgIntrinsicDimensions {
     }
 }
 
+type TextBoxes = HashMap<NodeId, (usvg::Rect, usvg::Transform)>;
+
 /// A parsed SVG image.
 ///
 /// usvg always resolves the root `<svg>` to a concrete [`usvg::Tree::size`],
@@ -80,6 +84,8 @@ pub struct SvgImageData {
     pub tree: Arc<usvg::Tree>,
     /// The dimensions declared on the root `<svg>` element.
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
+    /// Shaped boxes of inline text before the SVG viewport is applied.
+    pub(crate) text_boxes: Option<Arc<TextBoxes>>,
 }
 
 impl SvgImageData {
@@ -110,7 +116,28 @@ impl SvgImageData {
         Ok(Self {
             tree: Arc::new(tree),
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
+            text_boxes: None,
         })
+    }
+
+    /// usvg keeps text in document order, but can omit hidden, empty or
+    /// unshapable labels. In that case we cannot safely identify anonymous
+    /// nodes. Do not change the source with synthetic ids that affect CSS.
+    pub(crate) fn index_text(&mut self, labels: Vec<NodeId>) {
+        fn visit(group: &usvg::Group, boxes: &mut Vec<(usvg::Rect, usvg::Transform)>) {
+            for node in group.children() {
+                match node {
+                    usvg::Node::Group(g) => visit(g, boxes),
+                    usvg::Node::Text(t) => boxes.push((t.bounding_box(), t.abs_transform())),
+                    _ => {}
+                }
+            }
+        }
+        let mut boxes = Vec::with_capacity(labels.len());
+        visit(self.tree.root(), &mut boxes);
+        if labels.len() == boxes.len() {
+            self.text_boxes = Some(Arc::new(labels.into_iter().zip(boxes).collect()));
+        }
     }
 
     /// The intrinsic width in CSS px, present only when the root `<svg>`

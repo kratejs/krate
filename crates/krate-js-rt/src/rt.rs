@@ -59,6 +59,7 @@ impl FnKind {
 
 pub struct FnInfo {
     pub name: &'static str,
+    pub(crate) source: Option<&'static str>,
     code: Fast,
     slow: Option<Code>,
     pub len: u8,
@@ -71,6 +72,7 @@ impl FnInfo {
     pub const fn new(name: &'static str, code: Code, len: u8, kind: FnKind) -> Self {
         FnInfo {
             name,
+            source: None,
             code: forward,
             slow: Some(code),
             len,
@@ -82,11 +84,18 @@ impl FnInfo {
     pub const fn fast(name: &'static str, code: Fast, len: u8, kind: FnKind) -> Self {
         FnInfo {
             name,
+            source: None,
             code,
             slow: None,
             len,
             kind,
             quiet: false,
+        }
+    }
+    pub const fn with_source(self, source: &'static str) -> Self {
+        FnInfo {
+            source: Some(source),
+            ..self
         }
     }
     pub const fn quiet(self) -> Self {

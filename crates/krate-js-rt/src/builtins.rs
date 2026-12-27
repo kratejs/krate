@@ -1914,6 +1914,9 @@ static FUNCTION: List = methods! {
         Ok(f)
     };
     "toString" 0 |cx, this, _| {
+        if let Some(source) = this.obj().and_then(Obj::func).and_then(|f| f.source) {
+            return Ok(cx.str(source));
+        }
         let name = match cx.get_atom(this, cx.names.name)? { V::Str(s) => s.utf8().into_owned(), _ => String::new() };
         Ok(cx.str(&format!("function {name}() {{ [native code] }}")))
     };

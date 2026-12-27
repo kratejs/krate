@@ -1808,6 +1808,125 @@ impl Node {
         self.hit_inner(x, y, scale, &mut None)
     }
 
+    // Krate patch: hit testing adjacent inline fragments differs from caret placement.
+    // A CSS pixel starting at x can overlap the next fragment even when the
+    // point itself is in the previous cluster. The later fragment wins.
+    fn across_inline_space(
+        &self,
+        text: &super::TextLayout,
+        left: Cluster<'_, super::TextBrush>,
+        x: f32,
+        y: f32,
+    ) -> Option<NodeId> {
+        use crate::layout::inline::strut::JOINER_STR;
+        use style::computed_values::pointer_events::T as PointerEvents;
+        use style::computed_values::visibility::T as Visibility;
+
+        let before = left.style().brush.id;
+        if before == self.id && !left.is_space_or_nbsp() {
+            return None;
+        }
+        let mut right = left.next_visual()?;
+        // A padding strut ends with a zero-width word joiner.
+        if right.advance() == 0.0 && text.text.get(right.text_range())? == JOINER_STR {
+            right = right.next_visual()?;
+        }
+        let after = right.style().brush.id;
+        if before == after
+            || left.path().line_index() != right.path().line_index()
+            || left.is_rtl()
+            || right.is_rtl()
+            || left.advance() <= 0.0
+            || right.advance() <= 0.0
+        {
+            return None;
+        }
+        // Only a standalone space between inlines is a separate fragment.
+        // Leave spaces inside a longer run and hanging spaces to Parley.
+        let (space, inline, other) = if before == self.id {
+            (left, after, left.previous_visual()?)
+        } else if after == self.id && right.is_space_or_nbsp() {
+            (right, before, right.next_visual()?)
+        } else {
+            return None;
+        };
+        if text.text.get(space.text_range())? != " "
+            || other.style().brush.id == self.id
+            || other.is_rtl()
+            || text.layout.is_rtl()
+            || space.path().line_index() != other.path().line_index()
+            || space.is_end_of_line()
+        {
+            return None;
+        }
+        let scale = text.layout.scale();
+        let root = self.primary_styles()?;
+        if root.writing_mode.is_vertical()
+            || root.clone_white_space_collapse() != WhiteSpaceCollapse::Collapse
+            || root.clone_pointer_events() == PointerEvents::None
+            || root.clone_visibility() != Visibility::Visible
+        {
+            return None;
+        }
+        // Neither the box nor a wrapper may be positioned independently.
+        // A strut can also contain a margin, outside the hittable box.
+        let mut item = self.tree().get(inline)?;
+        while item.id != self.id {
+            let style = item.primary_styles()?;
+            if !item.is_non_atomic_inline()
+                || style.clone_position() != Position::Static
+                || style.clone_pointer_events() == PointerEvents::None
+                || style.clone_visibility() != Visibility::Visible
+                || item
+                    .inline_box_sides(self.unrounded_layout().content_box_width())
+                    .is_some_and(|s| s.start_margin != 0.0 || s.end_margin != 0.0)
+            {
+                return None;
+            }
+            item = self.tree().get(item.parent?)?;
+        }
+        // Require a shared baseline and a hit inside both text fragments.
+        // Use the same CSS-pixel font metrics as inline_fragment_boxes.
+        let line = right.line();
+        for c in [left, right] {
+            let (baseline, font) = line.span_geometry(c.style_index())?;
+            let dy = y - baseline / scale;
+            if baseline != line.metrics().baseline
+                || dy < -(font.ascent / scale).round()
+                || dy >= (font.descent / scale).round()
+            {
+                return None;
+            }
+        }
+        // Reserve whole layout units for completed spans as we do in
+        // inline/pretty.rs. Padding is a measured object with its own width.
+        let unit = scale / 64.0;
+        let mut style = None;
+        let mut width = 0.0f32;
+        for run in line.runs() {
+            if run.is_rtl() {
+                return None;
+            }
+            for c in run.visual_clusters() {
+                let value = text.text.get(c.text_range())?;
+                if value == JOINER_STR {
+                    continue;
+                }
+                if style.is_some_and(|s| s != c.style_index()) || value == "\u{fffc}" {
+                    width = (width / unit).next_down().ceil() * unit;
+                }
+                if c.text_range().start == right.text_range().start {
+                    let origin = line.metrics().offset + line.metrics().inline_min_coord;
+                    let edge = (origin + width) / scale + text.content_box_subpixel_offset.x;
+                    return (x + 1.0 > edge.round()).then_some(after);
+                }
+                style = (value != "\u{fffc}").then_some(c.style_index());
+                width += c.advance();
+            }
+        }
+        None
+    }
+
     /// Krate patch: whether a point of the border box is in what `overflow` hides.
     fn cuts_off(&self, x: f32, y: f32) -> bool {
         use style::values::computed::Overflow;
@@ -2076,7 +2195,9 @@ impl Node {
                     && let Some((cluster, _side)) =
                         Cluster::from_point_exact(layout, advance * scale, block * scale)
                 {
-                    let node_id = cluster.style().brush.id;
+                    let node_id = self
+                        .across_inline_space(ild, cluster, advance, block)
+                        .unwrap_or(cluster.style().brush.id);
                     if let Some(text_node) = self.tree().get(node_id)
                         && !text_node.primary_styles().is_some_and(|style| {
                             style.clone_pointer_events() == PointerEvents::None

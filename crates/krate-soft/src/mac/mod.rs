@@ -194,6 +194,12 @@ impl Kit {
         let Some(app) = self.app.get() else { return };
         let mut next = app.turn();
         for window in self.windows() {
+            // AppKit can change the flag after the command returns without
+            // sending either the Dock or the occlusion notification.
+            window.check_minimized();
+            if let Some(at) = window.next_minimize_check() {
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
             let mut at = window.pace();
             if matches!(at, Pace::At(at) if at <= Instant::now()) {
                 window.paint(self);
@@ -256,9 +262,10 @@ impl Host for Kit {
         self.tell(id, WindowEvent::Gone);
     }
 
-    fn visible_changed(&self, id: WindowRef, visible: bool) {
+    fn visible_changed(&self, id: WindowRef, _: bool) {
         if let Some(window) = self.window(id) {
-            window.minimized_changed(self, !visible);
+            // A late Dock callback may belong to an earlier command.
+            window.check_minimized();
         }
     }
 

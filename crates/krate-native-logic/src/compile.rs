@@ -635,10 +635,13 @@ impl<'c, 'a> Compiler<'c, 'a> {
         kind: &str,
         body: impl FnOnce(&mut Self) -> String,
     ) -> String {
+        let source = self.a.fns[fid].source.map_or_else(String::new, |span| {
+            format!(".with_source({})", rust_str(span.source_text(self.source)))
+        });
         if let Some(Port::Whole(port)) = self.ports.get(&fid) {
             let _ = writeln!(
                 self.out,
-                "fn f{fid}<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{\nkrate_js_rt::direct::{port}(cx, cx.module(&MOD), this, args)\n}}\nstatic F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind});",
+                "fn f{fid}<'g>(cx: Cx<'g>, _: &[V<'g>], this: V<'g>, args: &[V<'g>]) -> R<'g> {{\nkrate_js_rt::direct::{port}(cx, cx.module(&MOD), this, args)\n}}\nstatic F{fid}: FnInfo = FnInfo::new({}, f{fid}, {params}, FnKind::{kind}){source};",
                 rust_str(name)
             );
             return format!("F{fid}");
@@ -779,7 +782,7 @@ impl<'c, 'a> Compiler<'c, 'a> {
         };
         let _ = writeln!(
             w,
-            "static F{fid}: FnInfo = FnInfo::fast({}, c{fid}, {params}, FnKind::{kind}){quiet};",
+            "static F{fid}: FnInfo = FnInfo::fast({}, c{fid}, {params}, FnKind::{kind}){quiet}{source};",
             rust_str(name)
         );
         self.out.push_str(&w);

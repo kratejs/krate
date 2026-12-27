@@ -708,6 +708,24 @@ cover it.
   document tests in `svg_fonts.rs`.
 - Upstreamable: yes.
 
+### 36a. Viewport rectangles of inline SVG text
+
+- `blitz-dom/src/mutator.rs` preserves the editor during a compiled
+  `moveBefore`. Both forms of DOM insertion reset scroll offsets.
+  Ordinary insertion blurs the active control before reparenting.
+- `blitz-dom/src/layout/construct.rs` and `node/svg.rs` associate the text
+  boxes shaped by usvg with the DOM nodes in document order. An inline
+  SVG otherwise has only one layout box for the whole image.
+  A failed parse keeps the last image for painting and discards its
+  text index until a successful parse can rebuild it.
+- In `document.rs`, `get_transformed_bounding_rect` maps their corners from
+  SVG user units through the SVG viewport and CSS transforms.
+- Only whole `<text>` elements with one rendered text node per source
+  element and the default object fit are covered. SVGs with instances
+  or markers retain the old behavior. Local `getBBox` coordinates and
+  text advances need separate support.
+- Reproduced by the document tests in `svg_geometry.rs`.
+
 ### 37. Key bindings of macOS
 
 - What: `blitz-dom` `events/keyboard.rs` (`set_key_commands`,
@@ -1217,6 +1235,8 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
 
 - `blitz-paint` calculates gradient geometry per tile and normalizes omitted,
   decreasing and out-of-range stops, repeating phases and interpolation.
+  Conic centres resolve lengths and percentages in CSS pixels before
+  the result is scaled to device pixels, as radial centres do.
   Background layers blend in an isolated group. A drop shadow with no
   colour uses the current text colour. The document tile painter converts
   luminance masks to coverage. It also applies an ordered dither to
@@ -1279,6 +1299,11 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   fractional advances. Table construction gives adjacent out-of-flow
   children an anonymous cell so their row contributes border spacing
   and collapsed edges. See `sprint_wrap_table.rs`.
+- `blitz-dom` tests the next fragment when a CSS pixel overlaps a
+  standalone collapsed space and a static inline on the same horizontal
+  left-to-right line. It uses the shared baseline, font bounds and the
+  completed spans' advances. The original cluster positions still drive
+  caret placement and selection. See `sprint_wrap_table.rs`.
 
 ### 82. Vertical and sideways flow
 

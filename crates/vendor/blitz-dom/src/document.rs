@@ -2996,6 +2996,48 @@ impl BaseDocument {
         })
     }
 
+    /// The SVG renderer shapes text inside the outer image. Apply its transforms
+    /// to the four original corners before projecting through CSS ancestors.
+    #[cfg(feature = "svg")]
+    fn svg_text_corners(&self, node: &Node) -> Option<(NodeId, [kurbo::Point; 4])> {
+        use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
+
+        let e = node.element_data()?;
+        if e.name.ns != markup5ever::ns!(svg) || e.name.local.as_str() != "text" {
+            return None;
+        }
+        let mut root = self.get_node(node.parent?)?;
+        let svg = loop {
+            if let Some(ImageData::Svg(svg)) = root.element_data()?.image_data() {
+                break svg;
+            }
+            root = self.get_node(root.parent?)?;
+        };
+        let &(r, transform) = svg.text_boxes.as_ref()?.get(&node.id)?;
+        if root.primary_styles()?.clone_object_fit() != ObjectFit::Fill {
+            return None;
+        }
+        let (pos, layout) = self.border_box_geometry(root.id);
+        let (w, h) = (layout.content_box_width(), layout.content_box_height());
+        if w <= 0.0 || h <= 0.0 || svg.intrinsic_dimensions.degenerate_view_box {
+            return None;
+        }
+        let t = svg.viewport_transform(w, h).pre_concat(transform);
+        let affine = kurbo::Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from));
+        let scroll = self.viewport_scroll();
+        let offset = kurbo::Vec2::new(
+            f64::from(pos.x + layout.border.left + layout.padding.left) - scroll.x,
+            f64::from(pos.y + layout.border.top + layout.padding.top) - scroll.y,
+        );
+        let corners = [
+            (r.left(), r.top()), (r.right(), r.top()),
+            (r.left(), r.bottom()), (r.right(), r.bottom()),
+        ];
+        Some((root.id, corners.map(|(x, y)| {
+            affine * kurbo::Point::new(x.into(), y.into()) + offset
+        })))
+    }
+
     /// Krate patch: `get_client_bounding_rect` with the transforms of the node
     /// and of its ancestors applied, which is what `getBoundingClientRect`
     /// returns in a browser: the bounding box of the transformed border box.
@@ -3017,6 +3059,12 @@ impl BaseDocument {
             kurbo::Point::new(rect.x + rect.width, rect.y + rect.height),
         ];
         let mut transformed = false;
+        #[cfg(feature = "svg")]
+        if let Some((root, points)) = self.svg_text_corners(node) {
+            current = Some(root);
+            corners = points;
+            transformed = true;
+        }
         while let Some(id) = current {
             let ancestor = &self.nodes[id];
             if let Some(t) = ancestor.transform().as_deref() {

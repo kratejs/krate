@@ -4,6 +4,23 @@
 use crate::rust;
 
 #[test]
+fn only_functions_read_as_source_keep_their_text() {
+    let o = rust(
+        "export const show = () => f['toString'](); function f() { /* source */ } \
+         export function other(f) { return f.toString() }",
+    );
+    assert!(
+        o.code
+            .contains(r#".with_source("function f() { /* source */ }")"#)
+    );
+    assert_eq!(o.code.matches(".with_source(").count(), 1);
+    let o = rust("export const text = (x => x + 1).toString();");
+    assert!(o.code.contains(r#".with_source("x => x + 1")"#));
+    let o = rust("let f = () => 1; f = () => 2; export const t = f.toString();");
+    assert!(!o.code.contains(".with_source("));
+}
+
+#[test]
 fn early_reads_are_checked() {
     let o = rust("export function f() { x; let x = 1; return x }");
     assert!(o.code.contains("cx.ready("), "{}", o.code);

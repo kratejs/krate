@@ -38,4 +38,12 @@ const link = (rel, href, name) => {
   document.body.appendChild(data);
   await rest();
   console.log(document.currentScript, data.isConnected);
+  // A provider writes the source of a function into a script it creates.
+  // Inspect the text before connecting the element to the document.
+  var set = value => { /* keep */ document.title = value; };
+  const inline = document.createElement('script');
+  inline.textContent = `(${set.toString()})("dark")`;
+  console.log(inline.textContent);
+  set.toString = () => 'override';
+  console.log(set.toString(), Array.isArray.toString().includes('[native code]'));
 })();

@@ -15,8 +15,11 @@ the hosted checks on the earlier revision.
 
 - Mixed-font case 2389 now breaks at the same word as Chromium at 253,
   254 and 255 CSS px. All 1,200 pretty, 1,200 balanced and 420 padded
-  samples agreed. In the link probe 124 of 156 hits agreed. All 32
-  differences were within one CSS px of an edge.
+  samples agreed. Link hits rose from 124 to 154 of 156 at both 1× and
+  2× after accounting for the next fragment at a standalone space. The
+  two remaining queries start at x = −0.1, outside the native viewport.
+  At each scale 3,949 of 52,224 additional probes changed to agree with
+  Chromium. No earlier match was lost in these samples.
 - All 72 header rectangles and inner widths matched. The same set now
   has 72 matching body layouts, up from 18. All 648 cell hits agreed.
   The document tests in `sprint_wrap_table.rs` cover the reduced cases.
@@ -39,6 +42,12 @@ the hosted checks on the earlier revision.
   gradient interiors differed by at most one level at 0, 1, 127, 384
   and 700 CSS px of scroll in both schemes. Each engine preserved its
   own pattern at matching document coordinates.
+- Conic centres now resolve lengths and percentages in CSS pixels.
+  The `chromium_css` test compares lengths, percentages and mixed
+  `calc()` positions at 1×, 1.5× and 2×. On 144 additional conic tiles
+  at 2×, pixels differing from Chromium by more than one channel level
+  fell from 4,816,470 to 12,319. Both original gradient grids stayed
+  byte-identical, including the two open 2× differences above.
 - QuickJS and compiled editing each matched 247 of 252 unchanged
   recordings with Mac shortcuts. Measuring the interval from the last
   delivered press fixed duplicate selection during slow target lookup.
@@ -47,6 +56,12 @@ the hosted checks on the earlier revision.
   The two editor drops, link drag, Tab traversal and raw undo keys
   remain different. Run `node --test crates/krate-script/tools/scriptdiff/editing/press.test.mjs`
   to check the driver independently.
+- Compiled scripts preserve function text for a direct `toString` read
+  on a function expression or a name with one known function. The theme
+  provider produced the same startup script as QuickJS in two local
+  replays. The loader still reports that a script created at runtime
+  runs on the script engine. The `loads.js` fixture checks the original
+  text, a method override and the native spelling of a built-in.
 - On the Mac, `KRATE_EXAMPLE_CHROMIUM=1 KRATE_SMOKE_SHOTS=<dir> node scripts/native-example-input.mjs`
   checked 41 hydrated states in Tasks, Files and Views. All nine Tasks
   snapshots also matched Chromium. The installed note checked ten states
@@ -61,8 +76,13 @@ the hosted checks on the earlier revision.
 - A Recharts page computed 16 px text and painted it like a 12 px
   control. Inline SVGs now preserve the page's font size. All seven
   labels match the explicit 16 px control. The 450 × 280 chart differs
-  from Chromium at 812 pixels, down from 859. SVG text rectangles are
-  still missing from script measurements.
+  from Chromium at 812 pixels, down from 859. The 27 December follow-up
+  projects the seven shaped text boxes into viewport coordinates on
+  both engines. Five of 28 rounded fields still differ by a pixel. The
+  largest raw error was under 0.282 CSS px. Six document tests cover
+  scaling, transforms, ambiguous labels and recovery after a failed
+  SVG parse. A failed parse no longer exposes stale text measurements.
+  Local getBBox origins and getComputedTextLength are still missing.
 - On a programmatically focused element outside the Tab order, Tab
   and Shift-Tab now start from its place in the flat tree. All seven
   focused Sonner checks agree with Chromium on QuickJS. The compiled
@@ -71,6 +91,16 @@ the hosted checks on the earlier revision.
   both modes, including five Alt+T paths. Shift+T stays inactive.
   The historical 48-page roster remains unavailable. Keep these probes
   separate.
+- Moving a row with appendChild or insertBefore now clears focus and
+  resets its scroll offset in both compiled hosts. The DOM comparison
+  covers moving an ancestor, self-insertion, overflow with and without
+  focus, and invalid anchors. Both native modes deliver blur and
+  focusout through the old parent before an ordinary move, while
+  moveBefore keeps focus silently. A compiled text field keeps its
+  outstanding edit until Tab moves focus and change fires once.
+  The six supplemental
+  Dnd Kit focus traces matched between modes. Shift+Tab at the document boundary still differs from
+  Chromium in both modes.
 - Window visibility now reaches both script engines. QuickJS and
   compiled pages each emitted one visibilitychange per transition,
   stayed hidden during a navigation and remained visible on focus loss

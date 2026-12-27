@@ -242,5 +242,17 @@ fn what_makes_a_shadow_tree_is_a_fault() {
 fn a_page_does_the_same_with_the_dom_on_both() {
     let engine = engine("behaviour");
     assert!(engine.len() > 10, "{engine:?}");
+    // Chromium delivers blur and focusout through the old ancestor on an
+    // ordinary move, while moveBefore and invalid anchors keep focus.
+    assert!(engine.ends_with(&[
+        "before-move false 26 false 0".into(),
+        "after-move false 0 false 0".into(),
+        "before-move true 26 true 0".into(),
+        "after-move true 0 false 1".into(),
+        "invalid-move true 17 ".into(),
+        "preserved true 0 ".into(),
+        "ordinary-move false 0 blur-b,focusout-b".into(),
+        "same-move false blur-a,focusout-a".into(),
+    ]), "{engine:?}");
     assert_eq!(compiled("behaviour", usize::MAX), engine);
 }

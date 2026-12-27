@@ -389,6 +389,20 @@ fn adjacent<'g>(cx: Cx<'g>, id: NodeId, position: V<'g>) -> R<'g, Option<(NodeId
 }
 
 pub(super) static ELEMENT: &[FnInfo] = methods! {
+    "moveBefore" 2 |cx, this, args| {
+        let parent = id_of(cx, this)?;
+        let child = arg(args, 0);
+        let id = id_of(cx, child)?;
+        let anchor = arg(args, 1);
+        let anchor = if anchor.nullish() { None } else { Some(id_of(cx, anchor)?) };
+        // An atomic move keeps focus without another pair of focus events.
+        let active = host(cx).active().filter(|a| host(cx).contains(id, *a));
+        insert_validated(cx, parent, id, child, anchor)?;
+        if let Some(active) = active && host(cx).active().is_none() {
+            host(cx).focus(active);
+        }
+        Ok(V::Undef)
+    };
     "insertAdjacentElement" 2 |cx, this, args| {
         let element = arg(args, 1);
         id_of(cx, element)?;

@@ -287,9 +287,9 @@ fn can_have_children(doc: &Doc, id: NodeId) -> bool {
         .is_some_and(|n| matches!(n.data, NodeData::Element(_) | NodeData::Document(_)))
 }
 
-fn insert(s: &Shared, parent: f64, node: f64, reference: f64) -> Out {
+fn insert(s: &Shared, parent: f64, child: f64, reference: f64, blur: bool) -> Out {
     let doc = s.doc();
-    let (parent, node) = (nid(parent), nid(node));
+    let (parent, node) = (nid(parent), nid(child));
     if !can_have_children(doc, parent) || doc.get_node(node).is_none() {
         return Out::Code(-3.0);
     }
@@ -312,6 +312,13 @@ fn insert(s: &Shared, parent: f64, node: f64, reference: f64) -> Out {
             let at = siblings.iter().position(|c| *c == node).unwrap_or(0);
             anchor = siblings.get(at + 1).copied();
         }
+    }
+    // The old parent still receives focusout. A listener can move the
+    // reference or the row, so recheck the insertion after dispatch.
+    if blur && doc.get_node(node).is_some_and(|n| n.contains_focus()) {
+        doc.clear_focus();
+        s.dispatcher.borrow().clone().flush(doc);
+        return insert(s, num(parent), child, reference, false);
     }
     let old_root = root_of(doc, node);
     let had_parent = doc.get_node(node).is_some_and(|n| n.parent.is_some());
@@ -1388,7 +1395,9 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
     // Mutation.
     def!(
         "insert",
-        |s, parent: f64, node: f64, reference: f64| insert(&s, parent, node, reference)
+        |s, parent: f64, node: f64, reference: f64, blur: i32| {
+            insert(&s, parent, node, reference, blur != 0)
+        }
     );
     def!("insertFrag", |s, parent: f64, node: f64, reference: f64| {
         insert_fragment(&s, parent, node, reference)

@@ -113,5 +113,72 @@ say(slot instanceof HTMLSlotElement, slot.assignedNodes().length, slot.assignedN
 const pendingDefinition = customElements.whenDefined('a-b');
 say('customElements' in window, customElements.get('a-b'), customElements.getName(HTMLElement), customElements.whenDefined('a-b') instanceof Promise, pendingDefinition === customElements.whenDefined('a-b'));
 try { void new ShadowRoot(); } catch (e) { say(e.name, e.message); }
+// Ordinary DOM insertion removes the row before reattaching it.
+const order = document.createElement('ul');
+document.body.appendChild(order);
+const rowToMove = document.createElement('li');
+rowToMove.tabIndex = 0;
+const sibling = document.createElement('li');
+const inner = document.createElement('button');
+rowToMove.appendChild(inner);
+order.appendChild(rowToMove);
+order.appendChild(sibling);
+rowToMove.focus();
+say('start', document.activeElement === rowToMove);
+order.appendChild(rowToMove);
+say('append', document.activeElement === document.body);
+inner.focus();
+order.insertBefore(rowToMove, sibling);
+say('ancestor', document.activeElement === document.body);
+inner.focus();
+order.appendChild(sibling);
+say('other', document.activeElement === inner);
+try { order.insertBefore(rowToMove, document.body); } catch { /* Invalid anchors must leave focus alone. */ }
+say('invalid', document.activeElement === inner);
+order.insertBefore(rowToMove, rowToMove);
+say('itself', document.activeElement === document.body);
+inner.focus();
+document.body.appendChild(rowToMove);
+say('new-parent', document.activeElement === document.body);
+const scroller = document.createElement('div');
+scroller.style.cssText = 'display:block;width:100px;height:40px;overflow:scroll';
+const item = document.createElement('button');
+item.textContent = 'Item';
+const tall = document.createElement('div');
+tall.style.cssText = 'display:block;height:200px';
+scroller.appendChild(item);
+scroller.appendChild(tall);
+const aParent = document.createElement('div');
+const bParent = document.createElement('div');
+document.body.appendChild(aParent);
+document.body.appendChild(bParent);
+aParent.appendChild(scroller);
+let lost = 0;
+item.addEventListener('blur', () => lost++);
+for (const active of [false,true]) {
+  if (active) item.focus();
+  scroller.scrollTop = 26;
+  say('before-move', active, scroller.scrollTop, document.activeElement === item, lost);
+  (active ? aParent : bParent).appendChild(scroller);
+  say('after-move', active, scroller.scrollTop, document.activeElement === item, lost);
+}
+const eventsOnMove = [];
+for (const name of ['blur','focusout','focus','focusin']) {
+  item.addEventListener(name, () => eventsOnMove.push(name + (scroller.parentNode === aParent ? '-a' : '-b')));
+}
+item.focus();
+eventsOnMove.length = 0;
+scroller.scrollTop = 17;
+try { bParent.insertBefore(scroller, document.body); } catch {}
+say('invalid-move', document.activeElement === item, scroller.scrollTop, eventsOnMove.join(','));
+bParent.moveBefore(scroller, null);
+say('preserved', document.activeElement === item, scroller.scrollTop, eventsOnMove.join(','));
+scroller.scrollTop = 17;
+aParent.appendChild(scroller);
+say('ordinary-move', document.activeElement === item, scroller.scrollTop, eventsOnMove.join(','));
+item.focus();
+eventsOnMove.length = 0;
+aParent.insertBefore(scroller, scroller);
+say('same-move', document.activeElement === item, eventsOnMove.join(','));
 globalThis.__surface = out.join('\n');
 console.log(out.join('\n'));

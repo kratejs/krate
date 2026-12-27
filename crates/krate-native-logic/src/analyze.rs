@@ -29,6 +29,8 @@ pub enum Cap {
 #[derive(Debug, Default)]
 pub struct FnData {
     pub parent: usize,
+    /// Keep the original text only where the script asks for it.
+    pub source: Option<Span>,
     pub arrow: bool,
     pub is_async: bool,
     pub generator: bool,
@@ -67,6 +69,7 @@ pub struct SymData {
     pub written: bool,
     /// Read other than as the callee of a call.
     pub as_value: bool,
+    reads_source: bool,
     pub used_in: BTreeSet<usize>,
     /// The function that is always its value.
     pub direct: Option<Span>,
@@ -562,6 +565,21 @@ impl<'a> Visit<'a> for Walk<'_, 'a> {
         }
     }
 
+    fn visit_member_expression(&mut self, e: &MemberExpression<'a>) {
+        walk::walk_member_expression(self, e);
+        if e.static_property_name().and_then(|n| n.as_str()) != Some("toString") {
+            return;
+        }
+        let receiver = e.object().get_inner_expression();
+        if let Expression::Identifier(id) = receiver {
+            if let Some(sym) = self.s.get_reference(id.reference_id()).symbol_id() {
+                self.sym(sym).reads_source = true;
+            }
+        } else if let Some(&fid) = self.a.at.get(&receiver.span()) {
+            self.a.fns[fid].source = Some(receiver.span());
+        }
+    }
+
     fn visit_call_expression(&mut self, e: &CallExpression<'a>) {
         if let Expression::Identifier(id) = &e.callee {
             self.callee = Some(id.span);
@@ -765,6 +783,14 @@ pub fn analyze<'a>(program: &Program<'a>, s: &Scoping) -> Analysis {
     for s in a.syms.values_mut() {
         if s.written {
             s.direct = None;
+        }
+        // A use can precede the declaration, and later assignments can
+        // change what the name denotes. Resolve it after the whole walk.
+        if s.reads_source
+            && let Some(span) = s.only()
+            && let Some(&fid) = a.at.get(&span)
+        {
+            a.fns[fid].source = Some(span);
         }
     }
     let root = s.root_scope_id();

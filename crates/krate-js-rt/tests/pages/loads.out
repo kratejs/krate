@@ -8,3 +8,5 @@ late error true
 Failed to load resource: https://app.localhost/nothing.js
 script error true
 null true
+(value => { /* keep */ document.title = value; })("dark")
+override true

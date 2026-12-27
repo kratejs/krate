@@ -93,6 +93,39 @@ fn link_and_closing_padding_follow_the_reflowed_word() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn inline_edges_share_the_hit_with_the_following_space() {
+    // Chromium 161, at the vertical midpoint of each text fragment.
+    // The first link's layout box extends from 43.15625 to 120.578125.
+    let html = "<!doctype html><style>\
+        @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
+        body{margin:0;font:20px/32px Inter} a,.word{font-weight:600}\
+        section{font:19px/30px Inter;padding-left:19.875px}\
+        </style>\
+        <div><span>ytdf</span> <span><a id=one href='#'>fsvvdxd</a></span> <span>next</span></div>\
+        <div><span>ytdf</span> <span><a id=pad href='#' style='padding-inline-end:3px'>fsvvdxd</a></span> <span>next</span></div>\
+        <div><span>ytdf</span> <a id=off href='#' style='pointer-events:none'>fsvvdxd</a> <span>next</span></div>\
+        <section><span>run</span> <span class=word>Paper</span> <span>next</span></section>";
+    for scale in [1.0, 2.0] {
+        let doc = scaled_page(html, scale);
+        let hit = |selector: &str, x: f32, y: f32| {
+            doc.inner().element_from_point(x, y) == doc.select(selector)
+        };
+        for (target, y, end) in [("#one", 16.0, 120.0), ("#pad", 48.0, 123.0)] {
+            assert!(!hit(target, 42.0, y));
+            assert!(hit(target, 42.15625, y));
+            assert!(hit(target, end, y));
+            assert!(!hit(target, end + 0.1, y));
+        }
+        assert!(!hit("#off", 42.15625, 80.0));
+        // Completed spans occupy whole 1/64 CSS px units. The following
+        // space starts at 108.5, just beyond the raw advance of 108.475.
+        assert!(hit(".word", 108.0, 111.0));
+        assert!(!hit(".word", 108.1, 111.0));
+    }
+}
+
 #[test]
 fn positioned_header_reserves_anonymous_row_edges_above_the_body() {
     for (borders, x, y, width, height, table_height) in [

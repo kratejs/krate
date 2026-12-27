@@ -78,6 +78,16 @@ impl Logic for Scripted {
             drop(heard);
             self.say("heard", &text);
         }
+        if kind == "keyup" && name == "moving" {
+            let row = self.by_id("row").unwrap();
+            let to = self.by_id("destination").unwrap();
+            self.host.insert(to, row, None);
+            // A compiled moveBefore silently restores focus on older hosts.
+            if self.host.active().is_none() {
+                self.host.focus(target);
+            }
+            self.say("out", "moved");
+        }
         if kind != "click" {
             return 0;
         }
@@ -277,6 +287,26 @@ fn compiled_clipboard_reads_respect_the_permission_decision() {
     play_in(dir, false, &[("/clipboard", PAGE)], |s| {
         let (_, v) = s.open("/clipboard");
         text(s, v, "out", "denied");
+    });
+}
+
+#[test]
+fn moving_a_focused_row_preserves_the_uncommitted_edit() {
+    let dir = app("row-move", Some(entry));
+    let page = "<div id=row><input id=moving></div><div id=destination></div>\
+                <button id=next>Next</button><p id=out></p><p id=heard></p>";
+    play_in(dir, false, &[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        press(s, w, v, "moving");
+        s.key(w, "x", Default::default());
+        text(s, v, "out", "moved");
+        text(s, v, "heard", "input:moving;");
+        assert_eq!(
+            s.query(v, "document.activeElement.parentNode.parentNode.id").as_deref(),
+            Ok("\"destination\"")
+        );
+        s.key(w, "Tab", Default::default());
+        text(s, v, "heard", "input:moving;change:moving;");
     });
 }
 

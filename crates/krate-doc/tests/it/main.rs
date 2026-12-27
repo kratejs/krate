@@ -24,6 +24,7 @@ mod select;
 mod sheets;
 mod sprint_wrap_table;
 mod svg_fonts;
+mod svg_geometry;
 mod text;
 mod text_paint;
 mod threads;

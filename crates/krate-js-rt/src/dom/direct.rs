@@ -61,9 +61,10 @@ pub(crate) fn put_in<'g>(
     id: NodeId,
     before: Option<NodeId>,
 ) -> R<'g, ()> {
+    before_insert(cx, parent, id, before)?;
     if observed(cx) || host(cx).insert(parent, id, before) != inserted::DONE {
         // With an observer to tell, or for its error.
-        return insert(cx, parent, node(cx, id), maybe(cx, before)).map(drop);
+        return insert_validated(cx, parent, id, node(cx, id), before).map(drop);
     }
     loads::look(cx);
     Ok(())

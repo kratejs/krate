@@ -703,6 +703,43 @@ fn insert<'g>(cx: Cx<'g>, parent: NodeId, v: V<'g>, before: V<'g>) -> R<'g> {
     } else {
         Some(id_of(cx, before)?)
     };
+    before_insert(cx, parent, id, anchor)?;
+    insert_validated(cx, parent, id, v, anchor)
+}
+
+// Dispatch before detaching, while the old ancestors can still observe
+// focusout. Reject an invalid insertion without changing focus. The host
+// validates again because a listener can mutate the tree.
+fn before_insert<'g>(
+    cx: Cx<'g>,
+    parent: NodeId,
+    id: NodeId,
+    anchor: Option<NodeId>,
+) -> R<'g, ()> {
+    let h = host(cx);
+    if let Some(active) = h.active()
+        && h.contains(id, active)
+        && matches!(h.node_type(parent), 1 | 9 | 11)
+        && !matches!(h.node_type(id), 0 | 9 | 11)
+        && !h.contains(id, parent)
+        && anchor.is_none_or(|a| h.parent(a) == Some(parent))
+    {
+        let target = node(cx, active);
+        h.blur();
+        element::changed(cx, target, active)?;
+        events::fire_focus(cx, target, "blur", None)?;
+        events::fire_focus(cx, target, "focusout", None)?;
+    }
+    Ok(())
+}
+
+fn insert_validated<'g>(
+    cx: Cx<'g>,
+    parent: NodeId,
+    id: NodeId,
+    v: V<'g>,
+    anchor: Option<NodeId>,
+) -> R<'g> {
     // What an observer is told: what moves, and where it was.
     let moved = observed(cx).then(|| {
         if host(cx).node_type(id) == 11 {

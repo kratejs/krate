@@ -511,7 +511,7 @@ for (const [k, v] of Object.entries({
   Object.defineProperty(Node.prototype, k, { value: v, enumerable: true });
 }
 
-function insertNode(parent, node, ref) {
+function insertNode(parent, node, ref, preserveFocus = false) {
   const pid = parent[kId];
   const rid = ref === null ? -1 : ref[kId];
   const isFrag = node.nodeType === 11;
@@ -530,7 +530,7 @@ function insertNode(parent, node, ref) {
     moved = isFrag ? [...node.childNodes] : [node];
     left = isFrag || customCount === 0 ? null : customsLeaving(node);
   }
-  const r = isFrag ? n.insertFrag(pid, node[kId], rid) : n.insert(pid, node[kId], rid);
+  const r = isFrag ? n.insertFrag(pid, node[kId], rid) : n.insert(pid, node[kId], rid, preserveFocus ? 0 : 1);
   if (typeof r !== 'number') regroup(r, parent[kGroup]);
   else if (r < 0) throw mutationError(r);
   if (moved !== null) {
@@ -725,7 +725,7 @@ const ParentNode = {
   moveBefore(node, ref) {
     checkNode(node, 'moveBefore');
     const active = n.active();
-    insertNode(this, node, ref === null || ref === undefined ? null : ref);
+    insertNode(this, node, ref === null || ref === undefined ? null : ref, true);
     if (active >= 0 && n.active() !== active) n.refocus(active);
   },
   querySelector(sel) {

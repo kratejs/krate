@@ -641,6 +641,20 @@ impl DocumentMutator<'_> {
         self.mutations_occurred |= node_is_in_document;
     }
 
+    /// Krate patch: ordinary DOM insertion has already dispatched blur.
+    /// A focused subtree arriving here is a state-preserving move. Keep
+    /// the live editor and its original value for the eventual change
+    /// event, but reset overflow offsets in either case.
+    pub fn prepare_dom_move(&mut self, node_id: NodeId) {
+        if self.doc.nodes[node_id].contains_focus() {
+            self.doc.iter_subtree_mut(node_id, |id, doc| {
+                doc.reset_node_scroll_state(id);
+            });
+        } else {
+            self.remove_node(node_id);
+        }
+    }
+
     /// Remove the node from it's parent but don't drop it
     pub fn remove_node(&mut self, node_id: NodeId) {
         self.doc.places_leave(node_id);

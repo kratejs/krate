@@ -84,7 +84,7 @@ pub(crate) fn to_peniko_gradient(
             flags,
             color_interpolation_method,
             ..
-        } => conic_gradient((angle, position, items, *flags), origin_rect, *color_interpolation_method, current_color),
+        } => conic_gradient((angle, position, items, *flags), origin_rect, *color_interpolation_method, scale, current_color),
     }
 }
 
@@ -257,6 +257,7 @@ fn conic_gradient(
     gradient: ConicGradient,
     rect: Rect,
     method: ColorInterpolationMethod,
+    scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (angle, position, items, flags) = gradient;
@@ -287,7 +288,7 @@ fn conic_gradient(
 
     let gradient_transform = Some(
         Affine::rotate(angle.radians() as f64 - std::f64::consts::PI / 2.0)
-            .then_translate(get_translation(position, rect)),
+            .then_translate(get_translation(position, rect, scale)),
     );
 
     (gradient, gradient_transform)
@@ -501,10 +502,13 @@ fn resolve_gradient_length(value: &LengthPercentage, basis: f64) -> f64 {
 fn get_translation(
     position: &GenericPosition<LengthPercentage, LengthPercentage>,
     rect: Rect,
+    scale: f64,
 ) -> Vec2 {
+    // Krate patch: the tile is in device pixels, but lengths and the
+    // percentage basis of a mixed position must agree in CSS pixels.
     Vec2::new(
-        rect.x0 + resolve_gradient_length(&position.horizontal, rect.width()),
-        rect.y0 + resolve_gradient_length(&position.vertical, rect.height()),
+        rect.x0 + scale * resolve_gradient_length(&position.horizontal, rect.width() / scale),
+        rect.y0 + scale * resolve_gradient_length(&position.vertical, rect.height() / scale),
     )
 }
 

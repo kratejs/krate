@@ -520,14 +520,27 @@ fn collect_layout_children_with_wrap(
         if matches!(tag_name, "svg") {
             let outer_html = doc.get_node(container_node_id).unwrap().svg_source();
 
-            // Remove contruction damage from subtree
+            // The SVG is laid out as one image. Keep the text nodes in document
+            // order while clearing damage. Instances can break that ordering.
+            let mut labels = Vec::new();
+            let mut instances = false;
             doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+                if let Some(e) = doc.nodes[id].element_data().filter(|e| e.name.ns == ns!(svg)) {
+                    match e.name.local.as_ref() {
+                        "text" => labels.push(id),
+                        "use" | "marker" => instances = true,
+                        _ => {}
+                    }
+                }
                 doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
             });
 
             match crate::util::parse_svg(outer_html.as_bytes(), Some((&doc.url, &doc.image_cache)))
             {
-                Ok(svg) => {
+                Ok(mut svg) => {
+                    if !instances && !labels.is_empty() {
+                        svg.index_text(labels);
+                    }
                     doc.get_node_mut(container_node_id)
                         .unwrap()
                         .element_data_mut()
@@ -536,6 +549,14 @@ fn collect_layout_children_with_wrap(
                         SpecialElementData::Image(Box::new(crate::node::ImageData::Svg(svg)));
                 }
                 Err(err) => {
+                    // Keep the last image for painting. Its text boxes belong
+                    // to a previous DOM and cannot describe the current labels.
+                    if let Some(crate::node::ImageData::Svg(svg)) = doc.nodes[container_node_id]
+                        .element_data_mut()
+                        .and_then(|e| e.image_data_mut())
+                    {
+                        svg.text_boxes = None;
+                    }
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
                         node_id = ?container_node_id,

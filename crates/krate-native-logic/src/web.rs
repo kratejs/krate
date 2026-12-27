@@ -279,9 +279,6 @@ add(Document.prototype, {{
   adoptNode(node) {{ checkNode(node, 'adoptNode'); if (node.parentNode !== null) node.remove(); return node; }},
   moveBefore(node, ref) {{ this.insertBefore(node, ref === undefined ? null : ref); }},
 }});
-add(Element.prototype, {{
-  moveBefore(node, ref) {{ checkNode(node, 'moveBefore'); const active = document.activeElement; this.insertBefore(node, ref === undefined ? null : ref); if (active !== null && document.activeElement !== active) active.focus({{ preventScroll: true }}); }},
-}});
 add(DocumentFragment.prototype, {{
   moveBefore(node, ref) {{ this.insertBefore(node, ref === undefined ? null : ref); }},
   getElementById(id) {{ return this.querySelector(`#${{CSS.escape(String(id))}}`); }},
