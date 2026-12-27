@@ -87,7 +87,11 @@ jobs:
       - name: Check real Windows input in the isolated runner
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         timeout-minutes: 6
-        run: node crates/krate-native-shell/tests/windows-input.mjs target/debug/krate-shell-native.exe desktop-evidence/windows-input.txt
+        run: |
+          for report in windows-input windows-repeat; do
+            node crates/krate-native-shell/tests/windows-input.mjs target/debug/krate-shell-native.exe "desktop-evidence/$report.txt"
+            grep -Fq '22 ok, 0 failed by the shell, 0 by the test itself' "desktop-evidence/$report.txt"
+          done
 
       - name: Check Win32 key translation
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
@@ -136,18 +140,18 @@ jobs:
           KRATE_REQUIRE_E2E: "1"
         run: |
           cargo test --locked -p krate-native --test it webless:: | tee desktop-evidence/diagnostics.log
-          grep -Eq 'test result: ok\. [1-9][0-9]* passed' desktop-evidence/diagnostics.log
+          grep -Fq 'test result: ok. 9 passed; 0 failed; 0 ignored;' desktop-evidence/diagnostics.log
 
       - name: Recheck SVG labels, focus, modifiers, menus and document visibility
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: |
           cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
-          grep -Fq '8 passed; 0 failed' desktop-evidence/document.log
+          grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/document.log
           cargo test --locked -p krate-js-rt --features doc --test it user_events_preserve_document_modifiers | tee desktop-evidence/modifiers.log
-          grep -Fq '1 passed; 0 failed' desktop-evidence/modifiers.log
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/modifiers.log
           cargo test --locked -p krate-native-renderer --test it -- minimizing_and_restoring_ a_right_click_and_a_long_press_ | tee desktop-evidence/pages.log
-          grep -Fq '3 passed; 0 failed' desktop-evidence/pages.log
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' desktop-evidence/pages.log
 
       - uses: ./.github/actions/icons-check
         if: ${{ !cancelled() }}

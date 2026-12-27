@@ -79,6 +79,8 @@ public static class K {
   [DllImport("user32", SetLastError=true)] static extern bool GetCursorInfo(ref CURSORINFO i);
   [DllImport("user32")] static extern IntPtr LoadCursorW(IntPtr h, IntPtr id);
   [DllImport("user32")] static extern IntPtr GetCursor();
+  [DllImport("user32", SetLastError=true)] static extern IntPtr SendMessageTimeoutW(
+    IntPtr window, uint message, IntPtr wp, IntPtr lp, uint flags, uint ms, out UIntPtr result);
   [DllImport("user32", SetLastError=true)] static extern bool AttachThreadInput(uint from, uint to, bool attach);
   [DllImport("kernel32")] static extern uint GetCurrentThreadId();
   [DllImport("user32")] static extern bool PeekMessageW(out MSG message, IntPtr w, uint lo, uint hi, uint flags);
@@ -100,20 +102,33 @@ public static class K {
     var i = new CURSORINFO(); i.size = Marshal.SizeOf(typeof(CURSORINFO));
     if (!GetCursorInfo(ref i)) throw new System.ComponentModel.Win32Exception();
     string desktop = Shape(i.cursor);
-    if (desktop != "none" && desktop != "other") return desktop;
+    if ((i.flags & 2) == 0 && desktop != "none") return desktop;
     // A virtual desktop can suppress its global cursor. Read the actual
     // cursor of the test window's input queue between input sequences.
     MSG ignored;
     PeekMessageW(out ignored, IntPtr.Zero, 0, 0, 0);
     uint here = GetCurrentThreadId();
     if (!AttachThreadInput(here, thread, true)) throw new System.ComponentModel.Win32Exception();
-    string local;
-    try { local = Shape(GetCursor()); }
+    string local, before;
+    try {
+      // Attaching can retain the helper's old cursor. Ask the focused
+      // window to apply its current client cursor to this shared queue.
+      // No cursor shape is passed to the window.
+      before = Shape(GetCursor());
+      UIntPtr result;
+      const uint WM_SETCURSOR = 0x20, SMTO_ABORTIFHUNG = 2;
+      const int HTCLIENT = 1, WM_MOUSEMOVE = 0x200;
+      if (SendMessageTimeoutW(w, WM_SETCURSOR, w, new IntPtr(HTCLIENT | (WM_MOUSEMOVE << 16)),
+          SMTO_ABORTIFHUNG, 1500, out result) == IntPtr.Zero)
+        throw new System.ComponentModel.Win32Exception();
+      if (result == UIntPtr.Zero) throw new InvalidOperationException("test window did not set its cursor");
+      local = Shape(GetCursor());
+    }
     finally {
       if (!AttachThreadInput(here, thread, false)) throw new System.ComponentModel.Win32Exception();
     }
     if (local == "none") throw new InvalidOperationException("no cursor on the input queue, desktop flags " + i.flags);
-    return local + " (queue, desktop " + desktop + ", flags " + i.flags + ")";
+    return local + " (queue, before " + before + ", desktop " + desktop + ", flags " + i.flags + ")";
   }
   [DllImport("user32")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO i);
   [DllImport("user32")] public static extern bool SystemParametersInfo(uint what, uint n, ref int v, uint how);
@@ -205,6 +220,7 @@ const say = (e) => log.push(e);
 for (const type of ['keydown', 'keyup']) addEventListener(type, (e) => say(type + ' ' + e.key + ' ' + e.code));
 for (const type of ['click', 'dblclick', 'contextmenu']) addEventListener(type, (e) => say(type + ' ' + e.target.id));
 addEventListener('pointerdown', (e) => say('pointer ' + e.pointerType + ' ' + e.button));
+addEventListener('mousemove', (e) => { window.hovered = [e.clientX, e.clientY, e.target.id || '']; });
 for (const type of ['touchstart', 'touchend', 'pointercancel']) addEventListener(type, () => say(type));
 addEventListener('focus', () => say('focus'));
 addEventListener('blur', () => say('blur'));
@@ -402,9 +418,13 @@ try {
   });
   await check('cursor kinds', async () => {
     const seen = [], sources = [];
-    for (const [y, want] of [[35, 'ibeam'], [115, 'hand'], [155, 'ew'], [330, 'arrow']]) {
+    for (const [y, target, want] of [[35, 'field', 'ibeam'], [115, 'titled', 'hand'], [155, 'resize', 'ew'], [330, '', 'arrow']]) {
       await move(100, y);
-      await rest(150);
+      await eventually('mouse over ' + (target || 'background'), async () => {
+        const [x, top, id] = await query('window.hovered || []');
+        return Math.abs(x - 100) <= 1 && Math.abs(top - y) <= 1 && id === target || [x, top, id];
+      });
+      await rest(100);
       const got = await ps({ do: 'cursor', id: win.id });
       sources.push(got);
       if (got.split(' ')[0] !== want) seen.push(`${got} for ${want}`);

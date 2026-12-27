@@ -522,6 +522,9 @@ jobs:
           display=
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           $display cargo test --locked -p krate-soft --test it | tee shots/windows.log
+          if grep -Fq 'incomplete: hosted Intel Dock' shots/windows.log; then
+            echo '::warning::Intel Mac reported both renderer visibility transitions but no minimize completion from the Dock. Verify on hardware (issue #173).'
+          fi
           if grep -Fq 'skipped: full screen exit' shots/windows.log; then
             echo '::warning::AppKit did not finish entering full screen on the Intel runner. Verify exit on a physical Intel Mac (issue #173).'
           fi

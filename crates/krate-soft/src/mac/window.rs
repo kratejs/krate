@@ -67,6 +67,9 @@ pub struct SoftWindow {
     offscreen: bool,
     /// Something of it is on a display.
     seen: Cell<bool>,
+    /// Whether the page has been told the window is minimized. A window
+    /// covered by a different one is still visible to the page.
+    minimized: Cell<bool>,
     wants: Cell<bool>,
     painted: Cell<Option<Instant>>,
     secure: SecureInput,
@@ -117,6 +120,7 @@ impl SoftWindow {
             link: RefCell::default(),
             offscreen: spec.offscreen,
             seen: Cell::new(false),
+            minimized: Cell::new(false),
             wants: Cell::new(true),
             painted: Cell::default(),
             secure: SecureInput::default(),
@@ -156,6 +160,7 @@ impl SoftWindow {
 
     /// It is covered whole, or can be seen again.
     pub fn set_seen(&self, seen: bool) {
+        self.check_minimized();
         if self.seen.replace(seen) != seen {
             if !seen && let Ok(mut picture) = self.picture.try_borrow_mut() {
                 picture.trim();
@@ -169,6 +174,21 @@ impl SoftWindow {
     pub fn look(&self) {
         let state = self.frame.frame.occlusionState();
         self.set_seen(state.contains(NSWindowOcclusionState::Visible));
+    }
+
+    /// AppKit can set isMiniaturized without completing the Dock animation.
+    /// Report the actual transition once, even if the delegate runs later.
+    fn check_minimized(&self) {
+        let minimized = self.frame.frame.isMiniaturized();
+        if self.minimized.get() != minimized {
+            kit((), |kit| self.minimized_changed(kit, minimized));
+        }
+    }
+
+    pub fn minimized_changed(&self, kit: &Kit, minimized: bool) {
+        if self.minimized.replace(minimized) != minimized {
+            kit.tell(self.id, WindowEvent::Visible(!minimized));
+        }
     }
 
     /// Draws it when it wants that.
@@ -242,6 +262,12 @@ impl OsWindow for SoftWindow {
             kit((), |kit| kit.desk.activate());
         }
         self.frame.command(command);
+        if matches!(
+            command,
+            WindowCommand::Minimize | WindowCommand::Restore | WindowCommand::Focus
+        ) {
+            self.check_minimized();
+        }
     }
 
     fn set_decorated(&self, on: bool) {

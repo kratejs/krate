@@ -82,7 +82,11 @@ the hosted checks on the earlier revision.
   and recovers missing scan codes from the current layout. The input
   probe targets a focused edit field for both context menus and verifies
   the cursor on the test window's input queue when the desktop gives
-  no identifiable shape.
+  no identifiable shape. The 16842b359 run passed all 22 checks. On
+  3bb595766 the suppressed cursor read as an I-beam in all four places.
+  The test now waits for the page to confirm mouse coordinates and asks
+  the app to reapply its own cursor after attaching the input queues.
+  The hosted job requires two clean runs, including injected touch.
 - The note, table, error and modal fixtures matched Chromium in 17 focus
   steps on Apple silicon. Each step checks the blue focus indicator and
   inspects the native accessibility adapter. Screen reader testing is
@@ -105,6 +109,13 @@ The integration combines `rust-native` at `6c403f8fc` with `rust` at
 bytecode for pages belongs to the native builder. The system webview remains
 the default. This is a preview, with no installer or hardware sign-off.
 
+- On the hosted Intel Mac, AppKit reported a minimized window without
+  completing the Dock animation within 40 seconds. The CPU backend now
+  checks the minimized flag after window commands and occlusion changes.
+  The macOS window test requires a hidden event, a redraw while minimized,
+  a visible event on restore and keyboard focus. Only the hosted Intel
+  runner can warn on a missing Dock completion. Physical qualification
+  remains open in #173.
 - After the JS packages and debug CLI are built, run
   `node scripts/native-example-input.mjs` on macOS with Go available.
   The test links AppKit input into a separate example. It checks host calls,
