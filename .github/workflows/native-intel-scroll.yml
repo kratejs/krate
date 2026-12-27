@@ -21,16 +21,16 @@ jobs:
         with:
           artifact: platform-macos
           package: core-darwin-x64
-      - name: Measure release frame phases in three list sessions
+      - name: Separate timer, display link and raster effects on the same Intel runner
         run: |
-          python -B "$BENCH/scroll_phases.py" candidate/core-darwin-x64/bin release-src/packages evidence
-          python -B "$BENCH/frames.py" evidence/*.frames | tee evidence/timing.txt
+          python -B "$BENCH/intel_controls.py" candidate/core-darwin-x64/bin release-src/packages evidence
+
       - uses: ./.github/actions/icons-check
         if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: intel-scroll-${{ github.run_attempt }}
+          name: intel-scroll-controls-${{ github.run_attempt }}
           path: evidence
           if-no-files-found: error
           retention-days: 30
