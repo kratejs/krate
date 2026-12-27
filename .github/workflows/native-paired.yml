@@ -1,0 +1,105 @@
+name: Native paired measurements
+
+on:
+  push:
+    branches: [qa/native-pair-linux, qa/native-pair-windows, qa/native-pair-macos]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    name: Pair ${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(
+            github.ref_name == 'qa/native-pair-linux' &&
+              '[{"runner":"ubuntu-24.04","artifact":"platform-linux-x64","package":"core-linux-x64"}]' ||
+            github.ref_name == 'qa/native-pair-windows' &&
+              '[{"runner":"windows-latest","artifact":"platform-windows","package":"core-win32-x64"}]' ||
+              '[{"runner":"macos-26","artifact":"platform-macos","package":"core-darwin-arm64"},
+                {"runner":"macos-26-intel","artifact":"platform-macos","package":"core-darwin-x64"}]'
+          ) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: ${{ matrix.package }}
+      ALPHA_RUN: "52136265215"
+      ALPHA_WORKFLOW_SHA: 01d92a02fd6c3089dcfe83b796bfa6b4eddc760e
+      ALPHA_SHA: c0298889ac9ce9c6243bd1397d1a2e2db9137064
+      BENCH: crates/krate-native-shell/tools/bench
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: ${{ matrix.artifact }}
+          package: ${{ matrix.package }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ALPHA_RUN }}
+          name: alpha-${{ matrix.package }}
+          path: alpha-archives
+
+      - name: Verify the alpha run and source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-fetch.sh bash -c 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ALPHA_RUN" > alpha-run.json'
+          python .github/actions/native-candidate/unpack.py alpha "alpha-$PKG" "$PKG"
+
+      - name: Check the driver and 60 Hz scheduler
+        run: |
+          python -B -m unittest discover -s "$BENCH"
+          node --test "$BENCH/paced.test.mjs"
+
+      - name: Pair both releases on one desktop
+        timeout-minutes: 20
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            export KRATE_ON_DISPLAY=1 WINIT_X11_SCALE_FACTOR=1
+            display=(xvfb-run -a -s "-screen 0 1920x1200x24" crates/krate-native-platform/tests/on-display.sh)
+          fi
+          "${display[@]}" python -B -u "$BENCH/paired.py" \
+            --alpha-bin alpha/bin --alpha-packages alpha/packages --alpha-sha "$ALPHA_SHA" \
+            --bin "candidate/$PKG/bin" --packages release-src/packages --sha "$CANDIDATE_SHA" \
+            --out evidence/paired.json 2>&1 | tee evidence/paired.log
+
+      - name: Record proposed limits and measured rates
+        if: always()
+        run: |
+          echo "### $PKG" >> "$GITHUB_STEP_SUMMARY"
+          if test -s evidence/paired.json; then
+            python - <<'PY' | tee evidence/summary.json
+          import json
+          from pathlib import Path
+          data = json.loads(Path("evidence/paired.json").read_text(encoding="utf-8"))
+          print(json.dumps({k: data[k] for k in ("summary", "proposed_limits", "pass")}, indent=2))
+          PY
+            {
+              echo '```json'
+              cat evidence/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No complete paired result. Inspect setup and capture logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: ./.github/actions/icons-check
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.package }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 30
