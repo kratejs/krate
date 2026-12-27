@@ -413,6 +413,29 @@ fn text_is_dragged_from_a_field_to_another_place() {
 }
 
 #[test]
+fn dropping_rich_text_into_its_own_selection_releases_the_drop_point() {
+    let mut d = page("<div id=e contenteditable><p id=p>some words</p></div>");
+    focus(&mut d, "#e");
+    let p = d.select("#p").unwrap();
+    let node = krate_doc::dom::children(d.inner(), p)[0];
+    let point = |offset| blitz_dom::live::Place { node, offset };
+    sel::set(d.inner_mut(), point(0), point(4));
+    let from = at(&mut d, "#p", 1);
+    let to = at(&mut d, "#p", 3);
+    let places = d.inner().living().unwrap().places.len();
+    for _ in 0..3 {
+        drag(&mut d, from, to);
+        assert!(d.dragging());
+        d.pointer_up(to.0, to.1, Button::Main, 0);
+        assert!(!d.dragging());
+        assert_eq!(d.inner().living().unwrap().places.len(), places);
+        assert_eq!(html(&d, "#p"), "some words");
+        assert_eq!(d.selected_text(), "some");
+        assert_eq!(d.can_undo(), (false, false));
+    }
+}
+
+#[test]
 fn files_of_another_program_are_dropped() {
     let mut d = page("<div id=t style='width:200px;height:100px'>t</div>");
     let t = d.select("#t").unwrap();

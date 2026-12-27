@@ -311,6 +311,26 @@ fn moving_a_focused_row_preserves_the_uncommitted_edit() {
 }
 
 #[test]
+fn leaving_the_compiled_document_by_tab_commits_the_edit_once() {
+    let dir = app("tab-out", Some(entry));
+    let page = "<button id=first>First</button><textarea id=last></textarea><p id=heard></p>";
+    play_in(dir, false, &[("/", page)], |s| {
+        let (w, v) = s.open("/");
+        press(s, w, v, "last");
+        s.key(w, "x", Default::default());
+        text(s, v, "heard", "input:last;");
+        s.key(w, "Tab", 0);
+        text(s, v, "heard", "input:last;change:last;");
+        assert_eq!(s.query(v, "document.activeElement.localName").as_deref(), Ok("\"body\""));
+        s.key(w, "Tab", krate_doc::MOD_SHIFT);
+        assert_eq!(s.query(v, "document.activeElement.id").as_deref(), Ok("\"last\""));
+        s.key(w, "Tab", 0);
+        assert_eq!(s.query(v, "document.activeElement.localName").as_deref(), Ok("\"body\""));
+        text(s, v, "heard", "input:last;change:last;");
+    });
+}
+
+#[test]
 fn a_compiled_page_takes_real_input() {
     let dir = app("input", Some(entry));
     play_in(dir, false, &[("/", PAGE), ("/engine", ENGINE)], |s| {

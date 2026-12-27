@@ -180,6 +180,43 @@ fn tab_order_follows_tabindex() {
 }
 
 #[test]
+fn tab_can_leave_and_reenter_both_document_edges() {
+    let html = r#"<button id="first">First</button><textarea id="last"></textarea>"#;
+    let mut d = Doc::load(html, &Options::new("/nonexistent", "index.html"));
+    let first = d.select("#first").unwrap();
+    let last = d.select("#last").unwrap();
+    let blurs = Rc::new(RefCell::new(0));
+    let heard = blurs.clone();
+    d.add_listener(last, "blur", false, move |_, _| *heard.borrow_mut() += 1);
+
+    let tab = |d: &mut Doc, modifiers| {
+        d.key_down("Tab", modifiers, false);
+        d.key_up("Tab", modifiers);
+    };
+    tab(&mut d, 0);
+    assert_eq!(d.focused(), Some(first));
+    let listener = d.add_listener(first, "keydown", false, |event, _| event.prevent_default());
+    tab(&mut d, MOD_SHIFT);
+    assert_eq!(d.focused(), Some(first), "the keydown was canceled");
+    d.remove_listener(listener);
+    tab(&mut d, MOD_SHIFT);
+    assert_eq!(d.focused(), None);
+    tab(&mut d, MOD_SHIFT);
+    assert_eq!(d.focused(), Some(last));
+    tab(&mut d, 0);
+    assert_eq!(d.focused(), None);
+    assert_eq!(*blurs.borrow(), 1);
+
+    tab(&mut d, MOD_SHIFT);
+    assert_eq!(d.focused(), Some(last));
+    tab(&mut d, 0);
+    assert_eq!(d.focused(), None);
+    assert_eq!(*blurs.borrow(), 2);
+    tab(&mut d, 0);
+    assert_eq!(d.focused(), Some(first));
+}
+
+#[test]
 fn tab_from_a_focused_list_enters_its_first_stop() {
     let html = r#"<button id="trigger">Show</button><button id="prev">Previous</button>
         <ol tabindex="-1" id="list"><li id="item" tabindex="0">Saved</li></ol>

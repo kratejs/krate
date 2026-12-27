@@ -1057,13 +1057,14 @@ impl Doc {
 
     /// A script or click can focus a node outside the Tab order. In that
     /// case look for the nearest eligible stop in flat tree order. A node
-    /// without a slot may be focused but absent from this tree.
+    /// without a slot may be focused but absent from this tree. Return
+    /// Some(None) at an edge and None when the start is absent.
     fn tab_from_unlisted(
         &self,
         start: NodeId,
         order: &[NodeId],
         backwards: bool,
-    ) -> Option<NodeId> {
+    ) -> Option<Option<NodeId>> {
         let stops: std::collections::HashSet<_> = order.iter().copied().collect();
         let mut stack = vec![self.doc.root_element().id];
         let mut previous = None;
@@ -1071,12 +1072,12 @@ impl Doc {
         while let Some(id) = stack.pop() {
             if id == start {
                 if backwards {
-                    return previous;
+                    return Some(previous);
                 }
                 past_start = true;
             } else if stops.contains(&id) {
                 if past_start {
-                    return Some(id);
+                    return Some(Some(id));
                 }
                 previous = Some(id);
             }
@@ -1084,28 +1085,27 @@ impl Doc {
                 stack.extend(node.flat_children().iter().rev().copied());
             }
         }
-        None
+        past_start.then_some(None)
     }
 
-    /// Moves the focus to the next or previous Tab stop, with a focus ring,
-    /// and scrolls it into view.
+    /// Moves the focus to the next or previous Tab stop. At an edge, the
+    /// document relinquishes focus. A later traversal can enter at either end.
     pub fn focus_step(&mut self, backwards: bool) -> Option<NodeId> {
         let order = self.tab_order();
         let focused = self.focused();
         let current = focused.and_then(|id| order.iter().position(|n| *n == id));
-        let id = match (current, backwards) {
-            (Some(i), false) => order[(i + 1) % order.len()],
-            (Some(i), true) => order[(i + order.len() - 1) % order.len()],
-            (None, _) => {
-                let edge = if backwards {
-                    order.last()
-                } else {
-                    order.first()
-                }?;
-                focused
-                    .and_then(|id| self.tab_from_unlisted(id, &order, backwards))
-                    .unwrap_or(*edge)
-            }
+        let next = match (current, backwards) {
+            (Some(i), false) => order.get(i + 1).copied(),
+            (Some(i), true) => i.checked_sub(1).map(|i| order[i]),
+            (None, _) => focused
+                .and_then(|id| self.tab_from_unlisted(id, &order, backwards))
+                .unwrap_or_else(|| {
+                    if backwards { order.last() } else { order.first() }.copied()
+                }),
+        };
+        let Some(id) = next else {
+            self.blur();
+            return None;
         };
         if self.doc.set_focus_to(id) {
             // Keyboard focus selects the text of a single-line field.
