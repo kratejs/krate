@@ -24,6 +24,9 @@ if (selected !== 'chromium') {
   if (process.platform === 'linux') assert.equal(process.env.KRATE_ON_DISPLAY, '1', 'use on-display.sh for isolated X11 input');
 }
 
+const orca = process.env.KRATE_ORCA_LOG ? await import('./native-orca.mjs') : null;
+if (orca) assert.equal(selected, 'native');
+
 const binary = name => resolve(platformPackage, 'bin', name + (process.platform === 'win32' ? '.exe' : ''));
 const fixture = join(repo, 'scripts', 'fixtures', 'keyboard-note');
 const root = mkdtempSync(join(tmpdir(), 'krate-keyboard-note-'));
@@ -138,6 +141,7 @@ async function exercise(run, page, press, errors) {
     });
   }
   for (const [key, change] of [[null, {}], ...scenarios[scenario]]) {
+    const offset = orca?.mark();
     if (key) await press(key);
     expected = { ...expected, ...change };
     const state = await page.evaluate(observe);
@@ -159,6 +163,10 @@ async function exercise(run, page, press, errors) {
     assert.equal(state.motionReduced, reduced, message);
     assert.ok(Math.abs(state.modalAnimationSeconds - (reduced ? 0 : 0.12)) < 0.001, message);
     assert.deepEqual(await errors(), [], message);
+    if (orca) {
+      await orca.observeSpeech(run, offset);
+      if (key === 'Escape') break;
+    }
   }
 }
 
@@ -271,6 +279,7 @@ async function native(appDir) {
   }
   for (const scenario of Object.keys(scenarios)) {
     for (const zoom of [1, 1.5]) {
+      if (orca && (scenario === 'table' || zoom !== 1)) continue;
       await recorded('native', scenario, zoom, async (run) => {
         const app = await launch({ shell, appDir, env: { KRATE_RENDERER_TRACE: '1' } });
         try {
@@ -286,6 +295,7 @@ async function native(appDir) {
           assert.deepEqual(run.viewport, initial.map(size => Math.round(size / zoom)));
           run.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
           await exercise(run, page, press, () => page.errors());
+          if (orca) assert.deepEqual(run.orca.gaps, [], 'Missing Orca speech. See step evidence.');
         } finally {
           run.logs = app.logs();
           await app.close();
