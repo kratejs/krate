@@ -43,11 +43,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Record runner and test harness
-        run: |
-          mkdir -p evidence
-          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee evidence/runner.txt
-
       - uses: ./.github/actions/native-candidate
         with:
           artifact: ${{ matrix.artifact }}
