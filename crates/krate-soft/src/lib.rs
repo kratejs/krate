@@ -19,6 +19,9 @@ mod x11;
 use krate_native_platform::{Options, Result, probe};
 use krate_native_renderer::window::{Loop, WindowSystem};
 
+#[cfg(all(feature = "gpui", windows, target_arch = "x86_64"))]
+pub use win32::gpui::Gpui;
+
 /// The window named `cpu`.
 pub struct Cpu;
 

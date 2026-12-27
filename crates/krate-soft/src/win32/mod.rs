@@ -17,6 +17,8 @@ mod canvas;
 mod compose;
 #[cfg(windows)]
 mod drops;
+#[cfg(all(feature = "gpui", windows, target_arch = "x86_64"))]
+pub(crate) mod gpui;
 #[cfg(windows)]
 mod hub;
 #[cfg(windows)]

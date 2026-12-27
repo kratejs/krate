@@ -52,6 +52,9 @@ pub struct WinWindow {
     hub: Rc<Hub>,
     offscreen: bool,
     canvas: RefCell<Option<Canvas>>,
+    #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+    gpui: Option<RefCell<Box<super::gpui::Picture>>>,
+    trace: bool,
     painter: RefCell<Painter>,
     redraw: Cell<bool>,
     /// Its size changed: the picture has to be there before the frame is.
@@ -159,7 +162,12 @@ fn wheel_setting(what: SYSTEM_PARAMETERS_INFO_ACTION) -> u32 {
 }
 
 impl WinWindow {
-    pub fn open(hub: &Rc<Hub>, id: WindowRef, spec: &WindowSpec<'_>) -> Result<Rc<Self>> {
+    pub fn open(
+        hub: &Rc<Hub>,
+        id: WindowRef,
+        spec: &WindowSpec<'_>,
+        _graphics: &super::kit::Graphics,
+    ) -> Result<Rc<Self>> {
         let options = WindowOptions {
             title: spec.title.to_owned(),
             width: spec.width,
@@ -177,12 +185,29 @@ impl WinWindow {
             ..Look::default()
         };
         let w = hub.desk().create_window(id, &options, &look)?;
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        let gpui = match _graphics {
+            super::kit::Graphics::Gpui(session) if !spec.offscreen => {
+                match super::gpui::Picture::new(session, w.0) {
+                    Ok(picture) => Some(RefCell::new(Box::new(picture))),
+                    Err(error) => {
+                        w.destroy();
+                        hub.desk().forget(w);
+                        return Err(error);
+                    }
+                }
+            }
+            _ => None,
+        };
         let client = w.client();
         let window = Rc::new(Self {
             w,
             hub: hub.clone(),
             offscreen: spec.offscreen,
             canvas: RefCell::default(),
+            #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+            gpui,
+            trace: std::env::var_os("KRATE_PRESENT_TRACE").as_deref() == Some("1".as_ref()),
             painter: RefCell::default(),
             redraw: Cell::new(true),
             urgent: Cell::new(false),
@@ -289,6 +314,17 @@ impl WinWindow {
         let client = self.w.client();
         // SAFETY: called for WM_PAINT.
         let dc = unsafe { BeginPaint(self.w.0, &raw mut ps) };
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        if self.gpui.is_some() {
+            // DirectComposition keeps the front buffer. Only acknowledge damage
+            // here, as this can run during a swap-chain resize.
+            // SAFETY: paired with BeginPaint above.
+            let _ = unsafe { EndPaint(self.w.0, &raw const ps) };
+            self.lost.set(true);
+            self.redraw.set(true);
+            self.hub.nudge();
+            return;
+        }
         let r = ps.rcPaint;
         let part = Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
         let size = (client.width.unsigned_abs(), client.height.unsigned_abs());
@@ -713,6 +749,19 @@ impl WinWindow {
         if width == 0 || height == 0 || self.offscreen {
             return Ok(());
         }
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        if let Some(gpui) = &self.gpui {
+            let mut picture = gpui.borrow_mut();
+            let other = picture.resize((width, height))?;
+            let lost = self.lost.replace(false) || other;
+            let damage = self.paint(scene, &mut picture.pixels, (width, height), lost);
+            if !damage.is_empty() {
+                let start = self.trace.then(Instant::now);
+                picture.present(&damage, scene.clear)?;
+                self.presented("gpui", start);
+            }
+            return Ok(());
+        }
         let mut canvas = self.canvas.borrow_mut();
         let canvas = match &mut *canvas {
             Some(canvas) => canvas,
@@ -720,18 +769,11 @@ impl WinWindow {
         };
         let other = canvas.resize((width, height))?;
         let lost = self.lost.replace(false) || other;
-        let size = (width, height);
-        let pixels = canvas.pixels();
-        let damage = self.painter.borrow_mut().draw(scene, pixels, size, lost);
+        let damage = self.paint(scene, canvas.pixels(), (width, height), lost);
         if damage.is_empty() {
             return Ok(());
         }
-        let (rows, hole) = self.frame_inside();
-        if rows > 0 {
-            let whole = Rect::new(0, 0, width.cast_signed(), height.cast_signed());
-            let hole = hole.map(|h| math::cut(h, whole));
-            cover(pixels, width.cast_signed(), &damage, rows, hole);
-        }
+        let start = self.trace.then(Instant::now);
         let _span = profile::logged(profile::Phase::Present);
         // SAFETY: the context goes back at once.
         unsafe {
@@ -743,7 +785,28 @@ impl WinWindow {
             canvas.show(dc, &damage);
             ReleaseDC(Some(self.w.0), dc);
         }
+        self.presented("cpu", start);
         Ok(())
+    }
+
+    fn presented(&self, backend: &str, start: Option<Instant>) {
+        if let Some(start) = start {
+            eprintln!("krate: presented window={backend} submit_us={}", start.elapsed().as_micros());
+        }
+    }
+
+    fn paint(&self, scene: &Scene, pixels: &mut [u32], size: (u32, u32), lost: bool) -> Vec<Rect> {
+        let damage = self.painter.borrow_mut().draw(scene, pixels, size, lost);
+        if !damage.is_empty() {
+            let (rows, hole) = self.frame_inside();
+            if rows > 0 {
+                let (width, height) = size;
+                let whole = Rect::new(0, 0, width.cast_signed(), height.cast_signed());
+                let hole = hole.map(|h| math::cut(h, whole));
+                cover(pixels, width.cast_signed(), &damage, rows, hole);
+            }
+        }
+        damage
     }
 }
 
@@ -751,6 +814,8 @@ impl Drop for WinWindow {
     fn drop(&mut self) {
         let w = self.w;
         self.hub.windows.borrow_mut().remove(&w.key());
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        drop(self.gpui.take());
         if !self.offscreen {
             drops::refuse(w.0);
         }
@@ -949,6 +1014,12 @@ impl OsWindow for WinWindow {
     fn present(&self, scene: &Scene) {
         if let Err(e) = self.draw(scene) {
             eprintln!("krate: a window could not be drawn: {e}");
+            #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+            if self.gpui.is_some() {
+                self.hub.failure.set(Some(e));
+                self.hub.ended.set(true);
+                hub::wake_up();
+            }
         }
         profile::log_frame();
     }

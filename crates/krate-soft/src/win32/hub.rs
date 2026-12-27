@@ -191,6 +191,7 @@ pub struct Hub {
     /// When to give the app its turn again.
     next: Cell<Option<Instant>>,
     pub ended: Cell<bool>,
+    pub failure: Cell<Option<krate_native_platform::Error>>,
 }
 
 thread_local! {
@@ -252,6 +253,7 @@ impl Hub {
             frame: Cell::new(frame()),
             next: Cell::default(),
             ended: Cell::new(false),
+            failure: Cell::default(),
         });
         HUB.with(|h| h.get_or_init(|| hub).clone())
     }
