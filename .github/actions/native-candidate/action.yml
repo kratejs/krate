@@ -1,5 +1,5 @@
 name: Prepare the native release candidate
-description: Verify a pinned dry-run archive and rebuild its JavaScript SDK on a desktop runner.
+description: Verify a dry-run archive from the rehearsal manifest and rebuild its JavaScript SDK on a desktop runner.
 inputs:
   artifact:
     description: Dry-run platform artifact
@@ -11,20 +11,27 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Identify the candidate and runner
+    - name: Identify the test harness and runner
       shell: bash
       run: |
         mkdir -p evidence
         echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee evidence/runner.txt
-        {
-          echo "CANDIDATE_SHA=5c1634e1338fdf7bd076745d81215ec4dae4b33c"
-          echo "CANDIDATE_VERSION=0.0.0-dry.2026122703"
-          echo "CANDIDATE_RUN=52136137593"
-        } >> "$GITHUB_ENV"
 
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
+
+    - name: Verify the dry run and extract the pinned platform artifact
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT: ${{ inputs.artifact }}
+        PKG: ${{ inputs.package }}
+      run: |
+        python .github/actions/native-candidate/unpack.py outputs desktop GITHUB_ENV
+        python .github/actions/native-candidate/unpack.py fetch candidate \
+          --artifact "$ARTIFACT" --package "$PKG" --output candidate --evidence evidence
+
     - uses: actions/setup-node@v4
       with:
         node-version: "22"
@@ -33,24 +40,6 @@ runs:
         version: 11.9.0
         run_install: false
     - uses: ./.github/actions/icons
-
-    - name: Download the candidate platform package
-      uses: actions/download-artifact@v4
-      with:
-        github-token: ${{ github.token }}
-        run-id: ${{ env.CANDIDATE_RUN }}
-        name: ${{ inputs.artifact }}
-        path: candidate-archives
-
-    - name: Verify candidate provenance and extract the package
-      shell: bash
-      env:
-        GH_TOKEN: ${{ github.token }}
-        ARTIFACT: ${{ inputs.artifact }}
-        PKG: ${{ inputs.package }}
-      run: |
-        bash scripts/ci-fetch.sh bash -c 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN" > candidate-run.json'
-        python .github/actions/native-candidate/unpack.py candidate "$ARTIFACT" "$PKG"
 
     - name: Check out the matching SDK
       uses: actions/checkout@v4

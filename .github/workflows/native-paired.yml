@@ -2,27 +2,26 @@ name: Native paired measurements
 
 on:
   push:
-    branches: [qa/native-pair-linux, qa/native-pair-windows, qa/native-pair-macos]
+    branches: [qa/native-pair-linux, qa/native-pair-windows, qa/native-pair-macos, 'qa/native-almost-*']
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  inputs:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: paired
+
   compare:
+    needs: inputs
     name: Pair ${{ matrix.package }}
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            github.ref_name == 'qa/native-pair-linux' &&
-              '[{"runner":"ubuntu-24.04","artifact":"platform-linux-x64","package":"core-linux-x64"}]' ||
-            github.ref_name == 'qa/native-pair-windows' &&
-              '[{"runner":"windows-latest","artifact":"platform-windows","package":"core-win32-x64"}]' ||
-              '[{"runner":"macos-26","artifact":"platform-macos","package":"core-darwin-arm64"},
-                {"runner":"macos-26-intel","artifact":"platform-macos","package":"core-darwin-x64"}]'
-          ) }}
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     defaults:
@@ -30,8 +29,6 @@ jobs:
         shell: bash
     env:
       PKG: ${{ matrix.package }}
-      ALPHA_RUN: "52136265215"
-      ALPHA_WORKFLOW_SHA: 01d92a02fd6c3089dcfe83b796bfa6b4eddc760e
       ALPHA_SHA: c0298889ac9ce9c6243bd1397d1a2e2db9137064
       BENCH: crates/krate-native-shell/tools/bench
     steps:
@@ -43,19 +40,12 @@ jobs:
           artifact: ${{ matrix.artifact }}
           package: ${{ matrix.package }}
 
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ env.ALPHA_RUN }}
-          name: alpha-${{ matrix.package }}
-          path: alpha-archives
-
-      - name: Verify the alpha run and source revision
+      - name: Verify the alpha run and extract the pinned baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/ci-fetch.sh bash -c 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ALPHA_RUN" > alpha-run.json'
-          python .github/actions/native-candidate/unpack.py alpha "alpha-$PKG" "$PKG"
+          python .github/actions/native-candidate/unpack.py fetch alpha \
+            --artifact "alpha-$PKG" --package "$PKG" --output alpha --evidence evidence
 
       - name: Check the driver and 60 Hz scheduler
         run: |

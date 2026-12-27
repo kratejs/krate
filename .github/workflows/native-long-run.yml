@@ -7,27 +7,27 @@ on:
       - qa/native-soak-linux
       - qa/native-soak-windows
       - qa/native-soak-macos
+      - 'qa/native-almost-*'
 
 permissions:
   actions: read
   contents: read
 
 jobs:
+  inputs:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: reliability
+
   reliability:
+    needs: inputs
     if: github.repository == 'kratejs/krate' && !github.event.deleted
     name: Two-hour note loop (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            github.ref_name == 'qa/native-soak-linux' &&
-              '[{"runner":"ubuntu-24.04","artifact":"platform-linux-x64","package":"core-linux-x64"}]' ||
-            github.ref_name == 'qa/native-soak-windows' &&
-              '[{"runner":"windows-latest","artifact":"platform-windows","package":"core-win32-x64"}]' ||
-              '[{"runner":"macos-26","artifact":"platform-macos","package":"core-darwin-arm64"},
-                {"runner":"macos-26-intel","artifact":"platform-macos","package":"core-darwin-x64"}]'
-          ) }}
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 200
     defaults:

@@ -1,25 +1,37 @@
 name: Native desktop probes
 on:
   push:
-    branches: [qa/native-desktop-probes, qa/native-sprint-3-followups]
+    branches: [qa/native-desktop-probes, qa/native-sprint-3-followups, 'qa/native-almost-*']
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  inputs:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted && startsWith(github.ref_name, 'qa/native-almost-')
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: desktop
+
   desktop:
+    needs: inputs
+    if: >-
+      !cancelled() && github.repository == 'kratejs/krate' && !github.event.deleted &&
+      (!startsWith(github.ref_name, 'qa/native-almost-') || needs.inputs.result == 'success')
     name: Desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         # An input-only follow-up need not queue two more Mac builders.
-        os: ${{ fromJSON(startsWith(github.event.head_commit.message, '[windows]') && '["windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-26","macos-26-intel"]') }}
+        os: ${{ fromJSON(!startsWith(github.ref_name, 'qa/native-almost-') && startsWith(github.event.head_commit.message, '[windows]') && '["windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-26","macos-26-intel"]') }}
     timeout-minutes: 100
     defaults:
       run:
         shell: bash
     env:
+      PROBE_SOURCE_SHA: ${{ needs.inputs.outputs.source-sha || github.sha }}
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_NET_RETRY: "10"
@@ -27,6 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.PROBE_SOURCE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/icons
       - uses: dtolnay/rust-toolchain@1.100.1
@@ -48,7 +61,9 @@ jobs:
       - name: Identify the build
         run: |
           mkdir -p desktop-evidence
-          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee desktop-evidence/build.txt
+          test "$(git rev-parse HEAD)" = "$PROBE_SOURCE_SHA"
+          printf '%s\n' "harness_sha=$GITHUB_SHA" "debug_build_source_sha=$PROBE_SOURCE_SHA" \
+            "$RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee desktop-evidence/build.txt
 
       - name: Install X11, fonts and the GTK portal
         if: runner.os == 'Linux'
@@ -81,7 +96,7 @@ jobs:
           display=
           if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
           python crates/krate-native-shell/tools/bench/test_desktop.py
-          $display python crates/krate-native-shell/tools/bench/desktop.py --bin target/debug --sha "$GITHUB_SHA" \
+          $display python crates/krate-native-shell/tools/bench/desktop.py --bin target/debug --sha "$PROBE_SOURCE_SHA" \
             --times 1 --ms 1500 --out desktop-evidence/benchmark.json
 
       - name: Check real Windows input in the isolated runner
@@ -202,7 +217,7 @@ jobs:
 
       - name: Compare all 28 inline targets with Chromium on this runner
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node crates/krate-doc/tools/axdiff/inline-edges.mjs desktop-evidence
+        run: GITHUB_SHA="$PROBE_SOURCE_SHA" node crates/krate-doc/tools/axdiff/inline-edges.mjs desktop-evidence
 
       - name: Exercise update, rollback and release validation
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

@@ -2,7 +2,7 @@ name: Native Orca speech rehearsal
 
 on:
   push:
-    branches: [qa/native-voice-linux]
+    branches: [qa/native-voice-linux, 'qa/native-almost-*']
 
 permissions:
   contents: read

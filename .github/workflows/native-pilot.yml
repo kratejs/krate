@@ -2,28 +2,27 @@ name: Native pilot and keyboard checks
 
 on:
   push:
-    branches: [qa/native-pilot-linux, qa/native-pilot-windows, qa/native-pilot-macos]
+    branches: [qa/native-pilot-linux, qa/native-pilot-windows, qa/native-pilot-macos, 'qa/native-almost-*']
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  inputs:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: pilot
+
   pilot:
+    needs: inputs
     if: github.repository == 'kratejs/krate' && !github.event.deleted
     name: Pilot ${{ matrix.package }}
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(
-            github.ref_name == 'qa/native-pilot-linux' &&
-              '[{"runner":"ubuntu-24.04","artifact":"platform-linux-x64","package":"core-linux-x64"}]' ||
-            github.ref_name == 'qa/native-pilot-windows' &&
-              '[{"runner":"windows-latest","artifact":"platform-windows","package":"core-win32-x64"}]' ||
-              '[{"runner":"macos-26","artifact":"platform-macos","package":"core-darwin-arm64"},
-                {"runner":"macos-26-intel","artifact":"platform-macos","package":"core-darwin-x64"}]'
-          ) }}
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     defaults:
