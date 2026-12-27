@@ -22,7 +22,13 @@ const shell = join(pkg, 'bin', 'krate-shell-native' + suffix);
 const id = 'org.krate.pilotnote';
 const title = 'Pilot Note';
 const saved = 'Café 🦀 — saved before the update';
-const fresh = realpathSync(mkdtempSync(join(mac ? '/tmp' : tmpdir(), 'krate-pilot-')));
+// Rust canonicalizes the running program before comparing the saved install
+// path. The Windows TEMP directory can contain a short name or different case.
+const scratch = mkdtempSync(join(mac ? '/tmp' : tmpdir(), 'krate-pilot-'));
+const fresh = realpathSync.native(scratch);
+if (process.platform === 'win32') {
+  console.error('Native path resolution changed the temporary path:', realpathSync(scratch) !== fresh);
+}
 const project = join(fresh, 'project');
 const output = join(project, 'dist-native');
 const json = p => JSON.parse(readFileSync(p, 'utf8'));
@@ -80,7 +86,8 @@ function install(mode, releases) {
   if (mode !== 'ordinary') {
     mkdirSync(dirname(file(previous)), { recursive: true });
     copyFileSync(releases['1.0.0'], file(previous));
-    const prev = { kind: mac ? 'bundle' : 'tree', target, exe: program, dir: previous };
+    const prev = { kind: mac ? 'bundle' : 'tree', target: realpathSync.native(target),
+      exe: realpathSync.native(program), dir: realpathSync.native(previous) };
     if (!mac) Object.assign(prev, { placed: [basename(program)], trashed: [basename(program)] });
     writeFileSync(state, JSON.stringify({ phase: 'pending', starts: 0, from: '1.0.0', to: '1.1.0', prev }));
   }
@@ -115,7 +122,14 @@ async function session(app, use, devFeed) {
       ended.then(() => { throw new Error('app stopped before serving a page ' + errors); }),
     ]);
     assert.match(line, /^url http:\/\/127\.0\.0\.1:/);
-    await use(line.slice(4));
+    try {
+      await use(line.slice(4));
+    } catch (error) {
+      if (errors.includes('the record of an update is not about this app')) {
+        console.error('The updater ignored a record for a different installation.');
+      }
+      throw error;
+    }
     finished = true;
   } finally {
     // run_browser observes SIGTERM on Unix. Distributed apps do not expose
