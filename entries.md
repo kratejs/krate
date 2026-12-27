@@ -7,6 +7,49 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native desktop release rehearsal · 27 December 2026
+
+Release workflow [52136137593](https://github.com/kratejs/krate/actions/runs/52136137593)
+uses the manual dry-run version `0.0.0-dry.2026122703`. Its product source
+matches `77393a95d`. Its harness also includes the streaming and browser
+shutdown tests and the dispatch workflow. The comparison build uses
+`c0298889a`. Keep the measured packages distinct from subsequent changes.
+
+- [Pilot Note](scripts/native-pilot-health.md) now confirms after hydration,
+  the saved value, a successful host acknowledgment and a pending status.
+  The wire probe counts calls. The native window checks a receipt for the
+  current version after `markHealthy` resolves. The local Apple silicon
+  probes passed with four rollback paths, a normal start, a successful
+  upgrade and reload, and an interrupted transfer resumed from byte 131072.
+  The key and local feed were disposable. These checks establish no
+  distribution signature or notarization.
+- [Keyboard Note](scripts/native-keyboard-note.mjs) exercises an editor,
+  validation error, modal and grid at 100% and 150%. A 3 CSS px outline at
+  1.5× snaps to four physical pixels. The initial X11 comparison kept the
+  reference at 3 CSS px. Applying the effective zoom to the Chromium root
+  reproduced 2.66667 CSS px. All 12 cases passed on the
+  [repeat](https://github.com/kratejs/krate/actions/runs/52140535705).
+  [Orca 46 on X11](https://github.com/kratejs/krate/actions/runs/52140575069)
+  emitted the 58 expected speech strings at both zoom levels combined.
+  A single letter may be key echo. Physical keyboards and human review with
+  Narrator, VoiceOver and Orca remain open.
+- The [paired driver](crates/krate-native-shell/tools/bench/README.md)
+  alternates 30 launches on fresh profiles for each build with OS caches
+  retained. It times 1,000 in-process inputs per build through renderer
+  handoff and schedules 300 scroll updates. On
+  [hosted Linux x64](https://github.com/kratejs/krate/actions/runs/52139925554)
+  the candidate p95 input and frame times were 15.475 and 17.298 ms.
+  On the local Mac, a normal run passed and the repeat missed both limits.
+  In a controlled test using one candidate process, p95 was 8.646 ms
+  visible, 248.765 ms completely covered and 10.041 ms visible again.
+  Hidden windows use a 250 ms cadence. The paired experiment with a
+  window-enabled fixture held above other windows during input and scroll
+  measured 9.039 ms and 17.610 ms, with one 202.698 ms gap. These numbers
+  exclude hardware delivery, compositing and display scan-out.
+- The [two-hour desktop loop](scripts/native-reliability.md) preserves
+  each note revision across launches and checks process lifetimes and
+  idle resident memory. A short rehearsal cannot qualify a desktop.
+
 ## Native text wrapping · 27 December 2026
 
 At 120 CSS px, four repetitions of `ภาษาไทย` without spaces overflowed a
