@@ -7,6 +7,17 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Desktop capture clocks · 27 December 2026
+
+The [Apple silicon comparison](https://github.com/kratejs/krate/actions/runs/52144176599)
+contained 28 alpha and 29 candidate dispatch timestamps at or before the
+preceding recorded handoff. The native script epoch is anchored at startup
+while the renderer records wall time at each submission. Reject overlaps
+including reset actions and bursts during collection. The driver never
+clamps or drops a slow sample. A separate [macOS 15 run](https://github.com/kratejs/krate/actions/runs/52148246173)
+had no overlap. The test reproduces the out-of-order input and the
+zero-length interval. Platform performance still needs independent review.
+
 ## Native sustained scroll and idle cleanup · 27 December 2026
 
 At 84a921d59 a ten-second deadline could still interrupt a continuous
