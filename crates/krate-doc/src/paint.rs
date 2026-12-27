@@ -1,6 +1,8 @@
 //! CPU painting of a laid-out document.
 
+use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::BaseDocument;
+use kurbo::{Affine, Rect};
 use std::io::Write;
 
 /// The largest side of a picture. The CPU renderer addresses pixels with
@@ -15,6 +17,27 @@ pub struct Image {
     pub rgba: Vec<u8>,
     /// Set when the page was taller or wider than the renderer can address.
     pub truncated: bool,
+}
+
+/// Opaque tiles already composite over white. Record a dark canvas as a
+/// fill below the author's backgrounds so it also participates in tile keys
+/// and damage tracking. The root uses the same scheme as its scrollbars.
+pub(crate) fn canvas_scene(doc: &BaseDocument, width: u32, height: u32) -> Scene {
+    let mut scene = Scene::new();
+    if doc
+        .try_root_element()
+        .is_some_and(|root| doc.scrollbar_dark(root.id))
+    {
+        scene.fill(
+            peniko::Fill::NonZero,
+            Affine::IDENTITY,
+            peniko::Color::from_rgb8(18, 18, 18),
+            None,
+            &Rect::new(0.0, 0.0, f64::from(width), f64::from(height)),
+            AntiAliasing::Enabled,
+        );
+    }
+    scene
 }
 
 pub fn render(doc: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Image {
@@ -34,7 +57,7 @@ pub fn render(doc: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Im
 pub fn render_whole(doc: &mut BaseDocument, width: u32, height: u32, scale: f64) -> Image {
     let w = width.clamp(1, MAX_SIDE);
     let h = height.clamp(1, MAX_SIDE);
-    let mut scene = anyrender::Scene::new();
+    let mut scene = canvas_scene(doc, w, h);
     // Keep the fixed-layer markers so the whole raster uses the same
     // page and viewport origins for dither as the individual tiles.
     let scroll = doc.viewport_scroll();

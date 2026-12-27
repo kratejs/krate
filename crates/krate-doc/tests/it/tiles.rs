@@ -2,7 +2,7 @@
 //! and scrolling must reuse tiles.
 
 use krate_doc::tiles::{Target, TileCache, blit_clear, compose};
-use krate_doc::{Doc, Options};
+use krate_doc::{Doc, Options, Scheme};
 
 fn page() -> String {
     let mut body = String::new();
@@ -535,6 +535,64 @@ fn tiles_of_text_take_a_fraction_of_their_pixels() {
     assert_eq!(cache.stats().bytes, bytes);
     assert!(picture(&mut cache).0 == first);
     assert_eq!(cache.stats().rasterized as usize, shown);
+}
+
+#[test]
+fn root_scheme_canvas_tracks_the_system() {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (300, 40);
+    let mut doc = Doc::load(
+        "<!doctype html><style>:root{color-scheme:light dark}</style>",
+        &opts,
+    );
+    let root = doc.select("html").unwrap();
+    let mut cache = TileCache::new();
+    let dark = [18, 18, 18, 255];
+    let white = [255; 4];
+    for (scheme, expected) in [
+        (Scheme::Light, white),
+        (Scheme::Dark, dark),
+        (Scheme::Light, white),
+    ] {
+        doc.set_scheme(scheme);
+        doc.resolve();
+        let frame = doc.record();
+        let (w, h) = (frame.width, frame.height);
+        let cached = compose(&cache.page(&frame), w, h);
+        assert_eq!(&cached[..4], &expected, "{scheme:?}");
+        assert!(cached.chunks_exact(4).all(|px| px == expected));
+        assert!(doc.render().rgba == cached);
+        assert!(doc.render_viewport_whole().rgba == cached);
+        assert_eq!(doc.style(root, "background-color"), "rgba(0, 0, 0, 0)");
+    }
+}
+
+#[test]
+fn root_scheme_canvas_sits_behind_author_backgrounds() {
+    let mut opts = Options::new("/nonexistent", "index.html");
+    opts.viewport = (32, 32);
+    for (rule, expected, alpha) in [
+        ("", [18, 18, 18, 255], 0),
+        ("html{background:#abcdef}", [171, 205, 239, 255], 255),
+        ("body{background:#123456}", [18, 52, 86, 255], 255),
+        ("body{background:#00000080}", [9, 9, 9, 255], 128),
+    ] {
+        let mut doc = Doc::load(
+            &format!("<!doctype html><style>:root{{color-scheme:dark}}{rule}</style>"),
+            &opts,
+        );
+        assert_eq!(&doc.render_viewport().rgba[..4], &expected, "{rule}");
+        let mut frame = doc.record();
+        frame.clear = true;
+        let mut pixels = vec![0; 32 * 32];
+        let mut target = Target {
+            pixels: &mut pixels,
+            width: 32,
+            clip: [0, 0, 32, 32],
+        };
+        blit_clear(&mut target, &TileCache::new().page(&frame), (0, 0));
+        assert_eq!(pixels[0] >> 24, alpha, "{rule}");
+    }
 }
 
 /// A page of a clear window, put over white, is the page of one that is not:

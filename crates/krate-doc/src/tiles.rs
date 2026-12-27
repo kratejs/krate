@@ -67,6 +67,9 @@ pub struct Frame {
     /// The window shows through where the page paints nothing: the canvas is not
     /// filled, and [`blit_clear`] keeps the alpha.
     pub clear: bool,
+    /// Commands before this index fill the default canvas. Clear windows
+    /// skip them while keeping the author's backgrounds.
+    pub canvas_end: u32,
     /// The viewport's top left corner in the recorded region; both below
     /// `TILE`. The region starts on a tile boundary of the page.
     pub origin: (u32, u32),
@@ -123,7 +126,8 @@ impl Frame {
             (origin.1 + height).div_ceil(TILE) * TILE,
         );
         let recording = crate::profile::span(crate::profile::Phase::Record);
-        let mut scene = Scene::new();
+        let mut scene = crate::paint::canvas_scene(doc, region.0, region.1);
+        let canvas_end = scene.commands.len() as u32;
         blitz_paint::paint_scene_with_surfaces(
             &mut scene,
             doc,
@@ -149,6 +153,7 @@ impl Frame {
             region,
             page_origin: (sx as i64 - origin.0 as i64, sy as i64 - origin.1 as i64),
             clear: false,
+            canvas_end,
             scale,
             layers,
         }
@@ -191,7 +196,7 @@ impl Frame {
         out: &mut Vec<u32>,
     ) -> bool {
         out.clear();
-        let mut skip_to = 0u32;
+        let mut skip_to = if self.clear { self.canvas_end } else { 0 };
         let mut draws = false;
         for i in range {
             if i < skip_to {
@@ -1875,6 +1880,7 @@ pub(crate) fn raster_scene(
         width,
         height,
         clear: !canvas,
+        canvas_end: 0,
         origin: (0, 0),
         region: (width, height),
         page_origin,
