@@ -2,6 +2,7 @@
 """Capture native CPU renderer samples on macOS, Windows or Linux X11."""
 
 import argparse
+from collections import deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -108,18 +109,27 @@ def build(root, cli, shell, packages):
                  "files_sha256_before_route_selection": assets}
 
 
-def content_frames(path):
-    """Keep only submitted pictures. A writer may still be appending the last line."""
+def read_frames(path, offset=0, last=0):
+    """Read complete submissions without reparsing the whole log for each input."""
     if not path.exists():
-        return []
+        return [], offset, last
+    with path.open("rb") as log:
+        log.seek(offset)
+        data = log.read()
     frames = []
-    for line in path.read_bytes().split(b"\n")[:-1]:
+    for line in data.split(b"\n")[:-1]:
+        offset += len(line) + 1
         row = json.loads(line)
         if "mark" not in row and row["present"] > 0 and row["commands"] > 0:
-            if frames and row["ended"] < frames[-1]["ended"]:
+            if row["ended"] < last:
                 raise RuntimeError("frame clock moved backwards")
+            last = row["ended"]
             frames.append(row)
-    return frames
+    return frames, offset, last
+
+
+def content_frames(path):
+    return read_frames(path)[0]
 
 
 class Shell:
@@ -127,6 +137,8 @@ class Shell:
         self.proc = proc
         self.log = log
         self.lines = Queue()
+        self.pending = deque()
+        self.offset = self.last = 0
 
         def read():
             for line in proc.stdout:
@@ -163,8 +175,13 @@ class Shell:
 
     def paint(self, after, changed=False):
         def find():
-            return next((f for f in content_frames(self.log) if f["ended"] >= after
-                         and (not changed or f["resolves"] > 0)), None)
+            frames, self.offset, self.last = read_frames(self.log, self.offset, self.last)
+            self.pending.extend(frames)
+            while self.pending:
+                frame = self.pending.popleft()
+                if frame["ended"] >= after and (not changed or frame["resolves"] > 0):
+                    return frame
+            return None
         return self.wait(find, f"a content paint after {after}")
 
     def ready(self, page):
@@ -190,7 +207,7 @@ def launch(binary, app, page, dev):
         log, err = home / "frames", home / "stderr"
         env = dict(os.environ, KRATE_RENDERER_TRACE="1", KRATE_FRAME_LOG=str(log))
         for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME",
-                    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "KRATE_CRASH_DIR"):
+                    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "KRATE_CRASH_DIR"):
             env[key] = scratch
         if sys.platform == "darwin":
             env["XDG_RUNTIME_DIR"] = scratch
@@ -284,9 +301,9 @@ def capture(shell, app, args):
     return {"startup": startup, "input": work, "scroll": scrolling}
 
 
-def measure(args):
+def binaries(folder, sha):
     suffix = ".exe" if sys.platform == "win32" else ""
-    folder = args.bin.resolve()
+    folder = folder.resolve()
     cli = folder / ("krate" + suffix)
     if not cli.is_file():
         cli = folder / ("krate-rs" + suffix)
@@ -295,8 +312,13 @@ def measure(args):
     version = output(cli, "--version")
     if "(rust)" not in version or "(rust)" not in doctor["shell"] or not doctor.get("renderers", {}).get("native"):
         raise RuntimeError("Rust CLI and native Rust shell required")
-    build_id = {"sha": args.sha, "cli": version, "shell": doctor["shell"],
+    build_id = {"sha": sha, "cli": version, "shell": doctor["shell"],
                 "cli_sha256": digest(cli), "shell_sha256": digest(shell)}
+    return cli, shell, doctor, build_id
+
+
+def measure(args):
+    cli, shell, doctor, build_id = binaries(args.bin, args.sha)
     with tempfile.TemporaryDirectory(prefix="kb-", dir="/tmp" if sys.platform == "darwin" else None) as root:
         app, fixture = build(Path(root), cli, shell, args.packages)
         return {"schema": 1, "started_utc": datetime.now(timezone.utc).isoformat(), "build": build_id,

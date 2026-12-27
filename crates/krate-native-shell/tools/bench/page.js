@@ -110,6 +110,32 @@
       requestAnimationFrame(step);
       return max;
     },
+    // Start each scroll step on an absolute deadline. A late timer skips elapsed
+    // slots instead of running several updates back to back to make up for them.
+    pacedScroll(hz, ticks, rate) {
+      return new Promise((done) => {
+        const start = performance.now();
+        const updates = [];
+        let slot = 0;
+        function step() {
+          const elapsed = performance.now() - start;
+          const delay = (slot * 1000) / hz - elapsed;
+          if (delay > 0) {
+            setTimeout(step, Math.ceil(delay));
+            return;
+          }
+          slot = Math.max(slot, Math.min(ticks - 1, Math.floor((elapsed * hz) / 1000)));
+          updates.push([slot, elapsed]);
+          scrollTo({ top: Math.round((++slot * rate) / hz), behavior: 'instant' });
+          if (slot === ticks) {
+            done({ start_epoch_ms: performance.timeOrigin + start, updates });
+          } else {
+            setTimeout(step, Math.max(0, Math.ceil((slot * 1000) / hz + start - performance.now())));
+          }
+        }
+        step();
+      });
+    },
     frames(ms) {
       const times = [];
       const step = () => {

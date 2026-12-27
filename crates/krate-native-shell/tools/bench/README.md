@@ -56,6 +56,70 @@ only. The XTest/XDamage timings below use different boundaries.
 Run the capture tests without a desktop with
 `python3 -B crates/krate-native-shell/tools/bench/test_desktop.py`.
 
+## Paired release measurements
+
+Run `paired.py` once on each target with both builds on the same desktop.
+Keep the app windows visible, the display scale fixed and the machine free
+of other work. On Linux use an X11 desktop or a single `xvfb-run` session
+for the whole command. A virtual display measures that runner only.
+
+Prepare two checkouts with distinct version stamps. In each, build the
+workspace packages and use `node scripts/build-platform-packages.mjs` with
+its default profiles. Only the release CLI (`krate` or `krate-rs`), the
+`shell` profile `krate-shell-native`, and built `app`, `core` and `runtime`
+packages are required. Pass the appropriate platform directory and the two
+source commits. Use `python` on Windows.
+
+```sh
+python3 -B crates/krate-native-shell/tools/bench/paired.py \
+  --alpha-bin "$ALPHA/dist-platform/$PLATFORM/bin" --alpha-packages "$ALPHA/packages" \
+  --alpha-sha "$(git -C "$ALPHA" rev-parse HEAD)" \
+  --bin "$CANDIDATE/dist-platform/$PLATFORM/bin" --packages "$CANDIDATE/packages" \
+  --sha "$(git -C "$CANDIDATE" rev-parse HEAD)" --out ../paired.json
+```
+
+The driver checks versions within each build, distinct commits and executable
+hashes, matching targets, app ID, page driver, CPU renderer and equal viewports
+for each workload. Commit IDs are caller-supplied. Keep build logs to establish
+the profiles and source revisions. The release app is built twice from the
+same fixture. Before choosing routes, the driver verifies the distributed
+executable and app files against their originals. Installed bytes sum file
+lengths in `dist-native/<os>-<arch>` once, excluding installer overhead, disk
+allocation rounding, other shells and the duplicated staging tree.
+
+Each side has the following samples, saved under `runs`.
+
+- Five blocks of six fresh process launches on `/work/` alternate which build
+  starts first. Startup uses the release shell without `--dev` through the
+  first content handoff. Each launch gets a fresh app home. The OS file cache
+  stays warm or in its existing state. One launch per block stays open for a
+  six-second idle process-tree snapshot using the memory definition above.
+- Each block also runs 200 individually checked inputs on a newly launched
+  `/work/` page. The five blocks total 200 clicks, 200 menu opens, 200 dialog
+  opens and 400 edits. Resets and the separate bursts stay outside that count.
+  Input and scroll use the release shell with `--dev` and the explicit staging
+  app path so the driver can query the page. The same DOM and buffer handoff
+  boundaries as `desktop.py` apply.
+- A five-second scroll on `/list/` targets 300 updates at 60 Hz, moving
+  4,000 CSS px/s. Each `updates` entry records the zero-based deadline slot
+  and actual elapsed milliseconds. Late timers skip elapsed slots. The trace
+  includes stalls, skipped slots and actual handoffs through the first paint
+  following the last update. Compare update and presentation rates separately.
+  Window occlusion and slow timers can reduce either rate.
+
+The summary uses nearest-rank p95 for individual inputs and intervals between
+content handoffs. Proposed limits are 100 ms for inputs, 33 ms for frames
+and 110% of alpha for both median startup and median idle bytes. These four
+checks alone determine `pass`. Inspect skipped slots and the longest interval
+as well. Use `--enforce` for a nonzero exit after saving a failing comparison.
+For a short driver check, `--smoke` allows identical builds, collects one
+launch, ten inputs and a one-second scroll per side, and leaves `pass` null.
+
+```sh
+python3 -B -m unittest discover -s crates/krate-native-shell/tools/bench
+node --test crates/krate-native-shell/tools/bench/paced.test.mjs
+```
+
 ## Paired webview and native benchmark on Linux X11
 
 `bench.py` compares `krate-shell` (the webview) with `krate-shell-native` on
