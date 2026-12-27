@@ -1,0 +1,48 @@
+name: Disposable package signature checks
+
+on:
+  push:
+    branches: [qa/native-sign-linux, qa/native-sign-windows]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    runs-on: ${{ github.ref_name == 'qa/native-sign-linux' && 'ubuntu-24.04' || 'windows-latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: ${{ github.ref_name == 'qa/native-sign-linux' && 'core-linux-x64' || 'core-win32-x64' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: ${{ runner.os == 'Linux' && 'platform-linux-x64' || 'platform-windows' }}
+          package: ${{ env.PKG }}
+
+      - name: Prepare an offline Authenticode verifier
+        if: runner.os == 'Windows'
+        run: |
+          echo 'lief==0.17.5 --hash=sha256:2f73ec499369241f22d3577c3c9579f9f039b00fe79baaeefc56759067d4e7dd' > lief.txt
+          bash scripts/ci-fetch.sh python -m pip install --no-deps --only-binary=:all: --require-hashes -r lief.txt
+
+      - name: Sign with disposable keys and reject changed copies
+        run: node scripts/native-sign.mjs "candidate/$PKG"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signature-${{ env.PKG }}-${{ github.run_attempt }}
+          path: |
+            evidence/candidate.json
+            evidence/runner.txt
+            evidence/signatures.json
+          if-no-files-found: error
+          retention-days: 30
