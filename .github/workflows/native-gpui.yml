@@ -1,7 +1,7 @@
 name: Native GPUI preview
 on:
   push:
-    branches: [qa/almost-gpui, 'integration/native-almost-*']
+    branches: [qa/almost-gpui, 'integration/native-almost-*', 'qa/native-almost-*']
   workflow_dispatch:
 
 permissions:
