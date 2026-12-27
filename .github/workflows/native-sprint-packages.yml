@@ -3,7 +3,6 @@ name: Native Sprint 3 package rehearsal
 on:
   push:
     branches: [qa/native-sprint-3]
-    paths-ignore: ['**/*.md']
 
 permissions:
   actions: read
