@@ -1,0 +1,39 @@
+name: Intel run loop control
+on:
+  push:
+    branches: [qa/almost-intel-clock]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    env:
+      BENCH: crates/krate-native-shell/tools/bench
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: platform-macos
+          package: core-darwin-x64
+      - name: Record independent clocks and unchanged content submissions
+        run: |
+          for name in display-clock runloop-clock; do
+            clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore "$BENCH/$name.m" -o "$name"
+          done
+          ./display-clock > evidence/display-clock.json
+          python -B "$BENCH/runloop_scroll.py" candidate/core-darwin-x64/bin release-src/packages "$PWD/runloop-clock" evidence/control.json
+      - uses: ./.github/actions/icons-check
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-runloop-control-${{ github.run_attempt }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 30
