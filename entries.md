@@ -31,6 +31,22 @@ clamps or drops a slow sample. A separate [macOS 15 run](https://github.com/krat
 had no overlap. The test reproduces the out-of-order input and the
 zero-length interval. Platform performance still needs independent review.
 
+## Native cleanup after a route change · 27 December 2026
+
+The [Linux desktop loop](https://github.com/kratejs/krate/actions/runs/52139916114)
+preserved 60 saves. Its median idle RSS rose from 47,722,496 to 49,747,968
+bytes across ten navigation pairs in one launch, failing the memory screen.
+Replacing a route can leave a detached tree after fewer than 30 pictures.
+The renderer now arms the existing three-second idle watch when a path
+changes in the same document. Initial loads, query and fragment changes
+alone do not arm it.
+
+Both renderer modes pass the route checks. A headless QuickJS test saw
+a weak reference to a removed element clear after idle with the same
+picture count and sampled color. The cleanup also releases offscreen
+tiles, which can require more work on the next navigation. The Linux
+memory screen still needs a repeat.
+
 ## Native sustained scroll and idle cleanup · 27 December 2026
 
 At 84a921d59 a ten-second deadline could still interrupt a continuous

@@ -48,6 +48,15 @@ pub struct View {
     gone: Cell<bool>,
 }
 
+/// A new document already gets its own trim. Changes of fragment or query
+/// alone need not replace the contents of the page.
+fn changed_route(old: &str, new: &str, asks: &[Ask]) -> bool {
+    old != new
+        && !old.is_empty()
+        && old.split(['?', '#']).next() != new.split(['?', '#']).next()
+        && !asks.iter().any(|ask| matches!(ask, Ask::Loaded(_)))
+}
+
 impl View {
     pub fn new(id: ViewRef, window: WindowRef, net: Rc<PageNet>, page: Page) -> Rc<Self> {
         Rc::new(Self {
@@ -105,10 +114,16 @@ impl View {
                 if let Some(task) = task {
                     task(&mut page);
                 }
+                let asks = page.take_asks();
                 if let Some(url) = page.url() {
-                    self.url.replace(outside(&url));
+                    let old = self.url.replace(outside(&url));
+                    if changed_route(&old, &self.url.borrow(), &asks)
+                        && let Some(window) = core().and_then(|c| c.native.window(self.window))
+                    {
+                        native::watch_rest(&window);
+                    }
                 }
-                (page.take_asks(), more)
+                (asks, more)
             };
             let quiet = asks.is_empty();
             for ask in asks {
@@ -221,4 +236,17 @@ impl View {
         self.with(Page::leave);
         self.gone.set(true);
     }
+}
+
+#[test]
+fn only_new_paths_in_the_same_document_request_idle_cleanup() {
+    let page = "https://app.test/notes";
+    let next = "https://app.test/review";
+    assert!(!changed_route("", page, &[]));
+    assert!(!changed_route(page, page, &[]));
+    assert!(!changed_route(page, "https://app.test/notes#more", &[]));
+    assert!(!changed_route(page, "https://app.test/notes?q=a#more", &[]));
+    assert!(!changed_route(page, next, &[Ask::Redraw, Ask::Loaded(2)]));
+    assert!(changed_route(page, next, &[Ask::Redraw]));
+    assert!(changed_route(next, page, &[]));
 }

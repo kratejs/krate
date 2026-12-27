@@ -414,6 +414,34 @@ fn only_what_changes_is_drawn() {
     });
 }
 
+/// Replacing one route can leave a whole detached tree even after a single paint.
+#[cfg(feature = "script")]
+#[test]
+fn a_quiet_route_releases_its_old_tree_without_another_picture() {
+    play(&[("/", "<main>old</main>")], |s| {
+        let (w, v) = s.open("/");
+        let window = s.windows().into_iter().find(|x| x.id == w).expect("window");
+        s.until("initial cleanup", || window.rests.get() == 1);
+        let change = "(() => {
+            const old = document.querySelector('main');
+            globalThis.previous = new WeakRef(old);
+            old.cycle = old;
+            old.remove();
+            history.pushState(null, '', '/next');
+            document.body.style.background = '#204060';
+        })()";
+        s.query(v, change).expect("route");
+        s.until("new picture", || s.color(w, 200, 150) == [0x20, 0x40, 0x60]);
+        let pictures = window.pictures.get();
+        let gone = "previous.deref() === undefined";
+        assert_eq!(s.query(v, gone).as_deref(), Ok("false"));
+        s.until("route cleanup", || window.rests.get() == 2);
+        assert_eq!(s.query(v, gone).as_deref(), Ok("true"));
+        assert_eq!(window.pictures.get(), pictures);
+        assert_eq!(s.color(w, 200, 150), [0x20, 0x40, 0x60]);
+    });
+}
+
 /// Tiles that a page was scrolled past are let go once it stands still, not while
 /// it moves.
 #[test]

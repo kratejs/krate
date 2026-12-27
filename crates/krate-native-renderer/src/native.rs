@@ -240,13 +240,19 @@ pub fn load(view: &View, number: u64, url: String) {
     });
 }
 
-/// Fewer pictures than these leave nothing behind that is worth looking for.
+/// How many ordinary pictures warrant cleanup even without a route change.
 const MANY: u32 = 30;
 
-/// Lets go of the tiles a window scrolled past and of the garbage of its pages, once
-/// it has shown nothing new for a while.
 pub fn rest_soon(window: &Win) {
-    if window.pictures.get() < MANY || window.watched.replace(true) {
+    if window.pictures.get() >= MANY {
+        watch_rest(window);
+    }
+}
+
+/// A long scroll or even a single change of route can leave tiles and detached
+/// trees behind. Share one watch and wait until drawing stops in either case.
+pub fn watch_rest(window: &Win) {
+    if window.watched.replace(true) {
         return;
     }
     let Some(core) = core() else { return };
@@ -258,9 +264,11 @@ pub fn rest_soon(window: &Win) {
             let Some(window) = crate::native::core().and_then(|c| c.native.window(id)) else {
                 return;
             };
-            window.watched.set(false);
+            if !window.watched.replace(false) {
+                return;
+            }
             if window.drawn.get().is_some_and(|at| at.elapsed() < STILL) {
-                return rest_soon(&window);
+                return watch_rest(&window);
             }
             window.pictures.set(0);
             window.os.rest();
