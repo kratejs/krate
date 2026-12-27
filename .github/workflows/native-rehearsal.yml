@@ -20,4 +20,4 @@ jobs:
           test "$GITHUB_REF" = refs/heads/qa/native-sprint-3-dispatch
           branch="repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME"
           test "$(gh api "$branch" --jq .commit.sha)" = "$GITHUB_SHA"
-          gh workflow run release.yml --ref "$GITHUB_REF_NAME" -f version=0.0.0-dry.2026122703
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f version=0.0.0-dry.2026122703
