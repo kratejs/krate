@@ -20,10 +20,23 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_NET_RETRY: "10"
       RUST_BACKTRACE: "1"
+      PYTHONUTF8: "1"
+      WITHOUT_GPUI: script,sqlite,typescript,webview
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
       - uses: dtolnay/rust-toolchain@1.100.1
       - uses: ./.github/actions/rust-cache
         with:
@@ -34,24 +47,39 @@ jobs:
           echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee evidence/build.txt
           test "$RUNNER_ARCH" = X64
           bash scripts/ci-fetch.sh cargo fetch --locked --target x86_64-pc-windows-msvc
-          cargo tree --locked -p krate-native-shell > evidence/default.txt
-          if grep -E 'gpui(_renderer_d3d11)? v' evidence/default.txt; then exit 1; fi
-          cargo tree --locked -p krate-native-shell --features gpui > evidence/gpui.txt
+          cargo tree --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI" > evidence/without-gpui.txt
+          if grep -E 'gpui(_renderer_d3d11)? v' evidence/without-gpui.txt; then exit 1; fi
+          cargo tree --locked -p krate-native-shell > evidence/gpui.txt
           grep -E 'gpui_renderer_d3d11 v' evidence/gpui.txt
-      - name: Build default and GPUI shells
+      - name: Build the control and the default x64 shell with GPUI available
+        id: shells
         run: |
-          cargo build --locked -p krate-native-shell
+          cargo build --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI"
           cp target/debug/krate-shell-native.exe target/debug/without-gpui.exe
-          cargo build --locked -p krate-native-shell --features gpui
+          cargo build --locked -p krate-native-shell
           sha256sum target/debug/*.exe | tee evidence/bin.sha256
       - name: Test selection, WebView defaults and GPUI image format
         run: |
           cargo test --locked -p krate-native-shell
-          cargo test --locked -p krate-native-shell --features gpui
+          cargo test --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI"
           cargo test --locked -p krate-config --lib the_renderer_and_its_window
           cargo test --locked -p krate-native-proto --test it the_renderer_of_a_run
           cargo test --locked -p krate-soft --features gpui --lib win32::
+      - name: Build the CLI and app SDK
+        id: sdk
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
+        run: |
+          cargo build --locked -p krate-cli --no-default-features
+          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
+          pnpm --filter @krate/app... --filter @krate/core... --filter @krate/runtime... build
+          bash scripts/ci-fetch.sh python -m pip install pillow==12.2.0 playwright==1.58.0
+          bash scripts/ci-fetch.sh python -m playwright install chromium --only-shell
+      - name: Compare extracted note packages, focus, UI Automation and desktop frames
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python -B -u crates/krate-native-shell/tests/gpui.py 2>&1 | tee evidence/note.log
       - name: Exercise real GPUI window input, resize, clipboard and shutdown
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
         env:
           KRATE_NATIVE_GUI: "1"
           KRATE_RENDERER_TRACE: "1"
@@ -61,6 +89,7 @@ jobs:
           grep -F 'presented window=gpui' evidence/gpui-loop.txt
           grep -F 'ok: windows, input' evidence/gpui-loop.txt
       - name: Drive the GPUI shell through Windows input
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
         env:
           KRATE_NATIVE_WINDOW: gpui
           KRATE_RENDERER_TRACE: "1"
