@@ -10,6 +10,13 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+gpui = ["dep:gpui", "dep:gpui_renderer_d3d11"]
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+gpui = { version = "=0.3.0", default-features = false, optional = true }
+gpui_renderer_d3d11 = { version = "=0.3.0", optional = true }
+
 [dependencies]
 krate-doc.workspace = true
 krate-native-platform.workspace = true
