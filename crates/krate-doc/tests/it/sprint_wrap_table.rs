@@ -87,6 +87,41 @@ fn thai_wraps_between_words_without_spaces() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn thai_system_ui_wraps_differently_from_named_thonburi() {
+    let text = "ภาษาไทย".repeat(4);
+    let html = format!(
+        "<!doctype html><style>div {{ font:20px/32px system-ui; width:240px }}</style>\
+         <div lang=th id=ui>{text}</div>\
+         <div lang=th id=blink style='font-family:BlinkMacSystemFont'>{text}</div>\
+         <div lang=th id=named style='font-family:Thonburi,system-ui'>{text}</div>\
+         <div lang=th id=later style='font-family:system-ui,Thonburi'>{text}</div>\
+         <div lang=th id=arial style='font-family:Arial,system-ui'>{text}</div>"
+    );
+    for scale in [1.0, 2.0] {
+        let doc = scaled_page(&html, scale);
+        // Three repetitions fit in 240px with Thonburi, but the UI
+        // variant pushes the last word onto the next line.
+        let ui = "ภาษาไทยภาษาไทยภาษา";
+        let regular = "ภาษาไทยภาษาไทยภาษาไทย";
+        for (selector, first) in [
+            ("#ui", ui),
+            ("#blink", ui),
+            ("#named", regular),
+            ("#later", regular),
+            ("#arial", regular),
+        ] {
+            let node = doc.inner().get_node(doc.select(selector).unwrap()).unwrap();
+            let element = node.data.downcast_element().unwrap();
+            let layout = &element.inline_layout_data.as_deref().unwrap().layout;
+            assert_eq!(layout.len(), 2);
+            let line = layout.lines().next().unwrap();
+            assert_eq!(&text[line.text_range()], first, "{selector} at {scale}x");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn fractional_spans_reserve_whole_layout_units_before_wrapping() {
     // Reduced from mixed-font case 2389. A single run fits in 254px.
     // Spans make the same text occupy two more layout units (1/64 px).

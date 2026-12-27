@@ -537,6 +537,20 @@ pub(crate) fn style(
             }
         })
         .collect();
+    // Krate patch: the Mac UI cascade uses a different Thai face from
+    // ordinary text. Try it only after all author-specified families.
+    #[cfg(target_os = "macos")]
+    if let Some(first) = font_styles.font_family.families.iter().next() {
+        let system_ui = match first {
+            stylo::SingleFontFamily::Generic(generic) => {
+                *generic == stylo::GenericFontFamily::SystemUi
+            }
+            stylo::SingleFontFamily::FamilyName(name) => name.name.as_str() == "BlinkMacSystemFont",
+        };
+        if system_ui {
+            families.push(parley::FontFamilyName::Named(Cow::Borrowed(".ThonburiUI")));
+        }
+    }
     families.extend(
         self::fallback_font_family(&font_styles.font_family.families)
             .map(parley::FontFamilyName::Generic),
