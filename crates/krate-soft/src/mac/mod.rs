@@ -257,7 +257,9 @@ impl Host for Kit {
     }
 
     fn visible_changed(&self, id: WindowRef, visible: bool) {
-        self.tell(id, WindowEvent::Visible(visible));
+        if let Some(window) = self.window(id) {
+            window.minimized_changed(self, !visible);
+        }
     }
 
     fn focus_changed(&self, id: WindowRef, focused: bool) {

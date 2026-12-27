@@ -14,6 +14,13 @@ The integration combines `rust-native` at `6c403f8fc` with `rust` at
 bytecode for pages belongs to the native builder. The system webview remains
 the default. This is a preview, with no installer or hardware sign-off.
 
+- On the hosted Intel Mac, AppKit reported a minimized window without
+  completing the Dock animation within 40 seconds. The CPU backend now
+  checks the minimized flag after window commands and occlusion changes.
+  The macOS window test requires a hidden event, a redraw while minimized,
+  a visible event on restore and keyboard focus. Only the hosted Intel
+  runner can warn on a missing Dock completion. Physical qualification
+  remains open in #173.
 - After the JS packages and debug CLI are built, run
   `node scripts/native-example-input.mjs` on macOS with Go available.
   The test links AppKit input into a separate example. It checks host calls,
