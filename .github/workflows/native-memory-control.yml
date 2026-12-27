@@ -10,7 +10,7 @@ permissions:
 jobs:
   idle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,19 +19,33 @@ jobs:
         with:
           artifact: platform-linux-x64
           package: core-linux-x64
-      - name: Observe weak references at idle with and without extra paints
-        timeout-minutes: 30
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Build an experimental shell with the original SDK and version
+        run: |
+          export CARGO_INCREMENTAL=0 CARGO_NET_RETRY=10
+          bash scripts/ci-fetch.sh cargo fetch --locked --target x86_64-unknown-linux-gnu
+          node scripts/set-version.mjs "$CANDIDATE_VERSION"
+          cargo build --offline --target x86_64-unknown-linux-gnu --profile shell -p krate-native-shell
+          mkdir experimental
+          cp candidate/core-linux-x64/bin/krate experimental/
+          cp target/x86_64-unknown-linux-gnu/shell/krate-shell-native experimental/
+          shasum -a 256 experimental/krate experimental/krate-shell-native > evidence/binaries.sha256
+      - name: Compare 60 view changes and 24 weak reference checks per shell
+        timeout-minutes: 25
         shell: bash
         run: |
           export KRATE_ON_DISPLAY=1
           pids=()
           display=105
-          for mode in weak paint; do
-            xvfb-run -n "$display" crates/krate-native-platform/tests/on-display.sh \
-              python -B scripts/native-memory-control.py "$mode" "evidence/$mode.jsonl" &
-            pids+=("$!")
-            display=$((display+1))
-            sleep 1
+          for kind in original experimental; do
+            mkdir -p "evidence/$kind"
+            for mode in weak stock; do
+              xvfb-run -n "$display" crates/krate-native-platform/tests/on-display.sh \
+                python -B scripts/native-memory-control.py "$mode" "evidence/$kind/$mode.jsonl" &
+              pids+=("$!")
+              display=$((display+1))
+              sleep 1
+            done
           done
           result=0
           for pid in "${pids[@]}"; do
@@ -43,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: memory-control-weak-${{ github.run_attempt }}
+          name: memory-control-trial-${{ github.run_attempt }}
           path: evidence
           if-no-files-found: error
           retention-days: 30

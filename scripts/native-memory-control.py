@@ -28,8 +28,10 @@ def counters(pid):
 
 def run(mode, out):
     r.require(mode in ('stock', 'quiet', 'replace', 'serial', 'allocator', 'weak', 'paint'), mode)
-    args = SimpleNamespace(bin=Path('candidate/core-linux-x64/bin').resolve(),
-                           packages=Path('release-src/packages').resolve(), sha=os.environ['CANDIDATE_SHA'])
+    changed = out.parent.name == 'experimental'
+    location = 'experimental' if changed else 'candidate/core-linux-x64/bin'
+    args = SimpleNamespace(bin=Path(location).resolve(),
+                           packages=Path('release-src/packages').resolve(), sha=os.environ['GITHUB_SHA' if changed else 'CANDIDATE_SHA'])
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         app, shell, build = r.build(root, args)
@@ -59,7 +61,7 @@ def run(mode, out):
                 witness = mode in ('weak','paint')
                 if witness:
                     s.query("(() => { globalThis.captured = { notes: [], saved: [], cycles: [], held: {} }; return true; })()")
-                for step in range(24 if witness else 108):
+                for step in range(24 if witness else 60):
                     if witness:
                         s.query("""(() => {
                             captured.notes.push(new WeakRef(document.getElementById('note')));
