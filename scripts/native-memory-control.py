@@ -27,7 +27,7 @@ def counters(pid):
 
 
 def run(mode, out):
-    r.require(mode in ('stock', 'quiet', 'replace', 'serial', 'allocator'), mode)
+    r.require(mode in ('stock', 'quiet', 'replace', 'serial', 'allocator', 'weak', 'paint'), mode)
     args = SimpleNamespace(bin=Path('candidate/core-linux-x64/bin').resolve(),
                            packages=Path('release-src/packages').resolve(), sha=os.environ['CANDIDATE_SHA'])
     with tempfile.TemporaryDirectory() as folder:
@@ -56,19 +56,54 @@ def run(mode, out):
                 if mode == 'replace':
                     r.require(s.query("(() => { const h=history; h.pushState=h.replaceState.bind(h); return true; })()"), 'replace setup')
                 offset = 0
-                for step in range(108):
+                witness = mode in ('weak','paint')
+                if witness:
+                    s.query("(() => { globalThis.captured = { notes: [], saved: [], cycles: [], held: {} }; return true; })()")
+                for step in range(24 if witness else 108):
+                    if witness:
+                        s.query("""(() => {
+                            captured.notes.push(new WeakRef(document.getElementById('note')));
+                            const ring = {}; ring.self = ring;
+                            captured.cycles.push(new WeakRef(ring));
+                            return true;
+                        })()""")
                     if mode != 'quiet':
                         s.query("(document.getElementById('review').click(), true)")
                         note = r.state(s, '/review', "document.getElementById('saved')?.textContent",
                                        "document.getElementById('saved').textContent")
                         r.require(note == text, 'review')
+                        if witness:
+                            s.query("(captured.saved.push(new WeakRef(document.getElementById('saved'))), true)")
                         s.query("(document.getElementById('edit').click(), true)")
                         r.require(r.loaded(s) == text, 'editor')
                     count = s.query("history.length")
-                    seconds = r.wait_idle(proc, 12)
+                    extra_paints = mode=='paint' and step in (3,11,19)
+                    if extra_paints:
+                        s.query("""new Promise(done => {
+                            let n=0;
+                            const title=document.querySelector('h1');
+                            const original=title.style.color;
+                            function next() {
+                                title.style.color=n%2?'#101010':'#303030';
+                                if (++n<40) requestAnimationFrame(next);
+                                else { title.style.color=original; done(true); }
+                            }
+                            requestAnimationFrame(next);
+                        })""")
+                    idle = 6 if witness else 12
+                    seconds = r.wait_idle(proc, idle)
                     current = counters(proc.pid)
                     frames, offset, _ = r.desktop.read_frames(root / 'frames', offset)
-                    r.require(seconds >= 12 and path.read_text() == text, 'idle or save')
+                    if witness:
+                        current['witness'] = s.query('''(() => {
+                            const alive=refs => refs.filter(w => !!w.deref()).length;
+                            return { notes:alive(captured.notes), saved:alive(captured.saved),
+                                     cycles:alive(captured.cycles), held:!!captured.held,
+                                     timeOrigin:performance.timeOrigin,
+                                     nodes:document.querySelectorAll('*').length };
+                        })()''')
+                        current['extra_paints'] = extra_paints
+                    r.require(seconds >= idle and path.read_text() == text, 'idle or save')
                     log('idle', step=step+1, idle_seconds=seconds, history=count, **current,
                         frames=len(frames), rasters=sum(v['rasters'] for v in frames))
                     if (step + 1) % 10 == 0:
