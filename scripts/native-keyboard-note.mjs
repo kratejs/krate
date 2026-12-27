@@ -26,6 +26,12 @@ if (selected !== 'chromium') {
 
 const orca = process.env.KRATE_ORCA_LOG ? await import('./native-orca.mjs') : null;
 if (orca) assert.equal(selected, 'native');
+const gtkMotion = process.env.KRATE_KEYBOARD_GTK_MOTION;
+if (gtkMotion) {
+  assert.equal(process.platform, 'linux');
+  assert.equal(selected, 'native');
+  assert.ok(['default', 'reduced'].includes(gtkMotion));
+}
 
 const binary = name => resolve(platformPackage, 'bin', name + (process.platform === 'win32' ? '.exe' : ''));
 const fixture = join(repo, 'scripts', 'fixtures', 'keyboard-note');
@@ -169,6 +175,20 @@ async function exercise(run, page, press, errors) {
     }
     assert.equal(state.motionReduced, reduced, message);
     assert.ok(Math.abs(state.modalAnimationSeconds - (reduced ? 0 : 0.12)) < 0.001, message);
+    if (gtkMotion && state.modal) {
+      state.motion = await page.evaluate(() => {
+        const dialog = document.getElementById('help-dialog');
+        return {
+          opacity: parseFloat(getComputedStyle(dialog).opacity),
+          durationsMs: dialog.getAnimations().map(animation => animation.effect.getTiming().duration),
+        };
+      });
+      if (reduced) {
+        assert.equal(state.modalAnimationSeconds, 0, message);
+        assert.equal(state.motion.opacity, 1, message);
+        assert.ok(state.motion.durationsMs.every(ms => ms === 0), message);
+      }
+    }
     assert.deepEqual(await errors(), [], message);
     if (orca) await orca.observeSpeech(run, offset);
   }
@@ -284,7 +304,18 @@ async function native(appDir) {
   for (const scenario of Object.keys(scenarios)) {
     for (const zoom of [1, 1.5]) {
       await recorded('native', scenario, zoom, async (run) => {
-        const app = await launch({ shell, appDir, env: { KRATE_RENDERER_TRACE: '1' } });
+        const env = { KRATE_RENDERER_TRACE: '1' };
+        if (gtkMotion) {
+          // Only this app sees the preference. The default profile starts empty.
+          run.gtkMotion = gtkMotion;
+          env.XDG_CONFIG_HOME = mkdtempSync(join(root, 'config-'));
+          if (gtkMotion === 'reduced') {
+            const gtk = join(env.XDG_CONFIG_HOME, 'gtk-3.0');
+            mkdirSync(gtk);
+            writeFileSync(join(gtk, 'settings.ini'), '[Settings]\ngtk-enable-animations=false\n');
+          }
+        }
+        const app = await launch({ shell, appDir, env });
         try {
           const page = app.page();
           await page.waitFor('main[data-ready]');
@@ -302,6 +333,7 @@ async function native(appDir) {
           assert.equal(run.dpr, run.displayScale * zoom);
           assert.deepEqual(run.viewport, initial.map(size => Math.round(size / zoom)));
           run.reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+          if (gtkMotion) assert.equal(run.reduced, gtkMotion === 'reduced', 'GTK motion preference');
           await exercise(run, page, press, () => page.errors());
           if (orca) assert.deepEqual(run.orca.gaps, [], 'Missing Orca speech. See step evidence.');
         } finally {
