@@ -1,0 +1,23 @@
+name: Start one native package dry run
+on:
+  push:
+    branches: [qa/dispatch-almost-202612272120]
+permissions: {}
+jobs:
+  dry-run:
+    if: github.repository == 'kratejs/krate' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Request the non-publishing manual run for this exact branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/qa/dispatch-almost-202612272120
+          branch="repos/$GITHUB_REPOSITORY/branches/integration/native-almost-202612272120"
+          test "$(gh api "$branch" --jq .commit.sha)" = "b2ce40e005f294b69065f750b5694910ee14c058"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "integration/native-almost-202612272120" -f version=0.0.0-dry.202612272120
