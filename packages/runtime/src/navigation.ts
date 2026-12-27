@@ -165,7 +165,9 @@ export function krateCurrentRoute(): { pathname: string; search: string; params:
     const params = serverNav.useParams();
     return { pathname: serverNav.usePathname(), search: serverNav.useSearchParams().toString(), params };
   }
-  const s = routeState()();
+  // The build renders the islands of all pages in one process: the page is
+  // the one it names now, not the first one a signal would keep.
+  const s = typeof location === 'undefined' ? snapshot() : routeState()();
   const key = s.pathname + '\0' + s.search + '\0' + s.route;
   if (!nowVal || key !== nowKey) {
     nowKey = key;
