@@ -142,14 +142,24 @@ jobs:
           cargo test --locked -p krate-native --test it webless:: | tee desktop-evidence/diagnostics.log
           grep -Fq 'test result: ok. 9 passed; 0 failed; 0 ignored;' desktop-evidence/diagnostics.log
 
-      - name: Recheck SVG labels, focus, modifiers, menus and document visibility
+      - name: Recheck SVG labels and focus
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: |
           cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
           grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/document.log
+
+      - name: Verify document keyboard modifiers
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
           cargo test --locked -p krate-js-rt --features doc --test it user_events_preserve_document_modifiers | tee desktop-evidence/modifiers.log
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/modifiers.log
+
+      - name: Verify menus and document visibility
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
           cargo test --locked -p krate-native-renderer --test it -- minimizing_and_restoring_ a_right_click_and_a_long_press_ | tee desktop-evidence/pages.log
           grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' desktop-evidence/pages.log
 
@@ -169,6 +179,55 @@ jobs:
       - name: Compare all 28 inline targets with Chromium on this runner
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node crates/krate-doc/tools/axdiff/inline-edges.mjs desktop-evidence
+
+      - name: Exercise update, rollback and release validation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          cargo test --locked -p krate-native --test it -- updates:: | tee desktop-evidence/updates.log
+          grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' desktop-evidence/updates.log
+          grep -Fq 'test updates::a_release_replaces_the_one_before_and_goes_back ... ok' desktop-evidence/updates.log
+
+      - name: Verify permissions and navigation in packaged apps
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          # Stage the runner's debug tools. The fixture builds a distributed app
+          # and a single executable, with isolated data and a loopback server.
+          dir=target/probe-package
+          mkdir -p "$dir/bin"
+          suffix=
+          if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          cp "target/debug/krate-rs$suffix" "$dir/bin/krate$suffix"
+          cp "target/debug/krate-shell-native$suffix" "$dir/bin/krate-shell-native$suffix"
+          printf '%s\n' '{"version":"0.0.0-local-debug"}' > "$dir/package.json"
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display bash -ec 'node scripts/native-runtime.mjs "$1" packages > desktop-evidence/runtime.json' _ "$dir"
+          test -s desktop-evidence/runtime.json
+
+      - name: Set up Go for the Mac Tasks host
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache: false
+
+      - name: Verify private sockets and file handoff on Mac
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        timeout-minutes: 30
+        env:
+          KRATE_LONG_HOME: "1"
+          KRATE_EXAMPLE_CHROMIUM: "1"
+        run: |
+          export KRATE_SMOKE_SHOTS="$PWD/desktop-evidence/handoff"
+          mkdir -p "$KRATE_SMOKE_SHOTS"
+          cargo test --locked -p krate-shell --lib sdk::instance:: | tee "$KRATE_SMOKE_SHOTS/socket.log"
+          grep -Fq 'test result: ok. 5 passed; 0 failed; 0 ignored;' "$KRATE_SMOKE_SHOTS/socket.log"
+          node scripts/native-example-input.mjs target/debug/krate-rs 2>&1 | tee "$KRATE_SMOKE_SHOTS/native.log"
+          grep -Fxq 'verified 45 hydrated page states' "$KRATE_SMOKE_SHOTS/native.log"
+          grep -Fq 'matched 9 task steps in Chromium ' "$KRATE_SMOKE_SHOTS/native.log"
+          test -s "$KRATE_SMOKE_SHOTS/examples.json" && test -s "$KRATE_SMOKE_SHOTS/chromium.json"
 
       - uses: ./.github/actions/icons-check
         if: ${{ !cancelled() }}
