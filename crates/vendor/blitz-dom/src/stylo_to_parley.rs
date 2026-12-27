@@ -595,6 +595,11 @@ pub(crate) fn style(
         font_weight,
         font_variations: parley::FontVariations::List(Cow::Owned(font_variations)),
         font_features: parley::FontFeatures::List(Cow::Owned(font_features)),
+        // CSS caps synthesis does not apply to a low-level "smcp" request alone.
+        synthesize_small_caps: matches!(
+            font_styles.font_variant_caps,
+            stylo::FontVariantCaps::SmallCaps | stylo::FontVariantCaps::AllSmallCaps
+        ) && font_styles.font_synthesis_small_caps == style::values::computed::FontSynthesis::Auto,
         locale: layout_locale(&font_styles._x_lang.0),
         line_height,
         vertical_align,

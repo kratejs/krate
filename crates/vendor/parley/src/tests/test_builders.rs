@@ -214,6 +214,7 @@ fn create_root_style() -> TextStyle<'static, 'static, ColorBrush> {
         font_style: FontStyle::Italic,
         font_weight: FontWeight::BOLD,
         font_variations: FontVariations::empty(), // TODO: Set a non-default value
+        synthesize_small_caps: false,
         font_features: FontFeatures::empty(),     // TODO: Set a non-default value
         locale: Some("en-US".parse().unwrap()),
         brush: ColorBrush::new(palette::css::GREEN),

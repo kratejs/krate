@@ -186,6 +186,7 @@ impl ResolveContext {
             font_weight: raw_style.font_weight,
             font_variations: self.resolve_variations(&raw_style.font_variations),
             font_features: self.resolve_features(&raw_style.font_features),
+            synthesize_small_caps: raw_style.synthesize_small_caps,
             locale: raw_style.locale,
             brush: raw_style.brush.clone(),
             underline: ResolvedDecoration {
@@ -377,6 +378,7 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) font_variations: Resolved<FontVariation>,
     /// Font feature settings.
     pub(crate) font_features: Resolved<FontFeature>,
+    pub(crate) synthesize_small_caps: bool,
     /// Locale.
     pub(crate) locale: Option<Language>,
     /// Brush for rendering text.

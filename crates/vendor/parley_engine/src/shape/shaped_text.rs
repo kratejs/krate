@@ -453,6 +453,7 @@ impl ShapedText {
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
         position_scale: f32,
+        glyph_size: f32,
         normalized_coords: &[harfrust::font::NormalizedCoord],
     ) {
         debug_assert_eq!(
@@ -508,7 +509,8 @@ impl ShapedText {
         // maintaining logical ordering of clusters.
 
         let glyph_positions = glyph_buffer.glyph_positions();
-        let scale_factor = options.font_size / (units_per_em * position_scale);
+        // Synthetic small capitals share the original run's line metrics.
+        let scale_factor = glyph_size / (units_per_em * position_scale);
         let Text {
             characters,
             shaped_clusters,
@@ -581,7 +583,7 @@ impl ShapedText {
 
         self.runs.push(ShapedRun {
             range,
-            font_size: options.font_size,
+            font_size: glyph_size,
             font_index,
             characters_range: characters_start as u32..characters.len() as u32,
             shaped_clusters_range,

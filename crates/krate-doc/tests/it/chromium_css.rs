@@ -10,6 +10,36 @@ fn load(html: &str, scale: f32) -> Doc {
 }
 
 #[test]
+fn small_caps_preserve_the_text_and_respect_synthesis() {
+    for scale in [1., 2.] {
+        let draw = |css: &str, text: &str| {
+            let mut doc = load(
+                &format!(
+                    "<!doctype html><style>body{{margin:0;font:16px/30px Arial,Liberation Sans,DejaVu Sans,sans-serif}}\
+                     span{{{css}}}</style><span>{text}</span>"
+                ),
+                scale,
+            );
+            let node = doc.select("span").unwrap();
+            let image = doc.render_viewport();
+            assert_eq!(doc.text_content(node), text);
+            image.rgba
+        };
+        let small = draw("font-variant:small-caps", "two");
+        let normal = draw("", "two");
+        assert!(small != normal);
+        let feature = draw("font-feature-settings:'smcp' 1", "two");
+        assert!(draw("font-variant:small-caps;font-synthesis:none", "two") == feature);
+        if feature == normal {
+            assert!(small == draw("font-variant-caps:all-small-caps", "TWO"));
+            assert!(small != draw("", "TWO"));
+            assert!(draw("font-variant:small-caps", "TWO") == draw("", "TWO"));
+            assert!(draw("font-variant:small-caps", "straße") != draw("", "straße"));
+        }
+    }
+}
+
+#[test]
 fn a_slug_on_the_doctype_line_cannot_switch_the_parser_to_xml() {
     let doc = load(
         "<!DOCTYPE html><html><head><style>body{margin:0}p{margin:0;height:50px}</style>\

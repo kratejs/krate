@@ -295,8 +295,11 @@ fn shape_segment(
         )
     }));
 
+    let caps_scale = select_font.small_caps_scale(segment_char_style_indices[0], options.point_size);
+
     // Shape a run of the segment with a single font, appending it to `shaped_text`.
-    let mut shape_run = |font: &FontInstance, range: TextRange| {
+    let mut shape_run = |font: &FontInstance, range: TextRange, small: bool| {
+        let ratio = if small { caps_scale.unwrap_or(1.) } else { 1. };
         // Create harfrust font instance
         let base_font = scx.shape_data_cache.entry(
             cache::ShapeDataKey::new(font.font.data.id(), font.font.index),
@@ -366,6 +369,20 @@ fn shape_segment(
             // index in `data.rs`.
             // Krate patch: give a preserved tab an invisible space glyph.
             // Keep the tab in the input for selection, wrapping and tab stops.
+            // Keep original byte offsets and grapheme boundaries for carets and
+            // selection, including mappings that expand to multiple glyphs.
+            if small && ch.is_lowercase() {
+                if ch == 'i' && options.language.as_ref().is_some_and(|l| {
+                    matches!(l.as_str().split('-').next(), Some("tr" | "az"))
+                }) {
+                    buffer.push('İ'.into(), i as u32);
+                } else {
+                    for upper in ch.to_uppercase() {
+                        buffer.push(upper.into(), i as u32);
+                    }
+                }
+                continue;
+            }
             let glyph_char = if ch == '\t' { ' ' } else { ch };
             buffer.push(glyph_char.into(), i as u32);
         }
@@ -401,7 +418,7 @@ fn shape_segment(
             HarfShapeOptions::new()
                 .plan(Some(shaper_plan))
                 .features(&scx.features)
-                .point_size(Some(options.point_size)),
+                .point_size(Some(options.point_size * ratio)),
         )
         .expect("buffer direction and script match the shape plan");
 
@@ -416,6 +433,7 @@ fn shape_segment(
             font,
             buffer,
             scale as f32,
+            options.font_size * ratio,
             instance.normalized_coords(),
         );
     };
@@ -424,6 +442,14 @@ fn shape_segment(
     // returns the same font, or a single inline object.
     let mut run: Option<(FontInstance, TextRange)> = None;
     let mut run_is_inline_object = false;
+    let caps = caps_scale.is_some()
+        && matches!(&segment.script.to_bytes(), b"Latn" | b"Grek" | b"Cyrl");
+    let all_caps = caps && options.features.iter().any(|f| {
+        f.tag.to_bytes() == *b"c2sc" && f.value != 0
+    });
+    let mut synthesize = false;
+    let mut run_small = false;
+    let mut run_uppercase = false;
 
     // The segment's characters with their analysis data and style indices.
     let mut chars = segment_text
@@ -454,7 +480,8 @@ fn shape_segment(
         // doesn't need a font of its own, so it takes the current run's.
         let is_inline_object = char_info[char_start].is_inline_object();
         if is_inline_object && let Some((run_font, run_range)) = run.take() {
-            shape_run(&run_font, run_range);
+            shape_run(&run_font, run_range, run_small);
+            run_small = false;
             run = Some((run_font, grapheme));
             run_is_inline_object = true;
             continue;
@@ -464,23 +491,34 @@ fn shape_segment(
             .select_font(segment, options, char_cluster)
             .ok_or(())?;
 
-        if let Some((run_font, run_range)) = &mut run
-            && run_font.as_ref() == font
+        let same_font = run.as_ref().is_some_and(|(f, _)| f.as_ref() == font);
+        if caps && !same_font {
+            synthesize = !has_small_caps(font);
+        }
+        let uppercase = synthesize
+            && !is_inline_object
+            && text[byte_start..byte_end].starts_with(char::is_lowercase);
+        let small = uppercase || (synthesize && all_caps && !is_inline_object);
+        if let Some((_, run_range)) = &mut run
+            && same_font
+            && run_small == small
+            && run_uppercase == uppercase
             && !run_is_inline_object
         {
             run_range.byte_range.end = byte_end;
             run_range.char_range.end = char_end;
         } else {
             if let Some((run_font, run_range)) = run.take() {
-                // The font changed: shape the previous run.
-                shape_run(&run_font, run_range);
+                shape_run(&run_font, run_range, run_small);
             }
             run = Some((font.into(), grapheme));
+            run_small = small;
+            run_uppercase = uppercase;
             run_is_inline_object = is_inline_object;
         }
     }
     if let Some((run_font, run_range)) = run {
-        shape_run(&run_font, run_range);
+        shape_run(&run_font, run_range, run_small);
     }
 
     Ok(())
@@ -509,8 +547,28 @@ pub(crate) fn script_to_harfrust(script: fontique::Script) -> harfrust::Script {
         .unwrap_or(harfrust::Script::UNKNOWN)
 }
 
+// Prefer a face's designed capitals to scaled uppercase glyphs.
+fn has_small_caps(font: FontInstanceRef<'_>) -> bool {
+    use skrifa::raw::TableProvider as _;
+    let Ok(face) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
+        return false;
+    };
+    let Ok(features) = face.gsub().and_then(|g| g.feature_list()) else {
+        return false;
+    };
+    features
+        .feature_records()
+        .iter()
+        .any(|record| record.feature_tag().to_be_bytes() == *b"smcp")
+}
+
 /// Implements font selection for shaping.
 pub trait FontSelector {
+    /// Scale for synthetic capitals, or None to disable synthesis.
+    fn small_caps_scale(&self, _style: u16, _size: f32) -> Option<f32> {
+        None
+    }
+
     /// Called when a new segment starts.
     ///
     /// This can be useful to inspect, e.g., the segment's script.

@@ -153,6 +153,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
                         || style.locale != item_style.locale
                         || style.font_variations != item_style.font_variations
                         || style.font_features != item_style.font_features
+                        || style.synthesize_small_caps != item_style.synthesize_small_caps
                         || !nearly_eq(style.letter_spacing, item_style.letter_spacing)
                         || !nearly_eq(style.word_spacing, item_style.word_spacing);
                 }
@@ -327,6 +328,15 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             options.language.as_ref(),
         ));
         self.query_yields_font = None;
+    }
+
+    fn small_caps_scale(&self, style: u16, size: f32) -> Option<f32> {
+        #[cfg(feature = "libm")]
+        #[allow(unused_imports)]
+        use core_maths::CoreFloat;
+        // Round in logical pixels so display density cannot affect wrapping.
+        (self.styles[usize::from(style)].synthesize_small_caps && size > 0.)
+            .then(|| (size * 0.7).round().max(1.) / size)
     }
 
     fn select_font(
