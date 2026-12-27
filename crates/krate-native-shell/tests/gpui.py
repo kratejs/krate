@@ -19,9 +19,13 @@ from PIL import Image, ImageChops, ImageGrab, ImageStat
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / 'evidence'
-BIN = ROOT / 'target/debug'
-CLI = BIN / 'krate-rs.exe'
+# Reuse this test against an extracted core-win32-x64 package and its SDK.
+OUT = Path(os.environ.get('KRATE_GPUI_EVIDENCE', ROOT / 'evidence')).resolve()
+PACKAGE = os.environ.get('KRATE_GPUI_BIN')
+BIN = Path(PACKAGE).resolve() if PACKAGE else ROOT / 'target/debug'
+PACKAGES = Path(os.environ.get('KRATE_GPUI_PACKAGES', ROOT / 'packages')).resolve()
+CONTROL = Path(os.environ.get('KRATE_GPUI_CONTROL', ROOT / 'target/debug/without-gpui.exe')).resolve()
+CLI = BIN / ('krate.exe' if PACKAGE else 'krate-rs.exe')
 SHELL = BIN / 'krate-shell-native.exe'
 SCALES = [100, 125, 150, 200]
 NOTE = 'Café 🦀 abc'
@@ -35,6 +39,7 @@ def helper(name):
 
 
 install = helper('native-install')
+install.EVIDENCE = OUT
 keys = helper('note-input-win')
 keys.KEYS.update({c: ord(c.upper()) for c in 'abc1234'})
 check = install.check
@@ -56,7 +61,10 @@ def selection(root):
             ('native-default', {'renderer': 'native'}, 'native window=cpu'),
             ('override', {'renderer': 'native', 'rendererWindow': 'cpu'}, 'native window=gpui')]:
         (app / 'app.json').write_text(json.dumps({'appId': 'org.krate.selection', **chosen}))
-        shell = SHELL if expected else BIN / 'without-gpui.exe'
+        if not expected and PACKAGE and not CONTROL.is_file():
+            print('Stripped shell comparison unavailable in standalone package')
+            continue
+        shell = SHELL if expected else CONTROL
         env = install.environment(root / label)
         if label == 'override':
             env['KRATE_NATIVE_WINDOW'] = 'gpui'
@@ -76,7 +84,7 @@ def build(root, backend):
     project = root / ('project-' + backend)
     shutil.copytree(ROOT / 'scripts/fixtures/installed-note', project)
     for package in ('app', 'core', 'runtime'):
-        source = ROOT / 'packages' / package
+        source = PACKAGES / package
         dest = project / 'node_modules/@krate' / package
         shutil.copytree(source / 'dist', dest / 'dist')
         shutil.copyfile(source / 'package.json', dest / 'package.json')
@@ -279,9 +287,13 @@ def compare(report):
 
 
 def main():
-    report = dict(sha=os.environ['GITHUB_SHA'], os=platform.platform(), cli=install.digest(CLI),
+    OUT.mkdir(exist_ok=True, parents=True)
+    report = dict(sha=os.environ.get('KRATE_GPUI_SHA') or os.environ['GITHUB_SHA'],
+                  os=platform.platform(), cli=install.digest(CLI),
+                  stripped_control=install.digest(CONTROL) if CONTROL.is_file() else 'unavailable',
+                  binary_source='supplied platform package' if PACKAGE else 'dev-profile Rust build',
                   shell=install.digest(SHELL), comparisons=[],
-                  scope='Unsigned ZIP, dev-profile Rust binaries. Windows desktop client capture. '
+                  scope='Unsigned ZIP. Windows desktop client capture. '
                         'Page zoom versus Chromium CSS zoom of the same DOM. Submission latency '
                         'includes GPUI upload and draw or CPU copy, excludes scanout. '
                         'No physical DPI switch, IME candidate UI or screen reader speech test.')

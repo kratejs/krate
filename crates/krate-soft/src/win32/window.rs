@@ -791,7 +791,10 @@ impl WinWindow {
 
     fn presented(&self, backend: &str, start: Option<Instant>) {
         if let Some(start) = start {
-            eprintln!("krate: presented window={backend} submit_us={}", start.elapsed().as_micros());
+            eprintln!(
+                "krate: presented window={backend} submit_us={}",
+                start.elapsed().as_micros()
+            );
         }
     }
 

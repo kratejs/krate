@@ -193,7 +193,13 @@ impl User {
         // SAFETY: both calls are synchronous and in this process. The buffer
         // holds the reconversion header, five UTF-16 units and a terminator.
         let request = |kind: u32| unsafe {
-            SendMessageW(w, WM_IME_REQUEST, Some(WPARAM(kind as usize)), Some(address)).0
+            SendMessageW(
+                w,
+                WM_IME_REQUEST,
+                Some(WPARAM(kind as usize)),
+                Some(address),
+            )
+            .0
         };
         assert_eq!(request(IMR_RECONVERTSTRING), 44);
         assert_eq!(&buffer[..8], &[44, 0, 5, 32, 1, 6, 1, 6]);
@@ -206,10 +212,14 @@ impl User {
         });
         // SAFETY: this is the test's own live top-level window.
         unsafe { SendMessageW(w, WM_CLOSE, None, None) };
-        self.hears("close", |event| *event == Heard::Window(WindowEvent::CloseRequested));
+        self.hears("close", |event| {
+            *event == Heard::Window(WindowEvent::CloseRequested)
+        });
         self.on_app(|app| drop(app.window.take()));
         // SAFETY: only tests the handle, which is no longer owned.
-        until("the GPUI window is destroyed", || !unsafe { IsWindow(Some(w)) }.as_bool());
+        until("the GPUI window is destroyed", || {
+            !unsafe { IsWindow(Some(w)) }.as_bool()
+        });
         println!("ok: IME reconversion, close request and GPUI window destruction");
     }
 

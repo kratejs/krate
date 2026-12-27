@@ -192,7 +192,10 @@ pub fn run(user: impl FnOnce(Line) + Send + 'static) {
     let user = std::thread::spawn(move || user(line));
     let recorder = Rc::downgrade(&app);
     ends.run(app).expect("the loop ran");
-    assert!(recorder.upgrade().is_none(), "loop retained the app after quit");
+    assert!(
+        recorder.upgrade().is_none(),
+        "loop retained the app after quit"
+    );
     if user.join().is_err() {
         std::process::exit(1);
     }
