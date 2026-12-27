@@ -219,6 +219,30 @@ fn what_changes_under_a_host_is_seen_in_its_tree() {
 }
 
 #[test]
+fn leaving_the_document_by_tab_commits_the_edit_once() {
+    let mut page = open(
+        "tab-out",
+        "<button id=first>First</button><textarea id=last></textarea>\
+         <script>window.changes = []; last.onchange = () => changes.push(last.value);\
+         window.selections = 0; document.addEventListener('selectionchange', () => selections++);</script>",
+    );
+    for command in ["key Tab", "key Tab", "key x", "key Tab"] {
+        page.exec(command);
+    }
+    assert_eq!(eval(&mut page, "document.activeElement.localName"), "body");
+    assert_eq!(eval(&mut page, "changes.join()"), "x");
+    page.exec("idle");
+    eval(&mut page, "selections = 0");
+    page.exec("key Shift+Tab");
+    page.exec("idle");
+    assert_eq!(eval(&mut page, "document.activeElement.id"), "last");
+    assert_eq!(eval(&mut page, "[last.selectionStart, selections].join()"), "1,0");
+    page.exec("key Tab");
+    assert_eq!(eval(&mut page, "document.activeElement.localName"), "body");
+    assert_eq!(eval(&mut page, "changes.join()"), "x");
+}
+
+#[test]
 fn date_and_time_fields_are_typed_segment_by_segment() {
     let mut page = open(
         "date-fields",

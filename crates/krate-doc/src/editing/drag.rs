@@ -449,16 +449,22 @@ impl Editor<'_> {
             let layout = input.editor.try_layout()?;
             Some(parley::Cursor::from_point(layout, tx, ty).index())
         });
-        let mark = match (field, host) {
+        let place = match (field, host) {
             (None, Some(host)) => {
                 let flow = sel::flow(self.doc, host);
                 let (at, _) = position_at(self.doc, &flow, x, y);
-                let place = flow.place(self.doc, at, true);
-                place.map(|p| self.doc.living_mut().places.add(p))
+                flow.place(self.doc, at, true)
             }
             _ => None,
         };
         let moved = effect == Effect::Move && from.is_some_and(|s| moves_from(self.doc, s));
+        if moved && let (Some(Source::Page(a, b)), Some(at)) = (from, place) {
+            use std::cmp::Ordering::{Greater, Less};
+            if sel::compare(self.doc, at, a) != Less && sel::compare(self.doc, at, b) != Greater {
+                return;
+            }
+        }
+        let mark = place.map(|p| self.doc.living_mut().places.add(p));
         let mut field_at = field_at;
         if moved {
             let edit = Edit {
@@ -479,12 +485,6 @@ impl Editor<'_> {
                     }
                 }
                 Some(Source::Page(a, b)) => {
-                    if let Some(at) = mark.and_then(|m| self.doc.living()?.places.get(m)) {
-                        use std::cmp::Ordering::{Greater, Less};
-                        if sel::compare(self.doc, at, a) != Less && sel::compare(self.doc, at, b) != Greater {
-                            return;
-                        }
-                    }
                     if let Some(from) = host_of(self.doc, a.node) {
                         self.focus(from);
                         sel::set(self.doc, a, b);

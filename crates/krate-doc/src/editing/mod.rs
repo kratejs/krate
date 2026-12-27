@@ -54,6 +54,8 @@ pub struct State {
     flows: Vec<(u64, Rc<Flow>)>,
     /// What scripts were told of the selection last.
     told: Told,
+    /// Selection of the last field to lose focus without another field taking it.
+    blurred_field: Option<(NodeId, usize, usize)>,
     /// It has moved since, even if it is there again.
     moved: bool,
 }
@@ -288,14 +290,19 @@ pub fn note_selection(doc: &mut BaseDocument, out: &Dispatcher, script: bool) {
     let old = state(doc).map(|s| s.told.clone()).unwrap_or_default();
     let now = Told { page, field };
     let moved = state(doc).is_some_and(|s| s.moved);
+    let blurred_field = state(doc).and_then(|s| s.blurred_field);
     if old == now && !moved {
         return;
     }
     let pushed = doc.living_mut().places.take_pushed();
-    // Only the focus went to a field or away from it.
-    let quiet = old.page == now.page && (old.field.is_none() && now.field.is_some_and(|f| f.1 == 0 && f.2 == 0) || now.field.is_none());
+    // Losing focus or returning to an unchanged caret does not select anything.
+    let quiet = old.page == now.page
+        && (now.field.is_none()
+            || old.field.is_none()
+                && (now.field == blurred_field || now.field.is_some_and(|f| f.1 == 0 && f.2 == 0)));
     let same_field = old.field == now.field;
     let kept = state_mut(doc);
+    kept.blurred_field = if now.field.is_none() { old.field.or(blurred_field) } else { None };
     kept.told = now;
     kept.moved = false;
     if !moved && (quiet || script && same_field && !pushed) {
