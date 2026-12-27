@@ -1179,8 +1179,8 @@ impl Drop for Page {
     }
 }
 
-#[test]
-fn a_restored_view_cannot_match_a_pending_trim() {
+#[cfg(test)]
+fn test_page(runtime: &tokio::runtime::Runtime) -> Page {
     use crate::net::Server;
     use crate::script::LocalStore;
     use krate_native_platform::{Handler, Request, ResponseFuture, ViewRef};
@@ -1193,19 +1193,22 @@ fn a_restored_view_cannot_match_a_pending_trim() {
         }
     }
 
+    let server = Server {
+        view: ViewRef(1),
+        handler: Arc::new(NoRequests),
+        runtime: runtime.handle().clone(),
+    };
+    let net = Rc::new(PageNet::new(server, Arc::new(|| {}), false));
+    let scripts = Scripts::new(None, net.clone(), Rc::new(LocalStore::new(None)));
+    Page::new(net, scripts, Scheme::Light, 1.0)
+}
+
+#[test]
+fn a_restored_view_cannot_match_a_pending_trim() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let restore = || {
-        let server = Server {
-            view: ViewRef(1),
-            handler: Arc::new(NoRequests),
-            runtime: runtime.handle().clone(),
-        };
-        let net = Rc::new(PageNet::new(server, Arc::new(|| {}), false));
-        let scripts = Scripts::new(None, net.clone(), Rc::new(LocalStore::new(None)));
-        Page::new(net, scripts, Scheme::Light, 1.0)
-    };
+    let restore = || test_page(&runtime);
     let load = |page: &mut Page| {
         page.adopt(
             Doc::load("<p>one</p>", &krate_doc::Options::new("", "index.html")),
@@ -1218,4 +1221,53 @@ fn a_restored_view_cannot_match_a_pending_trim() {
     let current = load(&mut restored);
     assert_ne!(pending, current);
     assert_ne!(current, load(&mut restored));
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn a_busy_page_does_not_collect_on_its_way_out_of_a_dialog() {
+    use crate::native::rest_views;
+    use crate::view::View;
+    use krate_native_platform::{ViewRef, WindowRef};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut page = test_page(&runtime);
+    page.adopt(
+        Doc::load(
+            "<main>old</main>",
+            &krate_doc::Options::new("", "index.html"),
+        ),
+        None,
+    );
+    let view = View::new(ViewRef(1), WindowRef(1), page.net.clone(), page);
+    let views = std::slice::from_ref(&view);
+    let gone = || {
+        view.now(|p| {
+            p.script
+                .eval(p.doc.as_mut().unwrap(), "previous.deref() === undefined")
+                .unwrap()
+        })
+        .unwrap()
+    };
+
+    let detach = "(() => {
+        const old = document.querySelector('main');
+        old.cycle = old;
+        globalThis.previous = new WeakRef(old);
+        old.remove();
+    })()";
+    // A dialog pumps jobs while the script still holds the page.
+    let collected = view
+        .now(|p| {
+            p.run(detach);
+            rest_views(views, || {})
+        })
+        .unwrap();
+    view.settle();
+    assert_eq!(gone(), "false", "cleanup ran as the dialog returned");
+    assert!(!collected);
+    assert!(rest_views(views, || {}));
+    assert_eq!(gone(), "true");
 }

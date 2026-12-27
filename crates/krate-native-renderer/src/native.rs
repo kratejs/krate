@@ -270,17 +270,29 @@ pub fn watch_rest(window: &Win) {
             if window.drawn.get().is_some_and(|at| at.elapsed() < STILL) {
                 return watch_rest(&window);
             }
-            window.pictures.set(0);
-            window.os.rest();
-            // What scripts left while it moved, which may be too little for them to
-            // look for it on their own.
             let views = window.views.borrow().clone();
-            for view in &views {
-                view.with(|page| page.collect_garbage());
+            if !rest_views(&views, || {
+                window.pictures.set(0);
+                window.os.rest();
+            }) {
+                return watch_rest(&window);
             }
             runtime.spawn_blocking(krate_native_platform::memstat::trim);
         });
     });
+}
+
+/// A dialog can run this job while its page is busy. Retry at idle instead
+/// of queuing a collection to run just as the script resumes.
+pub(crate) fn rest_views(views: &[Rc<View>], rest: impl FnOnce()) -> bool {
+    if views.iter().any(|view| view.now(|_| ()).is_none()) {
+        return false;
+    }
+    rest();
+    for view in views {
+        view.with(|page| page.collect_garbage());
+    }
+    true
 }
 
 /// Tells compiled scripts that ran for it once a window has shown nothing new for
