@@ -1,7 +1,7 @@
-import { expect, it } from 'vitest';
+import { expect, test } from 'vitest';
 import { defineConfig, type NativeConfig } from '../src/config.js';
 
-it('accepts the application-confirmed updater and its explicit permission', () => {
+test('accepts the application-confirmed updater and its explicit permission', () => {
   const updater = {
     url: 'https://updates.invalid/{channel}/{target}.json',
     publicKey: 'test',

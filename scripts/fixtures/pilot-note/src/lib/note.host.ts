@@ -1,0 +1,18 @@
+import { exists, readText, writeText } from '@krate/app/fs';
+
+export async function load(): Promise<string> {
+  return await exists('note.txt') ? await readText('note.txt') : '';
+}
+
+export async function save(value: string): Promise<string> {
+  await writeText('note.txt', value);
+  return await readText('note.txt');
+}
+
+// A second, independent host round trip. An unreadable file or a failed
+// write must leave the previous installation available for recovery.
+export async function opened(value: string): Promise<boolean> {
+  if (await load() !== value) return false;
+  await writeText('opened.txt', 'ok');
+  return true;
+}
