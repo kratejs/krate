@@ -21,15 +21,37 @@ function Phone(props: { name: string; tone: "next" | "krate"; siteId: string; r:
   const button = () => (props.tapped < 0 ? page().button : props.tapped < props.r.blockingMs ? "No response" : "Tapped");
   return (
     <div class={"wy-phone wy-" + props.tone}>
-      <div class="wy-glass" aria-hidden="true">
-        <div class="wy-screen" data-shown={props.elapsed < props.r.fcpMs ? "none" : props.elapsed < props.r.lcpMs ? "some" : "all"}>
-          <p class="wy-screen-top">{page().top}</p>
-          <div class="wy-screen-main">
-            <Drawing id={props.siteId} />
-            <strong>{page().title}</strong>
-            <div class="wy-lines"></div>
-            <div class="wy-tap">{button()}</div>
+      <div class="wy-device" aria-hidden="true">
+        <i class="wy-key wy-key-action"></i><i class="wy-key wy-key-up"></i><i class="wy-key wy-key-down"></i>
+        <i class="wy-key wy-key-side"></i><i class="wy-key wy-key-camera"></i>
+        <div class="wy-screen" data-page={props.siteId} data-shown={props.elapsed < props.r.fcpMs ? "none" : props.elapsed < props.r.lcpMs ? "some" : "all"}>
+          <div class="wy-status">
+            <span>9:41</span>
+            <svg viewBox="0 0 78 14">
+              <path d="M0 9.5h3.4v4H0zM5 7h3.4v6.5H5zM10 4h3.4v9.5H10zM15 1h3.4v12.5H15z" />
+              <path d="M33.5 1.2c3.3 0 6.3 1.3 8.5 3.4l-1.7 1.8a9.8 9.8 0 0 0-13.6 0L25 4.6a12.2 12.2 0 0 1 8.5-3.4zm0 4.3c2.1 0 4 .8 5.5 2.2l-1.8 1.8a5.4 5.4 0 0 0-7.4 0L28 7.7a7.9 7.9 0 0 1 5.5-2.2zm0 4.3c1 0 1.9.4 2.5 1l-2.5 2.7-2.5-2.7c.6-.6 1.5-1 2.5-1z" />
+              <path d="M51.5 1h19A3.5 3.5 0 0 1 74 4.5v5a3.5 3.5 0 0 1-3.5 3.5h-19A3.5 3.5 0 0 1 48 9.5v-5A3.5 3.5 0 0 1 51.5 1zM75.3 5c1 .3 1.7 1.1 1.7 2s-.7 1.7-1.7 2z" />
+            </svg>
           </div>
+          <div class="wy-web">
+            <p class="wy-web-top"><span>{page().top}</span><svg viewBox="0 0 18 12"><path d="M0 1h18M0 6h18M0 11h18" /></svg></p>
+            <div class="wy-web-main">
+              <Drawing id={props.siteId} />
+              <small>{page().note}</small>
+              <strong>{page().title}</strong>
+              <p>{page().text}</p>
+              <div class="wy-tap">{button()}</div>
+              <div class="wy-more"><i style={"background: " + page().tints[0]}></i><span>{page().more[0]}</span></div>
+              <div class="wy-more"><i style={"background: " + page().tints[1]}></i><span>{page().more[1]}</span></div>
+            </div>
+          </div>
+          <div class="wy-browser">
+            <span><svg viewBox="0 0 8 14"><path d="M7 1L1 7l6 6" /></svg></span>
+            <span class="wy-address"><b>{page().host}</b><i style={"transform: scaleX(" + Math.min(1, props.elapsed / props.r.fullyLoadedMs).toFixed(3) + ")"} data-done={props.elapsed >= props.r.fullyLoadedMs ? "yes" : "no"}></i></span>
+            <span><svg viewBox="0 0 16 4"><circle cx="2" cy="2" r="1.7" /><circle cx="8" cy="2" r="1.7" /><circle cx="14" cy="2" r="1.7" /></svg></span>
+          </div>
+          <i class="wy-home"></i>
+          <i class="wy-island"></i>
         </div>
       </div>
       <div class="wy-meter"><i style={"transform: scaleX(" + Math.min(1, props.elapsed / props.r.fullyLoadedMs).toFixed(4) + ")"}></i></div>

@@ -19,23 +19,35 @@ function cells(from: number, to: number) {
   return d;
 }
 
-function Field(props: { label: string; start: number; step: string; max?: string; onValue: (n: number) => void }) {
+// A number typed as text, so that no browser adds its own arrows. The arrow
+// keys still step it.
+function Field(props: { label: string; start: number; step: number; max?: number; onValue: (n: number) => void }) {
   const [text, setText] = createSignal(String(props.start));
+  const set = (value: string) => {
+    const clean = value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1").slice(0, 9);
+    const n = Number(clean);
+    setText(clean);
+    props.onValue(Number.isFinite(n) ? Math.min(n, props.max ?? Infinity) : 0);
+    return clean;
+  };
   return (
     <input
-      type="number"
+      type="text"
       inputMode="decimal"
-      min="0"
-      max={props.max}
-      step={props.step}
+      autoComplete="off"
       aria-label={props.label}
       value={props.start}
       style={"width: " + (Math.max(1, text().length) + 0.4) + "ch"}
       onInput={(e) => {
-        const value = (e.target as HTMLInputElement).value;
-        const n = Number(value);
-        setText(value);
-        props.onValue(Number.isFinite(n) && n > 0 ? n : 0);
+        const input = e.target as HTMLInputElement;
+        const clean = set(input.value);
+        if (clean !== input.value) input.value = clean;
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        e.preventDefault();
+        const next = Number(text()) + (e.key === "ArrowUp" ? props.step : -props.step);
+        (e.target as HTMLInputElement).value = set(String(Math.max(0, Math.min(props.max ?? Infinity, Number(next.toFixed(2))))));
       }}
     />
   );
@@ -58,9 +70,9 @@ export function Calculator() {
   return (
     <div class="wy-money">
       <p class="wy-sentence">
-        Say <Field label="Visitors a month" start={50000} step="1000" onValue={setVisitors} /> people visit each month,{" "}
-        <span class="wy-nb"><Field label="Percentage who buy" start={2} step="0.1" max="100" onValue={setRate} />%</span> of them buy, and an
-        order is worth <span class="wy-nb">$<Field label="Order value in dollars" start={60} step="1" onValue={setValue} />.</span> If orders
+        Say <Field label="Visitors a month" start={50000} step={1000} onValue={setVisitors} /> people visit each month,{" "}
+        <span class="wy-nb"><Field label="Percentage who buy" start={2} step={0.1} max={100} onValue={setRate} />%</span> of them buy, and an
+        order is worth <span class="wy-nb">$<Field label="Order value in dollars" start={60} step={1} onValue={setValue} />.</span> If orders
         rose as they did for <span class="wy-nb"><Choice label="Study" value={studyId()} options={OPTIONS} onPick={setStudyId} />,</span> that would be
       </p>
       <div>
