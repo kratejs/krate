@@ -1554,6 +1554,7 @@ impl ElementCx<'_, '_> {
         // An inline `<svg>`'s `transform` attribute is applied inside the tree, so its
         // viewport clip is left to `overflow`.
         if inline {
+            let tree = if object_fit == ObjectFit::Fill { svg.inline_tree() } else { &svg.tree };
             self.with_replaced_content_clip(
                 scene,
                 container_size,
@@ -1561,7 +1562,7 @@ impl ElementCx<'_, '_> {
                 x_offset.px(),
                 y_offset.px(),
                 |scene| {
-                    self.draw_svg_image(scene, &svg.tree, transform);
+                    self.draw_svg_image(scene, tree, transform);
                 },
             );
             return;

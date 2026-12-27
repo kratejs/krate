@@ -128,7 +128,10 @@ fn a_failed_svg_parse_discards_label_bounds_until_recovery() {
 fn inline_svg_without_a_viewbox_keeps_css_user_units() {
     for scale in [1., 2.] {
         let label = "<text x='32' y='24' transform='scale(2)'>Sample</text>";
-        let mut explicit = page(&format!("<svg width='300' height='150'>{label}</svg>"), scale);
+        let mut explicit = page(
+            &format!("<svg width='300' height='150'>{label}</svg>"),
+            scale,
+        );
         let reference = bounds(&explicit, "text");
         near(reference[0], 64.);
         assert!(reference[2] > 0.);
@@ -138,6 +141,51 @@ fn inline_svg_without_a_viewbox_keeps_css_user_units() {
                 near(found, wanted);
             }
             assert!(auto.render_viewport().rgba == explicit.render_viewport().rgba);
+        }
+    }
+}
+
+#[test]
+fn percentages_use_the_laid_out_viewport_without_scaling_absolute_lengths() {
+    for scale in [1., 2.] {
+        for attrs in ["", "width='100%' height='100%'", "width='160' height='40'"] {
+            let mut doc = page(
+                &format!(
+                    "<div style='width:320px;height:80px'><svg {attrs} style='width:100%;height:100%'>\
+                          <rect width='100%' height='100%' fill='red'/>\
+                          <rect x='25%' y='50%' width='15' height='11' fill='blue'/>\
+                          <text x='50%' y='75%'>Text</text></svg></div>"
+                ),
+                scale,
+            );
+            for (w, h) in [(320, 80), (240, 100), (320, 80)] {
+                let parent = doc.select("div").unwrap();
+                doc.set_attribute(parent, "style", &format!("width:{w}px;height:{h}px"));
+                doc.resolve_for_script();
+                let mut control = page(
+                    &format!(
+                        "<svg width='{w}' height='{h}'>\
+                              <rect width='{w}' height='{h}' fill='red'/>\
+                              <rect x='{}' y='{}' width='15' height='11' fill='blue'/>\
+                              <text x='{}' y='{}'>Text</text></svg>",
+                        w / 4,
+                        h / 2,
+                        w / 2,
+                        h * 3 / 4
+                    ),
+                    scale,
+                );
+                for (found, wanted) in bounds(&doc, "text")
+                    .into_iter()
+                    .zip(bounds(&control, "text"))
+                {
+                    near(found, wanted);
+                }
+                assert!(
+                    doc.render_viewport().rgba == control.render_viewport().rgba,
+                    "{attrs} at {w}x{h} scale {scale}"
+                );
+            }
         }
     }
 }

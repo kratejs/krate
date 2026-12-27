@@ -126,6 +126,13 @@ pub struct SvgImageData {
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
     /// Shaped boxes of inline text before the SVG viewport is applied.
     pub(crate) text_boxes: Option<Arc<TextBoxes>>,
+    viewport: Option<Box<InlineViewport>>,
+}
+
+#[derive(Debug, Clone)]
+struct InlineViewport {
+    labels: Vec<NodeId>,
+    painted: Option<((f32, f32), Arc<usvg::Tree>)>,
 }
 
 impl SvgImageData {
@@ -157,13 +164,57 @@ impl SvgImageData {
             tree: Arc::new(tree),
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
             text_boxes: None,
+            viewport: None,
         })
+    }
+
+    pub(crate) fn prepare_inline(&mut self, labels: Vec<NodeId>, percentages: bool) {
+        if !labels.is_empty() {
+            self.index_text(&labels);
+        }
+        if percentages && self.intrinsic_dimensions.view_box.is_none()
+            && !self.intrinsic_dimensions.degenerate_view_box
+        {
+            self.viewport = Some(Box::new(InlineViewport { labels, painted: None }));
+        }
+    }
+
+    pub(crate) fn needs_viewport(&self, size: (f32, f32)) -> bool {
+        self.viewport.as_ref().is_some_and(|v| {
+            size.0 > 0.0 && size.1 > 0.0 && size.0.is_finite() && size.1.is_finite()
+                && v.painted.as_ref().is_none_or(|(previous, _)| *previous != size)
+        })
+    }
+
+    // Keep the original tree for intrinsic sizing. Changing it after layout
+    // would feed the CSS viewport back into the next measurement.
+    pub(crate) fn set_viewport(&mut self, size: (f32, f32), mut image: Self) {
+        if let Some(viewport) = &mut self.viewport {
+            if !viewport.labels.is_empty() {
+                image.index_text(&viewport.labels);
+            }
+            self.text_boxes = image.text_boxes;
+            viewport.painted = Some((size, image.tree));
+        }
+    }
+
+    pub(crate) fn discard_inline_labels(&mut self) {
+        self.text_boxes = None;
+        if let Some(viewport) = &mut self.viewport {
+            viewport.labels.clear();
+        }
+    }
+
+    pub fn inline_tree(&self) -> &usvg::Tree {
+        self.viewport.as_ref()
+            .and_then(|v| v.painted.as_ref())
+            .map_or(&self.tree, |(_, tree)| tree)
     }
 
     /// usvg keeps text in document order, but can omit hidden, empty or
     /// unshapable labels. In that case we cannot safely identify anonymous
     /// nodes. Do not change the source with synthetic ids that affect CSS.
-    pub(crate) fn index_text(&mut self, labels: Vec<NodeId>) {
+    fn index_text(&mut self, labels: &[NodeId]) {
         fn visit(tree: &usvg::Tree, group: &usvg::Group, boxes: &mut Vec<TextMetrics>) {
             for node in group.children() {
                 match node {
@@ -183,7 +234,7 @@ impl SvgImageData {
         let mut boxes = Vec::with_capacity(labels.len());
         visit(&self.tree, self.tree.root(), &mut boxes);
         if labels.len() == boxes.len() {
-            self.text_boxes = Some(Arc::new(labels.into_iter().zip(boxes).collect()));
+            self.text_boxes = Some(Arc::new(labels.iter().copied().zip(boxes).collect()));
         }
     }
 

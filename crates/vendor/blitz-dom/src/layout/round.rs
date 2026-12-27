@@ -230,6 +230,22 @@ impl LayoutPassState<'_> {
                 editor.content_box_subpixel_offset = offset;
             }
         }
+        // usvg resolves percentage coordinates at parse time. Without a
+        // viewBox they depend on the CSS content box, known only after layout.
+        #[cfg(feature = "svg")]
+        if let Some(crate::node::ImageData::Svg(svg)) = node.element_data().and_then(|e| e.image_data()) {
+            let size = (layout.content_box_width(), layout.content_box_height());
+            if svg.needs_viewport(size) {
+                let source = node.svg_source_at(Some(size));
+                let images = Some((&self.doc.url, &self.doc.image_cache));
+                if let Ok(image) = crate::util::parse_svg(source.as_bytes(), images)
+                    && let Some(crate::node::ImageData::Svg(svg)) =
+                        node.element_data_mut().and_then(|e| e.image_data_mut())
+                {
+                    svg.set_viewport(size, image);
+                }
+            }
+        }
         self.doc.nodes.work.rounded.add(1);
         if changed && !is_sticky {
             self.doc.forget_place_in_parent(id);

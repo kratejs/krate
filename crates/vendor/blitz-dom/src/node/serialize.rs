@@ -27,6 +27,7 @@ struct SerializeOpts {
     skip_root_transform: bool,
     /// Leave the root background to CSS box painting rather than usvg
     skip_root_background: bool,
+    viewport: Option<(f32, f32)>,
 }
 
 impl SerializeOpts {
@@ -38,6 +39,7 @@ impl SerializeOpts {
             xml_namespaces: false,
             skip_root_transform: false,
             skip_root_background: false,
+            viewport: None,
         }
     }
 }
@@ -159,6 +161,11 @@ impl Node {
     /// `currentColor` resolved against each element's computed `color`.
     #[cfg(feature = "svg")]
     pub fn svg_source(&self) -> String {
+        self.svg_source_at(None)
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_source_at(&self, viewport: Option<(f32, f32)>) -> String {
         let mut output = String::new();
         let opts = SerializeOpts {
             style: OutputStyle::Normal,
@@ -167,6 +174,7 @@ impl Node {
             xml_namespaces: true,
             skip_root_transform: true,
             skip_root_background: true,
+            viewport,
         };
         self.write_outer_html_in_style(&mut output, opts, 0);
         output
@@ -375,8 +383,18 @@ impl Node {
                     String::new()
                 };
 
+                let viewport = opts.viewport.filter(|_| nesting == 0);
+                if let Some((width, height)) = viewport {
+                    use std::fmt::Write as _;
+                    let _ = write!(writer, " width=\"{width}\" height=\"{height}\"");
+                }
                 let mut declared_prefixes = Vec::new();
                 for attr in data.attrs() {
+                    if viewport.is_some() && attr.name.ns == ns!()
+                        && matches!(attr.name.local.as_str(), "width" | "height")
+                    {
+                        continue;
+                    }
                     if opts.skip_root_transform
                         && nesting == 0
                         && attr.name.ns == ns!()

@@ -538,9 +538,10 @@ fn collect_layout_children_with_wrap(
             match crate::util::parse_svg(outer_html.as_bytes(), Some((&doc.url, &doc.image_cache)))
             {
                 Ok(mut svg) => {
-                    if !instances && !labels.is_empty() {
-                        svg.index_text(labels);
+                    if instances {
+                        labels.clear();
                     }
+                    svg.prepare_inline(labels, outer_html.contains('%'));
                     doc.get_node_mut(container_node_id)
                         .unwrap()
                         .element_data_mut()
@@ -555,7 +556,7 @@ fn collect_layout_children_with_wrap(
                         .element_data_mut()
                         .and_then(|e| e.image_data_mut())
                     {
-                        svg.text_boxes = None;
+                        svg.discard_inline_labels();
                     }
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
