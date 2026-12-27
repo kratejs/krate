@@ -118,9 +118,22 @@ async function auditTarballs(target, record) {
   const expected = platformManifest(target, version);
   const actual = json(join(pkgFiles, 'package.json'));
   assert.deepEqual(actual, expected, `${pkg} npm manifest`);
-  const notice = `@krate/${pkg}`;
-  assert.equal(text(join(pkgFiles, 'NOTICE')), packageNotice(notice) + dataNotice(text(join(root, 'NOTICE'))), `${pkg} notice`);
-  assert.equal(text(join(pkgFiles, 'LICENSE')), text(join(root, 'LICENSE')), `${pkg} license`);
+  // The original Windows dry run checked out the root documents with
+  // CRLF. The generated package preamble always uses LF. Match the exact
+  // two documents for that checkout and reject changes during packing.
+  const license = text(join(root, 'LICENSE'));
+  const upstream = text(join(root, 'NOTICE'));
+  const crlf = target.os === 'win32' && text(join(transferred, 'LICENSE')).includes('\r\n');
+  const checkout = source => crlf ? source.replaceAll('\n', '\r\n') : source;
+  const expectedDocs = {
+    LICENSE: checkout(license),
+    NOTICE: packageNotice(`@krate/${pkg}`) + dataNotice(checkout(upstream)),
+  };
+  for (const [file, contents] of Object.entries(expectedDocs)) {
+    assert.equal(text(join(transferred, file)), contents, `${pkg} transferred ${file}`);
+    assert.equal(text(join(pkgFiles, file)), contents, `${pkg} packed ${file}`);
+  }
+  record.checkoutLineEndings = crlf ? 'CRLF' : 'LF';
   record.notice = true;
   record.executables = {};
   for (const name of programs) {
