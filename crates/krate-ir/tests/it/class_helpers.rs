@@ -191,3 +191,11 @@ fn a_local_function_named_cn_runs_as_written() {
     );
     assert_eq!(out, "<p class=\"a+b\">x</p>");
 }
+
+#[test]
+fn classnames_folds_as_clsx() {
+    let out = html(
+        "import cx from 'classnames';\nexport default function P() { return <p className={cx('a', { b: true, c: false }, ['d', null], 0)}>x</p>; }",
+    );
+    assert_eq!(out, "<p class=\"a b d\">x</p>");
+}
