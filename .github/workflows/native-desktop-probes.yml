@@ -148,6 +148,8 @@ jobs:
         run: |
           cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
           grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/document.log
+          cargo test --locked -p krate-doc --test it sprint_wrap_table::changing_white_space_rewraps_text_at_the_same_width -- --exact | tee desktop-evidence/rewrap.log
+          grep -Fq 'test sprint_wrap_table::changing_white_space_rewraps_text_at_the_same_width ... ok' desktop-evidence/rewrap.log
 
       - name: Check Thai wrapping and fallback glyphs at both scales
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}

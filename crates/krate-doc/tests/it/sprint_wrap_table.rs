@@ -22,6 +22,26 @@ fn rect(doc: &Doc, selector: &str) -> [f64; 4] {
     doc.rect(doc.select(selector).unwrap()).unwrap()
 }
 
+#[test]
+fn changing_white_space_rewraps_text_at_the_same_width() {
+    let mut doc = page(
+        "<!doctype html><style>\
+         @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
+         div{font:20px/32px Inter}</style>\
+         <div style='width:120px; white-space:normal'>one two three four five six</div>",
+    );
+    let div = doc.select("div").unwrap();
+    let [_, _, width, wrapped] = rect(&doc, "div");
+    assert_eq!(width, 120.0);
+    assert!(wrapped > 32.0);
+    for (value, expected) in [("nowrap", 32.0), ("normal", wrapped)] {
+        krate_doc::dom::set_style(doc.inner_mut(), div, "white-space", value);
+        doc.resolve_for_script();
+        let [_, _, w, height] = rect(&doc, "div");
+        assert_eq!((w, height), (width, expected), "white-space: {value}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn thai_wraps_between_words_without_spaces() {

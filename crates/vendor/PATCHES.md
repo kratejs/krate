@@ -1307,6 +1307,11 @@ Stylo's servo build knows neither, so a sheet inside `@media (prefers-reduced-mo
   left-to-right line. It uses the shared baseline, font bounds and the
   completed spans' advances. The original cluster positions still drive
   caret placement and selection. See `sprint_wrap_table.rs`.
+- `blitz-dom` rebuilds inline text when `text-wrap-mode` changes in
+  `layout/damage.rs`. Parley stores the mode with the collected text.
+  Reusing that text after a switch to `white-space: nowrap` kept the old
+  breaks at a fixed width. The document test in `sprint_wrap_table.rs`
+  changes the mode in both directions.
 
 ### 82. Vertical and sideways flow
 

@@ -22,6 +22,15 @@ remaining differences used system-ui. Chinese stayed at 39 of 60 and
 Japanese at 60 of 60. The native Chinese face was STHeiti SC while
 Chromium used PingFang SC. The debug krate-doc binary grew by 3.8 MiB.
 
+Changing only `white-space` from normal to nowrap left the old line
+breaks in the window even when the computed style reported nowrap.
+Blitz now rebuilds the collected text when the wrap mode changes.
+The Inter fixture in `sprint_wrap_table.rs` went from 96 px to 32 px
+and back at a fixed width of 120 px. In two fresh Mac app processes,
+all six paragraphs collapsed to one line and recovered their original
+heights. Of 24 height readings, 22 matched Chromium, up from 16.
+The same Chinese paragraph accounted for both remaining differences.
+
 ## Native renderer follow-up · 26 December 2026
 
 These local checks follow the alpha candidate on Apple silicon, macOS
