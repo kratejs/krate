@@ -14,6 +14,13 @@ The integration combines `rust-native` at `6c403f8fc` with `rust` at
 bytecode for pages belongs to the native builder. The system webview remains
 the default. This is a preview, with no installer or hardware sign-off.
 
+- The macOS release test missed a rollback once. Its original assertion
+  omitted the second boot result, so the cause remains uncertain. On Unix
+  a duplicate descriptor could hold the install lock after the guard was
+  dropped. The new regression test failed before explicit unlock and
+  passed afterward. All 45 updater tests and three release update cases
+  passed locally. The release test now records the boot result and saved
+  state on failure.
 - On the hosted Intel Mac, AppKit reported a minimized window without
   completing the Dock animation within 40 seconds. The CPU backend now
   checks the minimized flag after window commands and occlusion changes.

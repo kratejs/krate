@@ -4,7 +4,6 @@
 //! it crashes, ends early or says nothing for too long, the next start brings
 //! the version before back.
 
-use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
@@ -14,7 +13,7 @@ use krate_native_proto::wire::Date;
 
 use crate::Result;
 use crate::install::{Place, rename};
-use crate::state::{Phase, RollbackEvent, State, StateDir};
+use crate::state::{InstallLock, Phase, RollbackEvent, State, StateDir};
 
 pub const DEFAULT_STARTS: u32 = 1;
 pub const DEFAULT_WITHIN: Duration = Duration::from_secs(60);
@@ -139,11 +138,11 @@ pub struct Guard {
     state: StateDir,
     version: String,
     /// Ends the wait, once.
-    done: Mutex<Option<(SyncSender<()>, File)>>,
+    done: Mutex<Option<(SyncSender<()>, InstallLock)>>,
 }
 
 impl Guard {
-    fn new(c: &BootConfig, lock: File) -> Self {
+    fn new(c: &BootConfig, lock: InstallLock) -> Self {
         let (done, wait) = sync_channel(1);
         let (state, version, within) = (c.state.clone(), c.version.to_owned(), c.within);
         std::thread::spawn(move || {
