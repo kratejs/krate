@@ -1,3 +1,5 @@
+#[cfg(all(feature = "svg", target_os = "macos"))]
+mod svg_labels;
 mod background;
 mod border;
 mod border_image;
@@ -385,7 +387,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             ),
             None,
             None,
-            |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
+            |scene| {
+                #[cfg(target_os = "macos")]
+                if let Some(labels) = svg_labels::record(tree, transform) {
+                    scene.append_scene(labels, Affine::IDENTITY);
+                    return;
+                }
+                anyrender_svg::render_svg_tree(scene, tree, transform);
+            },
         );
     }
 
