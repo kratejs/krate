@@ -4,17 +4,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, createReadStream, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { linkProblems } from './platform-links.mjs';
 import { dataNotice, packageNotice, platformManifest, platforms, programs } from './platform-package.mjs';
 
 const [inputPath, outputPath, version, ...names] = process.argv.slice(2);
-assert(inputPath && outputPath && version, 'Usage: native-sprint-package-audit.mjs <transfer-dir> <evidence-dir> <version> [package...]');
+assert.ok(inputPath && outputPath && version, 'Usage: native-sprint-package-audit.mjs <transfer-dir> <evidence-dir> <version> [package...]');
 const selected = names.length ? platforms.filter(({ pkg }) => names.includes(pkg)) : platforms;
-assert(!names.length || selected.length === names.length, 'Package names must be known and unique');
+assert.ok(!names.length || selected.length === names.length, 'Package names must be known and unique');
 const input = resolve(inputPath);
 const output = resolve(outputPath);
 const tarballs = join(output, 'tarballs');
@@ -62,7 +63,6 @@ function unpack(archive, base, binNames, where, npm) {
   const args = ['-xzf', archive, '-C', where];
   if (npm) args.push('--strip-components=1');
   command('tar', args);
-
 }
 
 function auditLinks(file, target, program) {
@@ -87,7 +87,7 @@ function auditLinks(file, target, program) {
     const args = ['--macho', '--dylibs-used', file];
     links = process.platform === 'darwin' ? command('xcrun', ['llvm-objdump', ...args]) : command('llvm-objdump', args);
     const dylibs = links.split('\n').map((line) => /^\s+(\S+) \(compatibility version/.exec(line)?.[1]).filter(Boolean);
-    assert(dylibs.length, `${target.pkg}/${program} Mach-O dylibs`);
+    assert.ok(dylibs.length, `${target.pkg}/${program} Mach-O dylibs`);
     for (const lib of dylibs) {
       assert.match(lib, /^\/(?:System\/Library|usr\/lib)\//, `${target.pkg}/${program} non-system Mach-O dylib`);
     }
@@ -168,7 +168,7 @@ function makeFixture(path, { typescript, sqlite }) {
 async function auditShells(target, record) {
   const host = selected.find((item) => item.os === process.platform && item.cpu === process.arch && !item.musl);
   const driver = target.musl || (target.os === process.platform && target.cpu === process.arch) ? target : host;
-  assert(driver, `include a package that runs on ${process.platform}/${process.arch} to audit shell selection`);
+  assert.ok(driver, `include a package that runs on ${process.platform}/${process.arch} to audit shell selection`);
   const first = join(scope, driver.pkg, 'bin', 'krate' + driver.ext);
   const same = target === driver;
   const triplet = `${target.os === 'win32' ? 'windows' : target.os}/${target.cpu === 'x64' ? 'amd64' : 'arm64'}`;
@@ -178,7 +178,7 @@ async function auditShells(target, record) {
   env.KRATE_NO_UPDATE_NOTIFIER = '1';
   env.npm_config_registry = 'http://127.0.0.1:1';
   const cli = command(first, ['--version'], { env }).trim();
-  assert(cli.includes(version), `${driver.pkg} compiler version: ${cli}`);
+  assert.ok(cli.includes(version), `${driver.pkg} compiler version: ${cli}`);
   record.shellSelection = { compiler: driver.pkg, mode: same ? 'adjacent' : 'cross-target', cases: [] };
   for (const choice of cases) {
     const path = join(work, 'apps', target.pkg, choice.shell);
