@@ -128,7 +128,20 @@ async function taskSteps(page, capture) {
   await check('greet', '#greet', [seed]);
   await page.fill('#title', added.title);
   await check('fill', '#title', [seed], added.title);
+  const preloads = await page.evaluate(() => document.head.querySelectorAll('link[rel="modulepreload"]').length);
   await page.click('#add');
+  // Hover can warm the new route at different times on the two hosts.
+  // Request the same prefetch in both and wait for its module preload before
+  // comparing the full document and its interactive state.
+  await poll(() => page.evaluate(async () => {
+    const link = document.querySelector('#list a[href="/tasks/2"]');
+    if (!link) return false;
+    await globalThis[Symbol.for('krate.router')].prefetch(link.href);
+    return true;
+  }));
+  await poll(() => page.evaluate(
+    count => document.head.querySelectorAll('link[rel="modulepreload"]').length > count, preloads,
+  ));
   await check('add', '#add', [seed, added]);
   const toggle = '#list li:last-child .toggle';
   await page.click(toggle);
