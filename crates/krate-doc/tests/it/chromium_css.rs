@@ -28,6 +28,9 @@ fn grid_stretches_controls_and_their_click_targets() {
         assert_eq!(doc.focused(), Some(number));
         doc.click_at(280., 75.);
         assert!(doc.value(wide).unwrap().parse::<f32>().unwrap() > 90.);
+        // A second press can arrive before the new value is painted.
+        doc.click_at(18., 75.);
+        assert!(doc.value(wide).unwrap().parse::<f32>().unwrap() < 10.);
     }
 }
 

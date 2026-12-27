@@ -391,8 +391,9 @@ pub(crate) fn handle_pointermove(
             x: final_layout.padding.left + final_layout.border.left,
             y: final_layout.padding.top + final_layout.border.top,
         };
-        if !text_input_data.is_multiline {
-            let layout = text_input_data.editor.try_layout().unwrap();
+        if !text_input_data.is_multiline
+            && let Some(layout) = text_input_data.editor.try_layout()
+        {
             let content_box_height = final_layout.content_box_height();
             let input_height = layout.height() / layout.scale();
             let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
@@ -505,12 +506,19 @@ pub(crate) fn handle_pointerdown(
             Some(el) if el.has_attr(local_name!("disabled")) => ClickTarget::Disabled,
             Some(el) => {
                 if let SpecialElementData::TextInput(ref text_input_data) = el.special_data {
+                    // The embedding engine handles selection. A slider can
+                    // store its new value in an editor with no text layout.
+                    if doc.own_selection {
+                        doc.set_focus_to(actual_target);
+                        return;
+                    }
                     let mut content_box_offset = taffy::Point {
                         x: node.final_layout().padding.left + node.final_layout().border.left,
                         y: node.final_layout().padding.top + node.final_layout().border.top,
                     };
-                    if !text_input_data.is_multiline {
-                        let layout = text_input_data.editor.try_layout().unwrap();
+                    if !text_input_data.is_multiline
+                        && let Some(layout) = text_input_data.editor.try_layout()
+                    {
                         let content_box_height = node.final_layout().content_box_height();
                         let input_height = layout.height() / layout.scale();
                         let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
@@ -547,9 +555,6 @@ pub(crate) fn handle_pointerdown(
         ClickTarget::Disabled => (),
         // Krate patch: see `set_own_selection`.
         ClickTarget::SelectableText if doc.own_selection => {}
-        ClickTarget::TextInput { .. } if doc.own_selection => {
-            doc.set_focus_to(hit.node_id);
-        }
         ClickTarget::SelectableText => {
             // Handle text selection for non-input elements
             if let Some((inline_root_id, byte_offset)) = doc.find_text_position(x, y) {
