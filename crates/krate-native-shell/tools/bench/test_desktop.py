@@ -96,6 +96,21 @@ class Pictures(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid dispatch"):
             desktop.inputs(shell, 1)
 
+    def test_waits_for_page_clock_before_dispatching_next_input(self):
+        shell = Mock()
+        events = [{"start": 100 + i * 20, "ok": True} for i in range(15)]
+        shell.query.side_effect = [events[0], False, True, *events[1:]]
+        shell.wait.side_effect = lambda check, label: self.assertTrue(check())
+        shell.paint.side_effect = [{"ended": 117.847 + i * 20} for i in range(15)]
+        result = desktop.inputs(shell, 1)
+        queries = [c.args[0] for c in shell.query.call_args_list]
+        self.assertEqual(queries[2], "performance.timeOrigin + performance.now() > 117.847")
+        self.assertEqual(queries[1], f"({queries[2]}) ? {queries[3]} : false")
+        self.assertEqual(queries[3], "krateBench.input('click')")
+        self.assertEqual(shell.paint.call_count, 15)
+        self.assertEqual(result["samples"][1]["dispatch_epoch_ms"], 120)
+        self.assertEqual(result["samples"][1]["input_to_paint_ms"], 17.847)
+
     def test_inputs_validate_resets_and_count_burst_separately(self):
         shell = Mock()
         shell.query.side_effect = [{"start": 1234.125 + i * 20, "ok": True} for i in range(15)]

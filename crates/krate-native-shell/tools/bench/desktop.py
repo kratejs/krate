@@ -253,13 +253,22 @@ def launch(binary, app, page, dev):
 
 def inputs(s, times):
     # The script epoch adds monotonic elapsed time to a fixed time origin.
-    # The frame log takes wall time on each submission. Reject clock skew
-    # instead of attributing an earlier handoff to the next action.
+    # The origin can be truncated to a millisecond while frame submissions
+    # have sub-ms precision. Only dispatch once the page clock has passed
+    # the previous handoff. Never retry a dispatched action or alter its time.
     previous = None
 
     def one(name):
         nonlocal previous
-        event = s.query(f"krateBench.input('{name}')")
+        action = f"krateBench.input('{name}')"
+        if previous is None:
+            event = s.query(action)
+        else:
+            ready = f"performance.timeOrigin + performance.now() > {previous}"
+            event = s.query(f"({ready}) ? {action} : false")
+            if event is False:
+                s.wait(lambda: s.query(ready), "page clock past the previous handoff")
+                event = s.query(action)
         if event.get("ok") is not True:
             raise RuntimeError(f"{name}: the expected DOM state did not change")
         at = event["start"]
