@@ -102,7 +102,11 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
   try {
     const source = release(true);
     if (mac) execFileSync('ditto', ['-x','-k',source,installed],opts);
-    else execFileSync('tar', ['-xf',source,'-C',installed],opts);
+    else {
+      // Prefer the Windows system bsdtar over GNU tar from a Git Bash PATH.
+      const tar = windows ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar';
+      execFileSync(tar, ['-xf', source, '-C', installed], opts);
+    }
     assert.equal(version(), 'Pilot Note 1.0.0');
     const before = digest(program);
     const update = release(false);
