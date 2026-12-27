@@ -7,6 +7,47 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native sustained scroll and idle cleanup · 27 December 2026
+
+At 84a921d59 a ten-second deadline could still interrupt a continuous
+scroll. An actively drawing window with its normal idle watcher armed
+now leaves cleanup to that watcher at the deadline. Quiet windows and
+windows without a watcher still collect. The tests in `native.rs` check
+both watch states before, at and after the deadline.
+
+In five visible 11-second runs per build on macOS arm64, the 10,000-row
+CPU list went from 12 or 13 skipped updates to zero at 60 Hz. The largest
+handoff intervals went from 227–248 ms to 17–20 ms. The windows remained
+unobscured at the checks. Activation changed in several runs, including
+all three continuously monitored baseline runs. In each patched run an
+unreachable cycle survived scrolling and cleared within seven seconds
+of idle. Median idle RSS was 503.77 MiB after vs 494.20 MiB before. The
+respective pre-scroll medians were 512.02 and 499.66 MiB.
+
+Under a separate 64 MiB allocation burst both engines still collected
+during motion. The patched trial paused for 210 ms and retained 54.64
+MiB above its pre-scroll RSS after idle. The normal allocation trigger
+remains synchronous. No OS pressure event or other platform was tested.
+An always-moving window may retain its caches longer.
+
+## Native initial cleanup during scroll · 27 December 2026
+
+On macOS arm64 the 10,000-row CPU list paused about two seconds after
+document arrival. Main-thread samples showed QuickJS collection in the
+initial trim callback. That callback now waits for 200 ms without a window
+draw, with a cap at document age ten seconds. A replacement document gets
+its own timer. Tests in `native.rs` check the wait and its upper bound.
+
+Two visible five-second runs per build on the same Mac, in A/B then B/A
+order at 60 Hz and 4,000 CSS px/s, went from 11 skipped updates each to
+zero each. The largest gaps between CPU handoffs were 221.858 and 209.384
+ms before, 20.619 and 20.727 ms after. A patched run with matching debug
+stripping also skipped zero. Sampling caught the collection after the
+scroll stopped. Continuous drawing still reached a 220.383 ms gap near
+the cap in an eleven-second control. Allocation retention and effects on
+other platforms remain unmeasured. These are local follow-up results on
+77393a95d, separate from the frozen candidate.
+
 ## Native desktop release rehearsal · 27 December 2026
 
 Release workflow [52136137593](https://github.com/kratejs/krate/actions/runs/52136137593)

@@ -50,6 +50,8 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(2);
 /// How long after a document came its memory is looked at.
 const REST: Duration = Duration::from_secs(2);
+/// After this long, leave an active window to its usual idle cleanup.
+const TRIM_HANDOFF: Duration = Duration::from_secs(10);
 /// How long a window shows the same before it counts as at rest.
 const STILL: Duration = Duration::from_secs(3);
 /// How long it does before its scripts clear up.
@@ -302,20 +304,56 @@ pub fn still_soon(window: &Win) {
     });
 }
 
-/// Gives back the memory that loading a document took and does not need any more,
-/// a while after it came.
-pub fn trim_soon(view: ViewRef) {
+#[derive(Debug, PartialEq)]
+enum Trim {
+    Now,
+    Wait(Duration),
+    AtRest,
+}
+
+/// A full collection can stop a scroll for several frames. After sustained
+/// drawing, rest_soon already watches the window and collects all its pages
+/// when it stops. Leave the work to it only if that watch is actually armed.
+fn initial_trim(age: Duration, since_draw: Option<Duration>, watched: bool) -> Trim {
+    let wait = PAUSE.saturating_sub(since_draw.unwrap_or(PAUSE));
+    if wait.is_zero() {
+        Trim::Now
+    } else if age < TRIM_HANDOFF {
+        Trim::Wait(wait.min(TRIM_HANDOFF - age))
+    } else if watched {
+        Trim::AtRest
+    } else {
+        Trim::Now
+    }
+}
+
+/// Gives back the memory that loading a document took and does not need any more.
+pub fn trim_soon(view: ViewRef, document: u64) {
+    trim_after(view, document, Instant::now(), REST);
+}
+
+fn trim_after(id: ViewRef, document: u64, loaded: Instant, delay: Duration) {
     let Some(core) = core() else { return };
     let (runtime, handle) = (core.native.runtime.clone(), core.handle.clone());
     core.native.runtime.spawn(async move {
-        tokio::time::sleep(REST).await;
+        tokio::time::sleep(delay).await;
         handle.post(move |_| {
-            let view = crate::native::core().and_then(|c| c.native.view(view));
-            let Some(view) = view else { return };
-            if let Some(window) = crate::native::core().and_then(|c| c.native.window(view.window)) {
-                window.os.rest();
-            }
+            let Some(view) = crate::native::core().and_then(|c| c.native.view(id)) else {
+                return;
+            };
+            let window = view.window;
             view.with(move |page| {
+                if page.document() != document {
+                    return;
+                }
+                if let Some(window) = crate::native::core().and_then(|c| c.native.window(window)) {
+                    let quiet = window.drawn.get().map(|at| at.elapsed());
+                    match initial_trim(loaded.elapsed(), quiet, window.watched.get()) {
+                        Trim::Now => window.os.rest(),
+                        Trim::Wait(wait) => return trim_after(id, document, loaded, wait),
+                        Trim::AtRest => return,
+                    }
+                }
                 page.collect_garbage();
                 runtime.spawn_blocking(krate_native_platform::memstat::trim);
             });
@@ -925,5 +963,39 @@ impl App for Events {
     fn key_first(&self, window: WindowRef, key: &KeyPress) -> bool {
         let window = core().and_then(|c| c.native.window(window));
         window.is_some_and(|w| w.key_first(key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, PAUSE, REST, TRIM_HANDOFF, Trim, initial_trim};
+
+    #[test]
+    fn initial_trim_waits_only_for_the_remaining_pause() {
+        let frame = Duration::from_millis(16);
+        let left = Duration::from_millis(5);
+        for watched in [false, true] {
+            assert_eq!(
+                initial_trim(REST, Some(frame), watched),
+                Trim::Wait(PAUSE - frame)
+            );
+            assert_eq!(
+                initial_trim(TRIM_HANDOFF - left, Some(frame), watched),
+                Trim::Wait(left)
+            );
+            assert_eq!(initial_trim(REST, Some(PAUSE), watched), Trim::Now);
+            assert_eq!(initial_trim(REST, None, watched), Trim::Now);
+        }
+    }
+
+    #[test]
+    fn only_an_active_watched_window_can_take_over_the_trim() {
+        for age in [TRIM_HANDOFF, TRIM_HANDOFF + REST] {
+            let recent = Some(Duration::from_millis(16));
+            assert_eq!(initial_trim(age, recent, true), Trim::AtRest);
+            assert_eq!(initial_trim(age, recent, false), Trim::Now);
+            assert_eq!(initial_trim(age, Some(PAUSE), true), Trim::Now);
+            assert_eq!(initial_trim(age, None, true), Trim::Now);
+        }
     }
 }
