@@ -161,8 +161,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: |
-          cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
-          grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/document.log
+          minimum=9
+          if [ "$RUNNER_OS" = macOS ]; then minimum=10; fi
+          bash scripts/ci-native-tests.sh document "$minimum" cargo test --locked -p krate-doc --test it -- \
+            svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
           cargo test --locked -p krate-doc --test it sprint_wrap_table::changing_white_space_rewraps_text_at_the_same_width -- --exact | tee desktop-evidence/rewrap.log
           grep -Fq 'test sprint_wrap_table::changing_white_space_rewraps_text_at_the_same_width ... ok' desktop-evidence/rewrap.log
 
@@ -208,8 +210,8 @@ jobs:
         env:
           KRATE_INLINE_HITS: ${{ github.workspace }}/desktop-evidence/inline-native.tsv
         run: |
-          cargo test --locked -p krate-doc --test it -- svg_geometry:: chromium_css::conic_centres_resolve_ sprint_wrap_table::inline_edges_ | tee desktop-evidence/extra-document.log
-          grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/extra-document.log
+          bash scripts/ci-native-tests.sh extra-document 9 cargo test --locked -p krate-doc --test it -- \
+            svg_geometry:: chromium_css::conic_centres_resolve_ sprint_wrap_table::inline_edges_ | tee desktop-evidence/extra-document.log
           cargo test --locked -p krate-native-logic --test it -- language::only_functions_read_as_source_ | tee desktop-evidence/extra-logic.log
           grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' desktop-evidence/extra-logic.log
           cargo test --locked -p krate-native-renderer --test it -- logic::moving_a_focused_row_ | tee desktop-evidence/extra-editing.log
