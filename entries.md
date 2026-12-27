@@ -1,11 +1,26 @@
 # Krate JS reliability and performance register
 
-Updated 26 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 27 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Native text wrapping · 27 December 2026
+
+At 120 CSS px, four repetitions of `ภาษาไทย` without spaces overflowed a
+single line. Enabling the Parley segmentation dictionaries through Blitz
+restored the four lines seen in Chromium. The regression in
+`sprint_wrap_table.rs` checks word boundaries, missing glyphs and an
+unwrapped control on macOS at 1× and 2×.
+
+On Apple silicon with macOS 27.2.1 and Chromium 161.0.8219.4, two strings,
+three font lists and ten widths per language gave the same totals at
+each scale. Exact Thai line breaks rose from 2 to 58 of 60. The two
+remaining differences used system-ui. Chinese stayed at 39 of 60 and
+Japanese at 60 of 60. The native Chinese face was STHeiti SC while
+Chromium used PingFang SC. The debug krate-doc binary grew by 3.8 MiB.
 
 ## Native renderer follow-up · 26 December 2026
 

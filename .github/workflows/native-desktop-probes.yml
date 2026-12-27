@@ -149,6 +149,14 @@ jobs:
           cargo test --locked -p krate-doc --test it -- svg_fonts:: input::tab_from_ | tee desktop-evidence/document.log
           grep -Fq 'test result: ok. 8 passed; 0 failed; 0 ignored;' desktop-evidence/document.log
 
+      - name: Check Thai wrapping and fallback glyphs at both scales
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        run: |
+          cargo test --locked -p krate-doc --test it sprint_wrap_table::thai_wraps_between_words_without_spaces -- --exact --nocapture 2>&1 | tee desktop-evidence/thai.log
+          grep -Fq 'test sprint_wrap_table::thai_wraps_between_words_without_spaces ... ok' desktop-evidence/thai.log
+          if grep -Fq 'No segmentation model for complex script' desktop-evidence/thai.log; then exit 1; fi
+
       - name: Verify document keyboard modifiers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25

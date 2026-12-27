@@ -24,6 +24,49 @@ fn rect(doc: &Doc, selector: &str) -> [f64; 4] {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn thai_wraps_between_words_without_spaces() {
+    // With no Thai dictionary the normal paragraph stayed on one line too.
+    let phrase = "ภาษาไทย";
+    let text = phrase.repeat(4);
+    let html = format!(
+        "<!doctype html><style>div {{ font:20px/32px Arial,sans-serif; width:120px }}</style>\
+         <div lang=th id=normal>{text}</div>\
+         <div lang=th id=single style='white-space:nowrap'>{text}</div>"
+    );
+    for scale in [1.0, 2.0] {
+        let doc = scaled_page(&html, scale);
+        for selector in ["#single", "#normal"] {
+            let node = doc.inner().get_node(doc.select(selector).unwrap()).unwrap();
+            let element = node.data.downcast_element().unwrap();
+            let layout = &element.inline_layout_data.as_deref().unwrap().layout;
+            let mut end = 0;
+            for line in layout.lines() {
+                let range = line.text_range();
+                assert_eq!(range.start, end);
+                end = range.end;
+                let offset = end % phrase.len();
+                assert!(offset == 0 || offset == "ภาษา".len(), "break at byte {end}");
+                let mut glyphs = line
+                    .runs()
+                    .flat_map(|r| r.clusters())
+                    .flat_map(|c| c.glyphs())
+                    .peekable();
+                assert!(glyphs.peek().is_some(), "empty Thai line");
+                assert!(glyphs.all(|g| g.id != 0), "missing Thai glyph");
+            }
+            assert_eq!(end, text.len());
+            if selector == "#single" {
+                assert_eq!(layout.len(), 1);
+            } else {
+                assert!(layout.len() > 1, "Thai did not wrap at scale {scale}");
+            }
+        }
+        assert!(rect(&doc, "#normal")[3] > rect(&doc, "#single")[3]);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn fractional_spans_reserve_whole_layout_units_before_wrapping() {
     // Reduced from mixed-font case 2389. A single run fits in 254px.
     // Spans make the same text occupy two more layout units (1/64 px).
