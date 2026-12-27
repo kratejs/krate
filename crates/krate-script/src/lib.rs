@@ -447,6 +447,7 @@ pub struct Evaluation(Persistent<Object<'static>>);
 pub struct Script {
     sh: Rc<Shared>,
     runtime: Option<Runtime>,
+    loading_threshold: bool,
     ran: bool,
 }
 
@@ -520,8 +521,8 @@ fn parsed_function<'js>(
 const FIRST_COLLECTION: usize = 3 << 20;
 
 /// The same while a page loads: what it makes then it mostly keeps, so that a
-/// collection looks at all of it and frees little. `collect_garbage`, which comes
-/// a while after, goes back to the smaller one.
+/// collection looks at all of it and frees little. The first idle collection
+/// goes back to the smaller one.
 const LOADING_COLLECTION: usize = 24 << 20;
 
 impl Script {
@@ -657,6 +658,7 @@ impl Script {
         let mut script = Script {
             sh: sh.clone(),
             runtime: Some(runtime),
+            loading_threshold: true,
             ran: false,
         };
         let init = sh.options.init_script.clone();
@@ -1091,13 +1093,27 @@ impl Script {
         for _ in 0..3 {
             self.collect_once(doc);
         }
+        self.reset_gc_threshold();
+    }
+
+    /// Keep the viewer's single pass. Only measure the heap once per document,
+    /// then leave subsequent threshold adjustments to QuickJS.
+    fn collect_idle(&mut self, doc: &mut Doc) {
+        self.collect_once(doc);
+        if self.loading_threshold {
+            self.reset_gc_threshold();
+        }
+    }
+
+    fn reset_gc_threshold(&mut self) {
+        self.loading_threshold = false;
         if let Some(rt) = &self.runtime {
             let left = usize::try_from(rt.memory_usage().malloc_size).unwrap_or(0);
             rt.set_gc_threshold(FIRST_COLLECTION.max(left + left / 2));
         }
     }
 
-    pub(crate) fn collect_once(&mut self, doc: &mut Doc) {
+    fn collect_once(&mut self, doc: &mut Doc) {
         if let Some(rt) = &self.runtime {
             rt.run_gc();
         }
