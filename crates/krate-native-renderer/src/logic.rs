@@ -770,6 +770,13 @@ impl Scripts {
         }
     }
 
+    pub fn drawing(&mut self) {
+        self.engine.drawing();
+        if let Some(idle) = self.page.as_mut().and_then(|page| page.idle.as_mut()) {
+            idle.drawing();
+        }
+    }
+
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         match (&mut self.page, &self.host) {
             (Some(page), Some((state, _))) => {

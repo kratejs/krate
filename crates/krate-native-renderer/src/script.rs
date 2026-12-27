@@ -288,6 +288,8 @@ impl Embed {
         false
     }
 
+    pub fn drawing(&mut self) {}
+
     pub fn collect_garbage(&mut self, _: &mut Doc) {}
 
     pub fn css_events(&mut self, _: &mut Doc, _: &[krate_doc::AnimationEventRecord]) {}

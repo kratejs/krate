@@ -259,6 +259,13 @@ impl Embed {
         }
     }
 
+    /// The viewer has armed idle collection after sustained drawing.
+    pub fn drawing(&mut self) {
+        if let Some(script) = &mut self.script {
+            script.drawing();
+        }
+    }
+
     /// Runs the garbage collector of the engine once.
     pub fn collect_garbage(&mut self, doc: &mut Doc) {
         if let Some(script) = self.script.as_mut() {
@@ -387,6 +394,72 @@ mod tests {
                 }
             })
             .unwrap()
+    }
+
+    #[test]
+    fn drawing_borrows_one_bounded_allowance_until_idle() {
+        let mut embed = Embed::new(true, None);
+        let options = krate_doc::Options::new("", "index.html");
+        let mut doc = Doc::load("<!doctype html><body>Hello", &options);
+        embed.loaded(&mut doc, None);
+        embed.drawing();
+        assert_eq!(threshold(&mut embed, &mut doc), crate::LOADING_COLLECTION);
+        embed.collect_garbage(&mut doc);
+        let small = threshold(&mut embed, &mut doc);
+        embed.drawing();
+        assert_eq!(threshold(&mut embed, &mut doc), small);
+
+        let set = |embed: &mut Embed, bytes| {
+            let script = embed.script.as_mut().unwrap();
+            script.runtime.as_ref().unwrap().set_gc_threshold(bytes);
+        };
+        for (idle, extra) in [(96 << 20, 24 << 20), (384 << 20, 64 << 20)] {
+            set(&mut embed, idle);
+            embed.drawing();
+            embed.drawing();
+            assert_eq!(threshold(&mut embed, &mut doc), idle + extra);
+            embed.collect_garbage(&mut doc);
+            assert_eq!(threshold(&mut embed, &mut doc), idle);
+            embed.drawing();
+            set(&mut embed, small);
+            embed.drawing();
+            embed.collect_garbage(&mut doc);
+            assert_eq!(threshold(&mut embed, &mut doc), small);
+        }
+        embed.unloading(&mut doc);
+    }
+
+    #[test]
+    fn idle_releases_cyclic_buffers_and_keeps_live_data() {
+        let mut embed = Embed::new(true, None);
+        let options = krate_doc::Options::new("", "index.html");
+        let mut doc = Doc::load("<!doctype html><body>Hello", &options);
+        embed.loaded(&mut doc, None);
+        embed.collect_garbage(&mut doc);
+        for _ in 0..3 {
+            let script = embed.script.as_ref().unwrap();
+            let rt = script.runtime.as_ref().unwrap();
+            rt.set_gc_threshold(96 << 20);
+            embed.drawing();
+            let burst = r#"(() => {
+                globalThis.kept = new Uint8Array(1024 * 1024);
+                kept[0] = 42;
+                globalThis.refs = [];
+                for (let i = 0; i < 8; ++i) {
+                    const cycle = { data: new Uint8Array(1024 * 1024 + i) };
+                    cycle.self = cycle;
+                    cycle.data[0] = i;
+                    refs.push(new WeakRef(cycle.data));
+                }
+                return refs.every((ref, i) => ref.deref()[0] === i);
+            })()"#;
+            assert_eq!(embed.eval(&mut doc, burst).unwrap(), "true");
+            embed.collect_garbage(&mut doc);
+            let check = "kept[0] === 42 && refs.every(ref => ref.deref() === undefined)";
+            assert_eq!(embed.eval(&mut doc, check).unwrap(), "true");
+            assert_eq!(threshold(&mut embed, &mut doc), 96 << 20);
+        }
+        embed.unloading(&mut doc);
     }
 
     #[test]

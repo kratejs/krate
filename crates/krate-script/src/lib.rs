@@ -8,6 +8,8 @@
 //! reaches scripts through the document's own event dispatcher, which calls
 //! into the engine before each default action.
 
+#[cfg(target_os = "macos")]
+mod allocation;
 mod sampler;
 mod embed;
 mod host;
@@ -448,6 +450,7 @@ pub struct Script {
     sh: Rc<Shared>,
     runtime: Option<Runtime>,
     loading_threshold: bool,
+    drawing_threshold: Option<(usize, usize)>,
     ran: bool,
 }
 
@@ -545,7 +548,11 @@ impl Script {
         replace: bool,
         traverse: Option<usize>,
     ) -> Result<Script, String> {
-        let runtime = Runtime::new().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        let runtime = Runtime::new_with_alloc(allocation::PageHeap);
+        #[cfg(not(target_os = "macos"))]
+        let runtime = Runtime::new();
+        let runtime = runtime.map_err(|e| e.to_string())?;
         // Nothing of the platform layer is garbage: no collection while it starts.
         runtime.set_gc_threshold(usize::MAX);
         runtime.set_max_stack_size(4 * 1024 * 1024);
@@ -659,6 +666,7 @@ impl Script {
             sh: sh.clone(),
             runtime: Some(runtime),
             loading_threshold: true,
+            drawing_threshold: None,
             ran: false,
         };
         let init = sh.options.init_script.clone();
@@ -1096,17 +1104,54 @@ impl Script {
         self.reset_gc_threshold();
     }
 
+    fn gc_threshold(&self) -> Option<usize> {
+        use rquickjs::qjs;
+        Some(self.sh.context.borrow().as_ref()?.with(|ctx| {
+            // SAFETY: the runtime belongs to this live context on its own thread.
+            #[allow(unsafe_code)]
+            unsafe {
+                qjs::JS_GetGCThreshold(qjs::JS_GetRuntime(ctx.as_raw().as_ptr())) as usize
+            }
+        }))
+    }
+
+    // A full pass over a large live graph can take several frames. Once per
+    // drawing period, allow up to a quarter more before automatic collection.
+    // Keep the normal limit for small pages and never disable collection.
+    fn drawing(&mut self) {
+        if self.loading_threshold || self.drawing_threshold.is_some() {
+            return;
+        }
+        let Some(idle) = self.gc_threshold() else { return };
+        if idle < 3 * LOADING_COLLECTION {
+            return;
+        }
+        let active = idle.saturating_add((idle / 4).min(64 << 20));
+        if let Some(rt) = &self.runtime {
+            rt.set_gc_threshold(active);
+            self.drawing_threshold = Some((idle, active));
+        }
+    }
+
     /// Keep the viewer's single pass. Only measure the heap once per document,
     /// then leave subsequent threshold adjustments to QuickJS.
     fn collect_idle(&mut self, doc: &mut Doc) {
         self.collect_once(doc);
         if self.loading_threshold {
             self.reset_gc_threshold();
+        } else if let Some((idle, active)) = self.drawing_threshold.take() {
+            // Automatic collection can already have chosen a new limit.
+            if self.gc_threshold() == Some(active) {
+                if let Some(rt) = &self.runtime {
+                    rt.set_gc_threshold(idle);
+                }
+            }
         }
     }
 
     fn reset_gc_threshold(&mut self) {
         self.loading_threshold = false;
+        self.drawing_threshold = None;
         if let Some(rt) = &self.runtime {
             let left = usize::try_from(rt.memory_usage().malloc_size).unwrap_or(0);
             rt.set_gc_threshold(FIRST_COLLECTION.max(left + left / 2));
