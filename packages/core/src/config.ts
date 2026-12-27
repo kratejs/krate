@@ -542,6 +542,7 @@ export type NativePermission =
   | "share"
   | "page"
   | "downloads"
+  | "updater"
   | "cookies"
   | "remote"
   | "remote:intercept"
@@ -647,8 +648,19 @@ export interface NativeConfig {
       };
     };
   };
-  /** In-app updates; `url` may contain `{target}`. Needs both fields. */
-  updater?: { url: string; publicKey: string };
+  /** In-app updates. The required URL may contain `{target}` and `{channel}`. */
+  updater?: {
+    url: string;
+    publicKey: string;
+    /** Feed channel. Defaults to "stable". */
+    channel?: string;
+    /** Starts allowed before rollback. Defaults to one. */
+    maxStarts?: number;
+    /** Seconds to confirm each start. Defaults to 60. */
+    healthTimeout?: number;
+    /** "auto" confirms after page load. "app" waits for updater.markHealthy(). */
+    confirm?: "auto" | "app";
+  };
   /**
    * Native plugins: a directory with a krate-plugin.json ("./native-plugins/hello"),
    * an npm package that ships one ("@acme/krate-sqlite") or a Go module
