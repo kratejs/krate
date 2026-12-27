@@ -3618,6 +3618,7 @@ dependencies = [
  "html5ever",
  "keyboard-types",
  "krate-doc",
+ "libc",
  "rquickjs",
  "stylo",
  "stylo_dom",

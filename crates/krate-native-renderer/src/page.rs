@@ -390,6 +390,10 @@ impl Page {
         self.after_input();
     }
 
+    pub fn drawing(&mut self) {
+        self.script.drawing();
+    }
+
     /// What the scripts made to start is mostly garbage then.
     pub fn collect_garbage(&mut self) {
         if let Some(doc) = &mut self.doc {

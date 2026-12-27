@@ -244,8 +244,15 @@ pub fn load(view: &View, number: u64, url: String) {
 const MANY: u32 = 30;
 
 pub fn rest_soon(window: &Win) {
-    if window.pictures.get() >= MANY {
+    let pictures = window.pictures.get();
+    if pictures >= MANY {
         watch_rest(window);
+        // Only once, and only for pages that are free to enter now.
+        if pictures == MANY && window.watched.get() {
+            for view in window.views.borrow().iter() {
+                view.now(|page| page.drawing());
+            }
+        }
     }
 }
 
