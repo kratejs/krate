@@ -15,6 +15,7 @@ name = "krate-shell-native"
 path = "src/main.rs"
 
 [features]
+gpui = ["krate-soft/gpui"]
 default = ["script", "sqlite", "typescript", "webview"]
 # The script engine for pages, which an app of compiled pages does without.
 script = ["krate-native-renderer/script"]

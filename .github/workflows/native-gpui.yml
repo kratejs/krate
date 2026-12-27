@@ -1,0 +1,53 @@
+name: Native GPUI preview
+on:
+  push:
+    branches: [qa/almost-gpui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_NET_RETRY: "10"
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native-gpui
+      - name: Check Windows x64 feature selection
+        run: |
+          mkdir -p evidence
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee evidence/build.txt
+          test "$RUNNER_ARCH" = X64
+          bash scripts/ci-fetch.sh cargo fetch --locked --target x86_64-pc-windows-msvc
+          cargo tree --locked -p krate-native-shell > evidence/default.txt
+          if grep -E 'gpui(_renderer_d3d11)? v' evidence/default.txt; then exit 1; fi
+          cargo tree --locked -p krate-native-shell --features gpui > evidence/gpui.txt
+          grep -E 'gpui_renderer_d3d11 v' evidence/gpui.txt
+      - name: Build default and GPUI shells
+        run: |
+          cargo build --locked -p krate-native-shell
+          cp target/debug/krate-shell-native.exe target/debug/without-gpui.exe
+          cargo build --locked -p krate-native-shell --features gpui
+          sha256sum target/debug/*.exe | tee evidence/bin.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-gpui-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
