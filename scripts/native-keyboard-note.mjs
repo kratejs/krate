@@ -170,10 +170,7 @@ async function exercise(run, page, press, errors) {
     assert.equal(state.motionReduced, reduced, message);
     assert.ok(Math.abs(state.modalAnimationSeconds - (reduced ? 0 : 0.12)) < 0.001, message);
     assert.deepEqual(await errors(), [], message);
-    if (orca) {
-      await orca.observeSpeech(run, offset);
-      if (key === 'Escape') break;
-    }
+    if (orca) await orca.observeSpeech(run, offset);
   }
 }
 
@@ -286,7 +283,6 @@ async function native(appDir) {
   }
   for (const scenario of Object.keys(scenarios)) {
     for (const zoom of [1, 1.5]) {
-      if (orca && (scenario === 'table' || zoom !== 1)) continue;
       await recorded('native', scenario, zoom, async (run) => {
         const app = await launch({ shell, appDir, env: { KRATE_RENDERER_TRACE: '1' } });
         try {
