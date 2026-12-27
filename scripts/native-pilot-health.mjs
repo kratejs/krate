@@ -86,10 +86,11 @@ function install(mode, releases) {
   }
   const note = join(data, 'note.txt');
   const opened = join(data, 'opened.txt');
+  const marker = join(data, 'confirmed.txt');
   if (mode === 'read-failure') mkdirSync(note);
   else if (mode !== 'missing-failure') writeFileSync(note, saved);
   if (mode === 'host-failure') mkdirSync(opened);
-  return { home, program, state, note, opened, previous };
+  return { home, program, state, note, opened, marker, previous };
 }
 
 function pending({state,previous}) {
@@ -182,11 +183,13 @@ async function trial(browser, mode, releases) {
     'read-failure': [load],
     'host-failure': [load, opened],
     'missing-failure': [load, opened, status],
-    healthy: [load, opened, status, mark, load, opened, status],
+    healthy: [load, opened, status, mark, 'src/lib/note.host.confirmed', load, opened, status],
     ordinary: [load, opened, status],
   };
   assert.deepEqual(calls, expected[mode], mode);
   const confirmations = calls.filter(fn => fn === mark).length;
+  if (mode === 'healthy') assert.equal(readFileSync(app.marker, 'utf8'), 'ok');
+  else assert.ok(!existsSync(app.marker), 'unexpected update confirmation');
   if (!['read-failure', 'missing-failure'].includes(mode)) assert.equal(readFileSync(app.note, 'utf8'), saved);
   const phase = existsSync(app.state) ? json(app.state).phase : 'absent';
   const result = { mode, calls, confirmations, phase, errors };
@@ -221,9 +224,14 @@ async function nativeWindow(releases) {
   const ended = once(processApp, 'exit');
   try {
     const deadline = Date.now() + 15000;
-    while (json(app.state).phase === 'pending' && Date.now() < deadline && processApp.exitCode === null) {
+    // State is persisted before the old installation is removed. Receipt
+    // of the host marker requires both the real call and its resolution.
+    while (Date.now() < deadline && processApp.exitCode === null) {
+      if (existsSync(app.marker) && readFileSync(app.marker, 'utf8') === 'ok' &&
+          !existsSync(app.previous) && json(app.state).phase === '') break;
       await sleep(50);
     }
+    assert.equal(readFileSync(app.marker, 'utf8'), 'ok');
     assert.match(trace, /renderer=native window=cpu/);
     const state = json(app.state);
     assert.equal(state.phase, '', trace);
@@ -246,7 +254,7 @@ async function nativeWindow(releases) {
   const rows = readFileSync(frames, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.mark === 'scripts ran'));
   assert.ok(rows.some(row => row.commands > 0 && row.present > 0));
-  return { renderer: 'native', window: 'cpu', scriptsRan: true, presented: true, phase: json(app.state).phase };
+  return { renderer: 'native', window: 'cpu', scriptsRan: true, presented: true, confirmed: true, phase: json(app.state).phase };
 }
 
 try {

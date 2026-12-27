@@ -55,7 +55,9 @@ jobs:
         run: |
           display=()
           if [ "$RUNNER_OS" = Linux ]; then display=(crates/krate-native-platform/tests/on-display.sh); fi
-          "${display[@]}" node scripts/native-pilot-health.mjs "candidate/$PKG" release-src/packages | tee evidence/health.json
+          # Keep the desktop wrapper's own output out of the JSON.
+          "${display[@]}" bash -c 'node scripts/native-pilot-health.mjs "candidate/$PKG" release-src/packages >evidence/health.json'
+          cat evidence/health.json
 
       - name: Verify keyboard, focus and zoom against Chromium
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

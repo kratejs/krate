@@ -16,3 +16,10 @@ export async function opened(value: string | null): Promise<boolean> {
   await writeText('opened.txt', 'ok');
   return true;
 }
+
+// Only the hydrated upgrade path calls this, after markHealthy resolves.
+// A settled state alone can also mean the updater ignored stale metadata.
+export async function confirmed(): Promise<void> {
+  if (await exists('confirmed.txt')) throw new Error('Repeated update confirmation');
+  await writeText('confirmed.txt', 'ok');
+}

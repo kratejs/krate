@@ -1,7 +1,7 @@
 import { createEffect, createSignal } from '@krate/runtime';
 import { markHealthy, status } from '@krate/app/updater';
 import { quit } from '@krate/app/app';
-import { load, opened, save } from '../lib/note.host';
+import { confirmed, load, opened, save } from '../lib/note.host';
 
 export default function Note() {
   const [text, setText] = createSignal('');
@@ -22,6 +22,7 @@ export default function Note() {
       // must be able to reopen the enrolled note, even when it is blank.
       if (data === null) throw new Error('Saved note missing after update');
       await markHealthy();
+      await confirmed();
     }
     setReady(true);
     setMessage('Ready');

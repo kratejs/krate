@@ -45,8 +45,9 @@ to the app in browser mode to count calls at the wire boundary.
 
 The optional `KRATE_NATIVE_GUI=1` case opens the native CPU window with QuickJS.
 It checks for a frame, script execution, host acknowledgment, preserved note
-and cleared pending state. This path checks the outcome. Call counts come
-from browser mode.
+and cleared pending state. A second host marker, written only after
+`markHealthy()` resolves, distinguishes an actual confirmation from an
+ignored or stale pending record. Browser mode also records the call sequence.
 
 ## Private feed rehearsal
 

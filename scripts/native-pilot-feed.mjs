@@ -48,6 +48,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
   const installed = join(fresh, 'installed');
   const data = join(home, mac ? 'Library/Application Support' : '', 'org.krate.pilotnote');
   const note = join(data, 'note.txt');
+  const marker = join(data, 'confirmed.txt');
   const state = join(data, 'updater/state.json');
   const program = join(installed, mac ? 'Pilot Note.app/Contents/MacOS/Pilot Note' : windows ? 'Pilot Note/Pilot Note.exe' : 'pilot-note');
   mkdirSync(installed);
@@ -160,9 +161,20 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
     }
     assert.ok(requests.some(r => r.mode === 'retry' && r.start > 0), 'resume was not attempted');
     assert.equal(version(), 'Pilot Note 1.1.0');
-    assert.equal(JSON.parse(readFileSync(state,'utf8')).phase, 'pending');
+    assert.equal(JSON.parse(readFileSync(state, 'utf8')).phase, 'pending');
+    assert.ok(!existsSync(marker));
+    const calls = [];
     await session(app, async url => {
+      const started = JSON.parse(readFileSync(state, 'utf8'));
+      assert.equal(started.phase, 'pending');
+      assert.equal(started.starts, 1);
       const page = await browser.newPage();
+      page.on('request', req => {
+        if (!req.url().endsWith('/__krate/call')) return;
+        for (const frame of decodeFrames(req.postDataBuffer())) {
+          for (const call of frame.calls) calls.push(call.fn);
+        }
+      });
       try {
         await page.goto(url);
         await page.waitForFunction(() => document.getElementById('state')?.textContent === 'Ready');
@@ -170,6 +182,12 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
         assert.equal(JSON.parse(readFileSync(state,'utf8')).phase, '');
       } finally { await page.close(); }
     });
+    assert.deepEqual(calls, [
+      'src/lib/note.host.load', 'src/lib/note.host.opened', 'krate/updater.status',
+      'krate/updater.markHealthy', 'src/lib/note.host.confirmed',
+    ]);
+    assert.equal(readFileSync(marker, 'utf8'), 'ok');
+    report.confirmations = calls.filter(name => name === 'krate/updater.markHealthy').length;
     report.installed = digest(program);
     assert.notEqual(report.installed, before);
     report.notePreserved = readFileSync(note, 'utf8') === saved;
