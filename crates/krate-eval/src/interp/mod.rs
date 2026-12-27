@@ -148,6 +148,9 @@ pub(crate) struct ModuleRec<'a, 's> {
     /// Exports other modules may change: true when one may write to it,
     /// false when it only calls a method that changes a collection.
     unsafe_exports: FxHashMap<link::Binding, bool>,
+    /// Symbols other modules import: true when all of them use it only in
+    /// code that runs after the first render.
+    imported_later: FxHashMap<SymbolId, bool>,
     cyclic: bool,
     /// The module's exports, scanned on first use.
     pub(crate) exports: Option<Rc<crate::interp::link::Exports<'a>>>,
@@ -259,6 +262,7 @@ impl<'a, 's> Evaluator<'a, 's> {
             links: FxHashMap::default(),
             cells: FxHashMap::default(),
             unsafe_exports: FxHashMap::default(),
+            imported_later: FxHashMap::default(),
             cyclic: false,
             exports: None,
         });

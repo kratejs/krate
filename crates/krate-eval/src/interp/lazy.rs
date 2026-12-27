@@ -193,13 +193,89 @@ const BUILTIN_METHODS: &[&str] = &[
     "toLowerCase",
     "localeCompare",
     "charAt",
+    "charCodeAt",
+    "codePointAt",
     "substring",
     "repeat",
+    "trimStart",
+    "trimEnd",
+    "normalize",
+    "match",
+    "matchAll",
+    "search",
+    "toPrecision",
+    "format",
+    "formatToParts",
+    "toISOString",
+    "toLocaleDateString",
+    "toLocaleTimeString",
+    "getTime",
+    "getFullYear",
+    "getMonth",
+    "getDate",
+    "getDay",
+    "getHours",
+    "getMinutes",
+    "getSeconds",
+    "getUTCFullYear",
+    "getUTCMonth",
+    "getUTCDate",
+    "getUTCDay",
+    "getUTCHours",
+    "getUTCMinutes",
+    "getUTCSeconds",
 ];
 
 const PURE_NAMESPACES: &[&str] = &[
     "Object", "JSON", "Array", "Math", "Number", "String", "Boolean",
 ];
+
+/// Builtin constructors that only read their arguments.
+const PURE_CONSTRUCTORS: &[&str] = &[
+    "Map",
+    "Set",
+    "Array",
+    "Date",
+    "RegExp",
+    "URL",
+    "URLSearchParams",
+    "Error",
+    "TypeError",
+    "RangeError",
+];
+
+/// Global functions that only read their arguments.
+const PURE_GLOBALS: &[&str] = &[
+    "String",
+    "Number",
+    "Boolean",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURIComponent",
+    "encodeURI",
+    "decodeURIComponent",
+    "decodeURI",
+    "atob",
+    "btoa",
+];
+
+/// True for an argument that is not a function, as in
+/// `text.replace(pattern, ",")` or `JSON.stringify(value, null, 2)`.
+fn is_no_function(arg: &Argument<'_>) -> bool {
+    arg.as_expression().is_some_and(|e| {
+        matches!(
+            unwrap_expr(e),
+            Expression::StringLiteral(_)
+                | Expression::TemplateLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::NullLiteral(_)
+                | Expression::ArrayExpression(_)
+        )
+    })
+}
 
 fn member_name<'a>(e: &Expression<'a>) -> Option<&'a str> {
     match e {
@@ -357,7 +433,11 @@ impl<'a> Evaluator<'a, '_> {
             return false;
         }
         let own = nodes.kind(function).span();
-        let mut used = false;
+        let mut used = match self.module_rec(self.cur).imported_later.get(&sym) {
+            Some(false) => return false,
+            Some(true) => true,
+            None => false,
+        };
         let later = scoping.get_resolved_references(sym).all(|r| {
             let id = r.node_id();
             let span = nodes.kind(id).span();
@@ -368,6 +448,17 @@ impl<'a> Evaluator<'a, '_> {
             self.used_later(id, budget) || self.runs_later(id, budget)
         });
         later && used
+    }
+
+    /// Whether nothing uses an imported symbol before the first render is over.
+    pub(super) fn used_only_later(&self, sym: SymbolId) -> bool {
+        let nodes = self.semantic().nodes();
+        self.scoping().get_resolved_references(sym).all(|r| {
+            let id = r.node_id();
+            matches!(nodes.parent_kind(id), AstKind::TSTypeQuery(_))
+                || self.used_later(id, &mut 64)
+                || self.runs_later(id, &mut 64)
+        })
     }
 
     /// Whether a write goes to an object its writer has just made and named:
@@ -1086,6 +1177,13 @@ impl<'a> Evaluator<'a, '_> {
                 && id.reference_id.get().is_some_and(|r| self.scoping().get_reference(r).symbol_id().is_none()))
     }
 
+    /// True for a builtin constructor that only reads its arguments.
+    fn constructor_keeps_args(&self, callee: &Expression<'a>) -> bool {
+        self.is_global_ref(callee, PURE_CONSTRUCTORS)
+            || matches!(unwrap_expr(callee), Expression::StaticMemberExpression(m)
+                if self.is_global_ref(&m.object, &["Intl"]))
+    }
+
     /// True when passing a value as an argument to this call cannot let
     /// unknown code mutate it: non-mutating builtin methods and statics.
     fn call_keeps_args(&self, c: &CallExpression<'a>) -> bool {
@@ -1119,20 +1217,7 @@ impl<'a> Evaluator<'a, '_> {
                 // the scope's mutation scan only if declared in scope.
                 BUILTIN_METHODS.contains(&name)
             }
-            callee => self.is_global_ref(
-                callee,
-                &[
-                    "String",
-                    "Number",
-                    "Boolean",
-                    "parseInt",
-                    "parseFloat",
-                    "isNaN",
-                    "isFinite",
-                    "encodeURIComponent",
-                    "encodeURI",
-                ],
-            ),
+            callee => self.is_global_ref(callee, PURE_GLOBALS),
         }
     }
 
@@ -1259,6 +1344,10 @@ impl<'a> Evaluator<'a, '_> {
                                 _ => None,
                             };
                             if let Some(arg) = callback
+                                && !is_no_function(arg)
+                                && !arg
+                                    .as_expression()
+                                    .is_some_and(|e| self.is_global_ref(e, PURE_GLOBALS))
                                 && !matches!(
                                     arg,
                                     Argument::ArrowFunctionExpression(_)
@@ -1273,21 +1362,10 @@ impl<'a> Evaluator<'a, '_> {
                                     && (self.is_global_ref(&m.object, PURE_NAMESPACES)
                                         || BUILTIN_METHODS.contains(&m.property.name.as_str()))
                         }
-                        other => self.is_global_ref(
-                            other,
-                            &[
-                                "String",
-                                "Number",
-                                "Boolean",
-                                "parseInt",
-                                "parseFloat",
-                                "isNaN",
-                                "isFinite",
-                            ],
-                        ),
+                        other => self.is_global_ref(other, PURE_GLOBALS),
                     }
             }
-            AstKind::NewExpression(n) if inside(n.span) => false,
+            AstKind::NewExpression(n) if inside(n.span) => self.constructor_keeps_args(&n.callee),
             AstKind::TaggedTemplateExpression(t) if inside(t.span) => false,
             _ => true,
         })
@@ -1355,15 +1433,16 @@ impl<'a> Evaluator<'a, '_> {
             if decl_span.start < scope_span.start || decl_span.end > scope_span.end {
                 return false;
             }
-            if scoping.symbol_is_mutated(s)
-                && !scoping.symbol_flags(s).contains(SymbolFlags::ConstVariable)
-            {
-                // Reassigned bindings may alias anything over time; the
-                // writes are references too, but keep it simple.
-                return false;
-            }
             work.extend(scoping.get_resolved_references(s).map(|r| r.node_id()));
             true
+        };
+        // A write to a binding that the walk reached, not to `sym` itself.
+        let rebinds = |id: NodeId| {
+            matches!(nodes.kind(id), AstKind::IdentifierReference(i)
+            if i.reference_id.get().is_some_and(|r| {
+                let r = scoping.get_reference(r);
+                r.is_write() && r.symbol_id() != Some(sym)
+            }))
         };
         while let Some(start) = work.pop() {
             if self.runs_later(start, &mut 64) {
@@ -1435,18 +1514,7 @@ impl<'a> Evaluator<'a, '_> {
                     AstKind::NewExpression(n) => {
                         if same(&n.callee) {
                             None
-                        } else if self.is_global_ref(
-                            &n.callee,
-                            &[
-                                "Map",
-                                "Set",
-                                "Array",
-                                "Date",
-                                "Error",
-                                "TypeError",
-                                "RangeError",
-                            ],
-                        ) {
+                        } else if self.constructor_keeps_args(&n.callee) {
                             Some(parent_id)
                         } else {
                             return false;
@@ -1486,6 +1554,20 @@ impl<'a> Evaluator<'a, '_> {
                         if !ok {
                             return false;
                         }
+                        None
+                    }
+                    // `n++` and `best = row` give a local that held an alias
+                    // a new value. They write nothing to the old one.
+                    AstKind::UpdateExpression(_) if rebinds(child) => None,
+                    AstKind::AssignmentExpression(a) if !same(&a.right) && rebinds(child) => {
+                        a.operator.is_logical().then_some(parent_id)
+                    }
+                    // `sum += row.n` makes a number or a string.
+                    AstKind::AssignmentExpression(a)
+                        if same(&a.right)
+                            && !a.operator.is_assign()
+                            && !a.operator.is_logical() =>
+                    {
                         None
                     }
                     AstKind::UpdateExpression(_)
@@ -1565,6 +1647,8 @@ impl<'a> Evaluator<'a, '_> {
                     {
                         None
                     }
+                    // `typeof data` in a type is gone when the code runs.
+                    AstKind::TSTypeQuery(_) | AstKind::TSQualifiedName(_) => None,
                     AstKind::ForInStatement(_)
                     | AstKind::JSXOpeningElement(_)
                     | AstKind::JSXClosingElement(_)
