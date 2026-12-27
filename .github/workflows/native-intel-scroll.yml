@@ -10,9 +10,14 @@ permissions:
 jobs:
   profile:
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 130
     env:
       BENCH: crates/krate-native-shell/tools/bench
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      ALPHA_RUN: "52136265215"
+      ALPHA_WORKFLOW_SHA: 01d92a02fd6c3089dcfe83b796bfa6b4eddc760e
+      ALPHA_SHA: c0298889ac9ce9c6243bd1397d1a2e2db9137064
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,16 +26,48 @@ jobs:
         with:
           artifact: platform-macos
           package: core-darwin-x64
-      - name: Separate timer, display link and raster effects on the same Intel runner
+      - name: Sample an unmodified AppKit display clock without a Krate window
         run: |
-          python -B "$BENCH/intel_controls.py" candidate/core-darwin-x64/bin release-src/packages evidence
-
+          clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore "$BENCH/display-clock.m" -o clock
+          ./clock > evidence/display-clock.json
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Build a separate optimized shell with the same version stamp
+        run: |
+          bash scripts/ci-fetch.sh cargo fetch --locked --target x86_64-apple-darwin
+          node scripts/set-version.mjs "$CANDIDATE_VERSION"
+          cargo build --offline --target x86_64-apple-darwin --profile shell -p krate-native-shell
+          mkdir experiment
+          cp candidate/core-darwin-x64/bin/krate experiment/
+          cp target/x86_64-apple-darwin/shell/krate-shell-native experiment/
+          shasum -a 256 experiment/* > evidence/binaries.sha256
+      - name: Compare the exact dry build and experimental shell in alternating order
+        timeout-minutes: 15
+        run: |
+          python -B "$BENCH/compare_scroll.py" candidate/core-darwin-x64/bin experiment release-src/packages evidence/scroll.json
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.ALPHA_RUN }}
+          name: alpha-core-darwin-x64
+          path: alpha-archives
+      - name: Check the alpha source and capture a separate release-profile comparison
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/ci-fetch.sh bash -c 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ALPHA_RUN" > alpha-run.json'
+          python .github/actions/native-candidate/unpack.py alpha alpha-core-darwin-x64 core-darwin-x64
+          unset GH_TOKEN
+          python -B -u "$BENCH/paired.py" \
+            --alpha-bin alpha/bin --alpha-packages alpha/packages --alpha-sha "$ALPHA_SHA" \
+            --bin experiment --packages release-src/packages --sha "$GITHUB_SHA" \
+            --out evidence/experimental.json
       - uses: ./.github/actions/icons-check
         if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: intel-scroll-controls-${{ github.run_attempt }}
+          name: intel-scroll-experiment-${{ github.run_attempt }}
           path: evidence
           if-no-files-found: error
           retention-days: 30
