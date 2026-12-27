@@ -97,15 +97,7 @@ fn link_and_closing_padding_follow_the_reflowed_word() {
 fn inline_edges_share_the_hit_with_the_following_space() {
     // Chromium 161, at the vertical midpoint of each text fragment.
     // The first link's layout box extends from 43.15625 to 120.578125.
-    let html = "<!doctype html><style>\
-        @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
-        body{margin:0;font:20px/32px Inter} a,.word{font-weight:600}\
-        section{font:19px/30px Inter;padding-left:19.875px}\
-        </style>\
-        <div><span>ytdf</span> <span><a id=one href='#'>fsvvdxd</a></span> <span>next</span></div>\
-        <div><span>ytdf</span> <span><a id=pad href='#' style='padding-inline-end:3px'>fsvvdxd</a></span> <span>next</span></div>\
-        <div><span>ytdf</span> <a id=off href='#' style='pointer-events:none'>fsvvdxd</a> <span>next</span></div>\
-        <section><span>run</span> <span class=word>Paper</span> <span>next</span></section>";
+    let html = include_str!("inline_edges.html");
     for scale in [1.0, 2.0] {
         let doc = scaled_page(html, scale);
         let hit = |selector: &str, x: f32, y: f32| {
