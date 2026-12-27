@@ -180,7 +180,7 @@ def measure(args):
         "hardware": hardware, "backend_trace": desktop.TRACE,
         "method": {
             "startup": "Fresh process and app home to first content handoff. OS caches retained.",
-            "input": "In-process DOM dispatch to next content handoff with layout. Resets and bursts excluded.",
+            "input": "In-process DOM dispatch to next content handoff with layout or raster work. Resets and bursts excluded.",
             "scroll": "60 Hz deadlines. updates = [zero-based slot, elapsed ms]. Frame intervals between handoffs.",
             "handoff": "KRATE_FRAME_LOG ended (Unix ms), present and commands > 0. Excludes OS delivery, compositing and scan-out.",
             "memory": "Sum of process-tree " + ("working sets" if sys.platform == "win32" else "RSS"),

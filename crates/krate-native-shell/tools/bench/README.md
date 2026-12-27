@@ -40,8 +40,10 @@ Each round in the JSON contains the following measurements.
   and four single-character edits. The default is five units. Resets must
   paint before the next action. A separate burst inserts 200 characters.
   The driver checks each DOM result, then pairs the action's start with the
-  next content presentation that also resolved layout. The raw timestamps
-  share the Unix epoch in milliseconds.
+  next content presentation that resolved layout or rasterized tiles. A
+  menu can reuse tiles and a new raster can follow an earlier layout pass.
+  Each sample records both counters, commands and presentation duration.
+  The raw timestamps share the Unix epoch in milliseconds.
 - `scroll` checks all 10,000 rows on `/list/` and runs the same
   `krateBench.scroll` as X11. The defaults are `--ms 5000 --rate 4000`
   (CSS pixels per second). It records animation callbacks, renderer

@@ -179,7 +179,9 @@ class Shell:
             self.pending.extend(frames)
             while self.pending:
                 frame = self.pending.popleft()
-                if frame["ended"] >= after and (not changed or frame["resolves"] > 0):
+                # A layout can reuse tiles, and a new raster can be submitted
+                # after the frame which accounted for its layout.
+                if frame["ended"] >= after and (not changed or frame["resolves"] > 0 or frame["rasters"] > 0):
                     return frame
             return None
         return self.wait(find, f"a content paint after {after}")
@@ -257,7 +259,8 @@ def inputs(s, times):
         at = event["start"]
         frame = s.paint(at, changed=True)
         return {"name": name, "dispatch_epoch_ms": at, "paint_epoch_ms": frame["ended"],
-                "input_to_paint_ms": round(frame["ended"] - at, 3)}
+                "input_to_paint_ms": round(frame["ended"] - at, 3),
+                "submission": {k: frame[k] for k in ("commands", "present", "resolves", "rasters") if k in frame}}
 
     samples = []
     for action, undo in (("click", None), ("menu", "dismiss"), ("dialog", "close"), ("key", None)):

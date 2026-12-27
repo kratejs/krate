@@ -40,7 +40,7 @@ class Pictures(unittest.TestCase):
             log.write_bytes(b'{"mark":"renderer"}\n'
                             b'{"ended":1,"commands":0,"present":1}\n'
                             b'{"ended":2,"commands":1,"present":0}\n'
-                            b'{"ended":3,"commands":1,"present":1,"resolves":0}\n'
+                            b'{"ended":3,"commands":1,"present":1,"resolves":0,"rasters":0}\n'
                             b'{"ended":4,"commands":1,"present":1,"resolves":1}\n'
                             b'{"ended":')
             shell = desktop.Shell(Mock(stdout=[], poll=lambda: None), log)
@@ -51,6 +51,18 @@ class Pictures(unittest.TestCase):
             with log.open("ab") as out:
                 out.write(b'5,"commands":2,"present":1,"resolves":1}\n')
             self.assertEqual(shell.paint(5)["ended"], 5)
+
+    def test_input_accepts_new_pixels_without_a_second_layout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "frames"
+            log.write_bytes(b'{"ended":5,"commands":22,"present":0,"resolves":1,"rasters":0}\n'
+                            b'{"ended":6,"commands":22,"present":1,"resolves":0,"rasters":0}\n'
+                            b'{"ended":7,"commands":22,"present":1,"resolves":0,"rasters":2}\n'
+                            b'{"ended":8,"commands":32,"present":1,"resolves":1,"rasters":0}\n')
+            shell = desktop.Shell(Mock(stdout=[], poll=lambda: None), log)
+            shell.wait = lambda check, label: check()
+            self.assertEqual(shell.paint(4, changed=True)["ended"], 7)
+            self.assertEqual(shell.paint(7.5, changed=True)["ended"], 8)
 
     def test_rejects_invalid_clock(self):
         with tempfile.TemporaryDirectory() as folder:
