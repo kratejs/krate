@@ -205,18 +205,27 @@ async function compareTasks(appDir, reference) {
       assert.deepEqual(state, reference[states.length - 1], action);
     });
     assert.equal(states.length, reference.length);
-    console.log('matched', states.length, 'task steps in Chromium', browser.version());
   } finally {
-    child.stdin.end('quit\n');
-    const timeout = setTimeout(() => child.kill(), 5000);
-    await browser.close();
-    await stopped;
-    clearTimeout(timeout);
-    if (evidence) {
-      mkdirSync(evidence, { recursive: true });
-      writeFileSync(join(evidence, 'chromium.json'), JSON.stringify({ version: browser.version(), states, errors }, null, 2) + '\n');
+    // The page may still have a streaming request open. Disconnect the
+    // browser before stopping the host and retain any late console errors.
+    try {
+      await browser.close();
+    } finally {
+      child.stdin.end('quit\n');
+      const timeout = setTimeout(() => child.kill(), 5000);
+      try {
+        await stopped;
+      } finally {
+        clearTimeout(timeout);
+        if (evidence) {
+          mkdirSync(evidence, { recursive: true });
+          writeFileSync(join(evidence, 'chromium.json'), JSON.stringify({ version: browser.version(), states, errors }, null, 2) + '\n');
+        }
+      }
     }
   }
+  assert.deepEqual(errors, [], 'Chromium task session');
+  console.log('matched', states.length, 'task steps in Chromium', browser.version());
 }
 
 async function files(appDir, fileEnv, prefix) {
