@@ -68,7 +68,7 @@ function unpack(archive, base, binNames, where, npm) {
 function auditLinks(file, target, program) {
   const id = command('file', ['-b', file]).trim();
   const architecture = target.cpu === 'arm64' ? /(?:ARM aarch64|arm64|Aarch64)/i : /(?:x86-64|x86_64)/i;
-  const format = { win32: /^PE32\+ executable/, darwin: /^Mach-O 64-bit executable/, linux: /^ELF 64-bit/ };
+  const format = { win32: /^PE32\+ executable/, darwin: /^Mach-O 64-bit (?:[a-zA-Z0-9_-]+ )?executable\b/, linux: /^ELF 64-bit/ };
   assert.match(id, architecture, `${target.pkg}/${program} architecture`);
   assert.match(id, format[target.os], `${target.pkg}/${program} binary format`);
 

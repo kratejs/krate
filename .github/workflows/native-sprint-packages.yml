@@ -63,7 +63,9 @@ jobs:
       - name: Build the packages used by the shell selection fixture
         working-directory: release-source
         run: |
-          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          node scripts/set-version.mjs "$RELEASE_VERSION"
+          bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
           pnpm --filter @krate/runtime --filter @krate/app build
 
       - name: Set up binary inspection tools
