@@ -55,11 +55,13 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
   mkdirSync(data, {recursive:true});
   const env = environment(home);
   const requests = [];
+  const checks = [];
   let mode = 'interrupted';
   let manifest;
   let binary;
   const transfer = createServer((req, res) => {
     if (req.url === '/feed.json') {
+      checks.push(mode);
       if (mode === 'halted') return res.writeHead(204).end();
       return res.writeHead(200, {'Content-Type':'application/json'}).end(manifest);
     }
@@ -135,12 +137,25 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       mode = trial;
       await session(app, async url => {
         const {call, download} = await updater(url);
-        const offered = (await call('check')).ok;
         if (mode === 'halted') {
-          assert.equal(offered, null);
+          // Pause after this very client has seen the signed offer. A fresh
+          // check must also clear the in-process pending download.
+          mode = 'eligible';
+          const eligible = (await call('check')).ok;
+          assert.equal(eligible.version, '1.1.0');
+          assert.equal(eligible.required, false);
+          mode = 'halted';
+          assert.equal((await call('check')).ok, null);
+          assert.deepEqual(checks, ['eligible', 'halted']);
+          const blocked = await download();
+          assert.equal(blocked.err?.code, 'no_update');
+          assert.equal(requests.length, 0);
+          report.halt = { eligible: eligible.version, offered: null, download: blocked.err.code,
+            checks: checks.slice(), transfers: requests.length };
           report.halted = true;
           return;
         }
+        const offered = (await call('check')).ok;
         assert.equal(offered.version,'1.1.0');
         assert.equal(offered.required,false);
         const result = await download();
