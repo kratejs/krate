@@ -30,6 +30,14 @@ MiB above its pre-scroll RSS after idle. The normal allocation trigger
 remains synchronous. No OS pressure event or other platform was tested.
 An always-moving window may retain its caches longer.
 
+Releasing a keep-alive window and restoring it reuses the view ID.
+At af484359b the first document in each page also received the same
+number, so a delayed cleanup could match the restored document. Each
+load now gets a distinct document ID. The deterministic regression in
+`page.rs` reproduced the collision and now passes with and without
+scripts. The existing release-and-restore test also passed. The new
+test checks document identity without waiting for a timer.
+
 ## Native initial cleanup during scroll · 27 December 2026
 
 On macOS arm64 the 10,000-row CPU list paused about two seconds after
