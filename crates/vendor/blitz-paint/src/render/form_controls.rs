@@ -107,6 +107,11 @@ impl ElementCx<'_, '_> {
             && self.node.attr(local_name!("type")).is_some_and(|kind| kind.eq_ignore_ascii_case("color"))
     }
 
+    fn is_range_input(&self) -> bool {
+        self.element.name.local == local_name!("input")
+            && self.node.attr(local_name!("type")).is_some_and(|kind| kind.eq_ignore_ascii_case("range"))
+    }
+
     fn custom_frame(&self) -> bool {
         self.style.get_box().appearance == Appearance::None
             || self.style.flags.contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND)
@@ -148,7 +153,8 @@ impl ElementCx<'_, '_> {
         }
         match self.element.name.local {
             local_name!("input") => match self.node.attr(local_name!("type")) {
-                Some("checkbox" | "radio" | "range") => return true,
+                Some("checkbox" | "radio") => return true,
+                _ if self.is_range_input() => return true,
                 Some("button" | "reset" | "submit") => {}
                 // Construction already classified missing and invalid types.
                 _ if self.text_input.is_some() || self.is_color_input()
@@ -167,7 +173,8 @@ impl ElementCx<'_, '_> {
         let button = match self.element.name.local {
             local_name!("button") => true,
             local_name!("input") => match self.node.attr(local_name!("type")) {
-                Some("checkbox" | "radio" | "range") => return,
+                Some("checkbox" | "radio") => return,
+                _ if self.is_range_input() => return,
                 Some("submit" | "reset" | "button") => true,
                 _ => self.is_color_input(),
             },
@@ -218,7 +225,7 @@ impl ElementCx<'_, '_> {
             return Accent {
                 fill: if dark {
                     Color::from_rgba8(117, 117, 117, 255)
-                } else if self.node.attr(local_name!("type")) == Some("range") {
+                } else if self.is_range_input() {
                     Color::from_rgba8(203, 203, 203, 255)
                 } else {
                     Color::from_rgba8(209, 209, 209, 255)
@@ -546,7 +553,7 @@ impl ElementCx<'_, '_> {
             self.draw_picker_icon(scene, button);
             return;
         }
-        if self.element.name.local == local_name!("input") && self.node.attr(local_name!("type")) == Some("range") {
+        if self.is_range_input() {
             self.draw_range(scene);
             return;
         }

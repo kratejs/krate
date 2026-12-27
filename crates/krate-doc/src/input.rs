@@ -896,7 +896,7 @@ impl Doc {
         if self.date_field() == Some(focused) {
             return self.edit(|ed| ed.date_key(focused, key, mods));
         }
-        if matches!(kind, "range" | "number") {
+        if kind == "number" || kind.eq_ignore_ascii_case("range") {
             return self.edit(|ed| ed.number_key(focused, key, mods));
         }
         if mods & (MOD_CTRL | MOD_ALT | MOD_META) != 0 {

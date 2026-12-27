@@ -424,7 +424,7 @@ fn role_from_element_data(element_data: &ElementData) -> Option<Role> {
                 "number" => Some(Role::NumberInput),
                 "password" => Some(Role::PasswordInput),
                 "radio" => Some(Role::RadioButton),
-                "range" => Some(Role::Slider),
+                kind if kind.eq_ignore_ascii_case("range") => Some(Role::Slider),
                 "search" => Some(Role::SearchInput),
                 "tel" => Some(Role::PhoneNumberInput),
                 "time" => Some(Role::TimeInput),

@@ -1,6 +1,6 @@
 //! Small cases behind the boxdiff comparisons. Use relative distances
 //! for system fonts and sample gradient colors away from hard edges.
-use krate_doc::{Doc, Image, Options};
+use krate_doc::{Button, Doc, Image, Options};
 
 fn load(html: &str, scale: f32) -> Doc {
     let mut options = Options::new("/nonexistent", "index.html");
@@ -31,6 +31,48 @@ fn grid_stretches_controls_and_their_click_targets() {
         // A second press can arrive before the new value is painted.
         doc.click_at(18., 75.);
         assert!(doc.value(wide).unwrap().parse::<f32>().unwrap() < 10.);
+    }
+}
+
+#[test]
+fn range_type_is_ascii_case_insensitive() {
+    for scale in [1., 2.] {
+        let page = |kind: &str| {
+            load(
+                &format!(
+                    "<!doctype html><style>body{{margin:0}}input{{display:block}}\
+                     div{{display:grid;width:300px;height:50px}}</style>\
+                     <input type={kind}><input type={kind} disabled>\
+                     <input type={kind} style='appearance:none;background:red'>\
+                     <div><input type={kind} id=wide></div>"
+                ),
+                scale,
+            )
+        };
+        let expected = page("range").render_viewport().rgba;
+        for kind in ["Range", "RANGE"] {
+            let mut doc = page(kind);
+            let slider = doc.select("input").unwrap();
+            let wide = doc.select("#wide").unwrap();
+            assert_eq!(doc.rect(slider).unwrap(), [2., 2., 129., 16.]);
+            assert_eq!(doc.rect(wide).unwrap()[2..], [296., 46.]);
+            assert!(doc.render_viewport().rgba == expected, "{kind} at {scale}x");
+
+            doc.pointer_down(5., 10., Button::Main, 0);
+            assert_eq!(doc.value(slider).as_deref(), Some("0"));
+            doc.pointer_move(128., 10., 0);
+            doc.pointer_up(128., 10., Button::Main, 0);
+            assert_eq!(doc.value(slider).as_deref(), Some("100"));
+            doc.key_down("ArrowLeft", 0, false);
+            doc.key_up("ArrowLeft", 0);
+            assert_eq!(doc.value(slider).as_deref(), Some("99"));
+
+            let y = doc.rect(wide).unwrap()[1] as f32 + 10.;
+            doc.click_at(295., y);
+            assert_eq!(doc.value(wide).as_deref(), Some("100"));
+            doc.click_at(4., y);
+            assert_eq!(doc.value(wide).as_deref(), Some("0"));
+        }
     }
 }
 

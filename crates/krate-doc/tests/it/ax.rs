@@ -112,6 +112,7 @@ fn roles_states_and_counts() {
         <details id=d><summary id=s>More</summary>text</details>
         <input required aria-invalid=true readonly id=f>
         <input type=range min=0 max=10 value=4 id=range>
+        <input type=RaNgE min=0 max=10 value=4 id=mixedrange>
         <progress value=.5 id=prog></progress>
         <select id=sel><option id=o1>a<option id=o2 selected>b</select>
         <table id=t><thead><tr><th id=c1>A<th>B<tbody><tr><th id=r1 rowspan=2>x<td>1<tr><td id=cell>2</table>
@@ -153,6 +154,8 @@ fn roles_states_and_counts() {
     let field = state("#f");
     assert!(field.required && field.read_only && field.invalid.is_some());
     let range = state("#range").range.expect("a range");
+    assert_eq!(role("#mixedrange"), Role::Slider);
+    assert_eq!(state("#mixedrange").range, Some(range));
     assert_eq!(
         (range.now, range.min, range.max),
         (Some(4.0), Some(0.0), Some(10.0))
