@@ -200,12 +200,13 @@ impl Kit {
             if let Some(at) = window.next_minimize_check() {
                 next = Some(next.map_or(at, |n| n.min(at)));
             }
-            let mut at = window.pace();
-            if matches!(at, Pace::At(at) if at <= Instant::now()) {
+            if window.deadline().is_some_and(|at| at <= Instant::now()) {
+                if window.pace() == Pace::Display {
+                    krate_doc::profile::mark("overdue visible paint");
+                }
                 window.paint(self);
-                at = window.pace();
             }
-            if let Pace::At(at) = at {
+            if let Some(at) = window.deadline() {
                 next = Some(next.map_or(at, |n| n.min(at)));
             }
         }

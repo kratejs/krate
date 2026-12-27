@@ -28,9 +28,43 @@ pub fn pace(wanted: bool, seen: bool, offscreen: bool, last: Option<Instant>) ->
     Pace::At(last.map_or_else(Instant::now, |at| at + pause))
 }
 
+// Allow a regular display tick to paint. If the link stalls, an outstanding
+// visible request may use the app timer. No request means no timer.
+const MAX_WAIT: Duration = Duration::from_millis(24);
+
+pub fn deadline(pace: Pace, requested: Option<Instant>, last: Option<Instant>) -> Option<Instant> {
+    match pace {
+        Pace::At(at) => Some(at),
+        Pace::Rest => None,
+        Pace::Display => {
+            let requested = requested?;
+            // For successive frames, budget from the start of the last one.
+            // After a gap give the link a fresh chance to deliver a callback.
+            let previous = last.filter(|at| requested.saturating_duration_since(*at) <= MAX_WAIT * 2);
+            Some(previous.unwrap_or(requested) + MAX_WAIT)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pending_visible_paints_get_a_display_deadline() {
+        let now = Instant::now();
+        let request = Some(now + Duration::from_millis(14));
+        let last = Some(now);
+        assert_eq!(deadline(Pace::Rest, request, last), None);
+        assert_eq!(deadline(Pace::Display, None, last), None);
+        assert_eq!(deadline(Pace::Display, Some(now), None), Some(now + MAX_WAIT));
+        assert_eq!(deadline(Pace::Display, request, last), Some(now + MAX_WAIT));
+        let later = now + HIDDEN;
+        assert_eq!(deadline(Pace::Display, Some(later), last), Some(later + MAX_WAIT));
+        for at in [later, now + OFFSCREEN] {
+            assert_eq!(deadline(Pace::At(at), request, last), Some(at));
+        }
+    }
 
     #[test]
     fn only_what_is_seen_follows_the_display() {

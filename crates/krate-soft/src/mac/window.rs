@@ -23,7 +23,7 @@ use super::link::Link;
 use super::picture::Picture;
 use super::view::Canvas;
 use super::{Kit, kit};
-use crate::apple::pace::{Pace, pace};
+use crate::apple::pace::{Pace, deadline, pace};
 use crate::apple::places;
 
 #[link(name = "Carbon", kind = "framework")]
@@ -71,7 +71,7 @@ pub struct SoftWindow {
     /// covered by a different one is still visible to the page.
     minimized: Cell<bool>,
     minimize_deadline: Cell<Option<Instant>>,
-    wants: Cell<bool>,
+    requested: Cell<Option<Instant>>,
     painted: Cell<Option<Instant>>,
     secure: SecureInput,
 }
@@ -123,7 +123,7 @@ impl SoftWindow {
             seen: Cell::new(false),
             minimized: Cell::new(false),
             minimize_deadline: Cell::new(None),
-            wants: Cell::new(true),
+            requested: Cell::new(Some(Instant::now())),
             painted: Cell::default(),
             secure: SecureInput::default(),
         };
@@ -136,7 +136,7 @@ impl SoftWindow {
         // The old surface is invalid after a size or scale change. The resize
         // callback paints in this AppKit transaction, even if the last display
         // tick consumed every pending redraw.
-        self.wants.set(true);
+        self.request();
         // A picture that is being drawn has its size already.
         if let Ok(picture) = self.picture.try_borrow() {
             picture.fit(self.view.bounds(), self.scale());
@@ -157,7 +157,17 @@ impl SoftWindow {
 
     pub fn pace(&self) -> Pace {
         let seen = self.seen.get() && !self.minimized.get();
-        pace(self.wants.get(), seen, self.offscreen, self.painted.get())
+        pace(self.requested.get().is_some(), seen, self.offscreen, self.painted.get())
+    }
+
+    fn request(&self) {
+        if self.requested.get().is_none() {
+            self.requested.set(Some(Instant::now()));
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        deadline(self.pace(), self.requested.get(), self.painted.get())
     }
 
     /// It is covered whole, or can be seen again.
@@ -205,7 +215,7 @@ impl SoftWindow {
 
     /// Draws it when it wants that.
     pub fn paint(&self, kit: &Kit) {
-        if self.wants.replace(false) {
+        if self.requested.take().is_some() {
             self.painted.set(Some(Instant::now()));
             kit.tell(self.id, WindowEvent::Paint);
         }
@@ -365,11 +375,11 @@ impl OsWindow for SoftWindow {
     }
 
     fn redraw(&self) {
-        self.wants.set(true);
-        match self.pace() {
-            // The loop looks at the time after each turn.
-            Pace::At(_) => super::wake(),
-            _ => self.follow(),
+        let first = self.requested.get().is_none();
+        self.request();
+        self.follow();
+        if first || matches!(self.pace(), Pace::At(_)) {
+            super::wake();
         }
     }
 
@@ -383,7 +393,7 @@ impl OsWindow for SoftWindow {
         };
         if !picture.present(scene, self.size()) {
             // The window server has all pictures. The next one is on its way.
-            self.wants.set(true);
+            self.request();
         }
     }
 
