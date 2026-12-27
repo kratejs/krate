@@ -1,7 +1,7 @@
 name: Native desktop probes
 on:
   push:
-    branches: [qa/native-desktop-probes, qa/native-sprint-3-followups]
+    branches: [qa/native-desktop-probes, qa/native-sprint-3-followups, qa/native-apple-probe]
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         # An input-only follow-up need not queue two more Mac builders.
-        os: ${{ fromJSON(startsWith(github.event.head_commit.message, '[windows]') && '["windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-26","macos-26-intel"]') }}
+        os: ${{ fromJSON(github.ref_name == 'qa/native-apple-probe' && '["macos-15"]' || startsWith(github.event.head_commit.message, '[windows]') && '["windows-latest"]' || '["ubuntu-24.04","windows-latest","macos-26","macos-26-intel"]') }}
     timeout-minutes: 100
     defaults:
       run:
