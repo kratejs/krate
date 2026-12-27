@@ -29,23 +29,84 @@ while the renderer records wall time at each submission. Reject overlaps
 including reset actions and bursts during collection. The driver never
 clamps or drops a slow sample. A separate [macOS 15 run](https://github.com/kratejs/krate/actions/runs/52148246173)
 had no overlap. The test reproduces the out-of-order input and the
-zero-length interval. Platform performance still needs independent review.
+zero-length interval. A fresh [macOS 26 run](https://github.com/kratejs/krate/actions/runs/52154327699)
+on the same release artifacts passed the stricter clock checks with
+19.680 ms input and 23.912 ms frame p95. Ten updates missed their slots.
+
+## Native desktop two-hour runs · 27 December 2026
+
+The [Windows](https://github.com/kratejs/krate/actions/runs/52145180313),
+[Apple silicon and Intel Mac](https://github.com/kratejs/krate/actions/runs/52144354383)
+and [Linux X11](https://github.com/kratejs/krate/actions/runs/52139916114)
+release runs completed 237 edits, 237 verified reopens, 4,740 view changes
+and 2,370 idle observations. All four preserved the saved bytes, exited
+cleanly and left no observed descendants. Each job ran for at least
+7,200 seconds. Windows and both Macs passed the proposed memory checks.
+RSS still rose within all 59 sessions on each Mac. The median first-to-last
+increase was 1.78 MiB on Apple silicon and 2.94 MiB on Intel. On both,
+the third quarter remained within the baseline margin. Investigate both
+Mac trends when repeating the test with the Linux fixes below.
 
 ## Native cleanup after a route change · 27 December 2026
 
 The [Linux desktop loop](https://github.com/kratejs/krate/actions/runs/52139916114)
-preserved 60 saves. Its median idle RSS rose from 47,722,496 to 49,747,968
-bytes across ten navigation pairs in one launch, failing the memory screen.
-Replacing a route can leave a detached tree after fewer than 30 pictures.
-The renderer now arms the existing three-second idle watch when a path
-changes in the same document. Initial loads, query and fragment changes
-alone do not arm it.
+preserved 60 saves. At the first and tenth idle positions, the medians
+across 60 launches were 47,722,496 and 49,747,968 bytes. All 60 launches
+showed rising RSS. The median paired increase was 1.94 MiB. The
+within-launch check failed, while memory across restarts passed.
+This interval alone cannot establish an unbounded leak.
 
-Both renderer modes pass the route checks. A headless QuickJS test saw
-a weak reference to a removed element clear after idle with the same
-picture count and sampled color. The cleanup also releases offscreen
-tiles, which can require more work on the next navigation. The Linux
-memory screen still needs a repeat.
+A [weak reference check](https://github.com/kratejs/krate/actions/runs/52155356579)
+in a single process found 12 previous editor elements still reachable
+after step 13 and none at step 14. With 40 additional redraws at steps
+4, 12 and 20, the old elements and synthetic cycles cleared after each
+of those idle periods. A route can replace a tree well before 30 pictures.
+
+A same-document path change now arms the existing three-second idle watch.
+Initial loads and changes to the query or fragment alone do not arm it.
+A headless test observed a removed element clear after idle at the same
+picture count and sampled color. If any page is busy, the watch retries
+at idle. The regression holds a page as a dialog would and verifies that
+cleanup no longer runs just as the script resumes. Evicting offscreen
+tiles can add work during later navigation.
+
+The embedded script engine kept its 24 MiB loading threshold after
+initial collection. Its first idle pass now restores the threshold to
+the greater of 3 MiB and 1.5 times the remaining heap. One heap scan
+per document accounts for that size. The regression test loads twice
+and verifies that later collections respect the engine's own adjustment.
+A separate engine created by a late debugging query in a compiled page
+can still wait for another idle trigger.
+
+The [longer Linux controls](https://github.com/kratejs/krate/actions/runs/52155244692)
+compared five sessions of 108 idle periods on one runner. RSS rose
+3.45 MiB while navigating, 0.07 MiB without navigation and 2.92 MiB
+when replacing history entries. In a [separate comparison](https://github.com/kratejs/krate/actions/runs/52155855626)
+both shells shared one runner, CLI and SDK. The difference between
+median RSS over the first and last ten of 60 samples fell from 1.506
+to 0.447 MiB. In the 24-step diagnostic the follow-up released the old
+elements and synthetic cycles after every idle period. The dry build
+finished with ten of each still reachable. These short controls do
+not replace the two-hour check on a new release build.
+
+A [repeat across eight Linux launches](https://github.com/kratejs/krate/actions/runs/52157253777)
+per shell used all ten pairs per launch and the original 12-second idle
+periods. Median paired growth fell from 1.71 to 0.13 MiB. The new build
+started higher at 47.04 versus 45.69 MiB and ended slightly lower at
+47.16 versus 47.44 MiB. Only the original triggered the within-launch
+growth flag. The follow-up includes the busy-page guard.
+
+On a local Apple silicon Mac, both shells at 77393a95d and 81f8a1508
+scrolled 10,000 rows after four seconds idle with no skipped updates
+in two runs each. With a 64 MiB allocation burst the dry shell missed
+11–12 updates. The follow-up missed zero and its longest handoff gap
+was 23.902 ms. After seven seconds at rest, the follow-up still held
+75–78 MiB above pre-scroll RSS versus 64–66 MiB for the dry shell.
+At 128 MiB, both builds missed 12 updates in a further run each. The
+tracked cycle disappeared at 52 MiB allocated on the original and
+86 MiB on the follow-up. Their longest gaps were 217.627 and 229.213 ms.
+The final tracked buffer cleared in both builds. This test predates
+the busy-page guard and does not qualify a release.
 
 ## Native sustained scroll and idle cleanup · 27 December 2026
 
