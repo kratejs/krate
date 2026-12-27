@@ -2,7 +2,7 @@ name: Native paired measurements
 
 on:
   push:
-    branches: [qa/native-pair-linux, qa/native-pair-windows, qa/native-pair-macos]
+    branches: [qa/native-pair-linux, qa/native-pair-windows, qa/native-pair-macos, qa/native-pair-apple]
 
 permissions:
   contents: read
@@ -16,6 +16,8 @@ jobs:
       matrix:
         include: >-
           ${{ fromJSON(
+            github.ref_name == 'qa/native-pair-apple' &&
+              '[{"runner":"macos-15","artifact":"platform-macos","package":"core-darwin-arm64"}]' ||
             github.ref_name == 'qa/native-pair-linux' &&
               '[{"runner":"ubuntu-24.04","artifact":"platform-linux-x64","package":"core-linux-x64"}]' ||
             github.ref_name == 'qa/native-pair-windows' &&
