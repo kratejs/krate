@@ -561,6 +561,16 @@ pub struct External<'a> {
     /// reads, other than imports, in order of first use, with their value
     /// as JavaScript when it is known at build time.
     pub captures: &'a [(&'a str, Option<&'a str>)],
+    /// The captures without a value of their own that hold markup of this
+    /// page (a layout's `children`), with their value as JavaScript in
+    /// which `{"__krateSlotRef": ID}` stands for the markup of
+    /// [`Self::slots`] with that id.
+    pub slotted: &'a [(&'a str, &'a str)],
+    /// The markup the captures hold, by id: `$` and the path from the
+    /// capture to it (`$children`, `$props.children`, `$children.0`).
+    pub slots: &'a [(&'a str, Nodes<'a>)],
+    /// It renders the page a layout got as its children.
+    pub wraps_page: bool,
     /// See [`Instance::call`].
     pub call: &'a str,
     pub span: Span,

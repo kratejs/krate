@@ -57,9 +57,16 @@ pub(crate) enum CallKind {
 /// tree (arrays fork it, see [`super::tree`]).
 pub(crate) enum ChildValue<'a> {
     Text(String),
-    Jsx(JsxValue<'a>, TreeContext),
-    PageSlot(TreeContext),
+    Jsx(JsxValue<'a>, TreeContext, Value<'a>),
+    PageSlot(TreeContext, Value<'a>),
 }
+
+/// [`External::captures`], [`External::slotted`] and [`External::slots`].
+type Captures<'a> = (
+    &'a [(&'a str, Option<&'a str>)],
+    &'a [(&'a str, &'a str)],
+    &'a [(&'a str, Nodes<'a>)],
+);
 
 /// A prop at a call site, evaluated.
 pub(crate) struct PropEntry<'a> {
@@ -159,7 +166,7 @@ impl<'a> Lowerer<'a, '_> {
             Value::BigInt(b) => out.push(ChildValue::Text(b.to_string())),
             Value::Object(o) => {
                 if let Some(j) = o.jsx() {
-                    out.push(ChildValue::Jsx(j, tree.clone()));
+                    out.push(ChildValue::Jsx(j, tree.clone(), v.clone()));
                 } else if let Some(items) = o.array_elements() {
                     let n = items.len();
                     for (i, x) in items.iter().enumerate() {
@@ -168,7 +175,7 @@ impl<'a> Lowerer<'a, '_> {
                         }
                     }
                 } else if self.host.borrow().special(v) == Some(Special::PageSlot) {
-                    out.push(ChildValue::PageSlot(tree.clone()));
+                    out.push(ChildValue::PageSlot(tree.clone(), v.clone()));
                 } else {
                     return None;
                 }
@@ -245,7 +252,7 @@ impl<'a> Lowerer<'a, '_> {
     pub(crate) fn has_markup(&self, v: &Value<'a>) -> bool {
         self.child_values(v).is_some_and(|c| {
             c.iter()
-                .any(|c| matches!(c, ChildValue::Jsx(..) | ChildValue::PageSlot(_)))
+                .any(|c| matches!(c, ChildValue::Jsx(..) | ChildValue::PageSlot(..)))
         })
     }
 
@@ -256,19 +263,29 @@ impl<'a> Lowerer<'a, '_> {
         };
         let base = self.host.borrow().tree.clone();
         for c in children {
-            match c {
-                ChildValue::Text(t) => out.push(Node::Text(self.str(&t))),
-                ChildValue::Jsx(j, tree) => {
+            let start = out.len();
+            let markup = match c {
+                ChildValue::Text(t) => {
+                    out.push(Node::Text(self.str(&t)));
+                    continue;
+                }
+                ChildValue::Jsx(j, tree, v) => {
                     self.host.borrow_mut().tree = tree;
                     self.lower_jsx(m, &j, out);
+                    v
                 }
                 // The page below a layout; the layout's `{children}` is
                 // already a slot.
-                ChildValue::PageSlot(tree) => {
+                ChildValue::PageSlot(tree, v) => {
                     self.host.borrow_mut().tree = tree;
                     let nodes = self.next_page().unwrap_or(&[]);
                     out.extend_from_slice(nodes);
+                    v
                 }
+            };
+            if self.external_depth > 0 {
+                let nodes = self.nodes(out[start..].to_vec());
+                self.markup.push((markup, nodes));
             }
         }
         self.host.borrow_mut().tree = base;
@@ -469,7 +486,11 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     /// Resolves what a JSX tag names.
-    fn tag(&mut self, m: usize, name: &'a JSXElementName<'a>, scope: &Env<'a>) -> Tag<'a> {
+    fn tag(&mut self, m: usize, el: &'a JSXElement<'a>, scope: &Env<'a>) -> Tag<'a> {
+        let name = &el.opening_element.name;
+        let external = self
+            .externals
+            .is_some_and(|x| x.contains(&(m, el.span.start)));
         let module = self.module(m);
         let scoping = module.semantic.scoping();
         match name {
@@ -499,6 +520,7 @@ impl<'a> Lowerer<'a, '_> {
                     // lowered like the page's own.
                     if imp.api().is_none()
                         && !imp.is_api_namespace()
+                        && !external
                         && self.is_linked(m, imp.source)
                         && let Some(v) = self.ev(m).read_reference(scope, id).value()
                     {
@@ -550,9 +572,10 @@ impl<'a> Lowerer<'a, '_> {
                     .reference_id
                     .get()
                     .and_then(|r| scoping.get_reference(r).symbol_id());
-                let linked = sym
-                    .and_then(|s| module.imports.get(s))
-                    .is_some_and(|imp| !imp.is_api_namespace() && self.is_linked(m, imp.source));
+                let linked = !external
+                    && sym
+                        .and_then(|s| module.imports.get(s))
+                        .is_some_and(|imp| !imp.is_api_namespace() && self.is_linked(m, imp.source));
                 if let Some(imp) = sym.and_then(|s| module.imports.get(s))
                     && !linked
                 {
@@ -636,7 +659,7 @@ impl<'a> Lowerer<'a, '_> {
         scope: &Env<'a>,
         out: &mut Vec<Node<'a>>,
     ) {
-        let tag = self.tag(m, &el.opening_element.name, scope);
+        let tag = self.tag(m, el, scope);
         match tag {
             Tag::Intrinsic(t) => self.lower_intrinsic(m, t, el, scope, out),
             Tag::Fragment => self.lower_children(m, &el.children, scope, out),
@@ -755,9 +778,18 @@ impl<'a> Lowerer<'a, '_> {
                 let props = self.props(m, el, scope);
                 let props_ir = self.props_ir(&props);
                 let mut children = Vec::new();
+                self.external_depth += 1;
                 self.lower_children(m, &el.children, scope, &mut children);
+                self.external_depth -= 1;
                 let slot = self.slot();
-                let captures = self.captures(m, el, scope);
+                let (captures, slotted, slots) = self.captures(m, el, scope);
+                let wraps_page = self
+                    .markup
+                    .iter()
+                    .any(|(v, _)| self.host.borrow().special(v) == Some(Special::PageSlot));
+                if self.external_depth == 0 {
+                    self.markup.clear();
+                }
                 let key = props
                     .key
                     .as_ref()
@@ -768,6 +800,9 @@ impl<'a> Lowerer<'a, '_> {
                     slot,
                     module: self.module(m).path,
                     captures,
+                    slotted,
+                    slots,
+                    wraps_page,
                     call: self.call_site(m, el),
                     source,
                     imported,
@@ -784,13 +819,9 @@ impl<'a> Lowerer<'a, '_> {
         }
     }
 
-    /// The caller's bindings an element reads (see [`External::captures`]).
-    fn captures(
-        &mut self,
-        m: usize,
-        el: &'a JSXElement<'a>,
-        scope: &Env<'a>,
-    ) -> &'a [(&'a str, Option<&'a str>)] {
+    /// The caller's bindings an element reads (see [`External::captures`],
+    /// [`External::slotted`] and [`External::slots`]).
+    fn captures(&mut self, m: usize, el: &'a JSXElement<'a>, scope: &Env<'a>) -> Captures<'a> {
         use oxc_ast_visit::Visit;
         struct Refs<'a, 's> {
             scoping: &'s oxc_semantic::Scoping,
@@ -830,16 +861,78 @@ impl<'a> Lowerer<'a, '_> {
         };
         refs.visit_jsx_element(el);
         let mut out = Vec::new();
+        let mut slotted = Vec::new();
+        let mut slots = Vec::new();
         for (name, sym) in refs.out {
-            let js = self
-                .ev(m)
-                .read_binding(scope, sym)
-                .known()
-                .and_then(|v| krate_eval::to_js_source(&v))
-                .map(|s| self.str(&s));
-            out.push((name, js));
+            let value = self.ev(m).read_binding(scope, sym).value();
+            let js = value.as_ref().and_then(krate_eval::to_js_source);
+            if js.is_none()
+                && let Some(v) = &value
+            {
+                let known = slots.len();
+                match self.slotted_js(v, &format!("${name}"), 0, &mut slots) {
+                    Some(js) if slots.len() > known => slotted.push((name, self.str(&js))),
+                    _ => slots.truncate(known),
+                }
+            }
+            out.push((name, js.map(|s| self.str(&s))));
         }
-        self.alloc.alloc_slice_copy(&out)
+        (
+            self.alloc.alloc_slice_copy(&out),
+            self.alloc.alloc_slice_copy(&slotted),
+            self.alloc.alloc_slice_copy(&slots),
+        )
+    }
+
+    /// The JavaScript of a captured value that holds markup lowered inside
+    /// the element, with a reference for it. None when another part of it
+    /// is not known, or its markup was not lowered (it is not rendered where
+    /// the build sees it). `path` names the markup in the browser too (see
+    /// `elements` in `js/island-preact.js`).
+    fn slotted_js(
+        &self,
+        v: &Value<'a>,
+        path: &str,
+        depth: u32,
+        slots: &mut Vec<(&'a str, Nodes<'a>)>,
+    ) -> Option<String> {
+        if let Some(js) = krate_eval::to_js_source(v) {
+            return Some(js);
+        }
+        let Value::Object(o) = v else { return None };
+        let page = self.host.borrow().special(v) == Some(Special::PageSlot);
+        if page || o.jsx().is_some() {
+            let (_, nodes) = self
+                .markup
+                .iter()
+                .find(|(w, _)| matches!(w, Value::Object(w) if w.ptr_eq(o)))?;
+            slots.push((self.str(path), nodes));
+            return Some(format!("{{\"__krateSlotRef\":{path:?}}}"));
+        }
+        // Deep or cyclic data is no props object.
+        if depth > 4 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if let Some(items) = o.array_elements() {
+            for (i, item) in items.iter().enumerate() {
+                let item = item.as_ref()?;
+                parts.push(self.slotted_js(item, &format!("{path}.{i}"), depth + 1, slots)?);
+            }
+            return Some(format!("[{}]", parts.join(",")));
+        }
+        if o.class() != krate_eval::ObjectClass::Object {
+            return None;
+        }
+        for (key, value) in o.own_entries()? {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+            if key == "__proto__" || !key.chars().all(plain) {
+                return None;
+            }
+            let js = self.slotted_js(&value, &format!("{path}.{key}"), depth + 1, slots)?;
+            parts.push(format!("{key:?}:{js}"));
+        }
+        Some(format!("{{{}}}", parts.join(",")))
     }
 
     /// `<Slot {...props}>{child}</Slot>`: the child element with the Slot's
@@ -863,7 +956,7 @@ impl<'a> Lowerer<'a, '_> {
         };
         let Some(j) = self.child_values(&child).and_then(|c| {
             c.into_iter().find_map(|c| match c {
-                ChildValue::Jsx(j, _) => Some(j),
+                ChildValue::Jsx(j, ..) => Some(j),
                 _ => None,
             })
         }) else {

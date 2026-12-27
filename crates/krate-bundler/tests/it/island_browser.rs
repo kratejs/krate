@@ -511,3 +511,72 @@ export default function Probe() {
     );
     assert_ok(&r);
 }
+
+/// A page inside a package's provider in a layout hydrates in place: the
+/// nodes the browser painted stay, the page's own state and events work, its
+/// islands share the provider's state, and the provider keeps that state
+/// when the router changes the page.
+#[test]
+fn a_page_inside_a_package_provider_hydrates_in_place() {
+    let files = [
+        (
+            "node_modules/box-lib/package.json",
+            r#"{"name":"box-lib","version":"1.0.0","type":"module","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/box-lib/index.js",
+            r#"import { createContext, createElement as h, useContext, useState } from 'react';
+const Box = createContext(null);
+export function BoxProvider({ children }) { const [n, setN] = useState(1); return h(Box.Provider, { value: { n, add: () => setN(n + 1) } }, h('div', { id: 'box' }, h('b', { id: 'n' }, n), children)); }
+export function useBox() { return useContext(Box); }
+"#,
+        ),
+        (
+            "src/parts/add.tsx",
+            "'use client';\nimport { useBox } from 'box-lib';\nexport function Add() { const { n, add } = useBox(); return <button id=\"add\" onClick={add}>add to {n}</button>; }\n",
+        ),
+        (
+            "src/pages/_layout.tsx",
+            "import { BoxProvider } from 'box-lib';\nexport default function App({ children }: any) { return <BoxProvider>{children}<footer id=\"foot\">foot</footer></BoxProvider>; }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "import { useState } from 'react';\nimport { Link } from '@krate/runtime';\nimport { Add } from '../parts/add';\nexport default function Home() { const [c, setC] = useState(0); return <main><h1 id=\"h1\">one</h1><button id=\"own\" onClick={() => setC(c + 1)}>own {c}</button>{c > 1 ? <i id=\"more\">more</i> : null}<Add /><Link id=\"go\" href=\"/two/\">two</Link><script dangerouslySetInnerHTML={{ __html: \"window.__painted = ['h1', 'own', 'add', 'foot'].map(i => document.getElementById(i))\" }} /></main>; }\n",
+        ),
+        (
+            "src/pages/two.tsx",
+            "import { Add } from '../parts/add';\nexport default function Two() { return <main><h1 id=\"h1\">two</h1><Add /></main>; }\n",
+        ),
+    ];
+    let Some((cfg, browser, _dir)) = site("island-provider-page", &files) else {
+        return;
+    };
+    let html = std::fs::read_to_string(cfg.root.join("dist/index.html")).unwrap();
+    assert!(html.contains("<h1 id=\"h1\">one</h1>"), "{html}");
+    let r = react::smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": [
+            { "wait": "#add" },
+            { "until": MOUNTED },
+            { "eval": "window.__painted.slice(0, 3).every(e => e && e.isConnected && e === document.getElementById(e.id))", "is": true },
+            { "eval": "document.querySelector('#box').innerHTML.includes('krate-slot:')", "is": false },
+            { "click": "#own" },
+            { "click": "#own" },
+            { "text": "#own", "is": "own 2" },
+            { "text": "#more", "is": "more" },
+            { "eval": "[...document.querySelector('main').children].map(e => e.id).filter(Boolean).join()", "is": "h1,own,more,go" },
+            { "click": "#add" },
+            { "text": "#n", "is": "2" },
+            { "text": "#add", "is": "add to 2" },
+            { "click": "#go" },
+            { "text": "h1", "is": "two" },
+            { "until": MOUNTED },
+            { "text": "#add", "is": "add to 2" },
+            { "click": "#add" },
+            { "text": "#n", "is": "3" },
+            { "eval": "[...document.querySelector('#box').children].map(e => e.id || e.localName).join()", "is": "n,main,foot" },
+        ]}]),
+    );
+    assert_ok(&r);
+}

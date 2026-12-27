@@ -38,10 +38,15 @@ function revive(v, scopes) {
  * use's ordinal) and the scope of each slot.
  */
 export function renderPreact(I, id, props, n, outer) {
+  const mask = id + '-' + n;
+  return { ...renderMasked(I, props, mask, outer), prefix: n ? mask : '' };
+}
+
+/** renderPreact() with the id mask given: the markup and the slot scopes. */
+export function renderMasked(I, props, mask, outer) {
   const scopes = {};
   let root = h(I, revive(props, scopes));
   if (outer && outer.map) root = h(ScopeRoot, { map: outer.map }, root);
-  const mask = id + '-' + n;
   root.__m = [mask, 0];
-  return { html: render(root), prefix: n ? mask : '', scopes };
+  return { html: render(root), scopes };
 }

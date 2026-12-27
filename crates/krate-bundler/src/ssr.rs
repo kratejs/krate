@@ -78,6 +78,11 @@ impl crate::bundler::SourceTransform for IslandTags {
         if crate::client::is_asset(path) {
             return Some(self.compiler.asset_module(path));
         }
+        // A CSS module is its class names, any other stylesheet nothing.
+        if path.ends_with(".css") {
+            let sheet = self.compiler.stylesheet(path)?;
+            return Some(Ok(crate::client::stylesheet_module(&sheet)));
+        }
         if !self.tags
             || !krate_ir::modules::is_source_path(path)
             || krate_frontend::resolve::in_node_modules(path)
@@ -96,6 +101,7 @@ pub fn render_islands(
     tiers: &std::sync::Arc<crate::tiers::TierAnalyzer>,
     compiler: &std::sync::Arc<crate::client::ClientCompiler>,
 ) -> Result<IslandHtml, Vec<Diagnostic>> {
+    // The islands of a page are listed outermost first.
     let jobs: Vec<_> = pages
         .iter()
         .flat_map(|page| page.islands.iter().map(move |u| (page, u)))
@@ -142,9 +148,17 @@ pub fn render_islands(
         crate::app::PREACT_ACTION_FORMS.into(),
         include_str!("js/preact-action-forms.js").into(),
     );
+    req.virtual_modules.insert(
+        crate::context_keys::SPECIFIER.into(),
+        crate::context_keys::SOURCE.into(),
+    );
+    req.virtual_modules.insert(
+        crate::server_islands::PREACT_SSR.into(),
+        crate::server_islands::PREACT_SSR_JS.into(),
+    );
     let mut driver = format!(
-        "import {{ h }} from \"preact\";\nimport render from \"preact-render-to-string\";\nimport {:?};\n",
-        crate::app::PREACT_ACTION_FORMS
+        "import {{ renderMasked }} from {:?};\n",
+        crate::server_islands::PREACT_SSR
     );
     let mut ids: Vec<&str> = Vec::new();
     for (u, _, _, _) in &jobs {
@@ -159,14 +173,15 @@ pub fn render_islands(
     driver.push_str("const jobs = [\n");
     for (u, props, mask, nav) in &jobs {
         driver.push_str(&format!(
-            "  [{:?}, () => I_{}, () => ({props}), {mask:?}, {}],\n",
+            "  [{:?}, () => I_{}, () => ({props}), {mask:?}, {}, {}],\n",
             u.key,
             u.island.id,
-            nav.as_deref().unwrap_or("undefined")
+            nav.as_deref().unwrap_or("undefined"),
+            serde_json::to_string(&u.within).unwrap_or_default()
         ));
     }
     driver.push_str(
-        "];\nconst out = {};\nfor (const [key, C, props, mask, nav] of jobs) {\n  globalThis.__KRATE_PRERENDER__ = nav;\n  const root = h(C(), props());\n  root.__m = [mask, 0];\n  try { out[key] = { html: render(root) }; } catch (e) { out[key] = { error: String(e && e.message || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
+        "];\nconst out = {};\nconst scopes = {};\nfor (const [key, C, props, mask, nav, within] of jobs) {\n  const outer = within ? scopes[within[0]]?.[within[1]] : null;\n  if (within && !outer) continue;\n  globalThis.__KRATE_PRERENDER__ = nav;\n  try {\n    const r = renderMasked(C(), props(), mask, outer);\n    out[key] = { html: r.html };\n    scopes[key] = r.scopes;\n  } catch (e) { out[key] = { error: String(e && e.message || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
     );
     req.virtual_modules
         .insert("krate:island-ssr".into(), driver);

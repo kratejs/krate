@@ -520,6 +520,10 @@ pub struct IslandUse {
     /// The captured bindings as a JavaScript object, when all are known at
     /// build time (the island can then be server-rendered).
     pub props: Option<String>,
+    /// The island use whose slot this one is in, and the slot's id (see
+    /// [`crate::island_slots`]): it renders under the context there.
+    #[serde(default)]
+    pub within: Option<(String, String)>,
     /// For an island of a server component, what its host carries for the
     /// browser (`data-krate-cap`): JSON with `\u` escapes for `<`, `>`,
     /// `&` and `'` (see [`crate::server_islands`]).
@@ -2364,6 +2368,15 @@ fn compile_page_in<'a>(
         }
         modules.push(m.path.to_owned());
     }
+    // What the browser mounts as an island is one in the HTML too: a client
+    // component of the project whose own imports need Preact is not inlined.
+    if server_islands.is_none() {
+        for (module, start) in islands.keys() {
+            if let Some(i) = set.index_of(module) {
+                set.keep_external(i, *start);
+            }
+        }
+    }
     // Go's composition rule: a client or static module cannot import a
     // server or runtime component (it can render one passed as children).
     'rule: for (i, m) in set.modules().iter().enumerate() {
@@ -2600,22 +2613,27 @@ fn compile_page_in<'a>(
                 }
                 let uses_cell = std::cell::RefCell::new(Vec::new());
                 let failed = std::cell::RefCell::new(Vec::new());
+                let browser_only = std::cell::RefCell::new(Vec::new());
                 let external = |x: &krate_ir::ir::External<'_>| {
                     let island = islands.get(&(x.module.to_owned(), x.span.start))?;
                     let key = format!("{}-{}", page.slug, uses_cell.borrow().len());
-                    let props = server_props(island, x);
+                    let props = server_props(island, x, true);
+                    if x.wraps_page && props.is_none() && island.tier == Tier::Preact {
+                        browser_only.borrow_mut().push(browser_only_page(page, &set, x));
+                    }
                     uses_cell.borrow_mut().push(IslandUse {
                         island: island.clone(),
                         react_key: x.key.map(str::to_owned),
                         key: key.clone(),
                         call: x.call.to_owned(),
                         props,
+                        within: None,
                         cap: None,
                         id_prefix: None,
                         waiting: None,
                         on_error: false,
                     });
-                    Some(format!("<!--krate:island:{key}-->"))
+                    Some(crate::island_slots::placeholder(&key))
                 };
                 let builtin = |b: &krate_ir::ir::Builtin<'_>| match hooks?.builtin(page, b) {
                     Ok(html) => {
@@ -2641,6 +2659,7 @@ fn compile_page_in<'a>(
                     ir.root,
                     HtmlOptions {
                         runtime_holes: true,
+                        island_slots: true,
                         dev_inspect: cfg.dev_inspect,
                         ..HtmlOptions::default()
                     },
@@ -2701,11 +2720,16 @@ fn compile_page_in<'a>(
                 head = heads.concat();
                 diagnostics.extend(failed.into_inner());
                 uses = uses_cell.into_inner();
+                let mut nesting = crate::island_slots::nesting(&body);
+                for u in &mut uses {
+                    u.within = nesting.remove(&u.key);
+                }
                 ids = ir.ids().map(<[String]>::to_vec);
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
                 // What the build left out (a page rendered per request
                 // renders it then).
                 if !per_request {
+                    diagnostics.extend(browser_only.into_inner());
                     diagnostics.extend(crate::ir_notes::page(&ir, &set, cfg.native));
                 }
                 for (module, at) in &ir.env_reads {
@@ -2815,6 +2839,7 @@ fn compile_page_in<'a>(
                 key: String::new(),
                 call: String::new(),
                 props: None,
+                within: None,
                 cap: None,
                 id_prefix: None,
                 waiting: None,
@@ -2832,6 +2857,7 @@ fn compile_page_in<'a>(
                 key: String::new(),
                 call: String::new(),
                 props: None,
+                within: None,
                 cap: None,
                 id_prefix: None,
                 waiting: None,
@@ -2872,6 +2898,7 @@ fn compile_page_in<'a>(
                         key: String::new(),
                         call: String::new(),
                         props: None,
+                        within: None,
                         cap: None,
                         id_prefix: None,
                         waiting: None,
@@ -3214,13 +3241,42 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
     }
 }
 
+/// The warning for a page whose layout wraps it in a component that needs a
+/// value the build does not know: none of the page is in the HTML.
+fn browser_only_page(
+    page: &Page,
+    set: &krate_ir::ModuleSet<'_>,
+    x: &krate_ir::ir::External<'_>,
+) -> Diagnostic {
+    let known = |n: &str| x.slotted.iter().any(|(s, _)| *s == n);
+    let missing = x
+        .captures
+        .iter()
+        .find(|(n, v)| v.is_none() && !known(n))
+        .map_or_else(|| "one of its props".to_owned(), |(n, _)| format!("`{n}`"));
+    let source = set.index_of(x.module).map_or("", |i| set.get(i).source);
+    let (line, col) = crate::islands::line_col(source, x.span.start);
+    crate::ssr::warning(format!(
+        "{} is rendered in the browser only: <{}> wraps it in a layout, and {missing} has no build-time value",
+        page.route, x.name
+    ))
+    .with_span(x.module, line, col)
+    .with_hint("give the component values the build can compute, or render it beside {children} instead of around it")
+}
+
 /// The island's props at build time, as JavaScript, when all are known:
 /// the root's attributes from the IR and the captured bindings. Event
 /// handlers (`onClick`, ...) and change callbacks (`onOpenChange`, ...)
 /// become no-ops, as a server render never calls them; any other function
 /// (a render callback, a formatter) may decide the markup, so an island
-/// given one is not server-rendered.
-pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
+/// given one is not server-rendered. With `slots`, a capture that holds
+/// markup of the page is a value with references to it (see
+/// [`crate::island_slots`]).
+pub(crate) fn server_props(
+    island: &Island,
+    x: &krate_ir::ir::External<'_>,
+    slots: bool,
+) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
     // The IR has already applied spread precedence. An unresolved spread
@@ -3249,7 +3305,13 @@ pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> O
             .captures
             .iter()
             .find(|(n, _)| n == name)
-            .and_then(|(_, v)| *v);
+            .and_then(|(_, v)| *v)
+            .or_else(|| {
+                // Only the Preact render places slots.
+                let slotted = slots && island.tier == Tier::Preact;
+                let (_, v) = x.slotted.iter().find(|(n, _)| slotted && n == name)?;
+                Some(*v)
+            });
         let v = match known {
             Some(v) => v,
             None if island.handler_captures.contains(name) => "() => {}",
@@ -4256,22 +4318,18 @@ fn write_page(
         if u.key.is_empty() {
             continue;
         }
-        let placeholder = format!("<!--krate:island:{}-->", u.key);
-        let (attrs, inner) = match ssr.get(&u.key) {
-            Some(html) => (
-                " data-ssr=\"\"",
-                krate_renderer::devmarks::mark_call(html, &u.call),
-            ),
-            None => (
-                "",
-                u.waiting.clone().unwrap_or_else(|| {
-                    u.island
-                        .fallback
-                        .as_deref()
-                        .map(krate_diag::escape::html)
-                        .unwrap_or_default()
-                }),
-            ),
+        let html = ssr
+            .get(&u.key)
+            .map(|html| krate_renderer::devmarks::mark_call(html, &u.call));
+        let attrs = if html.is_some() { " data-ssr=\"\"" } else { "" };
+        let waiting = || {
+            u.waiting.clone().unwrap_or_else(|| {
+                u.island
+                    .fallback
+                    .as_deref()
+                    .map(krate_diag::escape::html)
+                    .unwrap_or_default()
+            })
         };
         let mut identity = String::new();
         if let Some(key) = &u.react_key {
@@ -4309,11 +4367,12 @@ fn write_page(
                 krate_diag::escape::html(&mask)
             ));
         }
-        let host = format!(
-            "<krate-island data-island=\"{}\" style=\"display:contents\"{identity}{attrs}>{inner}</krate-island>",
-            u.island.id
-        );
-        body = body.replacen(&placeholder, &host, 1);
+        crate::island_slots::fill(&mut body, &u.key, html, waiting, |inner| {
+            format!(
+                "<krate-island data-island=\"{}\" style=\"display:contents\"{identity}{attrs}>{inner}</krate-island>",
+                u.island.id
+            )
+        });
     }
     if c.page.pattern.is_some() {
         body = mark_json_placeholders(body);

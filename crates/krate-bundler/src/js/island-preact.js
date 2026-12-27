@@ -89,7 +89,8 @@ class Boundary extends Component {
 }
 
 // Slots: the server parts of an island of a server component, as Go's
-// preactSlotJS. The server rendered a slot's nodes between
+// preactSlotJS, and the Krate elements among the props of an island in a
+// static page (the page itself, for a provider in a layout). The server rendered a slot's nodes between
 // <!--krate-slot:ID--> and <!--/krate-slot:ID--> where the island renders
 // it, with no element around them, so child combinators (:has(> svg),
 // space-y-*) match as in React. Preact cannot render foreign nodes: a slot
@@ -186,30 +187,43 @@ function isIslandHost(n) {
   return n.nodeType === 1 && n.localName === 'krate-island';
 }
 
-// The server slots of an island host: the nodes between each pair of slot
-// markers outside its nested islands, and the templates of the slots it
-// did not render. The markers go; the nodes are held.
-function serverSlots(host, hydrating) {
-  const out = {};
+/** The opening slot markers of a host outside its nested islands. */
+function slotMarkers(host, template) {
   const walk = (host.ownerDocument || document).createTreeWalker(host, 129, {
     acceptNode: (n) => (n !== host && isIslandHost(n) ? 2 : 1),
   });
   const opens = [];
   for (let c = walk.nextNode(); c; c = walk.nextNode()) {
-    if (c.nodeType === 8 && /^krate-slot:[0-9a-z]+$/.test(c.data)) opens.push(c);
-    else if (c.nodeType === 1 && c.localName === 'template' && c.hasAttribute('data-krate-slot')) {
-      // A slot the server did not render: Preact does not see it.
-      if (hydrating) hold(c);
-      out[c.getAttribute('data-krate-slot')] = { template: c, tpl: hydrating ? c : null, nodes: [] };
-    }
+    if (c.nodeType === 8 && /^krate-slot:[\w$.]+$/.test(c.data)) opens.push(c);
+    else if (template && c.nodeType === 1 && c.localName === 'template' && c.hasAttribute('data-krate-slot')) template(c);
   }
+  return opens;
+}
+
+/** The marker that ends the slot `id` c opens. */
+function slotEnd(c, id) {
+  const close = '/krate-slot:' + id;
+  let n = c.nextSibling;
+  while (n && !(n.nodeType === 8 && n.data === close)) n = n.nextSibling;
+  return n;
+}
+
+// The server slots of an island host: the nodes between each pair of slot
+// markers outside its nested islands, and the templates of the slots it
+// did not render. The markers go; the nodes are held.
+function serverSlots(host, hydrating) {
+  const out = {};
+  const opens = slotMarkers(host, (c) => {
+    // A slot the server did not render: Preact does not see it.
+    if (hydrating) hold(c);
+    out[c.getAttribute('data-krate-slot')] = { template: c, tpl: hydrating ? c : null, nodes: [] };
+  });
   for (const c of opens) {
     const id = c.data.slice('krate-slot:'.length);
-    const close = '/krate-slot:' + id;
-    const nodes = [];
-    let n = c.nextSibling;
-    for (; n && !(n.nodeType === 8 && n.data === close); n = n.nextSibling) nodes.push(n);
+    const n = slotEnd(c, id);
     if (!n) continue;
+    const nodes = [];
+    for (let x = c.nextSibling; x !== n; x = x.nextSibling) nodes.push(x);
     nodes.forEach(hold);
     const first = hydrating ? document.createTextNode('') : null;
     if (first) c.parentNode.insertBefore(first, c);
@@ -347,11 +361,55 @@ function ScopeRoot(p) {
 // Materialize it once under the current owner and let Slot place its nodes.
 const clientSlots = new WeakMap();
 
+/** Whether v is a Krate element: a node this tree places, not data. */
+function isElement(v) {
+  return v.__ka === 1 && typeof v.mount === 'function';
+}
+
+function isPlain(v) {
+  return v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+}
+
+// The Krate elements among the props, by the id of the slot the build gave
+// each: `$` and the path to it (slotted_js in krate-ir).
+function elements(v, path, out) {
+  if (Array.isArray(v)) v.forEach((x, i) => elements(x, path + '.' + i, out));
+  else if (isPlain(v)) {
+    if (isElement(v)) out[path] = v;
+    else for (const k in v) elements(v[k], path ? path + '.' + k : '$' + k, out);
+  }
+  return out;
+}
+
+// Binds the elements among the props to the markup the build rendered for
+// them, where it is. Before the nodes are held: the elements may add
+// markers of their own to them.
+function adoptElements(host, raw) {
+  const found = {};
+  let all;
+  for (const c of slotMarkers(host)) {
+    if (!c.data.startsWith('krate-slot:$')) continue;
+    const id = c.data.slice('krate-slot:'.length);
+    const v = (all ||= elements(raw, '', {}))[id];
+    const end = slotEnd(c, id);
+    if (!v || typeof v.adopt !== 'function' || !end || found[id]) continue;
+    const at = { parent: c.parentNode, next: c.nextSibling, end };
+    v.adopt(at);
+    for (let n = at.next; n && n !== end; ) {
+      const next = n.nextSibling;
+      n.remove();
+      n = next;
+    }
+    found[id] = v;
+  }
+  return found;
+}
+
 /** Props with each slot reference made a slot vnode. */
 function revive(v) {
   if (Array.isArray(v)) return v.map(revive);
-  if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
-    if (v.__ka === 1 && typeof v.mount === 'function') {
+  if (isPlain(v)) {
+    if (isElement(v)) {
       hooks();
       let slot = clientSlots.get(v);
       if (!slot) {
@@ -390,7 +448,9 @@ export function mountWith(Island, host, raw) {
     host.getAttribute('data-id-prefix') || host.getAttribute('data-island') + '-0',
     0,
   ]);
+  const adopted = host.hasAttribute('data-ssr') ? adoptElements(host, raw) : {};
   let slots = serverSlots(host, host.hasAttribute('data-ssr'));
+  for (const id in adopted) if (slots[id]) clientSlots.set(adopted[id], slots[id]);
   const swaps = (host.__krateSlots ||= {});
   swaps.__preact = {
     swap(incoming, morph) {

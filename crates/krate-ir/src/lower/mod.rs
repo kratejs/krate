@@ -110,6 +110,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     evaluator: Evaluator<'a, 'm>,
     /// Imports linked to another module of the set: (module, specifier).
     linked: rustc_hash::FxHashMap<(usize, &'a str), usize>,
+    /// See [`ModuleSet::keep_external`].
+    pub(crate) externals: Option<&'m rustc_hash::FxHashSet<(usize, u32)>>,
     /// Own and star exports per module (for barrel resolution without depth cap).
     exports: Vec<ModuleExports<'a>>,
     unknown_regions: Vec<(usize, Span)>,
@@ -136,6 +138,11 @@ pub(crate) struct Lowerer<'a, 'm> {
     pub(crate) jsx_values: Vec<std::rc::Rc<krate_eval::JsxValues<'a>>>,
     /// The modules of the JSX trees being lowered (innermost last).
     pub(crate) jsx_modules: Vec<usize>,
+    /// The external elements whose children are being lowered.
+    pub(crate) external_depth: u32,
+    /// The markup lowered inside them, by the object it is the value of
+    /// (kept alive with it).
+    pub(crate) markup: Vec<(Value<'a>, Nodes<'a>)>,
     /// Flattening work the page may still do (see `charge`).
     pub(crate) work_left: std::cell::Cell<u64>,
     /// Enclosing `<Suspense>` boundaries, innermost last: true once
@@ -246,6 +253,7 @@ pub fn compile_page_routed<'a, 'm>(
         }
     }
     let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
+    lw.externals = Some(set.externals());
     if let Some(r) = &route
         && r.is_template()
     {
@@ -326,6 +334,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .iter()
                 .map(|l| ((l.from, l.specifier), l.to))
                 .collect(),
+            externals: None,
             exports,
             unknown_regions: Vec::new(),
             left_out: Vec::new(),
@@ -346,6 +355,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             ns: vec![Namespace::Html],
             jsx_values: Vec::new(),
             jsx_modules: Vec::new(),
+            external_depth: 0,
+            markup: Vec::new(),
             work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
             suspense: Vec::new(),
             suspense_runtime: Vec::new(),

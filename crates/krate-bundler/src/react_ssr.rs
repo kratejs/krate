@@ -72,6 +72,9 @@ pub enum ClientOnlyReason {
     Threw(String),
     /// A Suspense boundary in it did not finish on the server.
     Suspended,
+    /// It is content of a Preact island: React cannot read the context
+    /// around it in this render.
+    InPreactIsland,
     /// The render as a whole failed (bundle, Node, deadline).
     RenderFailed(String),
 }
@@ -87,6 +90,9 @@ impl std::fmt::Display for ClientOnlyReason {
             Self::Threw(msg) => write!(f, "it threw on the server ({msg})"),
             Self::Suspended => {
                 f.write_str("a Suspense boundary in it did not finish on the server")
+            }
+            Self::InPreactIsland => {
+                f.write_str("it is inside a Preact island, whose context it may read")
             }
             Self::RenderFailed(msg) => write!(f, "the server render failed ({msg})"),
         }
@@ -148,6 +154,7 @@ pub fn render_react_islands(
             let reason = match (reconciler, &u.props) {
                 (Some(pkg), _) => ClientOnlyReason::Reconciler(pkg.clone()),
                 (None, None) => ClientOnlyReason::RuntimeProps,
+                (None, Some(_)) if u.within.is_some() => ClientOnlyReason::InPreactIsland,
                 (None, Some(props)) => {
                     jobs.push(Job {
                         page,
