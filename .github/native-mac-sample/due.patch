@@ -1,0 +1,131 @@
+diff --git a/crates/krate-soft/src/apple/pace.rs b/crates/krate-soft/src/apple/pace.rs
+--- a/crates/krate-soft/src/apple/pace.rs
++++ b/crates/krate-soft/src/apple/pace.rs
+@@ -35,9 +35,34 @@
+     seen && !offscreen && wants.replace(false)
+ }
+
++/// Use an otherwise idle display callback to run an overdue app timer.
++/// Already requested pictures must not wait for more scripts.
++pub fn due_before_pause(
++    wants: bool,
++    seen: bool,
++    offscreen: bool,
++    due: Option<Instant>,
++    now: Instant,
++) -> bool {
++    !wants && seen && !offscreen && due.is_some_and(|at| at <= now)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn only_an_idle_visible_tick_can_service_a_due_turn() {
++        let now = Instant::now();
++        let later = now + Duration::from_millis(1);
++        assert!(!due_before_pause(false, true, false, None, now));
++        assert!(!due_before_pause(false, true, false, Some(later), now));
++        assert!(!due_before_pause(true, true, false, Some(now), now));
++        assert!(!due_before_pause(false, false, false, Some(now), now));
++        assert!(!due_before_pause(false, true, true, Some(now), now));
++        assert!(due_before_pause(false, true, false, Some(now), now));
++        assert!(due_before_pause(false, true, false, Some(now), later));
++    }
+
+     #[test]
+     fn the_first_idle_callback_stops_the_link() {
+diff --git a/crates/krate-soft/src/mac/mod.rs b/crates/krate-soft/src/mac/mod.rs
+--- a/crates/krate-soft/src/mac/mod.rs
++++ b/crates/krate-soft/src/mac/mod.rs
+@@ -16,7 +16,7 @@
+ mod view;
+ mod window;
+
+-use std::cell::{OnceCell, RefCell};
++use std::cell::{Cell, OnceCell, RefCell};
+ use std::collections::BTreeMap;
+ use std::rc::{Rc, Weak};
+ use std::sync::Arc;
+@@ -88,6 +88,15 @@
+ /// The display wants a picture of a window.
+ fn frame(id: WindowRef) {
+     kit((), |kit| {
++        // The display link may run ahead of an already due app timer.
++        // Service it once before pausing, then look up the window again:
++        // the turn may have closed it or changed its visibility.
++        if kit
++            .window(id)
++            .is_some_and(|w| w.turn_before_pause(kit.app_due.get()))
++        {
++            kit.turn();
++        }
+         if let Some(window) = kit.window(id) {
+             window.display_tick(kit);
+         }
+@@ -109,6 +118,7 @@
+         windows: RefCell::default(),
+         graves: RefCell::default(),
+         timer: timer(),
++        app_due: Cell::new(None),
+     });
+     KIT.with(|k| k.replace(Some(kit.clone())));
+     Desk::tell(kit.clone());
+@@ -145,6 +155,7 @@
+     /// Those that will be closed.
+     graves: RefCell<Vec<Buried>>,
+     timer: Option<CFRetained<CFRunLoopTimer>>,
++    app_due: Cell<Option<Instant>>,
+ }
+
+ impl Kit {
+@@ -192,7 +203,10 @@
+             return;
+         }
+         let Some(app) = self.app.get() else { return };
+-        let mut next = app.turn();
++        // Do not expose the old deadline to callbacks inside this turn.
++        self.app_due.set(None);
++        let app_due = app.turn();
++        let mut next = app_due;
+         for window in self.windows() {
+             // AppKit can change the flag after the command returns without
+             // sending either the Dock or the occlusion notification.
+@@ -209,6 +223,7 @@
+                 next = Some(next.map_or(at, |n| n.min(at)));
+             }
+         }
++        self.app_due.set(app_due);
+         let Some(timer) = &self.timer else { return };
+         let after = next.map_or(NEVER, |at| {
+             at.saturating_duration_since(Instant::now()).as_secs_f64()
+diff --git a/crates/krate-soft/src/mac/window.rs b/crates/krate-soft/src/mac/window.rs
+--- a/crates/krate-soft/src/mac/window.rs
++++ b/crates/krate-soft/src/mac/window.rs
+@@ -23,7 +23,7 @@
+ use super::picture::Picture;
+ use super::view::Canvas;
+ use super::{Kit, kit};
+-use crate::apple::pace::{Pace, pace, take_display};
++use crate::apple::pace::{Pace, due_before_pause, pace, take_display};
+ use crate::apple::places;
+
+ #[link(name = "Carbon", kind = "framework")]
+@@ -159,6 +159,16 @@
+         self.seen.get() && !self.minimized.get()
+     }
+
++    pub fn turn_before_pause(&self, due: Option<Instant>) -> bool {
++        due_before_pause(
++            self.wants.get(),
++            self.seen(),
++            self.offscreen,
++            due,
++            Instant::now(),
++        )
++    }
++
+     pub fn pace(&self) -> Pace {
+         pace(
+             self.wants.get(),

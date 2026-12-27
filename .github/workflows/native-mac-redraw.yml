@@ -1,0 +1,82 @@
+name: Intel Mac display link diagnostics
+on:
+  push:
+    branches: [qa/isolated-redraw-202612272137]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  measurement:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    runs-on: macos-26-intel
+    timeout-minutes: 145
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      TARGET: x86_64-apple-darwin
+      SAMPLE: .github/native-mac-sample
+      KRATE_HOSTED_INTEL_MAC: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: platform-macos
+          package: core-darwin-x64
+      - name: Check the release and measure an independent display clock
+        run: |
+          test "$CANDIDATE_SHA" = e9782da5bb1f6e72e71ecbf0a126d2c9cc05a89a
+          test "$CANDIDATE_VERSION" = 0.0.0-dry.202612272137
+          shasum -a 256 "$SAMPLE"/* > evidence/inputs.sha256
+          clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore \
+            crates/krate-native-shell/tools/bench/display-clock.m -o clock
+          ./clock > evidence/display-before.json
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - name: Build the isolated opening diagnostic and two experimental shells
+        run: |
+          bash scripts/ci-fetch.sh cargo fetch --locked --target "$TARGET"
+          node scripts/set-version.mjs "$CANDIDATE_VERSION"
+          cargo tree --offline --target "$TARGET" -p krate-soft > /dev/null
+          for name in dry grace due; do
+            if [ "$name" != dry ]; then
+              git apply "$SAMPLE/$name.patch"
+              cargo build --offline --target "$TARGET" --profile shell -p krate-native-shell
+              mkdir "$name"
+              cp candidate/core-darwin-x64/bin/krate "$name/"
+              cp "target/$TARGET/shell/krate-shell-native" "$name/"
+              shasum -a 256 "$name"/* >> evidence/binaries.sha256
+            fi
+            python -B "$SAMPLE/pressure.py" build "open-$name" --target "$TARGET" --profile shell
+            shasum -a 256 "open-$name" >> evidence/binaries.sha256
+          done
+      - name: Alternate real paint requests and record terminal assertion results
+        timeout-minutes: 15
+        run: |
+          i=0
+          incomplete=0
+          for name in dry grace due due grace dry grace dry due due dry grace; do
+            i=$((i+1))
+            if ! python -B "$SAMPLE/pressure.py" run "open-$name" "evidence/open-$i-$name.json"; then
+              incomplete=$((incomplete+1))
+            fi
+          done
+          test "$incomplete" -eq 0
+      - name: Alternate scrolling with a single matched SDK and the original CLI
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          ./clock > evidence/display-between.json
+          python -B "$SAMPLE/compare.py"
+          ./clock > evidence/display-after.json
+      - uses: ./.github/actions/icons-check
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: intel-redraw-${{ github.run_attempt }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 30
