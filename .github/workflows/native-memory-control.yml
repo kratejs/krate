@@ -30,7 +30,7 @@ jobs:
           cp candidate/core-linux-x64/bin/krate experimental/
           cp target/x86_64-unknown-linux-gnu/shell/krate-shell-native experimental/
           shasum -a 256 experimental/krate experimental/krate-shell-native > evidence/binaries.sha256
-      - name: Compare 60 view changes and 24 weak reference checks per shell
+      - name: Compare eight restarts per shell with ten navigation pairs and full idle intervals
         timeout-minutes: 25
         shell: bash
         run: |
@@ -38,14 +38,11 @@ jobs:
           pids=()
           display=105
           for kind in original experimental; do
-            mkdir -p "evidence/$kind"
-            for mode in weak stock; do
-              xvfb-run -n "$display" crates/krate-native-platform/tests/on-display.sh \
-                python -B scripts/native-memory-control.py "$mode" "evidence/$kind/$mode.jsonl" &
-              pids+=("$!")
-              display=$((display+1))
-              sleep 1
-            done
+            xvfb-run -n "$display" crates/krate-native-platform/tests/on-display.sh \
+              python -B scripts/native-memory-restarts.py "$kind" &
+            pids+=("$!")
+            display=$((display+1))
+            sleep 2
           done
           result=0
           for pid in "${pids[@]}"; do
@@ -57,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: memory-control-trial-${{ github.run_attempt }}
+          name: memory-restarts-${{ github.run_attempt }}
           path: evidence
           if-no-files-found: error
           retention-days: 30
