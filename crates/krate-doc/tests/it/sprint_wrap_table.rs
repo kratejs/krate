@@ -446,3 +446,26 @@ fn padded_text_reserves_layout_units_without_splitting_intrinsic_widths() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn contextual_glyphs_do_not_draw_across_line_breaks() {
+    for scale in [1.0, 2.0] {
+        let paint = |text: &str| {
+            let mut doc = scaled_page(
+                &format!(
+                    "<!doctype html><style>\
+                     @font-face{{font-family:Mono;src:url(/fonts/jetbrains-mono.woff2);font-weight:100 900}}\
+                     body{{margin:20px;font:450 14px/24px Mono}}div{{width:9px}}\
+                     </style><div>{text}</div>"
+                ),
+                scale,
+            );
+            assert_eq!(rect(&doc, "div")[3], 48.0);
+            doc.render_viewport().rgba
+        };
+        let wrapped = paint("--");
+        let separate = paint("-<br>-");
+        assert!(wrapped == separate, "a contextual dash crossed a line break at {scale}x");
+    }
+}

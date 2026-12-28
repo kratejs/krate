@@ -124,6 +124,15 @@ fn reshape_at_break(
     };
     let mut opportunities = Vec::new();
     for line in layout.lines() {
+        // Contextual substitutions can also leave two separate clusters
+        // with all their ink on the second one. Reshape across existing
+        // punctuation breaks even if there is no ligature continuation.
+        let start = line.text_range().start;
+        if start > 0 && start < text.len()
+            && text.as_bytes()[start - 1..=start].iter().all(u8::is_ascii_punctuation)
+        {
+            opportunities.push(start);
+        }
         for run in line.runs() {
             if run.is_rtl() {
                 return false;
