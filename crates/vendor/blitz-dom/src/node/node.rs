@@ -1814,6 +1814,34 @@ impl Node {
         self.hit_inner(x, y, scale, &mut None)
     }
 
+    // A collapsed trailing space remains available for caret placement, but
+    // does not extend a link beyond the painted end of the line.
+    fn hits_collapsed_space(
+        &self,
+        text: &super::TextLayout,
+        cluster: Cluster<'_, super::TextBrush>,
+        x: f32,
+    ) -> bool {
+        if !cluster.is_space_or_nbsp() || cluster.is_rtl() || text.layout.is_rtl() {
+            return false;
+        }
+        let line = cluster.line();
+        let m = line.metrics();
+        m.hanging_advance > 0.0
+            && x >= m.inline_min_coord + m.offset + m.advance - m.hanging_advance
+            && text.text.get(cluster.text_range()) == Some(" ")
+            && self
+                .tree()
+                .get(cluster.style().brush.id)
+                .and_then(|node| node.primary_styles())
+                .is_some_and(|style| {
+                    matches!(
+                        style.clone_white_space_collapse(),
+                        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+                    )
+                })
+    }
+
     // Krate patch: hit testing adjacent inline fragments differs from caret placement.
     // A CSS pixel starting at x can overlap the next fragment even when the
     // point itself is in the previous cluster. The later fragment wins.
@@ -2219,6 +2247,7 @@ impl Node {
                 if !clips_point
                     && let Some((cluster, _side)) =
                         Cluster::from_point_exact(layout, advance * scale, block * scale)
+                    && !self.hits_collapsed_space(ild, cluster, advance * scale)
                 {
                     let node_id = self
                         .across_inline_space(ild, cluster, advance, block)

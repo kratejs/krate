@@ -7,6 +7,15 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Wrapped link hit testing · 28 December 2026
+
+The last collapsed space in a wrapped link extended its hit area past the
+painted text. Keep the cluster for caret layout and exclude it from link
+hits for normal and pre-line text. The new test failed at 1× before the
+fix and checks both scales and preserved spaces. All 387 krate-doc
+integration tests passed on macOS. Mixed-direction text and other inline
+edge cases still need separate comparison.
+
 ## Intel Mac display cadence · 27 December 2026
 
 The dry candidate measured 65.162 ms at frame p95 in the Intel

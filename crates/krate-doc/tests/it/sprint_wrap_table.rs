@@ -23,6 +23,33 @@ fn rect(doc: &Doc, selector: &str) -> [f64; 4] {
 }
 
 #[test]
+fn wrapped_link_only_hits_a_preserved_trailing_space() {
+    for scale in [1.0, 2.0] {
+        for (white_space, kept) in [
+            ("normal", false),
+            ("pre-line", false),
+            ("pre-wrap", true),
+            ("break-spaces", true),
+        ] {
+            let html = format!(
+                "<!doctype html><style>\
+                 @font-face{{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}}\
+                 body{{margin:0;font:500 16px/28px Inter}}\
+                 div{{width:112px;margin-left:18px;white-space:{white_space}}}</style>\
+                 <div>Go <a href='#'>docs platform</a></div>"
+            );
+            let doc = scaled_page(&html, scale);
+            let link = doc.select("a").unwrap();
+            let hits = |x, y| doc.inner().element_from_point(x, y) == Some(link);
+            assert!(hits(78.0, 14.0));
+            assert_eq!(hits(83.0, 14.0), kept, "{white_space} at {scale}x");
+            assert!(!hits(88.0, 14.0));
+            assert!(hits(24.0, 42.0));
+        }
+    }
+}
+
+#[test]
 fn changing_white_space_rewraps_text_at_the_same_width() {
     let mut doc = page(
         "<!doctype html><style>\
