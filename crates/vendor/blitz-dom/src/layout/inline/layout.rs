@@ -77,6 +77,126 @@ fn wrap_paragraph(
     true
 }
 
+// A shaping cluster may straddle a legal line break, e.g. when the font
+// renders two punctuation marks as a single arrow. Only keep the separate
+// glyphs if the line breaker actually places them on different lines.
+fn reshape_at_break(
+    doc: &crate::BaseDocument,
+    node_id: NodeId,
+    original: &mut crate::node::TextLayout,
+    width: f32,
+    style: style::values::computed::TextWrapStyle,
+    alignment: parley::Alignment,
+    last_line_alignment: Option<parley::Alignment>,
+) -> bool {
+    let text = &original.text;
+    let layout = &original.layout;
+    if text.len() > 4096
+        || !text
+            .as_bytes()
+            .windows(2)
+            .any(|w| w.iter().all(u8::is_ascii_punctuation))
+        || layout.len() > 64
+        || !width.is_finite()
+        || width <= 0.0
+        || layout
+            .inline_boxes()
+            .any(|b| super::strut::decode_box_id(b.id).1.is_none())
+        || layout.lines().any(|l| {
+            let m = l.metrics();
+            m.indent != 0.0
+                || m.inline_min_coord != 0.0
+                || (m.inline_max_coord - width).abs() > 0.01
+                || l.break_reason() == BreakReason::Explicit
+        })
+    {
+        return false;
+    }
+    let last = layout.get(layout.len() - 1).unwrap();
+    let m = last.metrics();
+    let can_rebalance = match style {
+        style::values::computed::TextWrapStyle::Balance => layout.len() <= 6,
+        style::values::computed::TextWrapStyle::Pretty => {
+            (m.advance - m.hanging_advance) * 3.0 < width
+                && text[last.text_range()].split_whitespace().count() == 1
+        }
+        _ => false,
+    };
+    let mut opportunities = Vec::new();
+    for line in layout.lines() {
+        for run in line.runs() {
+            if run.is_rtl() {
+                return false;
+            }
+            for cluster in run.clusters() {
+                if cluster.requires_reshaping_at_break() {
+                    let at = cluster.text_range().start;
+                    if at > 0
+                        && text.as_bytes()[at - 1..=at]
+                            .iter()
+                            .all(u8::is_ascii_punctuation)
+                        && (can_rebalance || at == line.text_range().start + 1)
+                    {
+                        opportunities.push(at);
+                    }
+                }
+            }
+        }
+    }
+    // Restore every ligature that stayed on one line. Each retry removes
+    // at least one boundary. Limit the work for punctuation-heavy text.
+    if opportunities.len() > 4 {
+        return false;
+    }
+    while !opportunities.is_empty() {
+        let mut trial = crate::node::TextLayout::new();
+        super::build_inline_layout_into(
+            &doc.nodes,
+            &mut parley::LayoutContext::new(),
+            &mut doc.font_ctx.lock().unwrap(),
+            &mut trial,
+            layout.scale(),
+            node_id,
+            &opportunities,
+        );
+        let mut split = trial.layout;
+        if trial.text != *text
+            || trial.sources != original.sources
+            || !split
+                .inline_boxes()
+                .map(|b| (b.id, b.index))
+                .eq(layout.inline_boxes().map(|b| (b.id, b.index)))
+        {
+            return false;
+        }
+        for (i, ibox) in layout.inline_boxes().enumerate() {
+            split.edit_inline_box(i, |b| *b = ibox.clone());
+        }
+        split.set_alignment(
+            alignment,
+            AlignmentOptions {
+                align_when_overflowing: false,
+                last_line_alignment,
+            },
+        );
+        split.break_all_lines(Some(width));
+        if split.len() < 2 {
+            return false;
+        }
+        wrap_paragraph(&mut split, text, width, style);
+        let before = opportunities.len();
+        opportunities.retain(|&at| split.lines().any(|l| l.text_range().start == at));
+        if opportunities.len() == before {
+            if split.len() > layout.len() {
+                return false;
+            }
+            original.unbroken = Some(Box::new(std::mem::replace(&mut original.layout, split)));
+            return true;
+        }
+    }
+    false
+}
+
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
 /// Taffy's convention is that the parent subtracts a child's margins from the available space
 /// before passing it to the child, and that the child does not subtract them again.
@@ -422,6 +542,9 @@ impl LayoutPassState<'_> {
             .take_inline_layout()
             .unwrap();
 
+        if let Some(unbroken) = inline_layout.unbroken.take() {
+            inline_layout.layout = *unbroken;
+        }
         let style = self.nodes[node_id].layout_style();
 
         // Note: both horizontal and vertical percentage padding/borders are resolved against the container's inline size (i.e. width).
@@ -1153,7 +1276,20 @@ impl LayoutPassState<'_> {
         if inline_layout.layout.len() > 1
             && let Some(s) = self.nodes[node_id].primary_styles()
             && s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
-            && wrap_paragraph(&mut inline_layout.layout, &inline_layout.text, max_advance, s.get_inherited_text().text_wrap_style)
+            && (reshape_at_break(
+                self.doc,
+                node_id,
+                &mut inline_layout,
+                max_advance,
+                s.get_inherited_text().text_wrap_style,
+                alignment,
+                last_line_alignment,
+            ) || wrap_paragraph(
+                &mut inline_layout.layout,
+                &inline_layout.text,
+                max_advance,
+                s.get_inherited_text().text_wrap_style,
+            ))
         {
             #[cfg(feature = "floats")]
             { line_count_so_far = 0; }

@@ -214,6 +214,11 @@ impl<'a, B: Brush> Cluster<'a, B> {
         self.grapheme.is_atom_start() && self.first_character().flags.is_soft_wrap_opportunity()
     }
 
+    /// A legal break that needs the text on either side reshaped first.
+    pub fn requires_reshaping_at_break(&self) -> bool {
+        self.is_ligature_continuation() && self.first_character().flags.is_soft_wrap_opportunity()
+    }
+
     /// Returns `true` if the cluster is a soft line break.
     pub fn is_soft_line_break(&self) -> bool {
         self.is_end_of_line()

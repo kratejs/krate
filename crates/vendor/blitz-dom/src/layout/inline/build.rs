@@ -30,6 +30,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout: &mut TextLayout,
     scale: f32,
     inline_context_root_node_id: NodeId,
+    shaping_boundaries: &[usize],
 ) {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
@@ -51,6 +52,8 @@ pub(crate) fn build_inline_layout_into(
     let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
     // Krate patch: Chromium's break preferences, and no break at a strut joiner.
     builder.set_line_break_override(Some(strut::LINE_BREAK_OVERRIDE));
+    text_layout.unbroken = None;
+    builder.set_shaping_boundaries(shaping_boundaries);
     if let Some(style) = root_node_style.as_deref() {
         builder.set_base_direction(stylo_to_parley::base_direction(
             style.clone_direction(),

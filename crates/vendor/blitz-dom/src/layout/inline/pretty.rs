@@ -152,6 +152,7 @@ fn candidates<B: Brush>(
     let mut pos = Boundary::default();
     let unit = layout.scale() / 64.0;
     let mut style = None;
+    let has_boxes = layout.inline_boxes().len() != 0;
     let mut edges = layout
         .inline_boxes()
         .filter(|b| super::strut::decode_box_id(b.id).1.is_some())
@@ -168,9 +169,7 @@ fn candidates<B: Brush>(
                 let content = text.get(cluster.text_range())?;
                 // Match the space Parley reserves for completed spans. If
                 // we use raw glyph advances the chosen line can wrap early.
-                if content == "\u{fffc}" {
-                    style = None;
-                } else if content != super::strut::JOINER_STR {
+                if content != "\u{fffc}" && content != super::strut::JOINER_STR {
                     if style.is_some_and(|prev| prev != cluster.style_index()) {
                         pos.start = (pos.start / unit).next_down().ceil() * unit;
                     }
@@ -195,7 +194,11 @@ fn candidates<B: Brush>(
                 } else {
                     false
                 };
-                pos.start += cluster.advance();
+                pos.start += if has_boxes && content != "\u{fffc}" {
+                    run.fit_advance(cluster.advance())
+                } else {
+                    cluster.advance()
+                };
                 if content != " " {
                     pos.end = pos.start;
                     if !is_edge && content != super::strut::JOINER_STR {

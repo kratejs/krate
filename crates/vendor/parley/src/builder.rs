@@ -24,6 +24,7 @@ use crate::util::resolve_range;
 pub(crate) struct BuilderOptions<'a> {
     scale: f32,
     quantize: bool,
+    shaping_boundaries: &'a [usize],
     base_direction: BaseDirection,
     line_break_override: Option<&'a LineBreakOverrideFn>,
     dictionary_provider: Option<&'a dyn DictionaryProvider>,
@@ -35,6 +36,7 @@ impl BuilderOptions<'_> {
             scale,
             quantize,
             base_direction: BaseDirection::Auto,
+            shaping_boundaries: &[],
             line_break_override: None,
             dictionary_provider: None,
         }
@@ -278,6 +280,12 @@ pub struct TreeBuilder<'a, B: Brush> {
 }
 
 impl<'b, B: Brush> TreeBuilder<'b, B> {
+    /// Shape both sides of a prospective line break separately, without
+    /// inserting a character or changing the style of either side.
+    pub fn set_shaping_boundaries(&mut self, bytes: &'b [usize]) {
+        self.options.shaping_boundaries = bytes;
+    }
+
     pub fn push_style_span(&mut self, style: TextStyle<'_, '_, B>) {
         let resolved = self
             .lcx
@@ -509,6 +517,7 @@ fn build_into_layout<B: Brush>(
             text,
             layout,
             &mut lcx.style_features,
+            options.shaping_boundaries,
         );
     }
 

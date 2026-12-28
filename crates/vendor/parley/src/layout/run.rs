@@ -9,6 +9,9 @@ use crate::layout::spacing::{EffectiveSpacing, Gaps, Justification};
 use crate::style::Brush;
 
 use core::ops::Range;
+#[cfg(all(feature = "libm", target_os = "macos"))]
+#[allow(unused_imports)]
+use core_maths::CoreFloat;
 use fontique::Synthesis;
 use parley_engine::{
     Atom, Atoms, FontMetrics, Glyph, Graphemes, NormalizedCoord, ShapedClusterGlyphs, ShapedRun,
@@ -97,6 +100,19 @@ impl<'a, B: Brush> Run<'a, B> {
     /// Returns the font size for the run.
     pub fn font_size(&self) -> f32 {
         self.shaped.font_size
+    }
+
+    /// Krate patch: fit the span with 16.16 advances in ems and CSS pixels
+    /// on macOS. Leave glyph placement and actual line advances unchanged.
+    #[inline]
+    pub fn fit_advance(&self, advance: f32) -> f32 {
+        #[cfg(target_os = "macos")]
+        if self.font_size() > 0.0 {
+            let unit = self.layout.scale() / 65536.0;
+            let em = self.font_size() / 65536.0;
+            return ((advance / em).trunc() * em / unit).trunc() * unit;
+        }
+        advance
     }
 
     /// Returns the font attributes for the run.

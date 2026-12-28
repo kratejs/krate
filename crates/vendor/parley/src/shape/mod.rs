@@ -52,6 +52,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
     text: &str,
     layout: &mut Layout<B>,
     style_features: &'a mut Vec<SmallVec<[FontFeature; 8]>>,
+    shaping_boundaries: &[usize],
 ) {
     let scale = layout.data.scale;
 
@@ -142,7 +143,7 @@ pub(crate) fn shape_text<'a, B: Brush>(
                     }
                 }
 
-                if split {
+                if split || shaping_boundaries.contains(&byte_index) {
                     break char_index;
                 }
 

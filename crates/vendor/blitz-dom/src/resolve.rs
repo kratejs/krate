@@ -107,6 +107,7 @@ impl Shaper<'_> {
             &mut layout,
             self.scale,
             task.node_id,
+            &[],
         );
         crate::layout::inline::strut::measure(
             &mut layout.layout,

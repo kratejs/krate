@@ -356,3 +356,93 @@ fn native_han_glyphs_survive_transforms_and_direction_changes() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn wrapped_punctuation_is_reshaped_only_at_a_line_break() {
+    use krate_doc::dom::set_style;
+    for scale in [1.0, 2.0] {
+        let mut doc = scaled_page(
+            "<!doctype html><style>\
+             @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
+             body{margin:0;font:500 16px/24px Inter}\
+             </style><div>City -> Harbor</div><p>City -> Z</p>",
+            scale,
+        );
+        for (selector, style, width, expected, first_width) in [
+            ("div", "auto", 42, "City |-> |Harbor", 30.734375),
+            ("div", "auto", 43, "City -|> |Harbor", 42.40625),
+            ("div", "auto", 51, "City -> |Harbor", 50.265625),
+            ("div", "auto", 108, "City -> Harbor", 107.71875),
+            ("div", "pretty", 47, "City -|> |Harbor", 42.40625),
+            ("div", "pretty", 51, "City -> |Harbor", 50.265625),
+            ("p", "auto", 51, "City -> |Z", 50.265625),
+            ("p", "auto", 59, "City -> |Z", 50.265625),
+            ("p", "pretty", 59, "City -|> Z", 42.40625),
+            ("p", "pretty", 66, "City -> Z", 64.796875),
+        ] {
+            let id = doc.select(selector).unwrap();
+            set_style(doc.inner_mut(), id, "text-wrap-style", style);
+            set_style(doc.inner_mut(), id, "width", &format!("{width}px"));
+            doc.resolve_for_script();
+            let node = doc.inner().get_node(id).unwrap();
+            let el = node.data.downcast_element().unwrap();
+            let data = el.inline_layout_data.as_deref().unwrap();
+            let lines = data
+                .layout
+                .lines()
+                .map(|line| &data.text[line.text_range()])
+                .collect::<Vec<_>>();
+            let m = data.layout.get(0).unwrap();
+            let m = m.metrics();
+            let advance = (m.advance - m.hanging_advance) / scale;
+            assert_eq!(
+                lines.join("|"),
+                expected,
+                "{selector} {width} {style} {scale}"
+            );
+            assert!(
+                (advance - first_width).abs() <= 1.0 / 64.0,
+                "{selector} {width} {style} {scale}: {advance}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn padded_text_reserves_layout_units_without_splitting_intrinsic_widths() {
+    // Pinned Chromium 161. Increasing the available width by one layout
+    // unit moves the second hyphen up to the first line at each size.
+    for scale in [1.0, 2.0] {
+        for (size, word, narrow, wide) in [
+            ("14", "b", "82.203125", "82.21875"),
+            ("14.875", "b", "86.34375", "86.359375"),
+            ("11.7", "bbbbbbbbbbb", "141.34375", "141.359375"),
+        ] {
+            let row = format!("a <span>{word}</span> c <span>--x</span>");
+            let doc = scaled_page(
+                &format!(
+                    "<!doctype html><style>\
+                     @font-face{{font-family:Mono;src:url(/fonts/jetbrains-mono.woff2);font-weight:100 900}}\
+                     body{{margin:0;font:450 {size}px/24px Mono}}span{{padding-inline:5px}}\
+                     #a{{width:{narrow}px}}#b{{width:{wide}px}}#c{{width:max-content}}\
+                     </style><div id=a>{row}</div><div id=b>{row}</div><div id=c>{row}</div>"
+                ),
+                scale,
+            );
+            for (selector, two_hyphens) in
+                [("#a span:last-child", false), ("#b span:last-child", true)]
+            {
+                let boxes = doc.inner().node_client_rects(doc.select(selector).unwrap());
+                assert_eq!(boxes.len(), 2);
+                assert_eq!(
+                    boxes[0].width > boxes[1].width,
+                    two_hyphens,
+                    "{size}px {scale}x {selector}"
+                );
+            }
+            assert_eq!(rect(&doc, "#c")[3], 24.0);
+        }
+    }
+}

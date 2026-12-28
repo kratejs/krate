@@ -1104,6 +1104,13 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         // wrap boundary. Keep the actual width for alignment and metrics.
         let unit = self.layout.data.scale / 64.0;
         let wrap_limit = max_advance + unit;
+        // Krate patch: intrinsic widths already include their inline objects.
+        // Between them, keep the reserved units for completed text fragments
+        // even when padding separates one span from the next.
+        let constrained = !self.layout.data.inline_boxes.is_empty() && {
+            let widths = self.layout.content_widths();
+            widths.min + unit < max_advance && widths.max > wrap_limit
+        };
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
@@ -1245,20 +1252,21 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             spacing.atom_advance(&atom)
                         };
 
-                        // Krate patch: only round between adjacent text spans.
-                        // Inline objects (including padding) already contribute
-                        // their own measured width. Carrying the adjustment
-                        // across them can split a max-content line.
                         let line = &mut self.state.line;
                         if first_cluster.is_inline_object() {
-                            line.fit_extra = 0.0;
-                            line.fit_style = None;
+                            if !constrained {
+                                line.fit_extra = 0.0;
+                                line.fit_style = None;
+                            }
                         } else if !first_cluster.is_default_ignorable() {
                             if line.fit_style.is_some_and(|prev| prev != style_index) {
                                 let used = (line.x + line.fit_extra) / unit;
                                 line.fit_extra = used.next_down().ceil() * unit - line.x;
                             }
                             line.fit_style = Some(style_index);
+                            if constrained && whitespace != Whitespace::Tab {
+                                line.fit_extra += run.fit_advance(advance) - advance;
+                            }
                         }
                         let wrap_limit = wrap_limit - line.fit_extra;
                         let next_x = line.x + advance;
