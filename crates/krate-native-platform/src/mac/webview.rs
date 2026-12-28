@@ -7,11 +7,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSDraggingInfo, NSEvent, NSMenu, NSModalResponseOK, NSPasteboardURLReadingFileURLsOnlyKey,
-    NSResponder, NSSpellChecker, NSView,
+    NSDraggingInfo, NSEvent, NSMenu, NSModalResponseOK, NSResponder, NSSpellChecker, NSView,
 };
 use objc2_foundation::{
-    NSArray, NSDictionary, NSError, NSHTTPURLResponse, NSNumber, NSObject,
+    NSArray, NSError, NSHTTPURLResponse, NSNumber, NSObject,
     NSObjectNSKeyValueCoding, NSObjectProtocol, NSPoint, NSRect, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
@@ -21,6 +20,7 @@ use objc2_web_kit::{
     WKUIDelegate, WKWebView, WKWebViewConfiguration,
 };
 
+use super::drops::dropped;
 use super::engine::Controller;
 use super::scheme::SchemeHandler;
 use super::window::native_rect;
@@ -91,24 +91,6 @@ impl Web {
         }
         p
     }
-}
-
-fn dropped(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<std::path::PathBuf> {
-    // SAFETY: the options have the type the key asks for.
-    let found = unsafe {
-        let classes = NSArray::from_slice(&[<NSURL as objc2::ClassType>::class()]);
-        let yes = NSNumber::new_bool(true);
-        let yes: &AnyObject = &yes;
-        let options = NSDictionary::from_slices(&[NSPasteboardURLReadingFileURLsOnlyKey], &[yes]);
-        info.draggingPasteboard()
-            .readObjectsForClasses_options(&classes, Some(&options))
-    };
-    let Some(found) = found else {
-        return Vec::new();
-    };
-    let urls = found.iter().filter_map(|o| o.downcast::<NSURL>().ok());
-    urls.filter_map(|u| Some(u.path()?.to_string().into()))
-        .collect()
 }
 
 define_class!(

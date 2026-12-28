@@ -77,12 +77,12 @@ impl Shells {
 
     /// A shell for another machine.
     fn other(&self, target: &Target, parts: Parts) -> Result<PathBuf, String> {
+        self.lookup.can_run_on(target)?;
         let name = package(target);
+        let programs = self.lookup.programs(parts);
         let find = |dir: &Path| {
-            let file = |parts: Parts| dir.join(target.program(parts.program()));
-            [file(parts), file(Parts::ALL)]
-                .into_iter()
-                .find(|p| p.is_file())
+            let mut all = programs.iter().map(|p| dir.join(target.program(p)));
+            all.find(|p| p.is_file())
         };
         // Packages for more systems may be installed on purpose.
         let krate = self.lookup.krate.as_ref();
@@ -102,7 +102,7 @@ impl Shells {
             format!(
                 "@krate/{name} {} has no {}",
                 self.version,
-                target.program("krate-shell")
+                target.program(programs[programs.len() - 1])
             )
         })
     }
@@ -241,6 +241,12 @@ mod tests {
             );
             assert!(!found.with_file_name("krate.exe").exists());
         }
+        // The other shells do not have the renderer the app asks for.
+        let again = registry(packed.clone(), &integrity, 2);
+        let mut native = shells(again, "good");
+        native.lookup.native = true;
+        let why = native.find(&target, Parts::ALL).expect_err("refused");
+        assert!(why.contains("has no krate-shell-native.exe"), "{why}");
         let other = format!("sha512-{}", STANDARD.encode([0; 64]));
         let bad = shells(registry(packed, &other, 2), "bad");
         let why = bad.find(&target, Parts::ALL).expect_err("refused");

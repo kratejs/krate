@@ -43,15 +43,17 @@ test('the changelog of this repository can be read', () => {
 });
 
 test('a release takes its version from the changelog, a dry run has one of its own', () => {
-  const o = { changelog, branch: 'rust', dry: false, run: '12' };
+  const o = { changelog, branch: 'dev', dry: false, run: '12' };
   assert.deepEqual(plan(o), { release: '0.7.0-alpha.8', version: '0.7.0-alpha.8', dist_tag: 'alpha', prerelease: true });
   assert.deepEqual(plan({ ...o, dry: true, branch: 'x' }), { release: '0.7.0-alpha.8', version: '0.0.0-dry.12', dist_tag: 'dry', prerelease: true });
   assert.equal(plan({ ...o, changelog: '## 0.4.1 (2026-01-01)\n\nx', latest: () => '0.6.0' }).dist_tag, 'latest-0.4');
 });
 
 test('a run that cannot be a release ends before anything is built', () => {
-  const o = { changelog, branch: 'rust', dry: false, run: '1' };
-  assert.throws(() => plan({ ...o, branch: 'feat/x' }), /starts from rust or main/);
+  const o = { changelog, branch: 'dev', dry: false, run: '1' };
+  assert.equal(plan({ ...o, branch: 'main' }).release, '0.7.0-alpha.8');
+  assert.throws(() => plan({ ...o, branch: 'rust' }), /starts from dev or main/);
+  assert.throws(() => plan({ ...o, branch: 'feat/x' }), /starts from dev or main/);
   assert.throws(() => plan({ ...o, tagged: 'abc' }), /released already/);
   assert.throws(() => plan({ ...o, changelog: '## Unreleased\n\n- x' }), /Unreleased/);
   assert.throws(() => plan({ ...o, changelog: '## 0.7.0\n\n- x' }), /no date/);

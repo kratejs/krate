@@ -9,7 +9,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use super::Mac;
+use super::desk::Desk;
 use crate::badge::{BadgeChange, Progress, ProgressState};
 
 /// The edge of the tile, in which the system scales everything.
@@ -23,7 +23,7 @@ pub struct Tile {
     asked: Cell<Option<isize>>,
 }
 
-impl Mac {
+impl Desk {
     pub fn change_tile(&self, change: &BadgeChange) {
         match change {
             BadgeChange::Text(text) => {

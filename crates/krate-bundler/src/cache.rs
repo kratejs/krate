@@ -51,6 +51,8 @@ pub fn request_key(req: &BundleRequest) -> String {
         h.update(s.as_bytes());
     }
     let mut h = sha2::Sha256::new();
+    // A bundle made without names has none to give.
+    h.update([u8::from(crate::names::dir().is_some())]);
     h.update((req.entries.len() as u64).to_le_bytes());
     for e in &req.entries {
         feed_str(&mut h, &e.name);

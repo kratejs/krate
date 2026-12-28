@@ -26,14 +26,17 @@ export const platforms = [
  * names are those of `Parts` in crates/krate-native/src/app/shell.rs.
  */
 export const shells = [
-  { name: 'krate-shell', features: ['typescript', 'sqlite'] },
-  { name: 'krate-shell-ts', features: ['typescript'] },
-  { name: 'krate-shell-db', features: ['sqlite'] },
-  { name: 'krate-shell-lean', features: [] },
+  { name: 'krate-shell', features: ['webview', 'typescript', 'sqlite'] },
+  { name: 'krate-shell-ts', features: ['webview', 'typescript'] },
+  { name: 'krate-shell-db', features: ['webview', 'sqlite'] },
+  { name: 'krate-shell-lean', features: ['webview'] },
 ];
 
-/** Every program of a platform package, without its ending. */
-export const programs = ['krate', ...shells.map((s) => s.name)];
+/** The shell with the native renderer, which shows pages without a webview. */
+export const nativeShell = 'krate-shell-native';
+
+/** The programs that every platform package has, without their ending. */
+export const programs = ['krate', ...shells.map((s) => s.name), nativeShell];
 
 /**
  * The package.json of one platform package.
@@ -50,7 +53,7 @@ export const programs = ['krate', ...shells.map((s) => s.name)];
  * other file as 0644 whatever its mode on disk, and a binary with no exec bit
  * fails with EACCES on every install outside Windows.
  *
- * The package holds the compiler and the four shells side by side. The compiler
+ * The package holds the compiler and its shells side by side. The compiler
  * finds a shell by looking next to its own executable, so all stay in bin/.
  */
 export function platformManifest(target, version) {

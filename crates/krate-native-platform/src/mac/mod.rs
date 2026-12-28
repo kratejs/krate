@@ -1,4 +1,4 @@
-//! AppKit and WKWebView.
+//! AppKit and WKWebView. What needs no webview is in [`desk`] and what that names.
 //!
 //! Everything in [`Mac`] happens on the main thread, inside AppKit's event
 //! loop. AppKit calls back while a call is still running (closing a window
@@ -11,9 +11,12 @@
 
 mod badge;
 mod chrome;
-mod clipboard;
-mod dialogs;
+pub mod clipboard;
+mod content;
+pub mod desk;
+pub mod dialogs;
 mod downloads;
+mod drops;
 mod engine;
 pub mod login;
 pub mod media;
@@ -31,30 +34,22 @@ mod tray;
 mod webview;
 mod window;
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use block2::RcBlock;
 use bytes::Bytes;
 use krate_native_proto::manifest::MemoryProfile;
+use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventSubtype, NSEventType,
-    NSImage, NSSharingServicePicker,
-};
-use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use objc2_foundation::{
-    NSArray, NSBundle, NSData, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSString, NSURL,
-};
 use objc2_web_kit::WKProcessPool;
 
+use self::content::Content;
+use self::desk::{Desk, Host, soon};
 use self::scheme::Tasks;
 use self::webview::Webview;
 use self::window::MacWindow;
@@ -67,7 +62,7 @@ use crate::layout::Rect;
 use crate::memstat::WebProcess;
 use crate::menu::{MenuItem, PageCommand};
 use crate::page::{FindOptions, PdfOptions, ZoomKey};
-use crate::power::{Awake, PowerEvent, Sample};
+use crate::power::{Awake, Sample};
 use crate::probe::{Display as ProbedDisplay, Info, Webview as WebviewInfo, info};
 use crate::queue::Queue;
 use crate::remote::{Capabilities, Page, Proxy, Rules, Store};
@@ -92,28 +87,21 @@ thread_local! {
 static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
 
 pub(crate) struct Mac {
-    mtm: MainThreadMarker,
-    app: Retained<NSApplication>,
-    /// The application does not hold on to it.
-    _delegate: Retained<AppDelegate>,
+    desk: Desk,
     /// Shared by all webviews, which then share one web process.
     pool: Retained<WKProcessPool>,
     tasks: Tasks,
     web: remote::Web,
-    menus: menus::Menus,
-    press: press::Press,
-    /// The share menu, which nobody else holds on to.
-    picker: RefCell<Option<Retained<NSSharingServicePicker>>>,
-    tray: RefCell<Option<tray::Tray>>,
-    tile: badge::Tile,
-    locked: Cell<bool>,
-    shortcuts: shortcut::Keys,
     downloads: downloads::Table,
     extensions: Option<engine::Controller>,
-    running: Cell<bool>,
-    /// AppKit is ready for windows.
-    launched: Cell<bool>,
-    ended: Cell<bool>,
+}
+
+impl Deref for Mac {
+    type Target = Desk;
+
+    fn deref(&self) -> &Desk {
+        &self.desk
+    }
 }
 
 /// Runs the body of a callback from AppKit. A panic must not unwind into it.
@@ -124,150 +112,11 @@ fn callback<T>(fallback: T, body: impl FnOnce(&Rc<Core<Mac>>) -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&core))).unwrap_or(fallback)
 }
 
-/// Runs the queue in the main run loop. Not through the main dispatch queue,
-/// which stands still while one of its blocks shows a dialog. The common
-/// modes include those of dialogs and of open menus.
-fn wake() {
-    let Some(run_loop) = CFRunLoop::main() else {
-        return;
-    };
-    let block = RcBlock::new(run_queue);
-    // SAFETY: the run loop copies the block, which captures nothing.
-    unsafe {
-        run_loop.perform_block(kCFRunLoopCommonModes.map(|m| m.as_ref()), Some(&block));
-    }
-    run_loop.wake_up();
-}
-
 fn run_queue() {
     let Some(queue) = QUEUE.get() else { return };
     // Before the app has launched its work waits; the delegate runs it then.
-    if callback(false, |core| core.native.launched.get()) {
+    if callback(false, |core| core.native.is_launched()) {
         queue.run(|job| autoreleasepool(|_| callback((), |core| job(&**core))));
-    }
-}
-
-define_class!(
-    // SAFETY: NSObject has no rules for subclasses, and the class does not
-    // implement Drop.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "KrateAppDelegate"]
-    struct AppDelegate;
-
-    // SAFETY: NSObjectProtocol has no rules of its own.
-    unsafe impl NSObjectProtocol for AppDelegate {}
-
-    // SAFETY: the methods have the types of the protocol.
-    unsafe impl NSApplicationDelegate for AppDelegate {
-        #[unsafe(method(applicationDidFinishLaunching:))]
-        fn did_finish_launching(&self, _: &NSNotification) {
-            callback((), |core| {
-                core.native.launched.set(true);
-                core.native.activate();
-            });
-            run_queue();
-        }
-
-        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
-        fn terminate_after_last_window(&self, _: &NSApplication) -> bool {
-            false
-        }
-
-        /// `terminate:` would end the process without returning from `run`.
-        #[unsafe(method(applicationShouldTerminate:))]
-        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
-            callback((), |core| core.native.quit());
-            NSApplicationTerminateReply::TerminateCancel
-        }
-
-        #[unsafe(method(applicationDidChangeScreenParameters:))]
-        fn screens_changed(&self, _: &NSNotification) {
-            callback((), |core| core.emit(Event::DisplaysChanged));
-        }
-
-        #[unsafe(method(applicationSupportsSecureRestorableState:))]
-        fn secure_state(&self, _: &NSApplication) -> bool {
-            true
-        }
-
-        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
-        fn reopen(&self, _: &NSApplication, visible: bool) -> bool {
-            if !visible {
-                callback((), |core| core.emit(Event::Reopened));
-            }
-            true
-        }
-
-        #[unsafe(method(application:openURLs:))]
-        fn open_urls(&self, _: &NSApplication, list: &NSArray<NSURL>) {
-            let (mut files, mut urls) = (Vec::new(), Vec::new());
-            for url in list {
-                match url.path().filter(|_| url.isFileURL()) {
-                    Some(path) => files.push(path.to_string().into()),
-                    None => urls.extend(url.absoluteString().map(|u| u.to_string())),
-                }
-            }
-            callback((), |core| {
-                // The first of them may come before the app has a window.
-                let event = Event::Opened { files, urls };
-                core.handle.post(move |_| Mac::current().emit(event));
-            });
-        }
-    }
-
-    impl AppDelegate {
-        #[unsafe(method(krateTheme:))]
-        fn theme(&self, _: &NSNotification) {
-            system::theme_changed();
-        }
-
-        #[unsafe(method(krateSleep:))]
-        fn sleep(&self, _: &NSNotification) {
-            system::power_event(PowerEvent::Suspend);
-        }
-
-        #[unsafe(method(krateWake:))]
-        fn wake(&self, _: &NSNotification) {
-            system::power_event(PowerEvent::Resume);
-        }
-
-        #[unsafe(method(krateLock:))]
-        fn lock(&self, _: &NSNotification) {
-            system::power_event(PowerEvent::Lock);
-        }
-
-        #[unsafe(method(krateUnlock:))]
-        fn unlock(&self, _: &NSNotification) {
-            system::power_event(PowerEvent::Unlock);
-        }
-
-        #[unsafe(method(krateQuit:))]
-        fn quit(&self, _: Option<&AnyObject>) {
-            callback((), |core| core.native.quit());
-        }
-
-        #[unsafe(method(krateZoomIn:))]
-        fn zoom_in(&self, _: Option<&AnyObject>) {
-            callback((), |core| page::zoom_key(core, ZoomKey::In));
-        }
-
-        #[unsafe(method(krateZoomOut:))]
-        fn zoom_out(&self, _: Option<&AnyObject>) {
-            callback((), |core| page::zoom_key(core, ZoomKey::Out));
-        }
-
-        #[unsafe(method(krateZoomReset:))]
-        fn zoom_reset(&self, _: Option<&AnyObject>) {
-            callback((), |core| page::zoom_key(core, ZoomKey::Reset));
-        }
-    }
-);
-
-impl AppDelegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        // SAFETY: the initializer of NSObject.
-        unsafe { msg_send![Self::alloc(mtm), init] }
     }
 }
 
@@ -286,68 +135,24 @@ async fn empty_cache(app: AppHandle) {
     }
 }
 
-/// Shows an image in the dock and in the switcher of apps. An app in a bundle
-/// with an icon keeps that one.
-fn show_in_dock(app: &NSApplication, png: &[u8]) {
-    let bundle = NSBundle::mainBundle();
-    let named = ["CFBundleIconFile", "CFBundleIconName"].iter().any(|key| {
-        let key = NSString::from_str(key);
-        bundle.objectForInfoDictionaryKey(&key).is_some()
-    });
-    if named {
-        return;
-    }
-    match NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) {
-        // SAFETY: the image is one, which is all that the method asks for.
-        Some(image) => unsafe { app.setApplicationIconImage(Some(&image)) },
-        None => eprintln!("krate: the icon of the app is no usable PNG image"),
-    }
-}
-
 pub struct App(Rc<Core<Mac>>);
 
 impl App {
     pub fn new(options: Options) -> Result<Self> {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return Err(Error::failed("the app must be created on the main thread"));
-        };
         if QUEUE.get().is_some() {
             return Err(Error::failed("a process has only one app"));
         }
+        let desk = Desk::of_webview(&options)?;
         let queue = QUEUE
-            .get_or_init(|| Arc::new(Queue::new(Box::new(wake))))
+            .get_or_init(|| Arc::new(Queue::new(Box::new(|| soon(run_queue)))))
             .clone();
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(if options.agent {
-            NSApplicationActivationPolicy::Accessory
-        } else {
-            NSApplicationActivationPolicy::Regular
-        });
-        if let Some(png) = &options.icon {
-            show_in_dock(&app, png);
-        }
-        let delegate = AppDelegate::new(mtm);
-        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        system::watch(&delegate);
         let native = Mac {
-            mtm,
-            menus: menus::Menus::new(mtm, &app, &delegate),
-            app,
-            _delegate: delegate,
-            pool: webview::process_pool(mtm),
-            press: press::Press::new(),
+            pool: webview::process_pool(desk.mtm),
+            desk,
             extensions: options.extensions.then(engine::Controller::new).flatten(),
-            picker: RefCell::default(),
             tasks: Tasks::default(),
             web: remote::Web::default(),
-            tray: RefCell::default(),
-            tile: badge::Tile::default(),
-            locked: Cell::new(false),
-            shortcuts: shortcut::Keys::default(),
             downloads: downloads::Table::default(),
-            running: Cell::new(false),
-            launched: Cell::new(false),
-            ended: Cell::new(false),
         };
         let handle = AppHandle::new(queue);
         if options.memory == MemoryProfile::Minimal {
@@ -355,6 +160,7 @@ impl App {
         }
         let core = Core::new(native, options, handle);
         CORE.with(|c| c.set(core.clone()).ok());
+        Desk::tell(core.clone());
         Ok(Self(core))
     }
 
@@ -364,14 +170,7 @@ impl App {
 
     pub fn run(self) -> Result<()> {
         let core = self.0;
-        core.native.running.set(true);
-        // `run` also returns when a dialog was stopped in its place.
-        while !core.native.ended.get() {
-            core.native.app.run();
-        }
-        core.native.running.set(false);
-        let _ = core.native.show_tray(None);
-        core.native.drop_all_shortcuts();
+        core.native.desk.run();
         for id in core.window_ids() {
             if let Ok(w) = core.window(id) {
                 core.native.destroy_window(&w.handle);
@@ -380,7 +179,7 @@ impl App {
         if let Some(queue) = QUEUE.get() {
             queue.stop();
         }
-        core.native.app.setDelegate(None);
+        core.native.leave();
         Ok(())
     }
 }
@@ -412,17 +211,62 @@ pub fn probe() -> Info {
     }
 }
 
-impl Mac {
-    fn activate(&self) {
-        // The replacement is new in macOS 14 and may refuse.
-        #[allow(deprecated)]
-        self.app.activateIgnoringOtherApps(true);
+impl Host for Core<Mac> {
+    fn desk(&self) -> &Desk {
+        &self.native
     }
 
-    /// The window that has the keyboard.
-    fn key_window(&self) -> Option<WindowRef> {
-        let key = self.app.keyWindow()?;
-        window::id_of(&key)
+    fn emit(&self, event: Event) {
+        self.emit(event);
+    }
+
+    fn post(&self, job: Box<dyn FnOnce() + Send>) {
+        self.handle.post(move |_| job());
+    }
+
+    fn launched(&self) {
+        run_queue();
+    }
+
+    fn quit_later(&self) {
+        self.handle.quit();
+    }
+
+    fn zoom_key(&self, key: ZoomKey) {
+        page::zoom_key(self, key);
+    }
+
+    fn window(&self, id: WindowRef) -> Option<Rc<MacWindow>> {
+        Some(self.window(id).ok()?.handle.clone())
+    }
+
+    fn close_requested(&self, id: WindowRef) {
+        self.close_requested(id);
+    }
+
+    fn will_close(&self, id: WindowRef) {
+        // AppKit still uses the window, so it lives a while longer.
+        if let Ok(w) = self.window(id) {
+            let last = crate::main_only::MainOnly::new(w.handle.clone(), self.handle.clone());
+            self.handle.post(move |_| drop(last.take()));
+        }
+        self.window_gone(id);
+    }
+
+    fn visible_changed(&self, id: WindowRef, visible: bool) {
+        self.visible_changed(id, visible);
+    }
+
+    fn focus_changed(&self, id: WindowRef, focused: bool) {
+        self.focus_changed(id, focused);
+    }
+
+    fn sheet_ended(&self, id: WindowRef) {
+        self.sheet_ended(id);
+    }
+
+    fn new_tab(&self, id: WindowRef) {
+        self.new_tab(id);
     }
 }
 
@@ -445,7 +289,8 @@ impl Native for Mac {
         options: &WindowOptions,
         look: &Look,
     ) -> Result<Rc<MacWindow>> {
-        let window = MacWindow::new(self.mtm, id, options, look);
+        let content = Content::new(self.mtm, id, options).into_super();
+        let window = MacWindow::new(self.mtm, id, options, look, content);
         let spec = &options.chrome;
         if !spec.tabbing_identifier.is_empty() || !spec.tabbing_mode.is_empty() {
             window.set_tabbing(&spec.tabbing_identifier, &spec.tabbing_mode);
@@ -777,7 +622,7 @@ impl Native for Mac {
     }
 
     fn power(&self) -> Result<Sample> {
-        Ok(system::power(self.locked.get()))
+        Ok(system::power(self.is_locked()))
     }
 
     fn stay_awake(&self, reason: &str, display: bool) -> Result<Awake> {
@@ -794,36 +639,6 @@ impl Native for Mac {
     }
 
     fn quit(&self) {
-        if !self.running.get() {
-            return;
-        }
-        // `stop` ends the innermost loop, so a dialog has to go first.
-        if self.app.modalWindow().is_some() {
-            self.app.abortModal();
-            Self::current().handle.quit();
-            return;
-        }
-        self.ended.set(true);
-        self.app.stop(None);
-        // The loop looks at this only after an event.
-        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-            NSEventType::ApplicationDefined,
-            NSPoint::ZERO,
-            NSEventModifierFlags::empty(),
-            0.0,
-            0,
-            None,
-            NSEventSubtype::ApplicationActivated.0,
-            0,
-            0,
-        );
-        if let Some(event) = event {
-            self.app.postEvent_atStart(&event, true);
-        }
+        self.desk.quit();
     }
-}
-
-/// The action of "Quit", which the app's delegate takes.
-fn quit_action() -> objc2::runtime::Sel {
-    sel!(krateQuit:)
 }

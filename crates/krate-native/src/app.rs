@@ -8,10 +8,13 @@
 //! app/gohost/          the Go host
 //! app/rusthost/        the Rust host
 //! app/extensions/
+//! app/scripts/         scripts of the UI, compiled for the native renderer
 //! ```
 
+mod bytecode;
 mod icon;
 pub(crate) mod manifest;
+mod scripts;
 pub mod shell;
 pub(crate) mod workers;
 
@@ -31,7 +34,7 @@ use crate::capability::Needs;
 use crate::features::{self, Uses};
 use crate::go::Purpose;
 use crate::project::is_script;
-use crate::{Before, Code, Project, lean};
+use crate::{Before, Code, Project, lean, webless};
 
 /// The output of native builds below the root.
 pub const OUT: &str = "dist-native";
@@ -185,6 +188,13 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
     let bundler = RolldownBundler;
     let code = Code::read(&project, &bundler, options.verbose, Before::default())?;
     let mut warnings = code.host.warnings.clone();
+    if webless::wanted(&native) {
+        let found = webless::check(&project, &native, &code.placement, &options.target.os);
+        if found.iter().any(|d| d.severity == Severity::Error) {
+            return Err(found);
+        }
+        warnings.extend(found);
+    }
     let needs = options.develop.is_none().then(|| {
         warnings.extend(lean::check(&project, &code.placement));
         Needs::of(&project, &code.placement)
@@ -193,6 +203,13 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         fail(needs.refused(&native.permissions))?;
     }
 
+    if native.renderer == "native" && options.develop.is_none() {
+        // The compiled page scripts have some functions of the runtime in
+        // Rust; the bundler says which those are.
+        let names = crate::logic::names_dir(&root);
+        let _ = std::fs::remove_dir_all(&names);
+        krate_bundler::names::write_to(names);
+    }
     let overlays = prepare(&mut builder, &app);
     overlays.set(code.host.overlays.clone());
     let site = BuildOptions {
@@ -223,9 +240,18 @@ pub fn build(mut builder: Builder, options: &Build) -> Result<App, Vec<Diagnosti
         warnings,
     };
     let (manifest, needs) = made.write(Some(&site), needs, &bundler)?;
+    if webless::wanted(&native) && options.develop.is_none() {
+        scripts::compile(&app).map_err(|e| io_error("compiling the scripts", &e))?;
+    }
     let manifest::Making {
-        notes, warnings, ..
+        mut notes,
+        warnings,
+        ..
     } = made;
+    // A release compiles them for each of its targets.
+    if native.renderer == "native" && options.develop.is_none() && !options.pages_only {
+        notes.extend(crate::logic::Scripts::of(&root, &native, &app, &app, options).build()?);
+    }
     Ok(App {
         dir: app,
         manifest,

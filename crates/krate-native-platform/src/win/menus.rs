@@ -12,11 +12,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PWSTR;
 
+use super::desk::Desk;
 use super::window::Hwnd;
 use super::{Win, wide};
 use crate::keys::Accelerator;
 use crate::menu::{Commands, ItemKind, MenuItem};
-use crate::toolkit::{Core, Native};
+use crate::toolkit::Core;
 use crate::{Error, Result, WindowRef};
 
 /// The number of the first item. Those of the system's own menus are above
@@ -87,7 +88,7 @@ fn fill(menu: HMENU, items: &[MenuItem], keys: bool, next: &mut u32) -> Result<(
     Ok(())
 }
 
-impl Win {
+impl Desk {
     /// Gives a window a menu bar; no items take it away.
     pub fn set_menu(&self, w: Hwnd, items: &[MenuItem]) -> Result<()> {
         let Some(extra) = self.extra(w) else {
@@ -177,8 +178,8 @@ pub fn key_pressed(core: &Core<Win>, w: Hwnd, id: WindowRef, key: u16) -> bool {
     clicked(core, w, id, number)
 }
 
-/// Shows a menu and waits for the user.
-pub fn popup(id: WindowRef, w: Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) {
+/// Shows a menu and waits for the user. The id and the new state of the item.
+pub fn popup(w: Hwnd, items: &[MenuItem], at: Option<(i32, i32)>) -> Option<(String, bool)> {
     let at = at.map(|(x, y)| {
         let scale = w.client().scale;
         let up = |n: i32| (f64::from(n) * scale).round() as i32;
@@ -187,9 +188,7 @@ pub fn popup(id: WindowRef, w: Hwnd, items: &[MenuItem], at: Option<(i32, i32)>)
         let _ = unsafe { ClientToScreen(w.0, &raw mut p) };
         p
     });
-    if let Some((item, checked)) = choose(w.0, items, at) {
-        Win::current().menu_clicked(item, Some(id), checked);
-    }
+    choose(w.0, items, at)
 }
 
 /// Shows a menu at a place on the screen, or at the pointer. The id and the

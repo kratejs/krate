@@ -126,7 +126,7 @@ clipboard formats (`winclip`, `macclip`), the frame and the look of windows (`ch
 
 ### Other backends than the webview
 
-The renderer that needs no webview (branch `feat/native-gpui`) plugs in as plain Rust.
+A renderer that needs no webview plugs in as plain Rust.
 `krate_native_platform::backend` is everything it needs, and
 `krate-shell/tests/it/backend.rs` is a small one from outside the crate that runs a
 whole session of the shell.
@@ -151,19 +151,177 @@ whole session of the shell.
   the webview instead, because its pages may be built for the other one. `KRATE_NATIVE_RENDERER` and
   `KRATE_NATIVE_WINDOW` choose for one run.
 
-What the branch has to do itself:
+### The native renderer
 
-1. Replace `krate-abi` and `nativerender` (Go) with an implementation of `Native` over its
-   own windows. The rectangles of its views come from `Core`, so its layout tree in Go goes too.
-2. Implement `query`: with its script engine as the page would, and in an app of compiled
-   pages for the expressions the test driver writes, with an error for any other.
-3. Answer `ask` with an empty string where no script runs. A released window then comes back at
-   its route, but at the top of the page.
-4. Bring its own dialogs, menus and clipboard on Linux, where `Core` has no toolkit behind it. The
-   areas that only talk to services of the desktop (notifications, the tray over D-Bus,
-   secrets, power, the portals) work without GTK as they are.
-5. Move the checks KR7260 to KR7264, `--renderer` and `--window`, and the libraries of a release
-   onto the Rust commands, and `native/renderer.md` into the docs.
+The backend named `native` is in these crates. The webview shell links none of them.
+
+| Crate | What it has |
+| --- | --- |
+| `krate-doc` | a document: styles, layout, input, find, drawing into tiles (Stylo and Blitz) |
+| `krate-script` | QuickJS with a DOM over it, for the scripts of pages |
+| `krate-native-renderer` | the `Backend`: `Native` over pages, input, menus, dialogs, pictures |
+| `krate-soft` | the window named `cpu`: `winit`, `softbuffer` and what X11 adds on Linux, AppKit on macOS, Win32 on Windows |
+| `krate-native-shell` | the program `krate-shell-native`: the shell with the backend linked in |
+| `vendor` | forks of crates of the engine, of `winit` and of AccessKit's AT-SPI mapping, see `crates/vendor/PATCHES.md` |
+
+- **The seam is `krate_native_renderer::window`.** A `WindowSystem` opens windows,
+  draws a `Scene` of documents, shows menus and dialogs as pictures and tells of input.
+  It knows no document and no script, and nothing behind it knows a window library. A
+  GPUI window and those of macOS and Windows are further ones. `tests/it/paper.rs` of the
+  crate is one without a display.
+- **A page may be busy.** One of its scripts shows an `alert`, or its document waits for a
+  style sheet, and the app has to go on because the answer may need the main thread. What
+  is asked of the page meanwhile waits in its `View` and runs in order.
+- **Requests** go to `Options.handler` as they are. A stream waits for its page after eight
+  chunks. The document of a page is loaded beside the main thread, its parts are waited for.
+- **Without the feature `script`** no engine is linked, and pages load, are drawn and take
+  input. `Options.renderer.logic` is where the compiled logic of such pages will arrive; an
+  app that has some is refused without the engine, and with it runs its scripts. Their
+  `query` has to answer what the test driver asks and `ask` answers
+  with an empty string already.
+- **Accessibility.** `krate_doc::ax` makes a tree of a document by ARIA, HTML-AAM and accname
+  and knows no system. `access.rs` of the renderer puts the trees of the documents of a
+  window into one of AccessKit: each document is a subtree with ids of its own, and its place
+  and zoom are the transform of the node that holds it. There is no tree before the
+  window tells of a listener (`WindowEvent::Access`). Then the engine writes down which nodes
+  change, and `Tree::update` looks at those, what is around them and what they name.
+  Scrolling changes one node. Requests go through `Doc::act`, the way of real input.
+  On Linux this makes the shell 1.5 MB larger (27.7 instead of 26.2), half of it AccessKit's
+  adapter and what it adds to `zbus`.
+- **Input methods.** The window says `Ime::Preedit` or `Ime::Commit`, `ime.rs` tells the page in the
+  order of Chromium, and `OsWindow::text_input` says where the caret is, or that there is
+  none, as in a password.
+- **Two connections to X11.** `winit` has the windows. The other one, with a thread, has
+  what `winit` cannot do and the surfaces, which have to work while its loop is held up.
+- **Start.** The platform layer of `krate-script` is bytecode that its build script makes, and
+  the larger scripts of an app are compiled by `krate native build` into `app/scripts`, each named by
+  the hash of its address and source (`krate_native_proto::scripts`). The engine loads one only when
+  its version is that of the file. Fonts of the system and the style sheets of the engine are made once,
+  on another thread while the window opens (`krate_doc::prepare`). Deferred scripts wait for the
+  first picture of their document, for at most 100 ms (`View::fresh`).
+- **What a change costs.** A resolve only looks at nodes that are marked, and tests count
+  its work (`krate-doc/tests/it/work.rs`, `incremental.rs`): colours lay out nothing, a width
+  shapes no text, a row of a long list costs a row. Threads help from about 50 elements to
+  style and 32 texts to shape. `KRATE_DOC_VERIFY_RESOLVE=1` does the whole work after
+  each resolve and ends the program if it finds another result.
+- **Type checks.** All of it but the modules of the other systems in `krate-soft` checks for macOS and Windows.
+  With the script engine that needs a C compiler for the target.
+
+#### The windows on macOS
+
+Written and type-checked for both processors, and never run so far: no Mac is at hand, and
+CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
+
+- **AppKit directly, without `winit`.** The platform crate has the hard parts for the
+  webview already: frames with their looks and traffic lights, full screen, sheets, tabs,
+  menus, dialogs, the clipboard, the dock, the tray, shortcuts, sleep and the theme. They
+  are `krate_native_platform::backend::mac` now, a `Desk` that tells a `Host` what happens,
+  and the webview layer is one of two hosts. With `winit` there would be a second
+  application delegate and a second set of windows beside them. It also keeps to itself
+  what this renderer needs: phases of a scroll, momentum, the commands of the key bindings,
+  key equivalents before the menus, and a picture during a resize. The view with all of
+  its input is one file.
+- **Surfaces of the window server, without `softbuffer`.** On a Mac `softbuffer` has no
+  buffer that stays. Each frame is a new one of the size of the window, zeroed, drawn
+  whole and wrapped in a `CGImage`, whatever changed. Here a window has up to three
+  `IOSurface`s (one while nobody sees it) as the contents of a `CALayer` in turn. The window server reads them where
+  they are, only the damage is drawn, and what a surface missed since it was the newest is
+  copied from that one (`apple/ring.rs`, tested against drawing all of it).
+- **No Metal.** The pixels come from the processor. A texture would add a copy, a device
+  that takes time and memory to start, and a queue, for a picture the window server
+  composes either way. When a renderer draws on the GPU, a `CAMetalLayer` takes the place
+  of `mac/picture.rs`.
+- **Colors.** The surfaces are tagged as sRGB, which is what pages mean, and the window
+  server converts them for the display.
+- **In step with the display.** `CADisplayLink` of the view since macOS 14, which follows
+  the window from display to display, and `CVDisplayLink` before. It rests while nothing has
+  to be drawn. A window nobody sees is drawn four times a second at most,
+  because its page may wait for a frame.
+- **Resizing does not flicker** because `setFrameSize:` lays the page out and shows the new
+  picture before it returns, in the transaction in which AppKit changes the frame. The price
+  is that a page that takes long to lay out makes the edge lag behind the pointer. A
+  picture of another size would stay at the corner and not be stretched.
+- **Turns.** `App::turn` runs in a block of the main run loop, in the common modes, so that
+  the app goes on while a menu, a dialog or a resize runs a loop of its own. A timer comes
+  at the time a turn gives.
+- **Menus, lists of selects and messages are those of the system**: `SystemMenus` and
+  `SystemDialogs` of the seam. The renderer draws none, and `surface` gives none.
+- **Keys.** A key with Command goes to the page before the menus, as in WebKit, which may
+  keep it. When no menu wants it either, it comes again for its default. In a text field
+  `NSTextInputContext` has every key first: it composes, or names the commands of the key
+  bindings of the user (`moveWordLeft:`), which the document runs in place of what the key
+  does elsewhere. A field for a password is not told to it. There the bindings every Mac
+  has are in `apple/keys.rs`.
+- **Held keys repeat.** The list of accents that AppKit shows instead asks for the text
+  around the caret, which the view is not told.
+- **Accessibility.** The view answers AppKit through the adapter of AccessKit. The first
+  question makes the renderer send its tree.
+- **Fonts** are looked up by `fontique` through CoreText, with a fallback for each script
+  and Apple Color Emoji. It finds the hidden font of the system, which `system-ui`,
+  `-apple-system` and `BlinkMacSystemFont` name. `ui-serif`, `ui-monospace` and `ui-rounded`
+  are set in `krate-doc/src/fonts.rs`.
+- **Closing.** A window that is dropped is closed when the loop runs next: AppKit tells other
+  windows of the focus at once, and the renderer still has its tables open.
+- **A shell for Macs** is in the platform packages for macOS (`krate-shell-native`). The
+  bundle, the universal program, the signature and the hardened runtime are those of the
+  webview shell. It needs no entitlement for compiled code: QuickJS interprets.
+
+#### The windows on Windows
+
+Written and type-checked for x86_64 and ARM64, and never run so far: no Windows machine is at
+hand, and CI (`rust-native-renderer` in `rust-ci.yml`) has to run it first.
+
+- **Win32 without `winit`.** The layer of the webview has the window already, with
+  its frame, title bars, taskbar, full screen, dialogs, clipboard, tray and shortcuts. What
+  of it knows no webview is `Desk` (`krate-native-platform/src/win/desk.rs`, public as
+  `backend::win32`), and both kinds of app use it, so both look and behave the same. `winit`
+  would bring a second window of its own, whose procedure would have to be replaced for the
+  title bars, whose keys come without the characters of dead keys and AltGr in one event,
+  and whose loop stops the app while the user holds the title bar. What was left to write
+  is the loop, the input and the pixels (`krate-soft/src/win32`).
+- **GDI and no swap chain.** The pictures come from the CPU. A flip-model swap chain
+  with DirectComposition would copy them into an upload buffer, from there into one of two
+  or three buffers of the window, and each of these needs what changed since it was
+  shown last. It takes a D3D device, with its memory and its time at the start, and on a
+  machine without a GPU that draws with the CPU as well. `BitBlt` from a DIB section copies
+  the changed parts once into the surface the compositor has of the window. None of this was
+  measured on Windows yet. `softbuffer` uses GDI too, but makes a new bitmap for every size,
+  forgets the pixels with it and shows each rectangle by itself. Here the memory is
+  a section that outlives the size, and all parts of a picture are copied by one call with a
+  region. If pictures ever come from a GPU this choice has to be made again.
+- **In step with the display.** A thread waits in `DwmFlush` while a window wants
+  its next picture, and only then. A window that changes its size is drawn before Windows
+  goes on, and what is new of it has the color of its edge until then, so that no
+  white shows.
+- **Who may call the renderer.** Windows calls back in the middle of calls. The window
+  procedures write down what happened, and `Hub::go` tells the renderer when nothing of it is
+  running: after the messages that waited, or from inside a loop of the system (moving,
+  sizing, the menus of the window and of the tray), where a timer calls it. File and
+  message dialogs run on a thread of their own, so their loops stop nothing.
+- **Menus are drawn by the renderer, dialogs are those of the system.** Win32 menus
+  have no public way to be dark, do not follow the scale of a second display in a window
+  bar, and their loop holds the main thread. The tray keeps its Win32 menu. `alert`, `confirm` and
+  `prompt` of a page are drawn, because the page waits for them on the main thread.
+- **Input methods** go through IMM (`ime.rs`). Those made for TSF work through it by a layer of
+  the system. TSF itself wants to read the text around the caret, which the window is not told.
+- **Accessibility** is UI Automation through the adapter of AccessKit (`access.rs`). The first
+  question makes the renderer send its tree.
+- **Fonts.** `fontique` asks DirectWrite, with a fallback for each script and Segoe UI Emoji.
+  `system-ui` is the font of messages, which depends on the language of Windows. Symbols count as
+  letters of the script around them, so the fonts that have them are named for Latin, Greek
+  and Cyrillic (`krate-doc/src/fonts.rs`).
+- **Smoothing** is in shades of gray, as the webview draws the pages of these apps. Coverage goes
+  through Skia's table for the colour of the text, with Chromium's gamma and contrast of Windows
+  or those of the ClearType tuner (`krate-doc/src/glyphs.rs`); Linux blends it as it is, as
+  Chromium does there. Subpixel text is drawn into opaque tiles when asked for with
+  `KRATE_TEXT=lcd=rgb`, and is off: `KRATE_TEXT=off` hands glyphs back to the rasterizer.
+- **The clipboard.** The bitmap of a copied image is promised and made when somebody pastes it.
+  An image that another program copied as a bitmap reads as a PNG too.
+- **Packages** are those of the webview shell without its WebView2 runtime. The shell is
+  in the platform packages for Windows.
+
+Open: the checks KR7320 to KR7323, the dependencies of packages, a release of the shell for Linux in
+the npm packages, and what `native/renderer.md` lists as not built.
 
 ## 4. Values on the wire
 

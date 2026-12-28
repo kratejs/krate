@@ -13,6 +13,7 @@ use krate_dev::{ConfigSnapshot, DevOptions, Exit};
 use krate_diag::console;
 use krate_native::app::{Build, Develop, Lookup};
 use krate_native::dev::debug::{self, Delve};
+use krate_native::dev::inspect::Inspector;
 use krate_native::dev::shell::{Launch, Shell, Told};
 use krate_native::dev::{Dev, bundle};
 use serde_json::Value;
@@ -51,16 +52,15 @@ pub fn run(cli: &Cli) -> ExitCode {
             format!("--debug-config knows vscode, not {given:?}"),
         );
     }
-    let program = match Lookup::of_process(&flags.shell).find(&Default::default()) {
-        Ok(program) => program,
-        Err(why) => return fail("Error", why),
-    };
     let rt = tokio::runtime::Builder::new_multi_thread();
     let rt = match { rt }.enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return fail("Error", e),
     };
     let session = Arc::new(Session::default());
+    if flags.inspector {
+        inspector(session.clone());
+    }
     let mut first = true;
     let mut logs = None;
     let mut restarted = None;
@@ -95,6 +95,12 @@ pub fn run(cli: &Cli) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
         };
+        // The config says which shell the app needs, and may say another now.
+        let lookup = Lookup::for_app(&flags.shell, &project.config);
+        let program = match lookup.find(&Default::default()) {
+            Ok(program) => program,
+            Err(why) => return fail("Error", why),
+        };
         options.snapshot = snapshot;
         options.restarted = restarted.take();
         let invocation = cli.invocation();
@@ -105,7 +111,7 @@ pub fn run(cli: &Cli) -> ExitCode {
             .browser
             .then(|| format!("127.0.0.1:{}", cli.flags.port.unwrap_or(0)));
         let env = delve.as_ref().map(Delve::env).unwrap_or_default();
-        let (started, own, program) = (Instant::now(), session.clone(), program.clone());
+        let (started, own, program) = (Instant::now(), session.clone(), program);
         let product = dev.manifest().product_name;
         // A Mac knows an app by the bundle it runs in.
         let program = if cfg!(target_os = "macos") && browser.is_none() {
@@ -163,6 +169,29 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         first = false;
     }
+}
+
+/// Reads the commands of the inspector for as long as the run lasts.
+fn inspector(session: Arc<Session>) {
+    krate_diag::outln!("  {C_GRAY}inspector: type help{C_RESET}");
+    std::thread::spawn(move || {
+        let mut inspector = Inspector::default();
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            // The lock is not held while the page answers.
+            let shell = session
+                .shell
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let said = match shell {
+                Some(shell) => inspector.run(&line, &shell),
+                None => "the app is not running yet".into(),
+            };
+            if !said.is_empty() {
+                krate_diag::outln!("{said}");
+            }
+        }
+    });
 }
 
 /// Builds the app directory and says how the dev server has to run.

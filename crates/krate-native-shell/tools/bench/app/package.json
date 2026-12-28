@@ -1,0 +1,11 @@
+{
+  "name": "krate-native-bench",
+  "private": true,
+  "type": "module",
+  "description": "Pages the native shells are measured on.",
+  "dependencies": {
+    "@krate/app": "workspace:*",
+    "@krate/core": "workspace:*",
+    "@krate/runtime": "workspace:*"
+  }
+}

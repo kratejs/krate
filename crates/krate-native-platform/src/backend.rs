@@ -13,7 +13,20 @@ use std::path::PathBuf;
 use krate_native_proto::manifest::LogicSpec;
 
 pub use crate::desktop::{Job, Post};
+/// The session bus and the desktop portal, for what a backend has no toolkit for.
+#[cfg(target_os = "linux")]
+pub use crate::linux::{bus, libraries, portal};
+/// Windows, menus, dialogs and the rest of AppKit, for a backend of macOS.
+#[cfg(target_os = "macos")]
+pub use crate::mac::desk as mac;
 pub use crate::main_only::MainOnly;
+/// What a Win32 app has besides its pages.
+#[cfg(windows)]
+pub mod win32 {
+    pub use crate::win::desk::{Desk, Hears, wake};
+    pub use crate::win::window::{Extra, Hwnd};
+    pub use crate::win::{chrome, dialogs, drag, system};
+}
 pub use crate::origin::{allowed, allowed_in_frame, route};
 pub use crate::queue::{Queue, Wake};
 pub use crate::toolkit::{Client, Core, Evaluated, Found, Native, View, Window};
@@ -33,6 +46,16 @@ pub struct Renderer {
     pub logic: Option<LogicSpec>,
     /// Where the files of the app are.
     pub app_dir: PathBuf,
+    /// The text of the app's `logic.json`, which says which pages are compiled.
+    /// The files of a release are inside the program, its library is not.
+    pub compiled: Option<String>,
+    /// Where the library `logic.json` names was unpacked to, for a release
+    /// that carries it inside the program. Else it is under `logic/`.
+    pub library: Option<PathBuf>,
+    /// The hash of what was unpacked there, checked again before it is loaded.
+    pub library_sha256: Option<String>,
+    /// The `fallbacks` of `app.json`: pattern and file.
+    pub fallbacks: Vec<(String, String)>,
 }
 
 /// An event loop that has not started yet. It belongs to the main thread.

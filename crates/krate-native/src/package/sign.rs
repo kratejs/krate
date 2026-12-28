@@ -158,9 +158,12 @@ pub(super) fn devices(m: &Meta) -> Vec<&'static str> {
 /// The entitlements of an app outside of the store. The page and its compiler
 /// run in processes of WebKit, so an app without a runtime of its own and
 /// without devices needs none.
-fn entitlements(m: &Meta) -> String {
+fn entitlements(m: &Meta, extra: Option<&str>) -> String {
     let jit = JIT.into_iter().filter(|_| has_jit(m));
-    let keys = jit.chain(devices(m)).map(|k| (k.to_owned(), None));
+    let keys = jit
+        .chain(devices(m))
+        .chain(extra)
+        .map(|k| (k.to_owned(), None));
     macos::entitlements(&keys.collect::<Vec<_>>())
 }
 
@@ -262,15 +265,21 @@ impl Making<'_> {
     pub(super) fn sign_app(&mut self, app: &Path) -> Result<()> {
         let (id, stamp) = self.mac_identity();
         self.codesign()?;
+        let main = app.join("Contents/MacOS").join(self.meta.file_name());
+        let inside = nested(app, &main).map_err(|e| wrote(app, &e))?;
         let plist = if self.keys.entitlements.is_empty() {
             let path = app.with_file_name("entitlements.plist");
-            std::fs::write(&path, entitlements(self.meta)).map_err(|e| wrote(&path, &e))?;
+            std::fs::write(&path, {
+                let library = (id == AD_HOC)
+                    .then(|| crate::logic::entitlement_without_identity(&inside))
+                    .flatten();
+                entitlements(self.meta, library)
+            })
+            .map_err(|e| wrote(&path, &e))?;
             path
         } else {
             krate_diag::paths::native(self.root.join(&self.keys.entitlements))
         };
-        let main = app.join("Contents/MacOS").join(self.meta.file_name());
-        let inside = nested(app, &main).map_err(|e| wrote(app, &e))?;
         for code in inside.iter().map(PathBuf::as_path).chain([app]) {
             let mut tool = self.codesign()?;
             tool.args(["--force", "--options", "runtime", &stamp, "--entitlements"]);

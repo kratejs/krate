@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sections } from './release-notes.mjs';
 import { distTag, npmLatest } from './release-tag.mjs';
 
-export const branches = ['rust', 'main'];
+export const branches = ['dev', 'main'];
 
 /** @param {{ changelog: string, branch: string, dry: boolean, run: string, tagged?: string, latest?: () => string | undefined }} o */
 export function plan({ changelog, branch, dry, run, tagged, latest = () => undefined }) {

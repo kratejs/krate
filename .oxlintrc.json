@@ -334,6 +334,35 @@
   "overrides": [
     {
       "files": [
+        "crates/krate-native-logic/tests/js/async.js",
+        "crates/krate-native-logic/tests/js/builtins.js",
+        "crates/krate-native-logic/tests/js/language.js"
+      ],
+      "rules": {
+        "eslint/accessor-pairs": "off",
+        "eslint/block-scoped-var": "off",
+        "eslint/eqeqeq": "off",
+        "eslint/no-const-assign": "off",
+        "eslint/no-constant-binary-expression": "off",
+        "eslint/no-extend-native": "off",
+        "eslint/no-fallthrough": "off",
+        "eslint/no-inner-declarations": "off",
+        "eslint/no-label-var": "off",
+        "eslint/no-new": "off",
+        "eslint/no-proto": "off",
+        "eslint/no-sparse-arrays": "off",
+        "eslint/no-throw-literal": "off",
+        "eslint/no-unreachable-loop": "off",
+        "eslint/no-unused-expressions": "off",
+        "eslint/no-unused-vars": "off",
+        "unicorn/new-for-builtins": "off",
+        "unicorn/no-unnecessary-await": "off",
+        "unicorn/prefer-array-index-of": "off",
+        "unicorn/require-array-join-separator": "off"
+      }
+    },
+    {
+      "files": [
         "crates/krate-bundler/src/runtime_compat.js"
       ],
       "globals": {

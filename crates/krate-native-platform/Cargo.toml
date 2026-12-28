@@ -15,6 +15,11 @@ unsafe_op_in_unsafe_fn = "deny"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
+[features]
+default = ["webview"]
+# Pages in the webview of the system. Without it an app needs a backend.
+webview = []
+
 [dependencies]
 bytes = { version = "1", features = ["serde"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
@@ -23,7 +28,7 @@ krate-native-proto.workspace = true
 png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync", "time"] }
 url = "2"
 
 [target.'cfg(unix)'.dependencies]
@@ -81,6 +86,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSTextField",
     "NSView",
     "NSVisualEffectView",
     "NSWindow",

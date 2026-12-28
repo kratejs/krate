@@ -131,6 +131,69 @@ pub(crate) fn decode_utf16(data: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// The pixels of a device independent bitmap of 24 or 32 bits, as rows of RGBA
+/// from the top. `None` for one of another kind or one that is cut off.
+pub(crate) fn decode_bitmap(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let word = |at: usize| -> Option<u32> {
+        let bytes = data.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let (header, width) = (word(0)?, word(4)?);
+    let height = word(8)?.cast_signed();
+    let (bits, compression) = (word(12)? >> 16, word(16)?);
+    let tall = height.unsigned_abs();
+    if header < 40 || width == 0 || tall == 0 || width > 1 << 15 || tall > 1 << 15 {
+        return None;
+    }
+    let mut start = header as usize;
+    let mut masks = [0x00ff_0000, 0xff00, 0xff, 0xff00_0000];
+    match (bits, compression) {
+        (24 | 32, 0) => {}
+        // BI_BITFIELDS and BI_ALPHABITFIELDS: the masks are behind the old header
+        // and inside a newer one.
+        (32, 3 | 6) => {
+            for (n, mask) in masks.iter_mut().take(3).enumerate() {
+                *mask = word(40 + 4 * n)?;
+            }
+            masks[3] = if header >= 56 || compression == 6 {
+                word(52)?
+            } else {
+                0
+            };
+            if header == 40 {
+                start += if compression == 6 { 16 } else { 12 };
+            }
+        }
+        _ => return None,
+    }
+    // Colors the system may use on a small palette.
+    start += word(32)? as usize * 4;
+    let step = bits as usize / 8;
+    let (width, tall) = (width as usize, tall as usize);
+    let stride = (width * step).next_multiple_of(4);
+    let rows = data.get(start..start.checked_add(stride * tall)?)?;
+    let part = |pixel: u32, mask: u32| {
+        let most = mask.checked_shr(mask.trailing_zeros()).unwrap_or(0);
+        let value = (pixel & mask).checked_shr(mask.trailing_zeros());
+        let value = u64::from(value.unwrap_or(0)) * 255;
+        value.checked_div(most.into()).unwrap_or(0) as u8
+    };
+    let mut out = Vec::with_capacity(width * tall * 4);
+    for y in 0..tall {
+        let row = if height > 0 { tall - 1 - y } else { y };
+        for pixel in rows[row * stride..][..width * step].chunks_exact(step) {
+            let last = pixel.get(3).copied().unwrap_or(0);
+            let pixel = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], last]);
+            out.extend(masks.map(|mask| part(pixel, mask)));
+        }
+    }
+    // Most programs leave the fourth byte at 0 and mean an opaque image.
+    if out.iter().skip(3).step_by(4).all(|a| *a == 0) {
+        out.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    }
+    Some((width as u32, tall as u32, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +235,38 @@ mod tests {
         assert_eq!(mime_name("html format"), "text/html");
         assert_eq!(registered_name("application/x-own"), "application/x-own");
         assert_eq!(mime_name("application/x-own"), "application/x-own");
+    }
+
+    #[test]
+    fn bitmaps_of_other_programs() {
+        let header = |size: u32, height: i32, bits: u32, compression: u32| {
+            let mut out = Vec::new();
+            for n in [size, 2, height.cast_unsigned(), 1 | bits << 16, compression] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            out.resize(size as usize, 0);
+            out
+        };
+        // 24 bits from the bottom, with rows that end at 4 bytes.
+        let mut plain = header(40, 2, 24, 0);
+        plain.extend([1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0]);
+        let want = vec![9, 8, 7, 255, 12, 11, 10, 255, 3, 2, 1, 255, 6, 5, 4, 255];
+        assert_eq!(decode_bitmap(&plain), Some((2, 2, want)));
+        assert_eq!(decode_bitmap(&plain[..plain.len() - 1]), None);
+        // 32 bits from the top without alpha, masks behind the header.
+        let mut masked = header(40, -1, 32, 3);
+        for mask in [0xffu32, 0xff00, 0x00ff_0000] {
+            masked.extend_from_slice(&mask.to_le_bytes());
+        }
+        masked.extend([1, 2, 3, 0, 4, 5, 6, 0]);
+        let want = vec![1, 2, 3, 255, 4, 5, 6, 255];
+        assert_eq!(decode_bitmap(&masked), Some((2, 1, want)));
+        // What this program writes comes back.
+        let pixels = [3, 2, 1, 128, 6, 5, 4, 255];
+        let own = crate::wv2::bitmap(2, 1, &pixels).expect("a bitmap");
+        let want = vec![1, 2, 3, 128, 4, 5, 6, 255];
+        assert_eq!(decode_bitmap(&own), Some((2, 1, want)));
+        assert_eq!(decode_bitmap(&header(40, 1, 8, 0)), None);
+        assert_eq!(decode_bitmap(b"BM"), None);
     }
 }

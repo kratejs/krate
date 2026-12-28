@@ -26,9 +26,13 @@ fn files(board: &NSPasteboard) -> Option<Bytes> {
 }
 
 pub fn read(format: &str) -> Option<Bytes> {
-    let board = NSPasteboard::generalPasteboard();
+    read_board(&NSPasteboard::generalPasteboard(), format)
+}
+
+/// A format of any pasteboard, such as that of a drag.
+pub(super) fn read_board(board: &NSPasteboard, format: &str) -> Option<Bytes> {
     if format == FILES {
-        return files(&board);
+        return files(board);
     }
     let kind = NSString::from_str(type_name(format));
     if format == clipboard::TEXT {

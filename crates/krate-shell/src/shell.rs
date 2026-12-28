@@ -76,6 +76,20 @@ pub struct RunOptions {
 /// the program.
 pub type Backends = &'static [&'static dyn Backend];
 
+/// The library of the compiled pages, and the hash to check it by when it was
+/// unpacked from the program.
+fn unpack_logic(m: &Manifest, o: &RunOptions, logic: &str) -> Option<(PathBuf, Option<String>)> {
+    let cache = || Some(AppDirs::find(&m.app_id).ok()?.cache.join("logic"));
+    o.files
+        .logic_library(logic, cache)?
+        .map_err(|e| {
+            log(format_args!(
+                "the compiled pages: {e}; they run on the engine"
+            ))
+        })
+        .ok()
+}
+
 /// What draws the pages of this app. Never the webview in place of a backend
 /// that is missing: the pages may be made for that one.
 fn choose_backend(
@@ -89,11 +103,28 @@ fn choose_backend(
             "the app asks for the renderer {name:?}, which is not in this krate-shell. Set native.renderer to {WEBVIEW:?} in krate.config.ts to show its pages in the webview of the system"
         ));
     }
+    let compiled = o
+        .files
+        .read("logic.json")
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok());
+    let (library, library_sha256) = compiled
+        .as_deref()
+        .and_then(|c| unpack_logic(m, o, c))
+        .unzip();
     let renderer = Renderer {
         name,
         window,
         logic: m.logic.clone(),
         app_dir: o.files.dir().to_owned(),
+        compiled,
+        library,
+        library_sha256: library_sha256.flatten(),
+        fallbacks: m
+            .fallbacks
+            .iter()
+            .map(|f| (f.pattern.clone(), f.file.clone()))
+            .collect(),
     };
     Ok((backend, renderer))
 }
@@ -374,6 +405,10 @@ fn identify(windows: &Windows, r: &Request) -> Option<Arc<str>> {
 }
 
 impl Handler for Shell {
+    fn compiled(&self, file: &str) -> Option<Vec<u8>> {
+        self.files.read(file).ok()
+    }
+
     fn handle(self: Arc<Self>, r: Request) -> ResponseFuture {
         Box::pin(async move {
             // The engine has no way here for a page of the web. This is for
@@ -612,6 +647,15 @@ fn run_windows(
     let (desk, area) = (shell.desk.clone(), shell.app.clone());
     let (power, theme) = (shell.power.clone(), shell.theme.clone());
     let (crash, remote) = (shell.crash.clone(), shell.remote.clone());
+    // Opt-in diagnostics for installed apps. Do not enable the dev server
+    // or log page URLs, app data or the contents of the manifest.
+    let trace =
+        (std::env::var_os("KRATE_RENDERER_TRACE").as_deref() == Some("1".as_ref())).then(|| {
+            match backend {
+                Some(b) => format!("renderer={} window={}", b.name(), renderer.window),
+                None => format!("renderer={WEBVIEW} window=system"),
+            }
+        });
     let options = Options {
         app_id: m.app_id.clone(),
         handler: shell.clone(),
@@ -649,6 +693,9 @@ fn run_windows(
         None => App::new(options),
     };
     let app = app.map_err(|e| e.to_string())?;
+    if let Some(trace) = trace {
+        log(trace);
+    }
     let handle = app.handle();
     shell.desk.attach(handle.clone());
     runtime.spawn(shell.theme.clone().follow());

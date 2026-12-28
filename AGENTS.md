@@ -120,7 +120,7 @@ Merging or closing a pull request stops its runs (`pr-closed.yml`).
 The Go compiler's tests no longer run in CI; run them by hand when you change it.
 
 - Rust jobs share compiled crates through one bucket
-  (`.github/actions/rust-cache`, sccache on Cloudflare R2). Pushes to `rust`
+  (`.github/actions/rust-cache`, sccache on Cloudflare R2). Pushes to `dev`
   fill it, pull requests only read it, forks do without, and release builds never
   use it. Use the action in a new Rust job, with the workflow's debug level:
   other flags are other crates.

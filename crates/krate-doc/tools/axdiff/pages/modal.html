@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Discard changes</title>
+<style>
+  body { margin: 24px; font: 16px/20px sans-serif }
+  button { padding: 6px; margin: 8px }
+  :focus-visible { outline: 3px solid #154cdb; outline-offset: 2px }
+</style>
+<button id="open">Discard changes</button>
+<dialog aria-labelledby="question">
+  <h2 id="question">Discard note?</h2>
+  <button id="cancel" autofocus>Cancel</button>
+  <button id="discard">Discard</button>
+</dialog>
+<script>
+  const dialog = document.querySelector('dialog');
+  document.getElementById('open').onclick = () => dialog.showModal();
+  document.getElementById('cancel').onclick = () => dialog.close();
+  document.getElementById('discard').onclick = () => dialog.close('discard');
+</script>
+</html>

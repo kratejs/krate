@@ -6,9 +6,11 @@
 pub mod chrome;
 pub mod error;
 pub mod ids;
+pub mod libraries;
 pub mod manifest;
 pub mod permission;
 pub mod route;
+pub mod scripts;
 pub mod toast;
 pub mod transport;
 pub mod wire;

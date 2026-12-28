@@ -13,9 +13,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-use super::{Win, callback, icon, menus};
+use super::desk::{Desk, callback};
+use super::{icon, menus};
 use crate::menu::MenuItem;
-use crate::toolkit::{Core, Native};
 use crate::tray::{TrayEvent, TrayEventKind, TrayIcon};
 use crate::winlook::copy_text;
 use crate::{Error, Event, Result};
@@ -125,7 +125,7 @@ fn data(window: HWND, image: HICON, tip: &str) -> NOTIFYICONDATAW {
     data
 }
 
-impl Win {
+impl Desk {
     pub fn show_tray(&self, icon: Option<&TrayIcon>) -> Result<()> {
         // Out of the cell while Windows is asked, which may send messages.
         let old = self.tray.shown.take();
@@ -196,11 +196,11 @@ fn refused() -> Error {
 }
 
 unsafe extern "system" fn on_message(h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let handled = callback(false, |core| {
+    let handled = callback(false, |desk| {
         if message == CLICKED {
-            clicked(core, h, wp, lp);
-        } else if message != 0 && message == core.native.tray.taskbar.get() {
-            let data = core.native.tray.shown.borrow().as_ref().map(|s| s.data);
+            clicked(desk, h, wp, lp);
+        } else if message != 0 && message == desk.tray.taskbar.get() {
+            let data = desk.tray.shown.borrow().as_ref().map(|s| s.data);
             if !data.is_none_or(|d| add(&d)) {
                 eprintln!("krate: the new taskbar did not take the tray icon");
             }
@@ -216,7 +216,7 @@ unsafe extern "system" fn on_message(h: HWND, message: u32, wp: WPARAM, lp: LPAR
     unsafe { DefWindowProcW(h, message, wp, lp) }
 }
 
-fn clicked(core: &Core<Win>, h: HWND, wp: WPARAM, lp: LPARAM) {
+fn clicked(desk: &Desk, h: HWND, wp: WPARAM, lp: LPARAM) {
     let half = |n: usize, shift: u32| (n >> shift) as u16;
     // A click comes as this message and as those of the mouse, which are left
     // out.
@@ -227,12 +227,11 @@ fn clicked(core: &Core<Win>, h: HWND, wp: WPARAM, lp: LPARAM) {
         WM_CONTEXTMENU => TrayEventKind::RightClick,
         _ => return,
     };
-    core.emit(Event::Tray(kind.into()));
+    desk.hears.event(Event::Tray(kind.into()));
     if kind != TrayEventKind::RightClick {
         return;
     }
-    let menu = core
-        .native
+    let menu = desk
         .tray
         .shown
         .borrow()
@@ -245,9 +244,12 @@ fn clicked(core: &Core<Win>, h: HWND, wp: WPARAM, lp: LPARAM) {
         x: i32::from(half(wp.0, 0) as i16),
         y: i32::from(half(wp.0, 16) as i16),
     };
-    if let Some((id, _)) = menus::choose(h, &menu, Some(at))
+    desk.hears.modal(true);
+    let chosen = menus::choose(h, &menu, Some(at));
+    desk.hears.modal(false);
+    if let Some((id, _)) = chosen
         && !id.is_empty()
     {
-        Win::current().emit(Event::Tray(TrayEvent::menu(id)));
+        desk.hears.event(Event::Tray(TrayEvent::menu(id)));
     }
 }

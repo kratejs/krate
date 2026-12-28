@@ -540,6 +540,7 @@ export type NativePermission =
   | "share"
   | "page"
   | "downloads"
+  | "updater"
   | "cookies"
   | "remote"
   | "remote:intercept"
@@ -645,8 +646,19 @@ export interface NativeConfig {
       };
     };
   };
-  /** In-app updates; `url` may contain `{target}`. Needs both fields. */
-  updater?: { url: string; publicKey: string };
+  /** In-app updates. The required URL may contain `{target}` and `{channel}`. */
+  updater?: {
+    url: string;
+    publicKey: string;
+    /** Feed channel. Defaults to "stable". */
+    channel?: string;
+    /** Starts allowed before rollback. Defaults to one. */
+    maxStarts?: number;
+    /** Seconds to confirm each start. Defaults to 60. */
+    healthTimeout?: number;
+    /** "auto" confirms after page load. "app" waits for updater.markHealthy(). */
+    confirm?: "auto" | "app";
+  };
   /**
    * Native plugins: a directory with a krate-plugin.json ("./native-plugins/hello"),
    * an npm package that ships one ("@acme/krate-sqlite") or a Go module
@@ -666,6 +678,26 @@ export interface NativeConfig {
    * `renderer: "native"`.
    */
   rendererWindow?: "cpu" | "gpui";
+  /**
+   * How the page scripts run with `renderer: "native"`. With `compile`,
+   * `krate native build` turns them into a library with the Rust toolchain of
+   * the machine.
+   */
+  scripts?: {
+    /**
+     * `"never"` (default) runs them on the script engine. `"auto"` compiles
+     * them, and falls back to the engine when Rust or a linker is missing.
+     * `"always"` makes that an error.
+     */
+    compile?: "never" | "auto" | "always";
+    /**
+     * In KiB (default 256). A larger script that at most one page in ten can
+     * reach stays on the engine, with the pages that use it.
+     */
+    maxSize?: number;
+    /** By script name without its hash, such as `search`. */
+    overrides?: Record<string, "engine" | "compiled">;
+  };
   /**
    * Memory profile of the webview and host. "balanced" (default) trims what
    * the app does not use; "minimal" trims harder and turns the JS JIT off

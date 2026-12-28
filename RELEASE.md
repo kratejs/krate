@@ -11,11 +11,11 @@ the checks that must pass before anything is published.
 2. Start the workflow on the branch, from Actions, Release, Run workflow, or with
 
    ```sh
-   gh workflow run release.yml --ref rust
+   gh workflow run release.yml --ref dev
    ```
 
 The top heading of the changelog is the version: there is no other place to set it.
-A release starts only from `rust` or `main`, and stops before it builds anything when
+A release starts only from `dev` or `main`, and stops before it builds anything when
 the version has a tag or a package on npm already.
 
 It builds the seven platform packages, waits for CI on the commit, installs and runs
@@ -194,7 +194,7 @@ For a release, rollback is:
 ## Release verification
 
 The release workflow does not re-run the test suites. Its `CI on this commit` job
-requires a passed `Rust CI` run (a push to `rust` or a manual dispatch) of the exact
+requires a passed `Rust CI` run (a push to `dev` or a manual dispatch) of the exact
 commit. A merge passes at once when its pull request passed with the same files. It waits while that run is in progress, starts one when the commit has none and
 is still the head of the branch, and stops the release as soon as a job of it fails. A job whose
 machine GitHub lost runs again: no test of it failed. Fix
@@ -215,7 +215,8 @@ passed; only the `Build macOS` job of the release counts.
 
 `scripts/build-platform-packages.mjs [package...]` builds a package: `krate` with the
 cargo profile `release`, and the four shells of Krate Native (`krate-shell`, `-ts`,
-`-db` and `-lean`) with the profile `shell`. It stops when a program needs more than
+`-db` and `-lean`) and `krate-shell-native`, the shell with the native renderer,
+with the profile `shell`. It stops when a program needs more than
 a user has (`scripts/platform-links.mjs`): the Visual C++ runtime on Windows, a glibc
 later than 2.35, or on musl a loader of glibc. `linux-arm64` with musl has no package.
 macOS programs are signed ad hoc and not notarized, which npm installs do not need.

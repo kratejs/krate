@@ -165,6 +165,16 @@
     true
   );
 
+  // A finger makes mouse events only after a tap, too late to drag with.
+  addEventListener(
+    "pointerdown",
+    function (e) {
+      if (e.pointerType !== "touch" || !e.isPrimary || !(e.target && e.target.nodeType === 1)) return;
+      if (regionOf(e.target) === "drag") send("drag");
+    },
+    true
+  );
+
   // Frameless windows on Linux get no resize border from the window manager,
   // so the page carries thin transparent edges that start a native resize.
   var CURSORS = {

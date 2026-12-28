@@ -3,7 +3,7 @@ run-name: ${{ inputs.dry_run && 'Dry run of a release' || 'Release' }} from ${{ 
 
 # Started by hand (Actions, Release, Run workflow), or with
 #
-#   gh workflow run release.yml --ref rust
+#   gh workflow run release.yml --ref dev
 #
 # It releases the version at the top of CHANGELOG.md, from the commit the branch
 # is at. The tag is made last, once npm has every package, so a release that

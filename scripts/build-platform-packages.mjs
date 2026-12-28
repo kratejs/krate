@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds the per-platform binary packages (@krate/core-<platform>) that
- * @krate/core depends on. Each holds the compiler (bin/krate) and the four
- * shells of Krate Native (bin/krate-shell and its smaller variants) side by
+ * @krate/core depends on. Each holds the compiler (bin/krate), four
+ * webview shells and krate-shell-native side by
  * side; the compiler looks for the shells next to itself.
  *
  * These packages are intentionally NOT committed to git and live OUTSIDE the
@@ -20,13 +20,18 @@
  * Environment:
  *   KRATE_ONLY_PLATFORM=core-linux-x64   The same as naming that package
  *   KRATE_BUILD_PROFILE=dev              Unoptimized programs, for install checks
+ *   KRATE_SHELL_PROFILE=train            Optimizes the native shell for what it does with pages: it is built
+ *                                        with counters, shown pages in windows (this needs a display and
+ *                                        `rustup component add llvm-tools`) and built again. A package that
+ *                                        does not run on this machine is built without.
+ *   KRATE_SHELL_PROFILE=<file.profdata>  The same with a profile that is there already
  */
 
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dataNotice, packageNotice, platformManifest, platforms, programs, shells } from './platform-package.mjs';
+import { dataNotice, nativeShell, packageNotice, platformManifest, platforms, programs, shells } from './platform-package.mjs';
 import { linkProblems } from './platform-links.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -82,11 +87,45 @@ function cargoEnv(target, shell) {
   return env;
 }
 
+/** The names of programs that differ from those of their crates. */
+const bins = { 'krate-cli': 'krate-rs', 'krate-native-shell': nativeShell };
+
+/** The environment with one more flag for the compiler of the target. */
+function withFlag(env, target, flag) {
+  const key = `CARGO_TARGET_${target.rust.toUpperCase().replaceAll('-', '_')}_RUSTFLAGS`;
+  return { ...env, [key]: [env[key], flag].filter(Boolean).join(' ') };
+}
+
+/** The environment that builds the native shell for what a training run did. */
+function profiled(target) {
+  const env = cargoEnv(target, true);
+  const wanted = process.env.KRATE_SHELL_PROFILE;
+  if (!wanted || dev) return env;
+  let profile = resolve(root, wanted);
+  if (wanted === 'train') {
+    if (!here(target)) {
+      console.log(`    ${nativeShell}: ${target.pkg} does not run here, so it is built without a profile`);
+      return env;
+    }
+    profile = join(targetDir, `${target.rust}.profdata`);
+    // The counters are there before the crates are optimized together, which
+    // only takes time and memory here.
+    const counting = { ...withFlag(env, target, '-Cprofile-generate'), CARGO_PROFILE_SHELL_LTO: 'off' };
+    run('cargo', ['build', '--target', target.rust, '-p', 'krate-native-shell', '--profile', 'shell'], counting);
+    const shell = join(targetDir, target.rust, 'shell', nativeShell + target.ext);
+    run(process.execPath, [join(root, 'scripts', 'native-shell-profile.mjs'), shell, profile]);
+  }
+  if (!existsSync(profile)) fail(`KRATE_SHELL_PROFILE: ${profile} does not exist`);
+  // Cargo splits these flags at spaces.
+  if (/\s/.test(profile)) fail(`KRATE_SHELL_PROFILE: ${profile} has a space in it; set CARGO_TARGET_DIR to a path without one`);
+  return withFlag(env, target, `-Cprofile-use=${profile}`);
+}
+
 function build(target, name, crate, profile, more, env) {
   const args = ['build', '--target', target.rust, '-p', crate, ...more];
   if (!dev) args.push('--profile', profile);
   run('cargo', args, env);
-  const built = join(targetDir, target.rust, dev ? 'debug' : profile, (crate === 'krate-cli' ? 'krate-rs' : crate) + target.ext);
+  const built = join(targetDir, target.rust, dev ? 'debug' : profile, (bins[crate] ?? crate) + target.ext);
   const file = join(outBase, target.pkg, 'bin', name + target.ext);
   copyFileSync(built, file);
   if (process.platform !== 'win32') chmodSync(file, 0o755);
@@ -126,6 +165,7 @@ for (const target of chosen) {
   for (const { name, features } of shells) {
     build(target, name, 'krate-shell', 'shell', ['--no-default-features', '--features', features.join(',')], cargoEnv(target, true));
   }
+  build(target, nativeShell, 'krate-native-shell', 'shell', [], profiled(target));
   writePackage(target);
   console.log(`    -> ${dir}`);
 }

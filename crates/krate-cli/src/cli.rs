@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use krate_config::Config;
 use krate_config::cli::{Flags, Invocation, load_command, parse_flags};
+use krate_config::native::check_native_renderer;
 use krate_dev::devlog::RunLog;
 
 pub const C_RED: &str = "\x1b[31m";
@@ -94,12 +95,34 @@ impl Cli {
         self.load_with(&Invocation::from_process(argv))
     }
 
+    /// Puts `--renderer` and `--window` in place of what the config says.
+    fn choose_renderer(&self, config: &mut Config) -> Result<(), String> {
+        let flags = &self.flags.native;
+        let (renderer, window) = (&*flags.renderer, &*flags.renderer_window);
+        check_native_renderer((renderer, "--renderer"), (window, "--window"))?;
+        if renderer.is_empty() && window.is_empty() {
+            return Ok(());
+        }
+        let native = config.native.get_or_insert_default();
+        for (own, given) in [
+            (&mut native.renderer, renderer),
+            (&mut native.renderer_window, window),
+        ] {
+            if !given.is_empty() {
+                *own = given.to_owned();
+            }
+        }
+        Ok(())
+    }
+
     fn load_with(&self, invocation: &Invocation) -> Result<Project, ExitCode> {
-        let loaded = load_command(invocation).map_err(|msg| {
+        let mut loaded = load_command(invocation).map_err(|msg| {
             krate_diag::err!("{msg}");
             ExitCode::FAILURE
         })?;
         krate_diag::err!("{}", loaded.stderr);
+        self.choose_renderer(&mut loaded.config)
+            .map_err(|why| fail("Error", why))?;
         crate::notify::start(&loaded.config, self.command(), self.flags.json);
         Ok(Project {
             root: PathBuf::from(&loaded.root),

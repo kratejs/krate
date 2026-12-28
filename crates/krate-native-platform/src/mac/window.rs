@@ -5,27 +5,26 @@ use std::cell::{Cell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel,
-    NSRectFill, NSResponder, NSScreen, NSView, NSVisualEffectView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSFloatingWindowLevel, NSNormalWindowLevel, NSResponder, NSScreen, NSView,
+    NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
-use objc2_web_kit::WKWebView;
 
 use krate_native_proto::manifest::PointSpec;
 
-use super::{Mac, callback, chrome};
+use super::chrome;
+use super::desk::host;
 use crate::chrome::Look;
-use crate::layout::{Axis, Rect};
-use crate::toolkit::{Client, Native};
+use crate::layout::Rect;
+use crate::toolkit::Client;
 use crate::{WindowCommand, WindowOptions, WindowRef, WindowState};
 
 /// The number of the window something belongs to.
-pub struct Of(WindowRef);
+pub struct Of(pub WindowRef);
 
 define_class!(
     // SAFETY: only overrides two questions of NSWindow.
@@ -63,32 +62,23 @@ define_class!(
     unsafe impl NSWindowDelegate for Delegate {
         #[unsafe(method(windowShouldClose:))]
         fn should_close(&self, _: &NSWindow) -> bool {
-            callback((), |core| core.close_requested(self.ivars().0));
+            host((), |h| h.close_requested(self.ivars().0));
             false
         }
 
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _: &NSNotification) {
-            let id = self.ivars().0;
-            callback((), |core| {
-                // AppKit still uses the window, so it lives a while longer.
-                if let Ok(w) = core.window(id) {
-                    let handle = core.handle.clone();
-                    let last = crate::main_only::MainOnly::new(w.handle.clone(), handle);
-                    core.handle.post(move |_| drop(last.take()));
-                }
-                core.window_gone(id);
-            });
+            host((), |h| h.will_close(self.ivars().0));
         }
 
         #[unsafe(method(windowDidMiniaturize:))]
         fn did_miniaturize(&self, _: &NSNotification) {
-            callback((), |core| core.visible_changed(self.ivars().0, false));
+            host((), |h| h.visible_changed(self.ivars().0, false));
         }
 
         #[unsafe(method(windowDidDeminiaturize:))]
         fn did_deminiaturize(&self, _: &NSNotification) {
-            callback((), |core| core.visible_changed(self.ivars().0, true));
+            host((), |h| h.visible_changed(self.ivars().0, true));
         }
 
         // The user has a button for full screen, too.
@@ -124,37 +114,44 @@ define_class!(
 
         #[unsafe(method(windowDidEndSheet:))]
         fn did_end_sheet(&self, _: &NSNotification) {
-            callback((), |core| core.sheet_ended(self.ivars().0));
+            host((), |h| h.sheet_ended(self.ivars().0));
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _: &NSNotification) {
-            callback((), |core| core.focus_changed(self.ivars().0, true));
+            host((), |h| h.focus_changed(self.ivars().0, true));
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _: &NSNotification) {
-            callback((), |core| core.focus_changed(self.ivars().0, false));
+            host((), |h| h.focus_changed(self.ivars().0, false));
         }
     }
 
     impl Delegate {
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn did_change_occlusion(&self, _: &NSNotification) {
+            let id = self.ivars().0;
+            if let Some(w) = host(None, |h| h.window(id)) {
+                let seen = w.frame.occlusionState().contains(NSWindowOcclusionState::Visible);
+                host((), |h| h.covered(id, !seen));
+            }
+        }
+
         /// The button for a new tab in a tab bar. It is shown because
         /// somebody answers it.
         #[unsafe(method(newWindowForTab:))]
         fn new_tab(&self, _: Option<&AnyObject>) {
-            callback((), |core| core.new_tab(self.ivars().0));
+            host((), |h| h.new_tab(self.ivars().0));
         }
     }
 );
 
 impl Delegate {
     fn with_window(&self, f: impl FnOnce(&MacWindow)) {
-        callback((), |core| {
-            if let Ok(w) = core.window(self.ivars().0) {
-                f(&w.handle);
-            }
-        });
+        if let Some(w) = host(None, |h| h.window(self.ivars().0)) {
+            f(&w);
+        }
     }
 
     fn full_changed(&self, now: bool) {
@@ -164,11 +161,12 @@ impl Delegate {
                 return;
             };
             // AppKit is not done before this callback returns.
-            Mac::current().handle.post(move |_| {
-                if let Ok(w) = Mac::current().window(id) {
-                    w.handle.set_full(wanted);
+            let change = move || {
+                if let Some(w) = host(None, |h| h.window(id)) {
+                    w.set_full(wanted);
                 }
-            });
+            };
+            host((), |h| h.post(Box::new(change)));
         });
     }
 }
@@ -182,127 +180,6 @@ enum Full {
     Changing(bool),
     /// On the way to the first one, and to go on to the second.
     Then(bool, bool),
-}
-
-define_class!(
-    // SAFETY: the overrides keep to what NSView asks of them.
-    #[unsafe(super(NSView, NSResponder, NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "KrateContentView"]
-    #[ivars = Of]
-    /// Holds the webviews, and draws and moves the dividers between them.
-    pub struct Content;
-
-    impl Content {
-        /// Counts from the top, like the layout.
-        #[unsafe(method(isFlipped))]
-        fn is_flipped(&self) -> bool {
-            true
-        }
-
-        #[unsafe(method(setFrameSize:))]
-        fn set_frame_size(&self, size: NSSize) {
-            // SAFETY: the same method of NSView.
-            unsafe { msg_send![super(self), setFrameSize: size] }
-            callback((), |core| {
-                core.resized(self.ivars().0);
-                if let Ok(w) = core.window(self.ivars().0) {
-                    w.handle.place_lights();
-                }
-            });
-        }
-
-        #[unsafe(method(drawRect:))]
-        fn draw(&self, _: NSRect) {
-            callback((), |core| {
-                NSColor::separatorColor().set();
-                for (_, r) in core.dividers(self.ivars().0) {
-                    NSRectFill(native_rect(r));
-                }
-            });
-        }
-
-        /// A thin divider can also be grabbed a little beside it, where the
-        /// webviews are.
-        #[unsafe(method_id(hitTest:))]
-        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
-            if self.grabs(point) {
-                Some(Retained::into_super(self.retain_self()))
-            } else {
-                // SAFETY: the same method of NSView.
-                unsafe { msg_send![super(self), hitTest: point] }
-            }
-        }
-
-        #[unsafe(method(acceptsFirstMouse:))]
-        fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool {
-            true
-        }
-
-        #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, event: &NSEvent) {
-            let (x, y) = self.position(event);
-            callback(false, |core| core.grab_divider(self.ivars().0, x, y));
-        }
-
-        #[unsafe(method(mouseDragged:))]
-        fn mouse_dragged(&self, event: &NSEvent) {
-            let (x, y) = self.position(event);
-            callback(false, |core| core.drag_divider(self.ivars().0, x, y));
-        }
-
-        #[unsafe(method(mouseUp:))]
-        fn mouse_up(&self, _: &NSEvent) {
-            callback(false, |core| core.drop_divider(self.ivars().0));
-            if let Some(window) = self.window() {
-                window.invalidateCursorRectsForView(self);
-            }
-        }
-
-        #[unsafe(method(resetCursorRects))]
-        fn reset_cursor_rects(&self) {
-            callback((), |core| {
-                let slop = f64::from(Mac::SLOP);
-                for (axis, r) in core.dividers(self.ivars().0) {
-                    #[allow(deprecated)]
-                    let cursor = match axis {
-                        Axis::Horizontal => NSCursor::resizeLeftRightCursor(),
-                        Axis::Vertical => NSCursor::resizeUpDownCursor(),
-                    };
-                    let mut r = native_rect(r);
-                    r.origin.x -= slop;
-                    r.origin.y -= slop;
-                    r.size.width += 2.0 * slop;
-                    r.size.height += 2.0 * slop;
-                    self.addCursorRect_cursor(r, &cursor);
-                }
-            });
-        }
-    }
-);
-
-impl Content {
-    /// Whether there is a divider at a point of the view around this one.
-    fn grabs(&self, point: NSPoint) -> bool {
-        // SAFETY: the superview lives while its child is asked.
-        let from = unsafe { self.superview() };
-        let p = self.convertPoint_fromView(point, from.as_deref());
-        callback(false, |core| {
-            let at = core.divider_at(self.ivars().0, p.x as i32, p.y as i32);
-            at.is_some()
-        })
-    }
-
-    fn position(&self, event: &NSEvent) -> (i32, i32) {
-        let p = self.convertPoint_fromView(event.locationInWindow(), None);
-        (p.x as i32, p.y as i32)
-    }
-
-    fn retain_self(&self) -> Retained<Self> {
-        // SAFETY: the object is alive, as it is borrowed.
-        unsafe { Retained::retain(std::ptr::from_ref(self).cast_mut()) }
-            .expect("a borrowed object is not null")
-    }
 }
 
 pub fn native_rect(r: Rect) -> NSRect {
@@ -333,9 +210,9 @@ pub struct MacWindow {
     pub frame: Retained<Frame>,
     /// The window does not hold on to it.
     _delegate: Retained<Delegate>,
-    pub content: Retained<Content>,
+    pub content: Retained<NSView>,
     pub resizable: bool,
-    offscreen: bool,
+    pub(super) offscreen: bool,
     full: Cell<Full>,
     /// The material behind the content.
     pub effect: RefCell<Option<Retained<NSVisualEffectView>>>,
@@ -351,7 +228,19 @@ pub fn main_height(mtm: MainThreadMarker) -> f64 {
 }
 
 impl MacWindow {
-    pub fn new(mtm: MainThreadMarker, id: WindowRef, o: &WindowOptions, look: &Look) -> Self {
+    /// Where the content of a window is before it has a place.
+    pub fn first_rect(o: &WindowOptions) -> NSRect {
+        let size = NSSize::new(o.width.max(1).into(), o.height.max(1).into());
+        NSRect::new(NSPoint::ZERO, size)
+    }
+
+    pub fn new(
+        mtm: MainThreadMarker,
+        id: WindowRef,
+        o: &WindowOptions,
+        look: &Look,
+        content: Retained<NSView>,
+    ) -> Self {
         let mut style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable;
@@ -365,21 +254,17 @@ impl MacWindow {
         } else {
             chrome::styled(style, look.title_bar)
         };
-        let size = NSSize::new(o.width.max(1).into(), o.height.max(1).into());
-        let rect = NSRect::new(NSPoint::ZERO, size);
         // SAFETY: the designated initializers with their own types.
-        let (frame, content, delegate): (Retained<Frame>, Retained<Content>, Retained<Delegate>) = unsafe {
-            let content = Content::alloc(mtm).set_ivars(Of(id));
+        let (frame, delegate): (Retained<Frame>, Retained<Delegate>) = unsafe {
             let delegate = Delegate::alloc(mtm).set_ivars(Of(id));
             (
                 msg_send![
                     Frame::alloc(mtm),
-                    initWithContentRect: rect,
+                    initWithContentRect: Self::first_rect(o),
                     styleMask: style,
                     backing: NSBackingStoreType::Buffered,
                     defer: false,
                 ],
-                msg_send![super(content), initWithFrame: rect],
                 msg_send![super(delegate), init],
             )
         };
@@ -426,24 +311,6 @@ impl MacWindow {
 
     pub fn close(&self) {
         self.frame.close();
-    }
-
-    pub fn add(&self, web: &WKWebView) {
-        // WebKit takes a window on no screen for one that is covered, and
-        // stops the animation frames of its page.
-        // SAFETY: the private setter takes one BOOL and is only sent where it
-        // exists.
-        unsafe {
-            if self.offscreen && web.respondsToSelector(sel!(_setWindowOcclusionDetectionEnabled:))
-            {
-                let () = msg_send![web, _setWindowOcclusionDetectionEnabled: false];
-            }
-        }
-        self.content.addSubview(web);
-    }
-
-    pub fn focus(&self, web: &WKWebView) {
-        self.frame.makeFirstResponder(Some(web));
     }
 
     pub fn repaint(&self) {

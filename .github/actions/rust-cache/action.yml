@@ -1,7 +1,7 @@
 name: Shared Rust cache
 description: >-
   Compiled crates come from one bucket (sccache on Cloudflare R2) that every
-  job, branch and pull request reads and only pushes to rust write. The keys go
+  job, branch and pull request reads and only pushes to dev write. The keys go
   to the sccache server alone: no later step, test or package sees them. A pull
   request from a fork has no keys and keeps a cache of its own. Release builds
   do not use this action.
@@ -12,7 +12,7 @@ inputs:
   endpoint:
     description: The CI_CACHE_ENDPOINT secret.
   key-id:
-    description: The id of the key, the one that writes only on pushes to rust.
+    description: The id of the key, the one that writes only on pushes to dev.
   secret:
     description: Its secret.
   write:

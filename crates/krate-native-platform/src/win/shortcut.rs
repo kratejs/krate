@@ -2,14 +2,13 @@
 //! window.
 
 use std::cell::RefCell;
-use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
 };
 
-use super::{MESSAGES, Win, callback};
+use super::desk::{Desk, callback, messages};
 use crate::hotkey::{HotKeys, windows_key};
 use crate::shortcut::Shortcut;
 use crate::{Error, Event, Result};
@@ -18,10 +17,10 @@ use crate::{Error, Event, Result};
 pub struct Keys(RefCell<HotKeys<()>>);
 
 fn window() -> Option<HWND> {
-    Some(HWND(MESSAGES.load(Ordering::Acquire) as *mut _))
+    Some(messages())
 }
 
-impl Win {
+impl Desk {
     pub fn add_shortcut(&self, name: &str, keys: &Shortcut) -> Result<()> {
         let key = windows_key(&keys.key)
             .ok_or_else(|| Error::failed(format!("unknown shortcut key {:?}", keys.key)))?;
@@ -75,11 +74,11 @@ fn release(keys: impl IntoIterator<Item = (u32, ())>) {
 
 /// The message window got `WM_HOTKEY`.
 pub fn pressed(number: usize) {
-    callback((), |core| {
+    callback((), |desk| {
         let number = u32::try_from(number).unwrap_or(0);
-        let name = core.native.shortcuts.0.borrow().name(number);
+        let name = desk.shortcuts.0.borrow().name(number);
         if let Some(id) = name {
-            core.emit(Event::Shortcut { id });
+            desk.hears.event(Event::Shortcut { id });
         }
     });
 }

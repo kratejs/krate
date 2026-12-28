@@ -10,11 +10,11 @@ on:
     branches:
       - main
       - dev
-      - rust
+      - 'integration/native-*'
   workflow_dispatch:
 
-# A new commit cancels the run in progress of a pull request or of dev and
-# rust, so a burst of merges runs CI once, on the latest commit. Pushes to
+# A new commit cancels the run in progress of a pull request or of dev,
+# so a burst of merges runs CI once, on the latest commit. Pushes to
 # main and manual runs are never cancelled.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')) && 'latest' || github.sha }}
@@ -27,8 +27,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"
-  # Only what landed on rust fills the shared cache of compiled crates.
-  CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/rust' }}
+  # Only what landed on dev fills the shared cache of compiled crates.
+  CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
   # The smoke tests pack the compiler and install it: no symbols, small files.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: symbols
@@ -79,16 +79,16 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Enable pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 11.9.0
           run_install: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: pnpm
@@ -130,6 +130,31 @@ jobs:
       - name: JS unit tests (Vitest)
         run: pnpm run test:js
 
+  # Rust CI covers dev. Keep the standalone styling check for rehearsal refs.
+  native-styling:
+    if: startsWith(github.ref, 'refs/heads/integration/native-')
+    name: Native styling (macOS)
+    # Use the same Intel pool as install-smoke to avoid arm64 queue timeouts.
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          bucket: ${{ secrets.CI_CACHE_BUCKET }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          key-id: ${{ secrets.CI_CACHE_READ_KEY_ID }}
+          secret: ${{ secrets.CI_CACHE_READ_SECRET }}
+          key: native-styling
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check native styling regressions
+        run: >-
+          cargo test --locked -p krate-doc --test it --
+          chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
+
   # Installs the packed packages with npm and runs the installed compiler. It
   # needs a version nothing on npm has, as at release time. macOS and Windows
   # matter here: the exec bit, the .exe path, .cmd shims and spaces in paths
@@ -144,7 +169,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-26.04
+          # Match release.yml so the native shell links against glibc 2.35.
+          - os: ubuntu-22.04
             platform: core-linux-x64
           # The arm64 runners are scarce; the release packs and signs that
           # package on whichever Mac is free.
@@ -156,7 +182,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Icons without the network
         uses: ./.github/actions/icons
@@ -174,13 +200,13 @@ jobs:
           key: install-smoke
 
       - name: Enable pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 11.9.0
           run_install: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: pnpm
@@ -207,7 +233,24 @@ jobs:
         run: node --test scripts/ci-scope.test.mjs scripts/smoke-helpers.test.mjs scripts/smoke-cleanup.test.mjs scripts/release-scripts.test.mjs scripts/release-ci-gate.test.mjs scripts/release-macos.test.mjs scripts/release-page.test.mjs scripts/go-module-tag.test.mjs scripts/platform-links.test.mjs
 
       - name: Install and run the packages
-        run: node scripts/smoke-install.mjs
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y \
+              libwebkit2gtk-4.1-0 libxkbcommon-x11-0 libx11-xcb1 libxi6 libxcursor1 dbus-daemon \
+              xvfb xauth openbox xdotool imagemagick fonts-noto-color-emoji'
+            export KRATE_SMOKE_SHOTS="$PWD/installed-shots"
+            crates/krate-native-platform/tests/on-display.sh dbus-run-session -- node scripts/smoke-install.mjs
+          else
+            node scripts/smoke-install.mjs
+          fi
+
+      - name: Save the installed app windows and backend traces
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-note-${{ matrix.platform }}
+          path: installed-shots
+          if-no-files-found: error
 
       - name: Build and release a desktop app with the packed programs
         run: node scripts/rust-native-smoke.mjs dist-platform/${{ matrix.platform }}/bin/krate${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -227,7 +270,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Icons without the network
         uses: ./.github/actions/icons
@@ -251,13 +294,13 @@ jobs:
           key: install-smoke-musl
 
       - name: Enable pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v5
         with:
           version: 11.9.0
           run_install: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: pnpm

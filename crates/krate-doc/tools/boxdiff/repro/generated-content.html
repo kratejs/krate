@@ -1,0 +1,19 @@
+<!doctype html><html><head><style>
+body{margin:0;font:16px/24px sans-serif}
+#a::before{content:"before ";color:#c00}
+#a::after{content:" after"}
+#b::before{content:attr(data-label) ": "}
+#c::after{content:"";display:block;height:10px;background:#09c}
+#d::before{content:"x";display:inline-block;width:30px;padding:0 4px;background:#eee}
+#e{counter-reset:n}
+#e li{list-style:none;counter-increment:n}
+#e li::before{content:counter(n) ". "}
+q::before{content:open-quote}q::after{content:close-quote}
+</style></head><body>
+<p><span id=a>text</span> <span id=a2>next</span></p>
+<p><span id=b data-label="Name">value</span> <span id=b2>next</span></p>
+<div id=c>block</div>
+<p><span id=d>inline</span> <span id=d2>next</span></p>
+<ol id=e><li id=e1>one</li><li id=e2><span id=e2s>two</span></li></ol>
+<p><q id=q>quoted</q> <span id=q2>next</span></p>
+</body></html>

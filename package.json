@@ -34,7 +34,7 @@
     "check:matrix": "node scripts/check-compat-matrix.mjs && node scripts/sync-compat-matrix.mjs --check",
     "check:roadmap": "node scripts/check-roadmap.mjs",
     "dev": "cd packages/compiler && go run ./cmd/krate dev ../../examples",
-    "lint": "oxlint --deny-warnings",
+    "lint": "node scripts/lint-prelude.mjs && oxlint --deny-warnings --ignore-pattern=crates/krate-script/src/js/",
     "test": "pnpm sync:docs && pnpm test:js && cd packages/compiler && go test ./...",
     "test:collections": "node scripts/collection-control.mjs",
     "test:standalone": "node scripts/standalone-control.mjs",

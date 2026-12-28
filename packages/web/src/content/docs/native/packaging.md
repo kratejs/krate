@@ -152,6 +152,8 @@ needs no compressed sizes.
 
 The app shows its pages with Microsoft's Evergreen WebView2 Runtime. Windows 11
 and current Windows 10 machines with Edge have it; an older Windows 10 may not.
+An app with the [native renderer](/docs/native/renderer/) needs no runtime, and its
+installer does nothing of this, whatever the setting says.
 `native.bundle.windows.webview2` says what the NSIS installer does about that:
 
 | Value | The installer |
@@ -213,8 +215,9 @@ The `.deb` installs a single executable to `/usr/bin/<name>`. With files beside 
 `/usr/share/mime/packages/<appId>.xml` for the file types), the AppStream metainfo
 that software centers show, hicolor icons and an
 `md5sums` file. `Depends:` lists `libwebkit2gtk-4.1-0` and `libgtk-3-0`; the
-`.rpm` requires `webkit2gtk4.1` and `gtk3`. Check a `.deb` with
-`dpkg-deb --info` and `--contents`.
+`.rpm` requires `webkit2gtk4.1` and `gtk3`. An app with the
+[native renderer](/docs/native/renderer/#packages) depends on other libraries.
+Check a `.deb` with `dpkg-deb --info` and `--contents`.
 
 ## Universal apps and stores
 

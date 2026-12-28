@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use krate_native_embed::{Packer, exe, sha256};
+use krate_native_embed::{Archive, Packer, exe, sha256};
+use krate_shell::AppFiles;
 
 use super::binary::{Shell, get, unless_busy};
 
@@ -148,4 +149,60 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
+}
+
+/// The library of compiled pages is loaded into the program: what was unpacked
+/// is used only when it is the program's own and nobody else could put
+/// another file there.
+#[test]
+fn the_library_of_compiled_pages_is_unpacked_and_checked() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let library = b"the library of this program".to_vec();
+    let shell = program(dir.path(), &[("logic/libapp.so", &library)]);
+    let archive = Archive::of_program(&shell).expect("read").expect("an app");
+    let files = AppFiles::Packed(archive, dir.path().to_owned());
+    let cache = dir.path().join("cache");
+    let manifest = r#"{"library":"libapp.so"}"#;
+    let unpack = || {
+        files
+            .logic_library(manifest, || Some(cache.clone()))
+            .expect("named")
+    };
+    let (path, hash) = unpack().expect("unpacked");
+    assert!(path.starts_with(&cache));
+    assert_eq!(hash.as_deref(), Some(sha256(&library).as_str()));
+    assert_eq!(std::fs::read(&path).expect("there"), library);
+
+    // Another file of the same name is not used again.
+    std::fs::remove_file(&path).expect("removed");
+    std::fs::write(&path, b"somebody else's code").expect("swapped");
+    assert_eq!(unpack().expect("unpacked").0, path);
+    assert_eq!(std::fs::read(&path).expect("there"), library);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).expect("there").permissions().mode() & 0o777;
+        // A link to a file with the right bytes could name other bytes later.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, &library).expect("written");
+        std::fs::remove_file(&path).expect("removed");
+        std::os::unix::fs::symlink(&elsewhere, &path).expect("linked");
+        unpack().expect("unpacked");
+        assert!(std::fs::symlink_metadata(&path).expect("there").is_file());
+        // A directory that was opened to others is closed again.
+        let holds = path.parent().expect("a directory");
+        std::fs::set_permissions(holds, PermissionsExt::from_mode(0o777)).expect("opened");
+        unpack().expect("unpacked");
+        assert_eq!(mode(holds), 0o700);
+        // And one above the cache that anybody can rename in is refused.
+        std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o777)).expect("opened");
+        let refused = unpack().expect_err("refused");
+        assert!(refused.contains("other users can change"), "{refused}");
+        std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o700)).expect("closed");
+    }
+
+    // A name that leaves the directory names no library.
+    let out = r#"{"library":"../libapp.so"}"#;
+    assert!(files.logic_library(out, || Some(cache.clone())).is_none());
 }

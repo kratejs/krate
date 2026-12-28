@@ -15,9 +15,9 @@ use crate::cli::{
 use crate::{notify, versions};
 
 /// Finds shells for all systems.
-pub fn shells(asked: &str) -> Shells {
+pub fn shells(asked: &str, config: &krate_config::Config) -> Shells {
     Shells {
-        lookup: Lookup::of_process(asked),
+        lookup: Lookup::for_app(asked, config),
         registry: versions::registry(),
         version: VERSION.into(),
         cache: notify::cache_dir(),
@@ -27,7 +27,7 @@ pub fn shells(asked: &str) -> Shells {
 pub fn run(cli: &Cli, project: Project, targets: Vec<Target>) -> ExitCode {
     let flags = &cli.flags.native;
     let root = project.builder().root;
-    let shells = shells(&flags.shell);
+    let shells = shells(&flags.shell, &project.config);
     let release = Release {
         out: Build::new(&root, &flags.out).out,
         targets,

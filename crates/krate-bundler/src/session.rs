@@ -513,6 +513,7 @@ mod tests {
             imports: own(imports),
             dynamic_imports: own(dynamic),
             modules: Vec::new(),
+            names: String::new(),
         }
     }
 

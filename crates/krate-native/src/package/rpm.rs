@@ -10,6 +10,7 @@ use std::io::{self, Write as _};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
+use krate_native_proto::libraries;
 use super::md5;
 use super::meta::{Meta, one_line};
 use super::tree::{Entry, Tree, seconds};
@@ -190,16 +191,23 @@ pub fn write(m: &Meta, of: &str, tree: &Tree) -> io::Result<Vec<u8>> {
     let dir_of = |f: &File<'_>| number(dirs.binary_search(&split(f).0).unwrap_or(0));
     let size: usize = files.iter().map(|f| f.data.len()).sum();
     // rpm refuses to install a package that needs what it does not know.
+    // The native renderer names its libraries as they are loaded, which every
+    // distribution provides under these names.
+    let libraries: Vec<String> = if m.app.renderer == "native" {
+        let each = libraries::RENDERER.iter();
+        each.map(|l| format!("{}()(64bit)", l.soname)).collect()
+    } else {
+        vec!["webkit2gtk4.1".into(), "gtk3".into()]
+    };
+    let libraries = libraries.iter().map(|l| (&**l, "", 0));
     let needs = [
-        ("webkit2gtk4.1", "", 0),
-        ("gtk3", "", 0),
         ("rpmlib(CompressedFileNames)", "3.0.4-1", 0x0100_000a),
         ("rpmlib(PayloadFilesHavePrefix)", "4.0-1", 0x0100_000a),
         ("rpmlib(FileDigests)", "4.6.0-1", 0x0100_000a),
         ("rpmlib(TildeInVersions)", "4.10.0-1", 0x0100_000a),
     ];
-    let needs: Vec<_> = needs
-        .into_iter()
+    let needs: Vec<_> = libraries
+        .chain(needs)
         .filter(|(n, ..)| !n.contains("Tilde") || version.contains('~'))
         .collect();
     let release = format!("{version}-1");

@@ -4,6 +4,7 @@
 
 pub mod bundle;
 pub mod debug;
+pub mod inspect;
 pub mod shell;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,7 @@ use krate_config::Config;
 use krate_dev::feed::{Event, Mark};
 use krate_dev::hub::Hub;
 use krate_dev::watch::Batch;
-use krate_diag::Diagnostic;
+use krate_diag::{Diagnostic, Severity};
 use krate_native_proto::manifest::Manifest;
 
 use self::shell::Shell;
@@ -27,7 +28,7 @@ use crate::app::manifest::GoBinary;
 use crate::app::{self, Build};
 use crate::host::{CLIENT, OPON};
 use crate::project::{is_compiled, is_go, is_rust, is_script};
-use crate::{Before, Code, Project, runtime};
+use crate::{Before, Code, Project, runtime, webless};
 
 const RELOAD: Duration = Duration::from_secs(30);
 /// A Go host may have to leave first.
@@ -122,6 +123,22 @@ fn named(first: GoBinary, builds: usize, compile: bool) -> GoBinary {
     }
 }
 
+/// The warnings of [`webless`] for an app with the native renderer, or
+/// everything it found when a use cannot work.
+fn engine_uses(project: &Project<'_>, code: &Code) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+    let native = app::effective(project.config);
+    if !webless::wanted(&native) {
+        return Ok(Vec::new());
+    }
+    let os = app::Target::default().os;
+    let found = webless::check(project, &native, &code.placement, &os);
+    if found.iter().any(|d| d.severity == Severity::Error) {
+        Err(found)
+    } else {
+        Ok(found)
+    }
+}
+
 impl Dev {
     /// Builds everything but the UI. Gives the remarks of the build too.
     pub fn start(
@@ -138,11 +155,13 @@ impl Dev {
         std::fs::create_dir_all(dir.join("dist"))
             .and_then(|()| app::clean(&dir))
             .map_err(|e| app::io_error("cleaning the app directory", &e))?;
+        let mut found = engine_uses(&project, &code)?;
         let programs = [GoBinary::default(), GoBinary::rust()];
         let (manifest, notes) = app::build_without_ui(&project, &code, &build, programs)?;
         let overlays = app::prepare(builder, &dir);
         overlays.set(code.host.overlays.clone());
-        let warnings = code.host.warnings.clone();
+        let mut warnings = code.host.warnings.clone();
+        warnings.append(&mut found);
         let state = State {
             manifest,
             scripts: scripts(&code),
@@ -250,6 +269,8 @@ impl Dev {
             rust: (!state.stale.rust).then_some(&state.code),
         };
         let code = Code::read(&project, &RolldownBundler, self.build.verbose, last)?;
+        // A new use that cannot work shows as an error of the edit.
+        engine_uses(&project, &code)?;
         let (scripts, glue) = (scripts(&code), glue(&code));
         let reload = scripts != state.scripts || state.reload;
         let compile =

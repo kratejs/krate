@@ -329,7 +329,8 @@ async fn generate_once(
             Some(ScriptForm::CommonJs) => OutputFormat::Cjs,
             _ => OutputFormat::Esm,
         }),
-        sourcemap: req.script.as_ref().map(|_| rolldown::SourceMapType::Hidden),
+        sourcemap: (req.script.is_some() || crate::names::dir().is_some())
+            .then_some(rolldown::SourceMapType::Hidden),
         banner: req
             .script
             .as_ref()
@@ -424,6 +425,18 @@ async fn generate_once(
         .unwrap_or_default();
     let mut builtins = BTreeSet::new();
     let mut env_reads: BTreeMap<String, BTreeSet<String>> = Default::default();
+    // Hidden source maps are inputs to name extraction. Use Rolldown's
+    // filenames so server chunks and custom extensions are covered too.
+    let mut private_maps = BTreeSet::new();
+    if req.script.is_none() {
+        for asset in &out.assets {
+            if let Output::Chunk(chunk) = asset
+                && let Some(name) = &chunk.sourcemap_filename
+            {
+                private_maps.insert(name.clone());
+            }
+        }
+    }
     for o in out.assets {
         match o {
             Output::Chunk(c) => {
@@ -461,6 +474,10 @@ async fn generate_once(
                     }
                 };
                 let path = c.filename.to_string();
+                let names = match &c.map {
+                    Some(map) if req.script.is_none() => crate::names::names(&c.code, map),
+                    _ => String::new(),
+                };
                 let imports: Vec<String> = c.imports.iter().map(ToString::to_string).collect();
                 let dynamic_imports: Vec<String> =
                     c.dynamic_imports.iter().map(ToString::to_string).collect();
@@ -475,8 +492,10 @@ async fn generate_once(
                     imports,
                     dynamic_imports,
                     modules,
+                    names,
                 });
             }
+            Output::Asset(a) if private_maps.contains(a.filename.as_str()) => {}
             Output::Asset(a) => files.push(OutputFile {
                 path: a.filename.to_string(),
                 contents: a.source.as_bytes().to_vec(),
@@ -484,6 +503,7 @@ async fn generate_once(
                 imports: Vec::new(),
                 dynamic_imports: Vec::new(),
                 modules: a.original_file_names.clone(),
+                names: String::new(),
             }),
         }
     }

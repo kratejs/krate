@@ -127,3 +127,33 @@ fn broken_host_code_leaves_the_last_one() {
     assert_eq!(run.bundle(), before);
     assert!(run.edit("src/pages/index.tsx", PAGE).is_ok());
 }
+
+/// The lines of the inspector become commands of the control channel.
+#[test]
+fn commands_of_the_inspector() {
+    use krate_native::dev::inspect::{Ask, Inspector};
+    let mut inspector = Inspector::default();
+    let Ask::Text(command) = inspector.read("inspect  .a > b[title=\"x y\"] ") else {
+        panic!("a query");
+    };
+    // One line, whatever the script has, and the selector as a literal.
+    assert!(command.starts_with("query @json \"") && !command.contains('\n'));
+    let script: String =
+        serde_json::from_str(&command["query @json ".len()..]).expect("a JSON string");
+    assert!(
+        script.contains(r#"find(".a > b[title=\"x y\"]")"#),
+        "{script}"
+    );
+    assert!(matches!(inspector.read("view w2"), Ask::Say(_)));
+    let Ask::Text(command) = inspector.read("tree") else {
+        panic!("a query");
+    };
+    assert!(command.starts_with("query-in w2 @json "), "{command}");
+    assert_eq!(inspector.read("views"), Ask::Raw("views".into()));
+    for unknown in ["inspect", "frob"] {
+        let Ask::Say(said) = inspector.read(unknown) else {
+            panic!("{unknown}");
+        };
+        assert!(said.contains("type help"), "{said}");
+    }
+}

@@ -78,6 +78,16 @@ fn version() -> String {
     String::new()
 }
 
+/// The language the user interface is in, as browsers choose it.
+pub fn ui_locale() -> Option<String> {
+    if cfg!(any(target_os = "macos", windows)) {
+        return locale();
+    }
+    ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+}
+
 #[cfg(windows)]
 fn locale() -> Option<String> {
     let mut name = [0u16; windows::Win32::System::SystemServices::LOCALE_NAME_MAX_LENGTH as usize];

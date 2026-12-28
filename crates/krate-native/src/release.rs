@@ -39,6 +39,8 @@ use crate::{Project, runtime};
 /// The directory of the programs beside the app.
 const HOST: &str = "host";
 const NO_SHELL: &str = "KR7215";
+/// The app needs the shell with the native renderer.
+const NO_NATIVE_SHELL: &str = "KR7323";
 
 /// Finds the shell for a target with what the app needs of it.
 pub type FindShell<'f> = &'f dyn Fn(&Target, Parts) -> Result<PathBuf, String>;
@@ -179,11 +181,16 @@ impl Making<'_> {
     fn target(&self, target: &Target, parts: Parts) -> Result<(Made, Vec<String>)> {
         let (os, arch) = (&target.os, &target.arch);
         let shell = (self.release.shell)(target, parts).map_err(|why| {
+            let (code, name) = if self.native.renderer == "native" {
+                (NO_NATIVE_SHELL, "krate-shell-native")
+            } else {
+                (NO_SHELL, "krate-shell")
+            };
             let hint =
-                format!("pass --shell <path>, or set KRATE_SHELL to a krate-shell for {os}/{arch}");
+                format!("pass --shell <path>, or set KRATE_SHELL to a {name} for {os}/{arch}");
             vec![
                 Diagnostic::error(format!("no shell to build the app for {os}/{arch}: {why}"))
-                    .with_code(NO_SHELL)
+                    .with_code(code)
                     .with_hint(hint),
             ]
         })?;
@@ -221,9 +228,10 @@ impl Making<'_> {
         let go = self.go(target, &build.out, &mut manifest)?;
         let rust = self.rust(target, &build.out, &mut manifest)?;
         let programs: Vec<(String, Vec<u8>)> = go.into_iter().chain(rust).collect();
+        let logic = self.logic(&build)?;
 
         let archive = self
-            .archive(&manifest, &programs)
+            .archive(&manifest, &programs, logic.as_deref())
             .map_err(|e| io_error("packing the app", &e))?;
         let program = dir.join(target.program(&file_safe(&manifest.product_name)));
         let made = std::fs::read(&shell)
@@ -250,6 +258,21 @@ impl Making<'_> {
             size,
         };
         Ok((made, beside))
+    }
+
+    /// Compiles the page scripts for a target of the native renderer, and gives
+    /// the directory with them.
+    fn logic(&self, build: &Build) -> Result<Option<PathBuf>> {
+        if self.native.renderer != "native" {
+            return Ok(None);
+        }
+        let root = self.project.root;
+        let scripts =
+            crate::logic::Scripts::of(root, self.native, &self.app.dir, &build.out, build);
+        for note in scripts.build()? {
+            krate_diag::outln!("  ! {note}");
+        }
+        Ok(Some(build.out.clone()))
     }
 
     /// Compiles the host children into the directory of the target.
@@ -339,6 +362,7 @@ impl Making<'_> {
         &self,
         manifest: &Manifest,
         programs: &[(String, Vec<u8>)],
+        logic: Option<&Path>,
     ) -> std::io::Result<Vec<u8>> {
         let mut pack = Packer::default();
         let json = serde_json::to_string_pretty(manifest)? + "\n";
@@ -359,6 +383,9 @@ impl Making<'_> {
             if wanted {
                 pack.add(&name, &std::fs::read(self.app.dir.join(&name))?)?;
             }
+        }
+        if let Some(made) = logic {
+            crate::logic::add(made, &mut pack)?;
         }
         pack.finish()
     }

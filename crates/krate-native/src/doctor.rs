@@ -2,6 +2,7 @@
 //! needs. The checks see the machine through [`Machine`], so that tests can
 //! give them another one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -62,6 +63,8 @@ pub struct Needs {
     pub linux: Vec<String>,
     /// `native.bundle.windows.installer`.
     pub windows: String,
+    /// `native.renderer`, when it is not the webview.
+    pub renderer: String,
 }
 
 impl Needs {
@@ -80,6 +83,9 @@ impl Needs {
             islands,
             linux: native.bundle.linux.formats.clone(),
             windows: native.bundle.windows.installer.clone(),
+            renderer: Some(native.renderer)
+                .filter(|r| r != "webview")
+                .unwrap_or_default(),
         }
     }
 }
@@ -92,6 +98,15 @@ pub struct ShellReport {
     pub os: String,
     pub arch: String,
     pub os_version: String,
+    pub webview: Webview,
+    pub display: Display,
+    /// What the shell can draw pages with next to the webview.
+    pub renderers: BTreeMap<String, RendererReport>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RendererReport {
     pub webview: Webview,
     pub display: Display,
 }
@@ -324,7 +339,23 @@ impl Checker<'_> {
             let why = format!("the shell is built for {of}/{on}, this machine is {os}/{arch}");
             self.add("shell", "krate-shell target", Status::Warn, why, "");
         }
-        self.webview(report);
+        let wanted = &self.needs.renderer;
+        if wanted.is_empty() {
+            return self.webview(report);
+        }
+        // This app needs no webview.
+        match report.renderers.get(wanted).cloned() {
+            Some(RendererReport { webview, display }) => self.webview(ShellReport {
+                webview,
+                display,
+                ..report
+            }),
+            None => {
+                let why = format!("this krate-shell has no {wanted} renderer");
+                let hint = "take krate-shell-native, or --renderer webview";
+                self.add("webview", "renderer", Status::Fail, why, hint);
+            }
+        }
     }
 
     fn webview(&mut self, report: ShellReport) {

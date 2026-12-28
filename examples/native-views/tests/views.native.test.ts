@@ -37,6 +37,15 @@ test("each view is its own page", async () => {
   assert.match(await main.text("#loaded"), /sidebar \d+x\d+/);
 });
 
+test("the log receives the sidebar selection once with its source", async () => {
+  const log = app.page("log");
+  await app.page("main").waitFor(() => document.getElementById("loaded")?.textContent?.includes("log"));
+  await app.page("sidebar").click("li:nth-child(2) button");
+  await log.waitFor(() => document.getElementById("lines")?.textContent?.includes("picked"));
+  const picks = (await log.text("#lines")).split("\n").filter((line) => line.includes("picked"));
+  assert.deepEqual(picks, ["sidebar: picked Drafts"]);
+});
+
 test("a menu event reaches the page that listens for it", async () => {
   // Send the sidebar view to the route that listens, then fire the event.
   const view = app.page("sidebar");

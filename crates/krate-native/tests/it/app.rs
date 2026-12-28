@@ -12,7 +12,7 @@ use crate::common::{Files, files, places};
 
 /// Links the packages of this repository into a project. None where they are
 /// not built, which CI does not allow.
-fn with_packages(f: Files) -> Option<Files> {
+pub(crate) fn with_packages(f: Files) -> Option<Files> {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let there = |name: &str| packages.join(name).join("dist").is_dir();
     if !(there("runtime") && there("app")) {
@@ -81,7 +81,7 @@ pub fn project(change: impl FnOnce(&mut NativeConfig)) -> Option<Files> {
     with_packages(f.with(|c| c.native = Some(native)))
 }
 
-fn make(f: &Files, options: &Build) -> Result<App, Vec<krate_diag::Diagnostic>> {
+pub(crate) fn make(f: &Files, options: &Build) -> Result<App, Vec<krate_diag::Diagnostic>> {
     build(Builder::for_project(f.root(), f.config.clone()), options)
 }
 
@@ -91,7 +91,7 @@ fn read(app: &App) -> Manifest {
 }
 
 /// The scripts and pages of the UI as one text.
-fn ui(dir: &Path) -> String {
+pub(crate) fn ui(dir: &Path) -> String {
     let mut all = String::new();
     for entry in std::fs::read_dir(dir).expect("a directory").flatten() {
         let path = entry.path();
@@ -294,4 +294,24 @@ fn a_build_after_one_that_failed() {
     let left = std::fs::read_dir(&app.dir).expect("the app").flatten();
     let hidden = left.filter(|e| e.file_name().to_string_lossy().starts_with('.'));
     assert_eq!(hidden.count(), 0, "nothing of the failed one is left");
+}
+
+#[test]
+fn scripts_are_compiled_for_the_native_renderer_only() {
+    for renderer in ["webview", "native"] {
+        let Some(f) = project(|n| n.renderer = renderer.into()) else {
+            return;
+        };
+        let app = make(&f, &Build::new(f.root(), "")).unwrap_or_else(|e| panic!("{e:#?}"));
+        let scripts = std::fs::read_dir(app.dir.join("scripts"));
+        let count = scripts.map_or(0, Iterator::count);
+        assert_eq!(count > 0, renderer == "native", "{renderer}: {count}");
+        // An app that is developed compiles nothing ahead.
+        let build = Build {
+            develop: Some(Develop::default()),
+            ..Build::new(f.root(), "")
+        };
+        let app = make(&f, &build).unwrap_or_else(|e| panic!("{e:#?}"));
+        assert!(!app.dir.join("scripts").exists(), "{renderer}");
+    }
 }

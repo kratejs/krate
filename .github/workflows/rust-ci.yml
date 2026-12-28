@@ -6,10 +6,11 @@ name: Rust CI
 on:
   pull_request:
     branches:
-      - rust
+      - dev
   push:
     branches:
-      - rust
+      - dev
+      - 'integration/native-*'
   workflow_dispatch:
 
 concurrency:
@@ -26,8 +27,8 @@ env:
   # Line tables are enough for a backtrace; full debug info fills the disk. The
   # same in every job, so that they share compiled crates.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # Only what landed on rust fills the shared cache of compiled crates.
-  CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/rust' }}
+  # Only what landed on dev fills the shared cache of compiled crates.
+  CACHE_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
 
 jobs:
   # What this change can break, and whether a pull request passed with the same
@@ -463,6 +464,190 @@ jobs:
           name: rust-native-screen-${{ matrix.name }}
           path: shots
           if-no-files-found: ignore
+
+  # The windows of the native renderer, which draws pages without a webview. A job
+  # of its own because it builds Stylo. The test plays the user with events of the
+  # system, and the shell then runs a small app.
+  rust-native-renderer:
+    needs: [scope, rust-check]
+    if: needs.scope.outputs.native == 'true'
+    name: Rust native renderer (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 90 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux X11, os: ubuntu-24.04 }
+          - { name: macOS Intel, os: macos-26-intel }
+          - { name: macOS Apple silicon, os: macos-26 }
+          - { name: Windows, os: windows-latest, exe: .exe }
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      RUST_BACKTRACE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: ./.github/actions/rust-cache
+        with:
+          bucket: ${{ secrets.CI_CACHE_BUCKET }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          key-id: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_KEY_ID || secrets.CI_CACHE_READ_KEY_ID }}
+          secret: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_SECRET || secrets.CI_CACHE_READ_SECRET }}
+          write: ${{ env.CACHE_WRITE }}
+
+      - name: Set up Python for the styles of Stylo
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install X11, accessibility services and fonts
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y \
+            xvfb xauth openbox xdotool imagemagick libxkbcommon-x11-0 libxi6 libx11-xcb1 libxcursor1 \
+            at-spi2-core dbus-daemon locales fonts-dejavu-core fonts-liberation fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji'
+          sudo locale-gen en_US.UTF-8
+          registry=$(dpkg-query -L at-spi2-core | grep '/at-spi2-registryd$')
+          test -x "$registry"
+          echo "KRATE_ATSPI_REGISTRYD=$registry" >> "$GITHUB_ENV"
+
+      - name: Identify the renderer build
+        run: |
+          mkdir -p shots
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee shots/build.txt
+
+      # Keep this invocation separate so Cargo cannot enable QuickJS through the shell.
+      - name: Test the renderer without a script engine
+        run: |
+          bash scripts/ci-native-tests.sh engine-free 17 cargo test --locked -p krate-native-renderer --no-default-features --lib --
+          grep -Fxq 'script::engine_free_pages_keep_history_and_reject_scripts' shots/engine-free.passed
+
+      - name: Build the tests and the shell
+        run: |
+          cargo test --locked -p krate-soft -p krate-native-renderer --no-run
+          # The GUI invocation uses a different feature set. Keep its cold
+          # compilation outside the window interaction timeout.
+          cargo test --locked -p krate-soft --test it --no-run
+          cargo build --locked -p krate-native-shell
+
+      - name: Check native styling regressions
+        run: |
+          # Eleven cases only run on macOS.
+          minimum=98
+          if [ "$RUNNER_OS" = macOS ]; then minimum=109; fi
+          bash scripts/ci-native-tests.sh styling "$minimum" cargo test --locked -p krate-doc --test it -- \
+            chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
+
+      - name: Check compiled editing after idle and clipboard access
+        if: matrix.os == 'macos-26'
+        run: |
+          test "$RUNNER_ARCH" = ARM64
+          runner=crates/krate-script/tools/scriptdiff/editing/run.mjs
+          node "$runner" --emit "$RUNNER_TEMP/editing-scripts"
+          KRATE_EDITING_SCRIPTS="$RUNNER_TEMP/editing-scripts" cargo build --locked -p krate-native-renderer --example editing
+          node "$runner" --compiled --mac-shortcuts --check --bin target/debug/examples/editing \
+            --only 'checkbox with several states,write and read items,beforeinput of a paste,typing goes on after a blur,a removed field,mutation records,splitText and normalize,rich moving the caret,controls several,selection changes of the document move it,Shift and arrows with a selection' --out shots
+          node -e 'const ids = require("./shots/editing.json").map(r => r.id); console.log(ids.length, "editing cases", ids); require("node:assert")(new Set(ids).size >= 12)'
+
+      - name: Describe the machine
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          launchctl managername
+          system_profiler SPDisplaysDataType | head -30
+
+      - name: Run the tests without windows
+        run: cargo test --locked -p krate-soft -p krate-native-renderer --no-fail-fast
+
+      - name: Windows, pictures and input
+        if: ${{ !cancelled() }}
+        # The macOS test gives the icon service 25 minutes before the
+        # four-minute window watchdog starts.
+        timeout-minutes: ${{ runner.os == 'macOS' && 32 || 8 }}
+        env:
+          KRATE_NATIVE_GUI: "1"
+          KRATE_HOSTED_INTEL_MAC: ${{ matrix.os == 'macos-26-intel' }}
+          KRATE_SHOTS: ${{ github.workspace }}/shots
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display cargo test --locked -p krate-soft --test it | tee shots/windows.log
+          if grep -Fq 'incomplete: hosted Intel Dock' shots/windows.log; then
+            echo '::warning::Intel Mac reported both renderer visibility transitions but no minimize completion from the Dock. Verify on hardware (issue #173).'
+          fi
+          if grep -Fq 'skipped: full screen exit' shots/windows.log; then
+            echo '::warning::AppKit did not finish entering full screen on the Intel runner. Verify exit on a physical Intel Mac (issue #173).'
+          fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            grep -Fq 'ok: a page, a menu and a dialog on the bus of AT-SPI' shots/windows.log
+            grep -Fq 'ok: windows, input, surfaces, clipboard and drops on X11' shots/windows.log
+          else
+            grep -Fq 'ok: windows,' shots/windows.log
+          fi
+
+      - name: An app in the shell
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          display=
+          if [ "$RUNNER_OS" = Linux ]; then display=crates/krate-native-platform/tests/on-display.sh; fi
+          $display node crates/krate-native-shell/tests/app.mjs target/debug/krate-shell-native${{ matrix.exe }} shots | tee shots/app.log
+
+      - name: Take a picture of the screen
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        continue-on-error: true
+        run: |
+          mkdir -p shots
+          if [ "$RUNNER_OS" = macOS ]; then
+            screencapture -x shots/screen.png
+          else
+            powershell -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b = [System.Windows.Forms.SystemInformation]::VirtualScreen; \$i = New-Object System.Drawing.Bitmap \$b.Width, \$b.Height; [System.Drawing.Graphics]::FromImage(\$i).CopyFromScreen(\$b.Location, [System.Drawing.Point]::Empty, \$b.Size); \$i.Save('shots/screen.png')"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: rust-native-renderer-${{ matrix.os }}
+          path: shots
+          if-no-files-found: error
+
+  # The page scripts of a native app compiled on the machine of its developer:
+  # the runtime that krate carries, built with that system's cargo and linker.
+  rust-native-logic:
+    needs: [scope, rust-check]
+    if: needs.scope.outputs.native == 'true'
+    name: Rust compiled page scripts (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: macOS Intel, os: macos-26-intel }
+          - { name: macOS Apple silicon, os: macos-26 }
+          - { name: Windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the library of an app
+        run: |
+          cargo test -p krate-native-logic
+          cargo test -p krate-native --lib logic::
+          cargo test -p krate-native --test it logic:: -- --include-ignored --nocapture
 
   # The server side of a built site (API routes, actions, SSR, the deployed
   # server.mjs) under every Node version Krate supports.

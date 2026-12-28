@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use krate_native_proto::error::HostResult;
 use krate_native_proto::wire::Payload;
@@ -21,14 +21,15 @@ const KEEP: usize = 8;
 /// Hands every event to all open streams of one id. Publishing never blocks,
 /// so the main thread may do it.
 pub struct Topic {
-    live: broadcast::Sender<Payload>,
+    /// Made for the first listener: it takes 20 KB, and most topics have none.
+    live: OnceLock<broadcast::Sender<Payload>>,
     waiting: Mutex<VecDeque<Payload>>,
 }
 
 impl Topic {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            live: broadcast::channel(QUEUE).0,
+            live: OnceLock::new(),
             waiting: Mutex::default(),
         })
     }
@@ -36,13 +37,15 @@ impl Topic {
     pub fn publish<T: Serialize + ?Sized>(&self, event: &T) {
         if let Ok(event) = Payload::encode(event) {
             // Nobody listening is fine.
-            let _ = self.live.send(event);
+            if let Some(live) = self.live.get() {
+                let _ = live.send(event);
+            }
         }
     }
 
     /// How many listen now.
     pub fn listeners(&self) -> usize {
-        self.live.receiver_count()
+        self.live.get().map_or(0, broadcast::Sender::receiver_count)
     }
 
     /// Publishes an event that may come before any page can listen, such as
@@ -54,8 +57,8 @@ impl Topic {
         // Under the lock, so that a listener that comes right now gets the
         // event once: from here or from the channel.
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.live.receiver_count() > 0 {
-            let _ = self.live.send(event);
+        if let Some(live) = self.live.get().filter(|live| live.receiver_count() > 0) {
+            let _ = live.send(event);
             return;
         }
         if waiting.len() == KEEP {
@@ -66,7 +69,8 @@ impl Topic {
 
     fn listen(&self) -> (VecDeque<Payload>, broadcast::Receiver<Payload>) {
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        (std::mem::take(&mut *waiting), self.live.subscribe())
+        let live = self.live.get_or_init(|| broadcast::channel(QUEUE).0);
+        (std::mem::take(&mut *waiting), live.subscribe())
     }
 
     /// Sends every event from now on until the listener is gone.

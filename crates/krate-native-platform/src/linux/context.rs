@@ -119,6 +119,30 @@ struct Spelling {
 
 impl Spelling {
     /// # Safety
+    /// The menu must still own this spelling item.
+    unsafe fn suggestion(item: Ptr) -> String {
+        let api = api();
+        let w = &api.webkit;
+        // WebKitGTK 2.50 provides the label through the item's GtkAction.
+        // SAFETY: the item owns the action. Copy either label before returning.
+        unsafe {
+            if let Some(title) = w.webkit_context_menu_item_get_title {
+                return text(title(item));
+            }
+            if let (Some(action), Some(label)) = (
+                w.webkit_context_menu_item_get_action,
+                api.gtk.gtk_action_get_label,
+            ) {
+                let action = action(item);
+                if !action.is_null() {
+                    return text(label(action));
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// # Safety
     /// `menu` is a live `WebKitContextMenu`.
     unsafe fn read(menu: Ptr) -> Self {
         let w = &api().webkit;
@@ -132,7 +156,7 @@ impl Spelling {
                 match (w.webkit_context_menu_item_get_stock_action)(item) {
                     SPELLING_GUESS => {
                         out.wrong = true;
-                        let title = text((w.webkit_context_menu_item_get_title)(item));
+                        let title = Self::suggestion(item);
                         if !title.is_empty() {
                             out.suggestions.push(title);
                         }

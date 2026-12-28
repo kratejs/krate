@@ -254,6 +254,10 @@ pub struct OutputFile {
     pub dynamic_imports: Vec<String>,
     /// The source modules bundled into it (paths, and virtual ids).
     pub modules: Vec<String>,
+    /// Which functions of the runtime its functions are, when a native build
+    /// asked for that (`names.rs`).
+    #[serde(default)]
+    pub names: String,
 }
 
 /// The result of a bundling job.
@@ -333,6 +337,7 @@ mod tests {
             imports: Vec::new(),
             dynamic_imports: Vec::new(),
             modules: Vec::new(),
+            names: String::new(),
         };
         let text = file("const a = \"\u{e9}\\n\u{2028}\";\0".as_bytes());
         let json = serde_json::to_string(&text).unwrap();

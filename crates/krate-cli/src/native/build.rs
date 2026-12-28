@@ -52,7 +52,7 @@ pub fn run(cli: &Cli) -> ExitCode {
         ..Build::new(&root, &flags.out)
     };
     // A path that somebody gave is wrong before a long build and not after it.
-    let shell = Lookup::of_process(&flags.shell).find(&options.target);
+    let shell = Lookup::for_app(&flags.shell, &project.config).find(&options.target);
     if let (Err(why), false) = (&shell, flags.shell.is_empty() || flags.shell == "auto") {
         return fail("Error", why);
     }
@@ -105,7 +105,12 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
         Err(why) => {
             krate_diag::outln!("  {C_YELLOW}! {why}{C_RESET}");
-            krate_diag::outln!("  run it with: krate-shell {}", rel_path(&root, &app.dir));
+            let name = if app.manifest.renderer == "native" {
+                "krate-shell-native"
+            } else {
+                "krate-shell"
+            };
+            krate_diag::outln!("  run it with: {name} {}", rel_path(&root, &app.dir));
         }
     }
     ExitCode::SUCCESS

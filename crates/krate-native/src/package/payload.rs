@@ -135,12 +135,14 @@ impl Payload {
             out.push(inside);
             changed = true;
         }
-        if changed {
+        let logic = crate::logic::beside(archive, &mut beside).map_err(shown)?;
+        if changed || !logic.is_empty() {
             let mut pack = Packer::default();
             let json = serde_json::to_string_pretty(&app).map_err(|e| e.to_string())? + "\n";
             pack.add(MANIFEST_FILE, json.as_bytes()).map_err(shown)?;
             for name in archive.names() {
-                if name != MANIFEST_FILE && !out.iter().any(|o| o == name) {
+                let kept = !out.iter().any(|o| o == name) && !logic.contains(name);
+                if name != MANIFEST_FILE && kept {
                     let data = archive.read(name).map_err(shown)?;
                     pack.add(name, &data).map_err(shown)?;
                 }
@@ -203,7 +205,9 @@ impl Payload {
 
     /// Makes one app of those for the two processors of Macs: every program gets
     /// both, and everything else has to be the same.
-    fn merge(self, intel: &Self) -> Result<Self> {
+    fn merge(mut self, intel: &Self) -> Result<Self> {
+        let mut other_side = intel.beside.clone();
+        crate::logic::only_of_both(&mut self.beside, &mut other_side);
         let differ = |at: &str, message: String| {
             let hint = "build both architectures from the same sources";
             problem(DIFFER, at, message, hint)
@@ -215,7 +219,7 @@ impl Payload {
             exe::join(&[a, b]).map_err(|e| differ(at, e))
         };
         let mut beside = Tree::default();
-        let (arm, other) = (self.beside.all(), intel.beside.all());
+        let (arm, other) = (self.beside.all(), other_side.all());
         for (names, there, side) in [(&arm, &other, "amd64"), (&other, &arm, "arm64")] {
             if let Some(name) = names.keys().find(|n| !there.contains_key(*n)) {
                 return Err(differ(

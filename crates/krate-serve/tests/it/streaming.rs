@@ -11,6 +11,7 @@ use crate::common::*;
 use hyper::StatusCode;
 
 const PAGE: &str = r#"import { Suspense, use, useState, useDeferredValue, useSyncExternalStore } from "react";
+import { useSearchParams } from "@krate/runtime";
 
 function later(v: string, ms: number) {
   return new Promise<string>((r) => setTimeout(() => r(v), ms));
@@ -29,13 +30,14 @@ function Counter() {
 }
 
 // On the server when the test says so, in the browser after a time.
-function part(name: string, ms: number) {
+function part(name: string, ms: number, stream?: string | null) {
   if (typeof window !== "undefined") return later(name + " done", ms);
-  return fetch("GATE-" + name).then(() => name + " done");
+  return fetch("GATE-" + name + (stream ? "-" + stream : "")).then(() => name + " done");
 }
 
 export default function Page() {
-  const [slow] = useState(() => part("slow", 600));
+  const stream = useSearchParams().get("stream");
+  const [slow] = useState(() => part("slow", 600, stream));
   const [fast] = useState(() => part("fast", 150));
   return (
     <main>
@@ -151,12 +153,22 @@ async fn concurrent_streams_are_independent(way: Way) {
     }
     let srv = std::sync::Arc::new(Running::start(fixture(way)).await);
     let mut tasks = Vec::new();
-    for _ in 0..12 {
+    for i in 0..12 {
         let srv = srv.clone();
-        tasks.push(tokio::spawn(async move { get(&srv.url("/s/"), &[]).await }));
+        tasks.push(tokio::spawn(async move {
+            // A fast fetch can finish before Suspense sees it. Hold each slow
+            // part until its own footer arrives, even if other requests queue.
+            let slow = format!("s-slow-{i}");
+            way.gate().close(&slow);
+            let mut res = read(&srv.url(&format!("/s/?stream={i}"))).await;
+            res.until("id=\"f\"").await;
+            way.gate().open(&slow);
+            assert!(res.text.contains("id=\"fb-slow\""), "{}", res.text);
+            res.rest().await
+        }));
     }
     for t in tasks {
-        let body = t.await.unwrap().text();
+        let body = t.await.unwrap();
         assert_eq!(body.matches("id=\"slow\"").count(), 1, "{body}");
         assert_eq!(body.matches("id=\"fast\"").count(), 1);
         assert!(body.find("id=\"f\"") < body.find("id=\"slow\""), "{body}");

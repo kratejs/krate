@@ -44,8 +44,8 @@ impl Drop for Instance {
 }
 
 /// Eight bytes that name the app.
-fn hash(app_id: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, app_id.as_bytes());
+fn hash(app_id: impl AsRef<[u8]>) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, app_id.as_ref());
     let bytes = &digest.as_ref()[..8];
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -205,6 +205,68 @@ mod os {
         path.as_os_str().len() <= MAX_PATH
     }
 
+    /// A long macOS home may leave no room even for a shortened name.
+    /// Use an existing private temp directory without changing its permissions.
+    #[cfg(target_os = "macos")]
+    fn private_socket(home: &Path, temp: &Path, id: &str) -> io::Result<PathBuf> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+        if !home.is_absolute() || !temp.is_absolute() {
+            return Err(io::Error::other("expected absolute app directories"));
+        }
+        let temp = krate_diag::paths::canonicalize(temp)?;
+        let info = temp.metadata()?;
+        if !info.is_dir()
+            || info.uid() != rustix::process::getuid().as_raw()
+            || info.mode() & 0o077 != 0
+        {
+            return Err(io::Error::other(
+                "no private temporary directory for the app",
+            ));
+        }
+        // Even the primary group may be shared (staff on macOS).
+        for ancestor in temp.ancestors().skip(1) {
+            let info = ancestor.metadata()?;
+            if (info.uid() != 0 && info.uid() != rustix::process::getuid().as_raw())
+                || (info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0)
+            {
+                return Err(io::Error::other(
+                    "other users can replace the temporary directory",
+                ));
+            }
+        }
+        // Separate profiles of the same app, even with a shared login.
+        let mut key = krate_diag::paths::canonicalize(home)?
+            .into_os_string()
+            .into_encoded_bytes();
+        key.push(0);
+        key.extend_from_slice(id.as_bytes());
+        let path = temp.join(format!("krate-i-{}.sock", hash(key)));
+        if !fits(&path) {
+            return Err(io::Error::other("the private socket path is too long"));
+        }
+        // Only a previous listener can leave a socket and a regular lock file.
+        for (leaf, lock) in [(&path, false), (&path.with_extension("sock.lock"), true)] {
+            match leaf.symlink_metadata() {
+                Ok(m)
+                    if m.uid() == info.uid()
+                        && (if lock {
+                            m.is_file()
+                        } else {
+                            m.file_type().is_socket()
+                        }) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                _ => {
+                    return Err(io::Error::other(
+                        "unexpected file at the app socket address",
+                    ));
+                }
+            }
+        }
+        Ok(path)
+    }
+
     /// Never in the shared temporary directory, where another user could
     /// create the socket first.
     pub fn socket(dir: Option<PathBuf>, home: Option<PathBuf>, id: &str) -> io::Result<PathBuf> {
@@ -220,15 +282,85 @@ mod os {
             dir.as_ref().map(|d| d.join(format!("krate-{clean}.sock"))),
             dir.as_ref().map(|d| d.join(&short)),
             // A sandboxed macOS app has a long cache directory.
-            home.map(|h| h.join(".krate-run").join(&short)),
+            home.as_ref().map(|h| h.join(".krate-run").join(&short)),
         ];
-        let path = places
-            .into_iter()
-            .flatten()
-            .find(|p| fits(p))
-            .ok_or_else(|| io::Error::other("every place for the app's socket is too long"))?;
+        let Some(path) = places.into_iter().flatten().find(|p| fits(p)) else {
+            #[cfg(target_os = "macos")]
+            if let Some(home) = home {
+                return private_socket(&home, &std::env::temp_dir(), id);
+            }
+            return Err(io::Error::other(
+                "every place for the app's socket is too long",
+            ));
+        };
         ensure_private(&path.parent().unwrap_or(Path::new("/")).to_path_buf())?;
         Ok(path)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    #[test]
+    fn temporary_sockets_keep_profiles_apart_and_leave_permissions_alone() {
+        use std::fs::{Permissions, set_permissions};
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .expect("private directory");
+        let private = tempfile::tempdir_in(root.path()).expect("session");
+        let temp = private.path();
+        let a = temp.join("a".repeat(110));
+        let b = temp.join("b".repeat(110));
+        std::fs::create_dir(&a).expect("first home");
+        std::fs::create_dir(&b).expect("second home");
+        let alias = temp.join("alias");
+        symlink(&a, &alias).expect("home alias");
+        set_permissions(temp, Permissions::from_mode(0o700)).expect("private");
+        let name = |home: &Path, id| private_socket(home, temp, id).expect("address");
+        let path = name(&a, "one");
+        assert!(fits(&path));
+        assert_eq!(path, name(&alias, "one"));
+        assert_ne!(path, name(&b, "one"));
+        assert_ne!(path, name(&a, "two"));
+        assert!(private_socket(&a, Path::new("relative"), "one").is_err());
+        set_permissions(&a, Permissions::from_mode(0o700)).expect("private");
+        assert!(
+            private_socket(&b, &alias, "one").is_err(),
+            "too long after resolution"
+        );
+        std::fs::write(&path, "keep").expect("unrelated file");
+        assert!(private_socket(&a, temp, "one").is_err());
+        assert_eq!(std::fs::read(&path).expect("retained"), b"keep");
+        std::fs::remove_file(&path).expect("clean up");
+        symlink(&a, path.with_extension("sock.lock")).expect("lock alias");
+        assert!(private_socket(&a, temp, "one").is_err());
+        std::fs::remove_file(path.with_extension("sock.lock")).expect("remove alias");
+
+        // Check the byte limit after canonicalization, including a multibyte name.
+        let base = krate_diag::paths::canonicalize(temp).expect("base");
+        let used = path.as_os_str().len();
+        let at_limit = base.join(format!("九{}", "x".repeat(MAX_PATH - used - 4)));
+        let beyond = PathBuf::from(format!("{}x", at_limit.display()));
+        for dir in [&at_limit, &beyond] {
+            std::fs::create_dir(dir).expect("session");
+            set_permissions(dir, Permissions::from_mode(0o700)).expect("private");
+        }
+        assert_eq!(
+            private_socket(&a, &at_limit, "one")
+                .expect("fits")
+                .as_os_str()
+                .len(),
+            MAX_PATH
+        );
+        assert!(private_socket(&a, &beyond, "one").is_err());
+        // The same usable address must stop working if the directory is shared.
+        assert_eq!(path, name(&a, "one"));
+        set_permissions(temp, Permissions::from_mode(0o755)).expect("shared");
+        assert!(private_socket(&a, temp, "one").is_err());
+        assert_eq!(
+            temp.metadata().expect("mode").permissions().mode() & 0o777,
+            0o755
+        );
     }
 
     impl Address {

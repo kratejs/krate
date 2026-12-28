@@ -15,12 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use http::{HeaderMap, Method, header};
+use http::{HeaderMap, Method, StatusCode, header};
 use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::{Handler, Request, Response, ViewRef, percent_decode};
+use crate::{Body, Handler, Request, Response, ViewRef, percent_decode};
 
 /// How often a download tells its progress.
 pub(crate) const TELL_EVERY: Duration = Duration::from_millis(100);
@@ -159,8 +159,7 @@ fn sent_name(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Whether a response wants to be a file and not a page.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn is_attachment(disposition: &str) -> bool {
+pub fn is_attachment(disposition: &str) -> bool {
     let kind = disposition.split(';').next().unwrap_or_default();
     kind.trim().eq_ignore_ascii_case("attachment")
 }
@@ -275,11 +274,56 @@ impl Downloads {
     /// Downloads an address of the app origin. `target` is its path and query,
     /// and `name` what the page calls the file.
     pub fn start(self: &Arc<Self>, view: ViewRef, url: String, target: &str, name: String) {
+        let mut request = Request::new(Method::GET, target);
+        request.view = Some(view);
+        let handler = self.handler.clone();
+        self.fetch(view, url, name, async move { handler.handle(request).await });
+    }
+
+    /// Saves what a page made itself (a `blob:` or `data:` URL).
+    pub fn save(self: &Arc<Self>, view: ViewRef, url: String, name: String, bytes: Vec<u8>) {
+        self.keep(view, url, name, Response::new(StatusCode::OK), bytes);
+    }
+
+    /// Saves an answer to a navigation that is a file and not a page. It is
+    /// here already, so the app is not asked a second time.
+    pub fn attached(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        disposition: header::HeaderValue,
+        bytes: Vec<u8>,
+    ) {
+        let mut response = Response::new(StatusCode::OK);
+        let headers = &mut response.headers;
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+        self.keep(view, url, String::new(), response, bytes);
+    }
+
+    fn keep(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        name: String,
+        mut response: Response,
+        bytes: Vec<u8>,
+    ) {
+        let length = header::HeaderValue::from(bytes.len());
+        response.headers.insert(header::CONTENT_LENGTH, length);
+        response.body = Body::Full(bytes.into());
+        self.fetch(view, url, name, async { response });
+    }
+
+    fn fetch(
+        self: &Arc<Self>,
+        view: ViewRef,
+        url: String,
+        name: String,
+        answer: impl Future<Output = Response> + Send + 'static,
+    ) {
         let id = self.next_id();
         let (cancel, canceled) = oneshot::channel();
         self.running().insert(id, cancel);
-        let mut request = Request::new(Method::GET, target);
-        request.view = Some(view);
         let this = self.clone();
         self.runtime.spawn(async move {
             let mut download = Download {
@@ -292,7 +336,7 @@ impl Downloads {
                 total: None,
                 error: String::new(),
             };
-            let end = this.run(&mut download, request, name, canceled).await;
+            let end = this.run(&mut download, answer, name, canceled).await;
             // Before the event: whoever hears it can no longer cancel.
             this.running().remove(&id);
             (download.state, download.error) = match end {
@@ -307,12 +351,12 @@ impl Downloads {
     async fn run(
         self: &Arc<Self>,
         download: &mut Download,
-        request: Request,
+        answer: impl Future<Output = Response> + Send + 'static,
         name: String,
         mut canceled: oneshot::Receiver<()>,
     ) -> Result<(), End> {
         // In a task of its own, which a handler that panics ends alone.
-        let answer = tokio::spawn(self.handler.clone().handle(request));
+        let answer = tokio::spawn(answer);
         let stop = answer.abort_handle();
         let response = tokio::select! {
             r = answer => r.map_err(|_| End::Failed("the app did not answer".into()))?,
@@ -405,9 +449,9 @@ impl Downloads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Body, ResponseFuture};
+    use crate::ResponseFuture;
     use bytes::Bytes;
-    use http::{HeaderValue, StatusCode};
+    use http::HeaderValue;
     use tokio::sync::mpsc;
 
     #[test]
@@ -533,6 +577,15 @@ mod tests {
         );
         assert_eq!(std::fs::read(&last.path).expect("a file"), b"0123456789");
         assert!(!all.cancel(last.id), "it is over");
+
+        let named = HeaderValue::from_static("attachment; filename=\"report.txt\"");
+        let url = format!("{}/export", crate::ORIGIN);
+        all.attached(ViewRef(7), url, named, b"rows".to_vec());
+        assert_eq!(next().await.path, dir.join("report.txt"));
+        assert_eq!(next().await.state, S::Progress);
+        let end = next().await;
+        assert_eq!((end.state, end.received), (S::Completed, 4));
+        std::fs::remove_file(&end.path).expect("removed");
 
         for (target, name, state, error) in [
             ("/missing", "", S::Failed, "404"),

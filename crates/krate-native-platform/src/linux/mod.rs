@@ -5,7 +5,7 @@
 //! `destroy` before it returns), so no `RefCell` is borrowed across a call
 //! into C.
 
-mod bus;
+pub mod bus;
 mod chrome;
 mod clipboard;
 mod context;
@@ -22,7 +22,7 @@ pub mod notify;
 mod page;
 mod panes;
 mod park;
-mod portal;
+pub mod portal;
 pub mod power;
 mod probe;
 mod remote;
@@ -45,7 +45,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
-pub use probe::probe;
+pub use probe::{libraries, probe};
 
 use self::ffi::{Api, NULL, Ptr, cstr};
 use self::window::{View, Window};

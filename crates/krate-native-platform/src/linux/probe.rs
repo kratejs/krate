@@ -59,6 +59,23 @@ pub fn probe() -> Info {
     }
 }
 
+/// Loads libraries by their names. Gives the files that were loaded, and the
+/// names that could not be.
+pub fn libraries(names: &[&str]) -> (Vec<String>, Vec<String>) {
+    let mut missing = Vec::new();
+    for name in names {
+        // SAFETY: these are libraries of the system, whose initializers may run.
+        match unsafe { libloading::Library::new(name) } {
+            // The process ends soon; unloading could run destructors in the wrong order.
+            Ok(library) => std::mem::forget(library),
+            Err(_) => missing.push((*name).to_owned()),
+        }
+    }
+    let stems: Vec<&str> = names.iter().filter_map(|n| n.split(".so").next()).collect();
+    let loaded = loaded_libraries(&stems);
+    (loaded, missing)
+}
+
 /// Looks at the session as GTK would.
 fn display() -> Display {
     let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -100,7 +117,7 @@ fn loaded_libraries(names: &[&str]) -> Vec<String> {
         .filter_map(|l| l.find('/').map(|i| &l[i..]))
         .filter(|p| {
             let file = p.rsplit('/').next().unwrap_or_default();
-            names.iter().any(|n| file.contains(n))
+            names.iter().any(|n| file.starts_with(&format!("{n}.so")))
         })
         .map(str::to_owned)
         .collect();

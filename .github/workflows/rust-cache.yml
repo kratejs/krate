@@ -1,13 +1,13 @@
 name: Rust cache
 
-# Only pushes to rust fill the shared cache of compiled crates. When Rust CI has
+# Only pushes to dev fill the shared cache of compiled crates. When Rust CI has
 # nothing to run on a push, because the pull request passed with the same files,
 # this compiles what changed, so that the next pull request does not have to.
 
 on:
   push:
     branches:
-      - rust
+      - dev
     paths:
       - crates/**
       - Cargo.toml

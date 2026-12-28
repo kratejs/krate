@@ -74,6 +74,9 @@ pub struct NativeFlags {
     /// `--out`, the directory of the output.
     pub out: String,
     pub shell: String,
+    /// `--renderer` and `--window`, which beat the config.
+    pub renderer: String,
+    pub renderer_window: String,
     pub layout: String,
     /// Every `--target`, which a release can have several of.
     pub targets: Vec<String>,
@@ -117,6 +120,8 @@ pub struct NativeFlags {
     pub debug_addr: String,
     pub debug_config: String,
     pub debug_host: bool,
+    /// Commands of the inspector are read from the terminal.
+    pub inspector: bool,
     pub grep: String,
     pub workers: String,
     pub list: bool,
@@ -144,6 +149,8 @@ const VALUED_FLAGS: &[&str] = &[
     "--port",
     "--out",
     "--shell",
+    "--renderer",
+    "--window",
     "--layout",
     "--format",
     "--arch",
@@ -252,6 +259,8 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--port" => flags.port = Some(parse_port("--port", &val).map_err(fail)?),
                 "--out" => flags.native.out = val,
                 "--shell" => flags.native.shell = val,
+                "--renderer" => flags.native.renderer = val,
+                "--window" => flags.native.renderer_window = val,
                 "--layout" if val == "shell" || val == "executable" => flags.native.layout = val,
                 "--layout" => {
                     return Err(fail(format!(
@@ -348,6 +357,7 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--browser" => flags.native.browser = true,
             "--debug-go" => flags.native.debug_go = true,
             "--debug-host" => flags.native.debug_host = true,
+            "--inspector" => flags.native.inspector = true,
             "--list" => flags.native.list = true,
             "--memory" => flags.native.memory = true,
             "--scriptc" => flags.native.scriptc = true,

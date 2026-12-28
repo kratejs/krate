@@ -2046,9 +2046,20 @@ impl Inner {
         let session = self.session.clone();
         let (targets, results, digests, sources) = tokio::task::spawn_blocking(move || {
             let t0 = Instant::now();
+            // Like run_build, distinguish delayed initial writes from real edits.
+            // Planning reads the page modules too. Snapshot once per route,
+            // before expanding it into potentially many concrete pages.
+            let sources: HashMap<_, _> = session
+                .routes()
+                .into_par_iter()
+                .filter_map(|r| {
+                    let written = written_at(&r.source)?;
+                    let digest = script_digest(&r.source)?;
+                    Some((r.source, (digest, written)))
+                })
+                .collect();
             let targets = session.all_targets();
             let t1 = Instant::now();
-            let sources = sources(&targets);
             let results = session.build_set_in(&targets, true);
             let t2 = Instant::now();
             // Pages share most inputs: read each file once.

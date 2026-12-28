@@ -128,6 +128,10 @@ impl Tree {
         }
     }
 
+    pub fn remove(&mut self, name: &str) {
+        self.0.remove(name);
+    }
+
     pub fn get(&self, name: &str) -> Option<&Entry> {
         self.0.get(name)
     }

@@ -85,6 +85,15 @@ pub trait Native: Sized + 'static {
     /// The app, on the main thread.
     fn current() -> Rc<Core<Self>>;
 
+    /// [`Self::ONE_BAR`], for a backend that learns it when it runs.
+    fn one_bar(&self) -> bool {
+        Self::ONE_BAR
+    }
+    /// [`Self::APP_FEATURES`] in the same way.
+    fn app_features(&self) -> &'static [Feature] {
+        Self::APP_FEATURES
+    }
+
     /// Creates a window that is not shown yet.
     fn new_window(
         &self,
@@ -173,8 +182,16 @@ pub trait Native: Sized + 'static {
         fresh: bool,
         found: Found,
     );
+    /// Takes the highlight of a search away.
+    fn stop_find(&self, webview: &Self::Webview) {
+        self.run(webview, STOP_FIND);
+    }
     /// Makes a PNG.
     fn capture(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()>;
+    /// The same of the whole page, for a toolkit that can.
+    fn capture_whole(&self, webview: &Self::Webview, answer: Answer<Result<Bytes>>) -> Result<()> {
+        self.capture(webview, answer)
+    }
     fn print_pdf(
         &self,
         _: &Self::Window,
@@ -212,6 +229,10 @@ pub trait Native: Sized + 'static {
         items: &[MenuItem],
         at: Option<(i32, i32)>,
     );
+    /// An error when there is no dialog that chooses files.
+    fn can_choose_files(&self) -> Result<()> {
+        Ok(())
+    }
     fn file_dialog(
         &self,
         parent: Option<Self::Window>,
@@ -289,6 +310,11 @@ pub trait Native: Sized + 'static {
     }
     /// Dresses every window, also those that come later.
     fn set_theme(&self, _: Source) {}
+    /// The same with what the choice comes to, for a toolkit that cannot ask the
+    /// system.
+    fn set_scheme(&self, source: Source, _dark: bool) {
+        self.set_theme(source);
+    }
     /// Shows, changes or removes the tray icon.
     fn set_tray(&self, _: Option<&TrayIcon>) -> Result<()> {
         Err(Error::Unsupported("a tray icon".into()))
@@ -763,6 +789,12 @@ impl<N: Native> Core<N> {
             .collect()
     }
 
+    /// The smallest space the views of a window need, in the pixels of a page.
+    pub fn min_size(&self, id: WindowRef) -> (i32, i32) {
+        let w = self.window(id);
+        w.map_or((0, 0), |w| w.layout.borrow().min_size(N::DIVIDER))
+    }
+
     /// The divider under the pointer, which is at a position in the toolkit's
     /// units.
     pub fn divider_at(&self, id: WindowRef, x: i32, y: i32) -> Option<Divider> {
@@ -1159,7 +1191,7 @@ impl<N: Native> Desktop for Core<N> {
         });
         self.windows.borrow_mut().insert(id, w.clone());
         let menu = self.app_menu.borrow().clone();
-        let made = if menu.is_empty() || N::ONE_BAR || options.offscreen {
+        let made = if menu.is_empty() || self.native.one_bar() || options.offscreen {
             Ok(())
         } else {
             self.native.set_bar(Some(&w.handle), &menu)
@@ -1359,7 +1391,7 @@ impl<N: Native> Desktop for Core<N> {
         }
         let (_, v, webview) = self.shown(view)?;
         v.search.take();
-        self.native.run(&webview, STOP_FIND);
+        self.native.stop_find(&webview);
         Ok(())
     }
 
@@ -1374,7 +1406,12 @@ impl<N: Native> Desktop for Core<N> {
             return Ok(());
         }
         let made = move |png: Result<Bytes>| answer(png.and_then(Picture::of_png));
-        self.native.capture(&self.shown(view)?.2, Box::new(made))
+        let webview = self.shown(view)?.2;
+        if whole {
+            self.native.capture_whole(&webview, Box::new(made))
+        } else {
+            self.native.capture(&webview, Box::new(made))
+        }
     }
 
     fn print_pdf(
@@ -1410,6 +1447,7 @@ impl<N: Native> Desktop for Core<N> {
         dialog: FileDialog,
         answer: Answer<Chosen>,
     ) -> Result<()> {
+        self.native.can_choose_files()?;
         self.handle.post(move |_| {
             let core = N::current();
             core.native
@@ -1434,7 +1472,7 @@ impl<N: Native> Desktop for Core<N> {
 
     fn set_app_menu(&self, items: Vec<MenuItem>) -> Result<()> {
         self.app_menu.replace(items.clone());
-        if N::ONE_BAR {
+        if self.native.one_bar() {
             return self.native.set_bar(None, &items);
         }
         for id in self.window_ids() {
@@ -1515,7 +1553,7 @@ impl<N: Native> Desktop for Core<N> {
     }
 
     fn app_features(&self) -> &'static [Feature] {
-        N::APP_FEATURES
+        self.native.app_features()
     }
 
     fn set_jump_list(&self, tasks: Vec<JumpTask>) -> Result<()> {
@@ -1524,7 +1562,7 @@ impl<N: Native> Desktop for Core<N> {
 
     fn share(&self, window: WindowRef, items: ShareItems) -> Result<()> {
         self.window(window)?;
-        if !N::APP_FEATURES.contains(&Feature::Share) {
+        if !self.native.app_features().contains(&Feature::Share) {
             return Err(Feature::Share.missing());
         }
         self.handle.post(move |_| {
@@ -1595,8 +1633,8 @@ impl<N: Native> Desktop for Core<N> {
         self.native.appearance()
     }
 
-    fn set_theme(&self, source: Source, _: bool) -> Result<()> {
-        self.native.set_theme(source);
+    fn set_theme(&self, source: Source, dark: bool) -> Result<()> {
+        self.native.set_scheme(source, dark);
         Ok(())
     }
 

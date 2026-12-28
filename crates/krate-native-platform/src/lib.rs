@@ -34,6 +34,8 @@ pub mod login;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod macclip;
+#[cfg(any(target_os = "macos", test))]
+mod macmenu;
 mod main_only;
 pub mod memstat;
 pub mod menu;
@@ -102,7 +104,7 @@ pub use desktop::{
 };
 pub use picture::Picture;
 pub use request::{Body, Handler, Request, Response, ResponseFuture, ViewRef, percent_decode};
-pub use system::{SystemInfo, system_info};
+pub use system::{SystemInfo, system_info, ui_locale};
 #[cfg(windows)]
 pub use win::{allow_foreground, is_running};
 
@@ -120,6 +122,10 @@ impl App {
     /// Prepares the toolkit of the system, with its webview. Must be called on
     /// the main thread, once.
     pub fn new(options: Options) -> Result<Self> {
+        // Decided when it is compiled, so that nothing of it is linked.
+        if cfg!(not(feature = "webview")) {
+            return Err(Error::Unsupported("the webview in this shell".into()));
+        }
         Ok(Self(Box::new(os::App::new(options)?)))
     }
 
@@ -151,5 +157,8 @@ impl EventLoop for os::App {
 
 /// Looks for the system webview and a display without opening a window.
 pub fn probe() -> probe::Info {
+    if cfg!(not(feature = "webview")) {
+        return probe::info();
+    }
     os::probe()
 }

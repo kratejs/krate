@@ -889,6 +889,26 @@ pub static CODES: &[CodeInfo] = &[
         explanation: "The Flatpak manifest, AppStream metadata and snapcraft.yaml are generated from `native.*` values; a value that breaks the format (an invalid license expression, a Flatpak runtime version that is not a number, an unknown Snap grade) is reported with the field and a hint.",
     },
     CodeInfo {
+        code: "KR7310",
+        title: "The page scripts could not be compiled",
+        explanation: "With `native.renderer` set to `native` and `native.scripts.compile` set to `always`, `krate native build` turns the page scripts into a library with cargo and fails when it cannot: no cargo or rustc, a Rust that is older than needed, no linker or no standard library for the target, or a compiler error. The message says which and the hint what to install. With `auto` the same build succeeds, says what it skipped and runs the pages on the script engine.",
+    },
+    CodeInfo {
+        code: "KR7320",
+        title: "Needs a web engine",
+        explanation: "The app is built with `native.renderer: \"native\"`, which draws pages without a webview, and uses something only a web engine has: a frame with another site, WebRTC, the camera, microphone or screen, geolocation, protected (DRM) media, a PDF or a plugin in the page, `window.print`, or remote content, browser extensions, cookies, downloads, printing, the automation endpoint or the media prompts of `@krate/app`. It is an error where the code uses it without asking first. Code that checks first (`\"geolocation\" in navigator`, `supports()`, an early return) is not reported, and where that cannot be decided it is a warning. Remove the use, guard it, or build with `native.renderer: \"webview\"`. When the app handles it in a way that is not seen, `native.lean.ignore: [\"KR7320\"]` makes these warnings. Only the source of the project is read, not that of packages.",
+    },
+    CodeInfo {
+        code: "KR7321",
+        title: "Not in the native renderer yet",
+        explanation: "The app is built with `native.renderer: \"native\"` and uses something the renderer does not have yet, such as a canvas, WebGL, video and audio playback, frames, WebSocket or workers in a page, IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM, or a library that draws on a canvas. Nothing here needs a web engine by definition; it is not written. The build goes on, and the page finds the feature missing when it runs. Code that checks for the feature first is not reported.",
+    },
+    CodeInfo {
+        code: "KR7323",
+        title: "Shell with the native renderer not found",
+        explanation: "An app with `native.renderer: \"native\"` runs on `krate-shell-native`, and none was found. It is looked for in `--shell`, `$KRATE_SHELL`, and next to the `krate` executable, where the `@krate/core-<platform>` package has it. Reinstall `@krate/core`, or build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and set `KRATE_SHELL`.",
+    },
+    CodeInfo {
         code: "KR8001",
         title: "React API removed in React 19",
         explanation: "The code uses an API that React 19 removed: findDOMNode, ReactDOM.render, ReactDOM.hydrate, unmountComponentAtNode, createFactory or propTypes checking. Krate follows React 19 semantics, so these have no equivalent. Use a ref instead of findDOMNode, and let Krate mount pages instead of calling render or hydrate yourself.",

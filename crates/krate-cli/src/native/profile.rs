@@ -76,7 +76,7 @@ fn measure(cli: &Cli, project: &Project, idle: Duration) -> ExitCode {
     } else {
         &*flags.out
     };
-    let lookup = Lookup::of_process(&flags.shell);
+    let lookup = Lookup::for_app(&flags.shell, &project.config);
     let options = memory::Options {
         out: krate_diag::paths::native(root.join(out)),
         shell: &|parts| lookup.find_with(&Target::default(), parts),
@@ -115,7 +115,7 @@ fn cpu(cli: &Cli, project: &Project) -> ExitCode {
         "{C_BOLD}{C_CYAN}  Profiling native app {}{C_RESET}",
         root.display()
     );
-    let shells = shells(&flags.shell);
+    let shells = shells(&flags.shell, &project.config);
     let work = root.join(".krate/native/profile");
     let release = Release {
         out: krate_diag::paths::native(&work),

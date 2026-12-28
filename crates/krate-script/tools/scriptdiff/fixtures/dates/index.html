@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Date fields</title>
+<style>
+  body { font: 16px/20px sans-serif; margin: 16px; }
+  label { display: block; height: 40px; }
+  #log { font-size: 12px; }
+</style>
+<form id="f">
+  <label>Date <input id="date" type="date" min="2026-03-01" max="2030-12-31"></label>
+  <label>Time <input id="time" type="time" step="900"></label>
+  <label>Both <input id="both" type="datetime-local" value="2026-03-07T10:30"></label>
+  <label>Month <input id="month" type="month"></label>
+  <label>Week <input id="week" type="week" value="2026-W10"></label>
+  <label>Fixed <input id="fixed" type="date" value="2026-03-07" readonly></label>
+  <input id="next">
+</form>
+<div id="log"></div>
+<script>
+  for (const name of ['input', 'change']) {
+    document.getElementById('f').addEventListener(name, (e) => document.getElementById('log').append(`${name} ${e.target.id} ${e.target.value}; `));
+  }
+</script>

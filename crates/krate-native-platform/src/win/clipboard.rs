@@ -2,7 +2,7 @@
 //! format; [`crate::winclip`] has the bytes of each.
 
 use bytes::Bytes;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
@@ -10,18 +10,20 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardOwner, OpenClipboard, RegisterClipboardFormatW, IsClipboardFormatAvailable, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::{CF_DIBV5, CF_HDROP, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_OEMTEXT, CF_TEXT, CF_UNICODETEXT};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, SHCreateMemStream};
 
-use super::{MESSAGES, wide};
+use super::desk::{Desk, messages};
+use super::wide;
 use crate::clipboard::{self, Entry, FILES, HTML, PNG, RTF, TEXT};
+use crate::image::Image;
 use crate::winclip::{
-    decode_html, decode_utf16, encode_files, encode_html, encode_text, mime_name, registered_name,
+    decode_bitmap, decode_html, decode_utf16, encode_files, encode_html, encode_text, mime_name, registered_name,
     trim_nul,
 };
 use crate::{Error, Result};
@@ -31,11 +33,10 @@ struct Open;
 
 impl Open {
     fn new() -> Result<Self> {
-        let window = HWND(MESSAGES.load(std::sync::atomic::Ordering::Acquire) as *mut _);
         // Another program may have it for a moment.
         for _ in 0..20 {
             // SAFETY: the window belongs to this thread.
-            if unsafe { OpenClipboard(Some(window)) }.is_ok() {
+            if unsafe { OpenClipboard(Some(messages())) }.is_ok() {
                 return Ok(Self);
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -189,6 +190,14 @@ pub fn write(entries: &[Entry]) -> Result<()> {
     let image = entries.iter().find(|e| e.format == PNG);
     let bitmap = image.map(|e| to_bitmap(&e.data)).transpose()?;
     let open = Open::new()?;
+    fill(&open, entries)?;
+    if let Some(bitmap) = bitmap {
+        put(&open, u32::from(CF_DIBV5.0), &bitmap)?;
+    }
+    Ok(())
+}
+
+fn fill(open: &Open, entries: &[Entry]) -> Result<()> {
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard()? };
     let ended = |data: &[u8]| [data, &[0]].concat();
@@ -197,24 +206,101 @@ pub fn write(entries: &[Entry]) -> Result<()> {
         match e.format.as_str() {
             TEXT => {
                 let text = encode_text(&String::from_utf8_lossy(&e.data));
-                put(&open, u32::from(CF_UNICODETEXT.0), &text)?;
+                put(open, u32::from(CF_UNICODETEXT.0), &text)?;
             }
             HTML => {
                 let html = encode_html(&String::from_utf8_lossy(&e.data));
-                put(&open, named, &ended(&html))?;
+                put(open, named, &ended(&html))?;
             }
-            RTF => put(&open, named, &ended(&e.data))?,
+            RTF => put(open, named, &ended(&e.data))?,
             FILES => {
                 let paths = clipboard::local_paths(&String::from_utf8_lossy(&e.data));
-                put(&open, u32::from(CF_HDROP.0), &encode_files(&paths))?;
+                put(open, u32::from(CF_HDROP.0), &encode_files(&paths))?;
                 // DROPEFFECT_COPY: pasting copies the files.
-                put(&open, number("Preferred DropEffect"), &1u32.to_le_bytes())?;
+                put(open, number("Preferred DropEffect"), &1u32.to_le_bytes())?;
             }
-            _ => put(&open, named, &e.data)?,
+            _ => put(open, named, &e.data)?,
         }
     }
-    if let Some(bitmap) = bitmap {
-        put(&open, u32::from(CF_DIBV5.0), &bitmap)?;
-    }
     Ok(())
+}
+
+/// The clipboard for a renderer without a webview: an image of a program that
+/// copies only bitmaps is a PNG too, and the bitmap of an own one is made when
+/// somebody pastes it.
+impl Desk {
+    pub fn read_clipboard(&self, format: &str) -> Result<Option<Bytes>> {
+        let found = read(format)?;
+        if found.is_some() || format != PNG {
+            return Ok(found);
+        }
+        let bitmap = {
+            let open = Open::new()?;
+            let kinds = [CF_DIBV5, CF_DIB].into_iter();
+            { kinds }.find_map(|kind| get(&open, u32::from(kind.0)))
+        };
+        let Some((width, height, rgba)) = bitmap.and_then(|b| decode_bitmap(&b)) else {
+            return Ok(None);
+        };
+        let image = Image {
+            width,
+            height,
+            rgba,
+        };
+        Ok(Some(image.encode().map_err(Error::Failed)?.into()))
+    }
+
+    pub fn clipboard_formats(&self) -> Result<Vec<String>> {
+        let mut all = formats()?;
+        // SAFETY: only asks. The system makes one kind of the other.
+        let bitmap = unsafe { IsClipboardFormatAvailable(u32::from(CF_DIB.0)) }.is_ok();
+        if bitmap && !all.iter().any(|f| f == PNG) {
+            all.push(PNG.to_owned());
+        }
+        Ok(all)
+    }
+
+    pub fn write_clipboard(&self, entries: &[Entry]) -> Result<()> {
+        let image = entries.iter().find(|e| e.format == PNG);
+        if let Some(image) = image {
+            // A bad image must not empty the clipboard.
+            crate::Picture::of_png(image.data.clone())
+                .map_err(|_| Error::failed("the image is not a PNG"))?;
+        }
+        let open = Open::new()?;
+        // Emptying it tells this window to forget the promise before.
+        fill(&open, entries)?;
+        if let Some(image) = image {
+            self.promised.replace(Some(image.data.clone()));
+            // SAFETY: the clipboard is open. Without data it is a promise, which
+            // WM_RENDERFORMAT asks to keep. The answer is the null handle.
+            let _ = unsafe { SetClipboardData(u32::from(CF_DIBV5.0), None) };
+        }
+        Ok(())
+    }
+
+    /// `WM_RENDERFORMAT`: somebody pastes what was promised. The clipboard is
+    /// open already, by whoever pastes.
+    pub(super) fn keep_promise(&self, format: u32) {
+        let image = self.promised.borrow().clone();
+        let Some(image) = image.filter(|_| format == u32::from(CF_DIBV5.0)) else {
+            return;
+        };
+        let theirs = std::mem::ManuallyDrop::new(Open);
+        if let Err(e) = to_bitmap(&image).and_then(|b| put(&theirs, format, &b)) {
+            eprintln!("krate: a copied image could not be made a bitmap: {e}");
+        }
+    }
+
+    /// `WM_RENDERALLFORMATS`: the app ends and its image stays.
+    pub(super) fn keep_promises(&self) {
+        if self.promised.borrow().is_none() {
+            return;
+        }
+        let Ok(_open) = Open::new() else { return };
+        // SAFETY: only asks.
+        if unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == messages()) {
+            self.keep_promise(u32::from(CF_DIBV5.0));
+        }
+    }
 }

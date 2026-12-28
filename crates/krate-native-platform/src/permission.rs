@@ -88,7 +88,7 @@ pub type DecidePermission =
     not(any(windows, target_os = "macos", target_os = "linux")),
     allow(dead_code)
 )]
-pub(crate) fn decide(
+pub fn decide(
     options: &Options,
     view: ViewRef,
     origin: String,

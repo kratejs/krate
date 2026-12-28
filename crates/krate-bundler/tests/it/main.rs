@@ -19,6 +19,7 @@ mod island_browser;
 mod island_ssr;
 mod live_default_browser;
 mod live_values_browser;
+mod names;
 mod parity;
 mod publication;
 mod rayon_pool;

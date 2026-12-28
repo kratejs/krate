@@ -13,10 +13,10 @@ use std::process::ExitCode;
 
 use krate_bundler::RolldownBundler;
 use krate_diag::Diagnostic;
-use krate_native::app::Lookup;
+use krate_native::app::{self, Lookup};
 use krate_native::capability::Needs;
 use krate_native::host::coverage;
-use krate_native::{HostModule, Project, doctor, lean, placement, target};
+use krate_native::{HostModule, Project, doctor, lean, placement, target, webless};
 
 use self::package::Task;
 use crate::cli::{C_BOLD, C_GREEN, C_RED, C_RESET, C_YELLOW, Cli, fail, report};
@@ -96,9 +96,14 @@ Dev flags:
   --port <n>       Port of --browser (default: any free port)
   --debug-host     Start the node, bun and deno host children with --inspect (ports from 9229)
   --debug-go       Run the Go host under Delve (dlv), listening for a debugger
+  --inspector      Read inspector commands from the terminal (type help)
   --debug-addr <a> Where Delve listens (default 127.0.0.1:2345, or a free port when that is taken)
   --debug-config vscode   Write how VS Code attaches to .vscode/launch.json
   --eager, --warm  Build every page at the start, or while idle (default: when a window opens it)
+
+Renderer flags (dev, build, test, profile; experimental, Linux only):
+  --renderer <name>  webview, or native: pages without a webview (default: native.renderer in the config)
+  --window <name>  The window of the native renderer: cpu (default: native.rendererWindow)
 
 Test flags (krate native test [dir] [patterns...]):
   patterns         Test files, directories, globs (tests/**/*.native.test.ts) or parts of paths (default: every *.native.test.ts)
@@ -178,6 +183,15 @@ fn check(cli: &Cli) -> ExitCode {
     errors.extend(target::check(&project));
     errors.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     let warnings = lean::check(&project, &placed);
+    let native = app::effective(&loaded.config);
+    let engine = if webless::wanted(&native) {
+        let os = app::Target::default().os;
+        webless::check(&project, &native, &placed, &os)
+    } else {
+        Vec::new()
+    };
+    let (failed, told): (Vec<_>, Vec<_>) = engine.into_iter().partition(|d| !d.is_warning());
+    errors.extend(failed.clone());
 
     if loaded.config.native.is_none() {
         warn("No `native` block in the config; using defaults.");
@@ -185,6 +199,7 @@ fn check(cli: &Cli) -> ExitCode {
     placed.warnings.iter().for_each(|w| warn(w));
     report(root, &errors);
     report(root, &warnings);
+    report(root, &told);
     if !warnings.is_empty() {
         warn(&format!(
             "{} lean-page warning(s): memory hygiene for the webview (see docs native/memory)",
@@ -249,7 +264,7 @@ fn doctor(cli: &Cli) -> ExitCode {
     };
     let needs = doctor::Needs::of(&Project::read(&loaded.root, &loaded.config));
     let machine = doctor::Here {
-        lookup: Lookup::of_process(&cli.flags.native.shell),
+        lookup: Lookup::for_app(&cli.flags.native.shell, &loaded.config),
     };
     let found = doctor::run(&needs, &machine);
     if cli.flags.json {

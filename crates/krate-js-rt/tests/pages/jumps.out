@@ -1,0 +1,14 @@
+after width
+on onx
+finally 1
+loop 1
+end 1
+finally 2
+in a 2
+loop 1
+end 2
+finally 3
+in b 3
+in a 3
+loop 1
+end 3

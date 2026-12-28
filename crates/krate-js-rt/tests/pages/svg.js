@@ -1,0 +1,43 @@
+const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+path.setAttribute('d', 'M 5 6 L 5 21.78125 C 5 27.78125, 17 27.78125, 17 33.78125 L 17 49.5625');
+svg.appendChild(path);
+document.body.appendChild(svg);
+console.log(path.getTotalLength(), path.getPointAtLength(20).x, path.getPointAtLength(20).y);
+console.log(Math.fround(1.1));
+const img = new Image();
+img.onload = () => console.log('load', img.complete, img.naturalWidth, img.naturalHeight);
+img.onerror = () => console.log('error', img.complete, img.naturalWidth);
+img.src = 'dot.svg';
+console.log(img.complete, img.tagName);
+const none = new window.Image();
+none.addEventListener('error', () => console.log('no picture'));
+none.src = 'missing.png';
+const el = document.createElement('img');
+console.log('className' in el, 'alt' in el, 'src' in el, 'className' in document.body, 'nothing' in el, 'id' in el, 'style' in el);
+el.className = 'a b';
+el.alt = 'd';
+console.log('className' in el, el.className, el.outerHTML);
+const props = { alt: 'x' };
+Object.defineProperty(props, 'className', { configurable: true, get() { return this.class; } });
+const keys = [];
+for (const k in props) keys.push(k);
+console.log(keys.join(","), Object.keys(props).join(","), 'className' in props);
+const both = { className: 'q' };
+// Exercise a chained write to the property that is also read.
+// oxlint-disable-next-line eslint/no-self-assign
+both.class = both.className = both.className;
+Object.defineProperty(both, 'className', { configurable: true, get() { return this.class; } });
+const seen = [];
+for (const k in both) seen.push(k);
+console.log(seen.join(","));
+const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+label.setAttribute('x', '32');
+label.setAttribute('y', '24');
+label.setAttribute('transform', 'scale(2)');
+label.textContent = 'Sample';
+svg.appendChild(label);
+const box = label.getBBox();
+const width = label.getComputedTextLength();
+console.log(label instanceof SVGTextElement, box.x === 32, width > 0, box.width === width,
+  Math.abs(label.getBoundingClientRect().width - width * 2) < 0.01);

@@ -318,7 +318,7 @@ pub enum ChromeChange {
 
 impl ChromeChange {
     /// What a system must have for it. Looks are checked by [`Look::with`].
-    pub(crate) fn feature(&self) -> Feature {
+    pub fn feature(&self) -> Feature {
         match self {
             Self::TitleBar(_) | Self::ToggleMaximize | Self::DoubleClick => Feature::TitleBar,
             Self::Backdrop(_) => Feature::Backdrop,

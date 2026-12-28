@@ -1,0 +1,7 @@
+observing
+ro box 100 50 114 5
+io box true 1
+io far false 0
+ro box 200 50 214 5
+io box false 0
+io far true 1
