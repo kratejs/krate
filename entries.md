@@ -7,6 +7,18 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Physical Intel smoke run · 28 December 2026
+
+The physical 60 Hz Intel iMac ran candidate `089f782e4` against alpha
+`c0298889a`. Short samples measured 18.0 ms frame and 44.3 ms input p95.
+These samples do not establish the full paired limits. All six strict
+Chromium comparisons passed. Of 249 CSS cases, 114 matched exactly at
+1× and 115 at 2×. Two repeat 64 MiB bursts each missed one scroll slot,
+compared with zero for the idle control. All 12 Chromium and in-process
+AppKit keyboard scenarios passed. macOS blocked direct event delivery to
+the release shell. See [the runner](scripts/intel-mac/README.md) for the
+full protocol. The two-hour physical run remains open.
+
 ## Wrapped link hit testing · 28 December 2026
 
 The last collapsed space in a wrapped link extended its hit area past the

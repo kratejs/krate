@@ -1,0 +1,15 @@
+{
+  "alpha": "c0298889ac9ce9c6243bd1397d1a2e2db9137064",
+  "sha": "089f782e4ead29850536f37b2f3fc8eff9ac3791",
+  "hashes": {
+    "alpha": {
+      "cli_sha256": "376121c4719bab03ec28574162e0614da9478dd4d6796b65821de914313b889c",
+      "shell_sha256": "a155d2afe1714ab57b35c35d665e60d445ca7fdbb8fa9dcf2192ba840bd714e2"
+    },
+    "candidate": {
+      "cli_sha256": "a5ba37203b55026eb121314ceecf6cdc4fcef76fd2df8de2a0ac1127b85c486d",
+      "shell_sha256": "55c8bc5f8df59531fe4764e8c0ad024d9160c72965d443fbffb0d3d347899320"
+    }
+  },
+  "comparison": 52215692053
+}

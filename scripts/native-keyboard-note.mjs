@@ -41,8 +41,9 @@ const project = join(root, 'project');
 const out = join(root, 'build');
 const appKit = selected !== 'chromium' && process.env.KRATE_KEYBOARD_APPKIT === '1';
 const command = join(root, 'input');
+const tools = process.env.KRATE_KEYBOARD_TOOLS;
 const shell = appKit
-  ? resolve(process.env.CARGO_TARGET_DIR ?? join(repo, 'target'), 'debug', 'examples', 'native-input')
+  ? tools ? join(tools, 'native-input') : resolve(process.env.CARGO_TARGET_DIR ?? join(repo, 'target'), 'debug', 'examples', 'native-input')
   : binary('krate-shell-native');
 const report = {
   platform: process.platform, arch: process.arch,
@@ -200,7 +201,7 @@ async function exercise(run, page, press, errors) {
 }
 
 function build() {
-  if (appKit) {
+  if (appKit && !tools) {
     assert.equal(process.platform, 'darwin');
     const object = join(root, 'input.o');
     execFileSync('clang', ['-fobjc-arc', '-fblocks', '-c', 'scripts/native-example-input.m', '-o', object], { cwd: repo });
@@ -328,7 +329,8 @@ async function keyboard(app, page, run, poll) {
 async function native(appDir) {
   const { launch, poll } = await import(pathToFileURL(join(packages, 'app', 'dist', 'driver.js')));
   if (process.platform === 'darwin' && !appKit) {
-    execFileSync('swiftc', [join(repo, 'scripts', 'note-input.swift'), '-o', join(root, 'keys')], { timeout: 60_000 });
+    if (tools) cpSync(join(tools, 'keys'), join(root, 'keys'));
+    else execFileSync('swiftc', [join(repo, 'scripts', 'note-input.swift'), '-o', join(root, 'keys')], { timeout: 60_000 });
   }
   for (const scenario of Object.keys(scenarios)) {
     for (const zoom of [1, 1.5]) {
