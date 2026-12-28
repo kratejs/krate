@@ -93,6 +93,10 @@ fixture, browser route, or CI job.
 
 ## CI
 
+For a desktop test report follow [TESTING.md](TESTING.md). Use the local
+reporter, label agent runs and review the draft before any authorized posting.
+The Windows GPUI preview checks the opt-in backend on relevant dev pushes.
+
 `.github/workflows/ci.yml` runs, on every PR and push: oxlint, the docs, matrix,
 roadmap, version and release checks, `pnpm run typecheck`, `pnpm run test:js`,
 and the install smoke tests (Linux, macOS, Windows, Alpine) with the Rust

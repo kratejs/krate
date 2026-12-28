@@ -10,7 +10,6 @@ on:
     branches:
       - main
       - dev
-      - 'integration/native-*'
   workflow_dispatch:
 
 # A new commit cancels the run in progress of a pull request or of dev,
@@ -127,33 +126,10 @@ jobs:
       - name: TypeScript type-check
         run: pnpm run typecheck
 
+      - name: Check desktop report filtering and routing
+        run: node --test scripts/native-report.test.mjs
       - name: JS unit tests (Vitest)
         run: pnpm run test:js
-
-  # Rust CI covers dev. Keep the standalone styling check for rehearsal refs.
-  native-styling:
-    if: startsWith(github.ref, 'refs/heads/integration/native-')
-    name: Native styling (macOS)
-    # Use the same Intel pool as install-smoke to avoid arm64 queue timeouts.
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.100.1
-      - uses: ./.github/actions/rust-cache
-        with:
-          bucket: ${{ secrets.CI_CACHE_BUCKET }}
-          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
-          key-id: ${{ secrets.CI_CACHE_READ_KEY_ID }}
-          secret: ${{ secrets.CI_CACHE_READ_SECRET }}
-          key: native-styling
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Check native styling regressions
-        run: >-
-          cargo test --locked -p krate-doc --test it --
-          chromium_css:: default_css:: generated_css:: paint_css:: text_paint::
 
   # Installs the packed packages with npm and runs the installed compiler. It
   # needs a version nothing on npm has, as at release time. macOS and Windows

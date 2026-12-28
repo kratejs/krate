@@ -129,11 +129,12 @@ Both on the engine and compiled, unless it says otherwise:
 - Missing: cursors from images, the touch keyboard of Windows, Control-T on
   macOS, scrolling past the end with a spring.
 - The date picker shows months as numbers where the system gives no names.
+- Windows x64 has an opt-in GPUI preview. It presents CPU-rasterized pixels
+  through Direct3D 11. Physical DPI changes, GPU behavior and assistive
+  technology still need [verification](https://github.com/kratejs/krate/issues/183).
 
 ## Not started on purpose
 
-- A window drawn by GPUI. Windows are drawn on the CPU; both sit behind the same
-  interface (`krate-native-renderer/src/window.rs`).
 - Another script engine for what is not compiled.
 
 ## Out of reach

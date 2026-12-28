@@ -39,7 +39,7 @@ Then ask for it in the config:
 export default defineConfig({
   native: {
     renderer: "native",       // "webview" is the default
-    rendererWindow: "cpu",    // the only one so far, and the default
+    rendererWindow: "cpu",    // default native window
   },
 });
 ```
@@ -60,6 +60,22 @@ shell does not have ends with an error; it never opens in the webview instead.
 
 `KRATE_NATIVE_RENDERER` and `KRATE_NATIVE_WINDOW` override both for an app that is
 already built.
+
+### Windows x64 GPUI preview
+
+On Windows x64, the default source build of the native shell includes GPUI.
+With `renderer: "native"`, set `rendererWindow: "gpui"` or run
+`krate native dev --renderer native --window gpui`. Krate still lays out and
+rasterizes the page on the CPU. GPUI presents changed regions through Direct3D
+11 on the same Win32 event loop. A speedup depends on the workload and GPU.
+
+A shell without GPUI rejects an explicit request. Select `--window cpu` for
+one run or restore `rendererWindow: "cpu"` in the config. Clear any
+`KRATE_NATIVE_WINDOW` override first. On physical Windows hardware, check
+monitor changes, IME, dialogs and Narrator separately from simulated zoom.
+[Share GPUI results](https://github.com/kratejs/krate/issues/183).
+
+### WebView support
 
 The same shell also runs apps in the webview. Built with
 `--no-default-features --features script,sqlite,typescript` it has the native

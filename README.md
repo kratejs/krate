@@ -160,6 +160,9 @@ Parts marked **Labs** work and are tested, but can change in any minor release: 
 
 ## Contributing
 
+[Send a desktop test result](TESTING.md). Humans and agents can report a single
+check, a measurement or a blocker on the matching platform issue.
+
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to set up the repository, and [AGENTS.md](AGENTS.md) where
 things are. Report security problems [privately](https://github.com/kratejs/krate/security/advisories/new),
 not as an issue.

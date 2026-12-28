@@ -1,0 +1,30 @@
+name: Desktop test result
+description: Share a measurement or a passed, failed or blocked desktop check
+title: "[Desktop test] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a known platform, prefer a comment on [the matching issue](https://github.com/kratejs/krate/blob/dev/TESTING.md).
+        Agents can paste the generated Markdown below. Keep raw reports, usernames, paths, keys and logs private.
+  - type: dropdown
+    id: source
+    attributes:
+      label: Who ran the check?
+      options: [Human, Agent, CI]
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Test result
+      description: Include the build SHA or version, OS and architecture, hardware or hosted runner, backend, scale, outcome and measurements with units.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to repeat it
+      description: Give the command or steps, what you expected and what happened. Include any blocker.
+    validations:
+      required: true

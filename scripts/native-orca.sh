@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ubuntu 24.04 hosted runner, after .github/actions/native-candidate and apt install orca.
+# Ubuntu 24.04 with Orca, Xvfb, Openbox and a built SDK matching the unpacked package.
 # Usage: bash scripts/native-orca.sh candidate/core-linux-x64 evidence/orca
 set -euo pipefail
 test "$#" -eq 2
@@ -11,7 +11,7 @@ mkdir "$XDG_RUNTIME_DIR"
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME AT_SPI_BUS_ADDRESS WAYLAND_DISPLAY
 export LC_ALL=en_US.UTF-8 XDG_SESSION_TYPE=x11
 export KRATE_ORCA_LOG="$sandbox/orca.log" KRATE_ON_DISPLAY=1 KRATE_KEYBOARD_ENGINE=native
-export KRATE_KEYBOARD_PACKAGES="$PWD/release-src/packages"
+export KRATE_KEYBOARD_PACKAGES="${KRATE_KEYBOARD_PACKAGES:-$PWD/packages}"
 export KRATE_ORCA_VERSION=$(dpkg-query -W -f='${Version}' orca)
 echo "Orca $KRATE_ORCA_VERSION on a private X11 and AT-SPI session"
 

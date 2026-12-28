@@ -55,3 +55,5 @@ completed run back with rsync. A disconnected monitor can reconnect with
 1 for failure, 2 for a blocked check and 130 for interruption.
 Inspect report.json, the raw timing samples, renders.csv and tiles.csv.
 A measured row records differences without declaring parity.
+Use the [reporting guide](../../TESTING.md) to share a filtered summary on
+[#173](https://github.com/kratejs/krate/issues/173). Keep the raw run private.

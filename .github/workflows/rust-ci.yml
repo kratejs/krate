@@ -10,7 +10,6 @@ on:
   push:
     branches:
       - dev
-      - 'integration/native-*'
   workflow_dispatch:
 
 concurrency:

@@ -13,7 +13,7 @@ import { linkProblems } from './platform-links.mjs';
 import { dataNotice, packageNotice, platformManifest, platforms, programs } from './platform-package.mjs';
 
 const [inputPath, outputPath, version, ...names] = process.argv.slice(2);
-assert.ok(inputPath && outputPath && version, 'Usage: native-sprint-package-audit.mjs <transfer-dir> <evidence-dir> <version> [package...]');
+assert.ok(inputPath && outputPath && version, 'Usage: native-package-audit.mjs <transfer-dir> <evidence-dir> <version> [package...]');
 const selected = names.length ? platforms.filter(({ pkg }) => names.includes(pkg)) : platforms;
 assert.ok(!names.length || selected.length === names.length, 'Package names must be known and unique');
 const input = resolve(inputPath);

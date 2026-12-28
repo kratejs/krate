@@ -1,11 +1,23 @@
 # Krate JS reliability and performance register
 
-Updated 27 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 28 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Native CI after branch consolidation · 28 December 2026
+
+The QA branch rehearsals depended on pinned, temporary artifacts. Their workflows,
+unpacker and disposable signing harness remain in Git at `20d1c01b6`. Rust CI
+covers styling, input and renderer regressions. The Windows GPUI preview runs on
+relevant dev pushes and by manual dispatch. Release signing checks still run
+through `scripts/rust-native-smoke.mjs`. For local package comparisons use
+`node scripts/native-package-audit.mjs <transfer-dir> <evidence-dir> <version>`.
+The [Intel Mac runner](scripts/intel-mac/README.md) remains available.
+[Desktop reports](TESTING.md) label their source and separate display timing
+from app frame timing. CI tests filtering, blocked states and issue routing.
 
 ## First paint of a migrated Pages Router site · 27 December 2026
 
