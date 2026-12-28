@@ -16,7 +16,7 @@ mod picture;
 mod view;
 mod window;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -88,8 +88,17 @@ fn wake() {
 /// The display wants a picture of a window.
 fn frame(id: WindowRef) {
     kit((), |kit| {
+        // The display link may run ahead of an already due app timer.
+        // Service it once before pausing, then look up the window again:
+        // the turn may have closed it or changed its visibility.
+        if kit
+            .window(id)
+            .is_some_and(|w| w.turn_before_pause(kit.app_due.get()))
+        {
+            kit.turn();
+        }
         if let Some(window) = kit.window(id) {
-            window.paint(kit);
+            window.display_tick(kit);
         }
     });
 }
@@ -109,6 +118,7 @@ pub fn start(options: &Options) -> Result<Box<dyn Loop>> {
         windows: RefCell::default(),
         graves: RefCell::default(),
         timer: timer(),
+        app_due: Cell::new(None),
     });
     KIT.with(|k| k.replace(Some(kit.clone())));
     Desk::tell(kit.clone());
@@ -145,6 +155,7 @@ pub struct Kit {
     /// Those that will be closed.
     graves: RefCell<Vec<Buried>>,
     timer: Option<CFRetained<CFRunLoopTimer>>,
+    app_due: Cell<Option<Instant>>,
 }
 
 impl Kit {
@@ -192,7 +203,10 @@ impl Kit {
             return;
         }
         let Some(app) = self.app.get() else { return };
-        let mut next = app.turn();
+        // Do not expose the old deadline to callbacks inside this turn.
+        self.app_due.set(None);
+        let app_due = app.turn();
+        let mut next = app_due;
         for window in self.windows() {
             // AppKit can change the flag after the command returns without
             // sending either the Dock or the occlusion notification.
@@ -209,6 +223,7 @@ impl Kit {
                 next = Some(next.map_or(at, |n| n.min(at)));
             }
         }
+        self.app_due.set(app_due);
         let Some(timer) = &self.timer else { return };
         let after = next.map_or(NEVER, |at| {
             at.saturating_duration_since(Instant::now()).as_secs_f64()

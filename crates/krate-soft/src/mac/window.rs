@@ -23,7 +23,7 @@ use super::link::Link;
 use super::picture::Picture;
 use super::view::Canvas;
 use super::{Kit, kit};
-use crate::apple::pace::{Pace, pace};
+use crate::apple::pace::{Pace, due_before_pause, pace, take_display};
 use crate::apple::places;
 
 #[link(name = "Carbon", kind = "framework")]
@@ -155,9 +155,27 @@ impl SoftWindow {
         Some(number.downcast::<NSNumber>().ok()?.as_u32())
     }
 
+    fn seen(&self) -> bool {
+        self.seen.get() && !self.minimized.get()
+    }
+
+    pub fn turn_before_pause(&self, due: Option<Instant>) -> bool {
+        due_before_pause(
+            self.wants.get(),
+            self.seen(),
+            self.offscreen,
+            due,
+            Instant::now(),
+        )
+    }
+
     pub fn pace(&self) -> Pace {
-        let seen = self.seen.get() && !self.minimized.get();
-        pace(self.wants.get(), seen, self.offscreen, self.painted.get())
+        pace(
+            self.wants.get(),
+            self.seen(),
+            self.offscreen,
+            self.painted.get(),
+        )
     }
 
     /// It is covered whole, or can be seen again.
@@ -203,16 +221,29 @@ impl SoftWindow {
         Some(deadline.min(now + Duration::from_millis(50)))
     }
 
-    /// Draws it when it wants that.
+    fn draw(&self, kit: &Kit) {
+        self.painted.set(Some(Instant::now()));
+        kit.tell(self.id, WindowEvent::Paint);
+    }
+
+    /// Leave the link running across nearby redraws. One callback without
+    /// a request pauses it without sending a paint or waking the app.
+    pub fn display_tick(&self, kit: &Kit) {
+        if take_display(&self.wants, self.seen(), self.offscreen) {
+            self.draw(kit);
+        } else {
+            self.follow();
+        }
+    }
+
+    /// Timer and resize paints do not extend the display link.
     pub fn paint(&self, kit: &Kit) {
         if self.wants.replace(false) {
-            self.painted.set(Some(Instant::now()));
-            kit.tell(self.id, WindowEvent::Paint);
+            self.draw(kit);
         }
         self.follow();
     }
 
-    /// The display calls only while something has to be drawn.
     fn follow(&self) {
         let on = self.pace() == Pace::Display;
         let mut link = self.link.borrow_mut();
@@ -366,10 +397,10 @@ impl OsWindow for SoftWindow {
 
     fn redraw(&self) {
         self.wants.set(true);
-        match self.pace() {
-            // The loop looks at the time after each turn.
-            Pace::At(_) => super::wake(),
-            _ => self.follow(),
+        // Stop the link immediately when a timer takes over.
+        self.follow();
+        if matches!(self.pace(), Pace::At(_)) {
+            super::wake();
         }
     }
 
