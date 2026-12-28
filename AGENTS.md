@@ -1,126 +1,177 @@
 # AGENTS.md
 
-Guidance for AI agents and human contributors working on **Krate** itself (the
-monorepo). For the AGENTS.md that ships inside scaffolded apps, see
-`packages/create-krate-app/templates/app/AGENTS.md`.
+Guidance for contributors working on the Krate monorepo. This is the framework
+repository, not an application workspace. The guides shipped to new projects are
+`packages/create-krate-app/templates/app/AGENTS.md` and
+`packages/create-krate-docs/templates/docs/AGENTS.md`; keep them consistent with
+their templates and the supported framework behavior.
 
-Krate is a Go-native web framework. A single Go binary (`krate`) lexes, parses
-and bundles TSX into static HTML plus a tiny signal-based hydration runtime, with
-optional SSR/ISR/streaming and JS/Go API routes served via Node (`node`/`bun`/
-`deno`) and Go sidecars. There is no required bundler/JS toolchain on the client:
-the compiler emits plain HTML/CSS/JS.
+## Architecture and source map
 
-Notable internal subsystems (`packages/compiler/internal/`):
+Krate is a Go-native web framework. The compiler emits HTML/CSS/JS from TSX/JSX
+and hydrates interactivity with `@krate/runtime` signals. It also supports
+SSR/ISR/streaming and JS/Go API sidecars. Config evaluation uses esbuild and
+embedded QuickJS; server features can require Node, Bun, Deno, or Go.
 
-- `lexer`, `parser`, `astprint`, `astjson` - TSX/JSX front end and AST tooling.
-- `bundler`, `resolver`, `css`, `csssignals`, `irtree`, `renderer` - module
-  graph, CSS pipeline, IR, and codegen.
-- `build` - the build/dev/serve orchestration (`Builder`), dev watcher, SSR and
-  API sidecars, `krate inspect`/`check`, deploy adapters, `gitinfo`.
-- `jseval` - esbuild + embedded QuickJS (`modernc.org/quickjs`) evaluation, used
-  to run `krate.config.ts` and `tailwind.config.*` in-process (no `tsx`).
-- `diag`, `escape`, `config`, `check`, `mcp`, `plugin`/`pluginapi`, `deploy`.
-
-## Prerequisites
-
-- **Go** - the version in `packages/compiler/go.mod`.
-- **Node.js 20+** and **pnpm** - for the JS packages, the compiler's edge-case
-  sidecars (`generateStaticParams` still shells out to `npx tsx`), and the
-  benchmark harness.
-
-## Repository layout
+React source syntax is also transpiled to Krate primitives. Check the local
+React compatibility guide before assuming React runtime semantics.
 
 ```
 packages/
-  compiler/            Go compiler + CLI (`krate`)
-    cmd/krate/         CLI entry point
-    internal/          lexer, parser, bundler, renderer, build, css, config,
-                       jseval, check, mcp, plugin, deploy, diag, escape, ...
-    ast/               AST types (public, used by pluginsdk)
-    pluginsdk/         Go plugin SDK
-  runtime/             @krate/runtime - signals, DOM, router, server renderer (TS)
-  components/          @krate/components - component library (TSX)
-  core/                @krate/core - npm CLI wrapper + platform binaries
-  plugin/              @krate/plugin - plugin authoring types (TS)
-  base-docs-theme/     @krate/base-docs-theme - default docs theme
-  web/                 the krate.js.org docs site (also a build smoke test)
-  create-krate-app/    app scaffolder + templates
-  create-krate-docs/   docs-site scaffolder + templates
-  benchmark/           cross-framework build/API benchmark harness + fixtures
-examples/              example app used by integration tests
-scripts/               repo tooling (docs sync, platform packages, versioning)
+  compiler/            Go compiler and CLI
+    cmd/krate/         CLI commands and flag parsing
+    ast/               Public AST types
+    pluginsdk/         Public Go plugin SDK
+    internal/          Compiler and server implementation
+  runtime/             @krate/runtime: signals, DOM, router, server rendering
+  components/          @krate/components: TSX component library
+  core/                @krate/core: npm CLI wrapper and binary resolution
+  plugin/              @krate/plugin: TypeScript plugin authoring API
+  base-docs-theme/     @krate/base-docs-theme: default docs theme
+  web/                 Docs website; framework docs in src/content/docs/
+  create-krate-app/    App scaffolder and templates
+  create-krate-docs/   Docs scaffolder and templates
+  benchmark/           Cross-framework benchmark harness and fixtures
+examples/              Framework demos and integration-test app
+scripts/               Docs sync, platform packaging, version tooling
 ```
 
-## Commands
+Inside `packages/compiler/internal/`:
+
+- `lexer`, `parser`, `astprint`, `astjson`: language front end and AST tooling.
+- `bundler`, `resolver`, `annotator`, `reactive`: imports and source transforms.
+- `css`, `csssignals`, `irtree`, `renderer`: CSS, typed rendering IR, codegen.
+- `build`: build/dev/serve orchestration, routing, hydration, SSR/API sidecars.
+- `config`, `jseval`, `jsruntime`: configuration and embedded JS evaluation.
+- `check`, `diag`, `escape`, `plugin`/`pluginapi`, `mcp`, `deploy`: quality
+  gates, diagnostics, output safety, plugins, agent tooling, deployment.
+
+## Setup from a clean checkout
+
+Use the Go version in `packages/compiler/go.mod` (currently 1.26.1), the pnpm
+version in root `package.json` (currently 11.9.0), and Node 22 to match the main
+CI jobs. Package manifests declare Node >=20.
+`generateStaticParams` and legacy TypeScript sidecar paths can invoke `npx tsx`.
+
+From the repository root, in this order:
 
 ```sh
-# From repo root:
-pnpm dev               # run the compiler in dev against examples/
-pnpm build             # sync docs + build every JS package
-pnpm test              # sync docs + JS (Vitest) tests + go test ./...
-pnpm test:js           # JS tests only (Vitest, per package)
-pnpm typecheck         # tsc --noEmit across runtime/components/core/plugin/web
-pnpm vet               # sync docs + go vet ./...
-pnpm sync:docs         # regenerate embedded framework docs
-pnpm check:docs        # fail if embedded docs are stale
-
-# From packages/compiler:
-go build ./...
-go test ./...                      # full suite (includes examples/ integration)
-go test -race ./internal/build ./internal/bundler   # concurrency-sensitive
-go vet ./...
-gofmt -l .                         # must be empty
+pnpm install --no-frozen-lockfile
+pnpm sync:docs
+pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
 ```
 
-`KRATE_REQUIRE_E2E=1` turns environment-missing test skips (Node, built runtime,
-docs) into hard failures. CI sets it on all OSes.
+The install flag matches the current workflows; review any lockfile changes.
+Workspace links and built `dist/` exports are required by the examples config
+and integration tests. `pnpm test` does not build these prerequisites for you.
 
-## CI
+`pnpm dev` runs the checkout's Go compiler against `examples/`. For a docs-site
+smoke test using that compiler, run from `packages/compiler`:
 
-`.github/workflows/ci.yml` runs, on every PR/push:
+```sh
+go run ./cmd/krate build ../web
+```
 
-- `go build`, `go vet`, `gofmt -l`, `golangci-lint` (config `.golangci.yml`).
-- `go test -race` with coverage on ubuntu, plus a plain `go test ./...` matrix on
-  macOS and Windows (both with `KRATE_REQUIRE_E2E=1`).
-- `pnpm run typecheck`, `pnpm run test:js`, `node scripts/sync-krate-docs.mjs
-  --check`, a 30s `gofmt`/docs gate, informational benchmarks, and 30s fuzzers
-  (`FuzzLexer`, `FuzzParse`).
+`pnpm build` syncs docs and runs recursive package builds, including the docs
+site; it does not rebuild the Go compiler. The npm wrapper prefers an installed
+platform binary over a local binary. Use `go run ./cmd/krate ...` from
+`packages/compiler` when verifying compiler changes in this checkout.
 
-`.github/workflows/release.yml` gates publishing on `go build/vet/test` and
-`check:docs`, and syncs embedded docs before packaging binaries.
+## Commands and validation
 
-## Workflow
+From the repository root:
 
-- New compiler/lexer/parser/bundler/renderer/CSS behavior ships with **Go unit
-  tests** (and, where relevant, a fixture under `examples/`).
-- New runtime or component behavior ships with a **Vitest** test
-  (`packages/runtime/src/*.test.ts`, `packages/components/test/*.test.tsx`) - run
-  `pnpm test:js`; run `pnpm typecheck` for any TS change.
-- User-facing behavior changes update the docs under
-  `packages/web/src/content/docs/`, then `pnpm sync:docs` + `pnpm check:docs`.
-- Do not commit `dist/`, `.krate/`, or the generated embedded docs
-  (`packages/compiler/internal/kratedocs/docs`).
+```sh
+pnpm dev               # source compiler dev server for examples/
+pnpm build             # docs sync and recursive package/site builds
+pnpm test              # docs sync, JS tests, then Go tests
+pnpm test:compiler     # docs sync and verbose Go tests
+pnpm test:js           # package Vitest suites (runtime and components)
+pnpm typecheck         # runtime/components/core/plugin/web TypeScript checks
+pnpm vet               # docs sync and Go vet
+pnpm sync:docs         # regenerate compiler-embedded docs
+pnpm check:docs        # check embedded docs against source
+```
+
+After setup, from `packages/compiler`:
+
+```sh
+go build ./...
+go vet ./...
+gofmt -l .             # should print no paths
+KRATE_REQUIRE_E2E=1 go test ./...
+go test -race -gcflags=all=-d=checkptr=0 -p 2 -timeout 20m ./internal/build ./internal/bundler
+```
+
+The race command follows CI's QuickJS workaround: disable `checkptr`, retain
+race detection, and limit package concurrency. CI runs it across `./...` with
+coverage.
+
+`KRATE_REQUIRE_E2E=1` makes missing prerequisites handled by `requireE2E` fail
+instead of skip; inspect other explicit skips separately.
+This branch has a manual Next.js migration guide but no `krate migrate` command.
+Do not use development-branch migration or browser-conformance commands here.
+
+## Change workflow
+
+- Inspect the branch and working-tree status before editing; preserve existing
+  changes and keep the diff focused. Use this checkout's manifests, workflows,
+  and source as the authority when branches differ.
+- Add Go tests for compiler, renderer, routing, CSS, and server behavior; use
+  an `examples/` fixture when integration coverage is needed. Keep typed IR
+  boundaries intact. Add Vitest coverage for runtime/component behavior and
+  run `pnpm typecheck` for TypeScript changes.
+- Edit framework docs in `packages/web/src/content/docs/`, then run
+  `pnpm sync:docs` and `pnpm check:docs`. Review scaffolded guides when changing
+  setup, routing, runtime APIs, or template scripts.
+- Run checks relevant to the change and report commands, failures, and skipped
+  coverage. A build does not replace TypeScript checking or browser validation.
+- Generated files include `dist/`, `dist-platform/`, `.krate/` artifacts,
+  `krate-env.d.ts`, `krate-content.d.ts`, Go workspace files, and embedded docs
+  under `packages/compiler/internal/kratedocs/docs/`. Follow `.gitignore`,
+  including its exceptions for `.gitkeep` and root `.krate/mcp.json`.
 
 ## Conventions
 
-- **Errors:** use `internal/diag` (a `Diagnostic` carries `file:line:col` +
-  source + an actionable `Hint`). Prefer a specific hint over a bare error;
-  in the parser use `p.errWithMsg(msg, hint)`.
-- **Escaping:** all HTML/JS interpolation goes through `internal/escape`. Never
-  build HTML/JS strings from raw user content.
-- **Paths:** validate anything derived from content against the project root
-  (`pluginapi.WithinRoot`).
-- **Config:** new keys go in `internal/config` and are added to
-  `knownTopLevelKeys`/`knownNestedKeys` in `validate.go` and parsed in
-  `tsconfig.go`, so unknown-key warnings stay accurate.
-- **Comments:** plain ASCII text only. No box-drawing separators (`----`),
-  arrows (`->`), smart quotes, emoji, or mojibake; no decorative banner lines.
-  Write short, meaningful comments; omit them when the code is self-evident.
-- **Dependencies:** prefer the standard library and the single-binary story;
-  avoid adding runtime dependencies.
+- Use `gofmt` for Go and follow local TypeScript formatting. Prefer signals and
+  plain functions for native runtime code; compatibility behavior belongs with
+  its existing transforms, runtime helpers, and tests.
+- Errors use `internal/diag` with file/line/column and an actionable hint;
+  parser errors use `p.errWithMsg(msg, hint)`.
+- Route HTML/JS interpolation through `internal/escape`. Validate content-derived
+  paths against the project root with the appropriate `pluginapi` helpers;
+  use symlink-aware checks where required.
+- Config changes start in `internal/config`. Update validation's
+  `knownTopLevelKeys`/`knownNestedKeys`, check the parsing path in `tsconfig.go`,
+  and add coverage for recognized and unknown keys. Some keys need custom
+  parsing; others use its JSON fallback. Update the public config types in
+  `packages/core/src/` and docs when applicable.
+- Code comments use plain ASCII, explain intent, and stay short. No decorative
+  banners, box drawing, arrows, smart quotes, emoji, or mojibake.
+- Prefer the standard library and existing dependencies; preserve the native
+  compiler and small-runtime architecture.
 
-## See also
+## CI and releases
 
-- [Contributing](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
-- [Krate docs](https://krate.js.org/docs/)
+Read `.github/workflows/ci.yml` for exact commands. It runs on pull requests
+and pushes to `main`/`dev`: Go build/vet/format/lint, Linux race tests and
+coverage, macOS/Windows Go tests, JS builds/typechecks/Vitest, docs sync checks,
+informational benchmarks, and 30-second lexer/parser fuzz runs.
+
+`.github/workflows/release.yml` runs on `v*` tags. It synchronizes versions via
+`scripts/set-version.mjs`, builds packages, syncs docs, gates on Go
+build/vet/test and docs consistency, generates `dist-platform/`, publishes npm
+packages, tags the Go module, and creates the release. See
+`scripts/build-platform-packages.mjs` for packaging details.
+
+## References and maintenance
+
+- [Contributing](CONTRIBUTING.md) and [Security policy](SECURITY.md).
+- [CLI](packages/web/src/content/docs/cli.md),
+  [configuration](packages/web/src/content/docs/reference/config.md), and
+  [React compatibility](packages/web/src/content/docs/guides/react-compatibility.md).
+- [Krate docs](https://krate.js.org/docs/).
+
+Update this guide with changes to package boundaries, setup, scripts, generated
+outputs, or CI. Keep branch-specific features and commands on the branches that
+implement them; this guide is an entry point, not a copy of every feature guide.
