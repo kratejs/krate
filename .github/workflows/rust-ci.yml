@@ -92,8 +92,22 @@ jobs:
           secret: ${{ env.CACHE_WRITE == 'true' && secrets.CI_CACHE_WRITE_SECRET || secrets.CI_CACHE_READ_SECRET }}
           write: ${{ env.CACHE_WRITE }}
 
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install root lint tools
+        run: bash scripts/ci-fetch.sh pnpm --filter krate install --frozen-lockfile
+
+      # Prelude fragments share a scope. The repository lint script assembles
+      # them in engine order and checks both units as well as standalone files.
       - name: Lint (oxlint)
-        run: bash scripts/ci-fetch.sh npx --yes "oxlint@$(jq -r .devDependencies.oxlint package.json)" --deny-warnings
+        run: pnpm run lint
 
       - name: Check workspace and test targets
         run: cargo check --workspace --tests
