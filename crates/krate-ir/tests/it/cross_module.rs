@@ -310,7 +310,7 @@ fn compound_scope_from_a_barrel() {
             ("index.ts", "export * from './tabs';"),
             (
                 "tabs.tsx",
-                include_str!("../../../../packages/components/src/tabs/tabs.tsx"),
+                include_str!("../../../../packages/primitives/src/tabs/tabs.tsx"),
             ),
         ],
         "page.tsx",

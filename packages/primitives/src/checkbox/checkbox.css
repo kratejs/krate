@@ -1,0 +1,2 @@
+/* The native checkbox stays visible until a theme replaces it. */
+:where(.krate-checkbox-box) { display: none; }

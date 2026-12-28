@@ -295,8 +295,9 @@ fn is_event(name: &str) -> bool {
 fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
     let h = part.handle;
     let arg = part.arg.unwrap_or("undefined");
-    let is_label = matches!(part.helper, "trigger" | "close");
-    let takes_class = part.helper != "panel";
+    let slot = el.opening_element.name.span().source_text(text) == "Slot";
+    let is_label = !slot && matches!(part.helper, "trigger" | "close");
+    let takes_class = !slot && part.helper != "panel";
     let mut rest = String::new();
     let mut class = "undefined".to_owned();
     for (i, attr) in el.opening_element.attributes.iter().enumerate() {
@@ -333,6 +334,10 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
         &text[el.opening_element.span.end as usize..c.span.start as usize]
     });
     match part.helper {
+        "trigger" if slot => format!(
+            "<>{{{h}.$radio({arg}) && <input {{...{h}.$radio({arg})}} />}}<Slot{rest} {{...{h}.$label({arg}, true)}}>{kids}</Slot></>"
+        ),
+        "close" if slot => format!("<Slot{rest} {{...{h}.$close(true)}}>{kids}</Slot>"),
         "trigger" => format!(
             "<>{{{h}.$radio({arg}) && <input {{...{h}.$radio({arg})}} />}}<label {{...{h}.$label({arg})}}{rest} class={{{h}.$cls({arg}, {class})}}>{kids}</label>{{{h}.$alt({arg}) && <label {{...{h}.$alt({arg})}}{rest} class={{{h}.$altCls({arg}, {class})}}>{kids}</label>}}</>"
         ),
@@ -666,6 +671,18 @@ export function Content(props: { value?: string; children?: any }) {
   return <div class="c" {...tab.panel(props.value)}>{props.children}</div>;
 }
 "#;
+
+    #[test]
+    fn slotted_trigger_keeps_one_child_and_its_handlers() {
+        let input = TABS
+            .replace("<button ", "<Slot ")
+            .replace("</button>", "</Slot>");
+        let out = lower("tabs.tsx", "tabs.tsx", &input).expect("rewritten");
+        assert!(out.contains("tab.$label(props.value, true)"), "{out}");
+        assert!(out.contains("onClick={() => 1}"), "{out}");
+        assert!(!out.contains("tab.$alt("), "{out}");
+        assert_eq!(out.matches("<Slot ").count(), 1);
+    }
 
     #[test]
     fn parts_and_roots_are_rewritten() {

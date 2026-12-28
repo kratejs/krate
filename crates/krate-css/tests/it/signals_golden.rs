@@ -755,6 +755,7 @@ fn signals_match_go_golden() {
         "examples/src",
         "packages/web/src",
         "packages/components/src",
+        "packages/primitives/src",
         "packages/base-docs-theme",
     ]
     .iter()

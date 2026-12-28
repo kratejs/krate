@@ -9,6 +9,7 @@
 // then its steps run:
 //
 //   { "click": selector }
+//   { "press": key }
 //   { "fill": selector, "value": text }
 //   { "type": selector, "keys": text }      focus, then type key by key
 //   { "text": selector, "is": text }        textContent must equal
@@ -175,6 +176,7 @@ for (const pg of plan.pages) {
     for (const s of pg.steps || []) {
       try {
         if (s.click) await page.click(s.click, { timeout: LIMIT });
+        else if (s.press) await page.keyboard.press(s.press);
         else if (s.reload) {
           await page.reload({ waitUntil: "networkidle" });
           await live(page);

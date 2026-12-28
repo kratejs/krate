@@ -1,0 +1,5 @@
+:where(.krate-navigation-menu-trigger, .krate-navigation-menu-link) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}

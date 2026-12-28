@@ -16,6 +16,7 @@ var krateReleases = []krateRelease{
 	{Name: "@krate/konva", Dir: "konva", Version: "0.1.0"},
 	{Name: "@krate/motion", Dir: "motion", Version: "0.1.0"},
 	{Name: "@krate/plugin", Dir: "plugin", Version: "0.1.0"},
+	{Name: "@krate/primitives", Dir: "primitives", Version: "0.1.0"},
 	{Name: "@krate/runtime", Dir: "runtime", Version: "0.1.0"},
 	{Name: "@krate/scroll", Dir: "scroll", Version: "0.1.0"},
 	{Name: "@krate/simple-docs-theme", Dir: "simple-docs-theme", Version: "0.1.0"},

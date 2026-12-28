@@ -14,6 +14,193 @@ on the Krate runtime. To recolour them, override `--krate-primary` - see
 import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@krate/components';
 ```
 
+## Unstyled primitives
+
+Install `@krate/primitives` alongside the matching version of `@krate/runtime`
+to use the controls with your own CSS. The components package already depends
+on primitives. Existing styled imports continue to work.
+
+```tsx
+import { Dialog } from '@krate/primitives/dialog';
+import { Switch } from '@krate/primitives/switch';
+
+export default function Preferences() {
+  return (
+    <Dialog label="Preferences">
+      <Dialog.Trigger>Preferences</Dialog.Trigger>
+      <Dialog.Content class="settings-panel">
+        <Dialog.Title>Preferences</Dialog.Title>
+        <Switch name="reminders">Email reminders</Switch>
+        <Dialog.Close>Done</Dialog.Close>
+      </Dialog.Content>
+    </Dialog>
+  );
+}
+```
+
+Use the same props and compound parts documented below. For example, the
+root is `<Dialog>` and the trigger is `<Dialog.Trigger>`. These are Krate APIs.
+The package does not require the Radix packages or the React runtime.
+
+| Group | Named exports from `@krate/primitives` |
+| --- | --- |
+| Disclosure and navigation | Accordion, Collapsible, Menubar, NavigationMenu, Tabs, Toolbar |
+| Overlays | AlertDialog, ContextMenu, Dialog, DropdownMenu, HoverCard, Popover, Toast, Tooltip |
+| Fields | Checkbox, Form, Label, OneTimePasswordField, PasswordToggleField, RadioGroup, Select, Slider, Switch, Toggle, ToggleGroup |
+| Display | AspectRatio, Avatar, Progress, ScrollArea, Separator |
+| Additional controls | Button, Command, CommandDialog, Input, NativeSelect, Textarea |
+
+Individual entry points use kebab case, such as
+`@krate/primitives/radio-group`. The existing `MenuBar` and `OTPField` names
+also work from the root. Import `NativeSelect` from the root or `/select`.
+
+| Utility | Behaviour |
+| --- | --- |
+| `AccessibleIcon` | Give a non-interactive icon a `label`. Its children are hidden from assistive technology. |
+| `DirectionProvider` | Render a wrapper with `dir="rtl"` or `dir="ltr"`. Portals inherit direction at their DOM destination. |
+| `DismissableLayer` | Mount while open. Close it in `onDismiss` on Escape, pointer down outside or focus outside. Use `DismissableLayer.Branch` to treat external subtrees as part of the layer. |
+| `FocusScope` / `FocusGuards` | Trap, loop and restore focus with invisible document-edge focus guards. |
+| `Portal` | Mount children into `document.body` after hydration or provide a DOM `container`. |
+| `Presence` | Keep animated elements mounted until exit animations finish (`forceMount`, `onEnter`, `onExitComplete`). |
+| `Primitive` | Polymorphic element factories (`Primitive.div`, `Primitive.button`, ...) with `asChild`. |
+| `RovingFocusGroup` | Maintain a single tab stop across a collection with `orientation`, `dir` and `loop`. |
+| `Slot` / `Slottable` | Merge attributes, styles, events and refs onto a single child element (or a `<Slottable>` target surrounded by siblings). |
+| `VisuallyHidden` | Keep text accessible while hiding it visually. |
+
+Provide focus indicators, spacing, colours and overlay placement in your
+stylesheet. Primitives retain the `krate-*` class hooks.
+They include structural CSS where needed for behaviour such as
+scrolling, hiding closed menus and positioning aspect-ratio content.
+Theme selectors apply to every matching element on the page, so importing
+the styled and unstyled versions of the same control shares those styles.
+
+### Composition and state
+
+Use a single focusable child for a slotted trigger. Keep the native button
+type explicit inside forms. A child's cancelled click leaves the scope alone.
+
+```tsx
+import { Dialog, DialogTrigger, DialogContent } from '@krate/primitives/dialog';
+
+<Dialog.Root>
+  <DialogTrigger asChild>
+    <button class="edit" type="button">Edit project</button>
+  </DialogTrigger>
+  <DialogContent>
+    <Dialog.Title>Edit project</Dialog.Title>
+    <Dialog.Close>Done</Dialog.Close>
+  </DialogContent>
+</Dialog.Root>
+```
+
+The regular trigger uses a label tied to a CSS signal. Pointer activation
+works before the keyboard helper runs. A slotted trigger keeps the child
+element and needs the helper to activate the signal. Use literal values for
+CSS scope options. Tabs expose `data-state="active"` or `"inactive"` and
+disclosures use `"open"` or `"closed"`. Style native controls with
+`:checked`, `:disabled` and `:focus-visible`. Toggle exposes
+`aria-pressed` and `data-state="on"` or `"off"`.
+
+For controlled components, pass the current value and update it from the
+callback. Passing only the default lets the component own subsequent changes.
+Use `open`, `defaultOpen` and `onOpenChange` for dialogs and popovers,
+`value`, `defaultValue` and `onValueChange` for Tabs and Select, and
+`pressed`, `defaultPressed` and `onPressedChange` for Toggle. Checkbox and
+Switch accept `checked`, `defaultChecked` and `onCheckedChange`. Omit
+callbacks and controlled props to keep native inputs script-free.
+
+### Compound fields
+
+Give each slider thumb a distinct accessible name. The range submits one
+value per thumb in order. Read both with `new FormData(form).getAll("price")`.
+Use `onValueChange` for live feedback and `onValueCommit` for work that
+should run when the pointer is released or a keyboard adjustment finishes.
+
+```tsx
+import { Select, Slider } from '@krate/primitives';
+
+export default function Filters() {
+  return (
+    <form>
+      <Select.Root name="sort" defaultValue="new">
+        <Select.Trigger aria-label="Sort order"><Select.Value /></Select.Trigger>
+        <Select.Portal>
+          <Select.Content>
+            <Select.Viewport>
+              <Select.Item value="new"><Select.ItemText>Newest</Select.ItemText></Select.Item>
+              <Select.Item value="old"><Select.ItemText>Oldest</Select.ItemText></Select.Item>
+            </Select.Viewport>
+          </Select.Content>
+        </Select.Portal>
+      </Select.Root>
+      <Slider.Root name="price" defaultValue={[20, 80]} minStepsBetweenThumbs={5}>
+        <Slider.Track><Slider.Range /></Slider.Track>
+        <Slider.Thumb aria-label="Minimum price" />
+        <Slider.Thumb aria-label="Maximum price" />
+      </Slider.Root>
+    </form>
+  );
+}
+```
+
+Select keeps the closed list mounted and inert so the trigger can display
+the selected text and match typed letters before the first opening.
+With a controlled `value`, update the value in your change handler to accept a
+selection. Escape closes the list and returns focus to the trigger.
+
+Use `<Slider label="Volume" />` for a native single range without client
+script. Compound ranges, portalled fields and gesture handlers load client
+code. Use `Toast.Root` inside `Toast.Provider` for provider timing and swipe
+settings. Plain `Toast` with no interactive options uses a small close handler.
+
+### Radix API and behaviour comparison
+
+This matrix describes the Krate entry points. Similar names do not guarantee
+identical props or behaviour. Keep the native input for form controls. A
+consumer can compose the label, indicator or surrounding field separately.
+
+| Radix family | Krate composition | Behaviour and limits |
+| --- | --- | --- |
+| Accordion | Root, Item, Header, Trigger, Content | `type="single"` or `"multiple"`, `collapsible`, `orientation`, `disabled`, literal values, `--krate-accordion-content-height`/`width` |
+| Alert Dialog | Root, Trigger, Portal, Overlay, Content, Title, Description, Action, Cancel | Modal focus, Cancel autofocus priority, Escape/focus callbacks, outside clicks ignored |
+| Aspect Ratio | Root (`AspectRatio`) with `ratio` | One content wrapper or a slotted child |
+| Avatar | Root, Image, Fallback or `src`/`fallback` shorthand | `onLoadingStatusChange`, `delayMs`, coordinated image/fallback state, zero-JS fallback shorthand |
+| Checkbox | Root, Indicator | Native boolean control, `checked="indeterminate"`, `forceMount`, `data-state`/`data-disabled` |
+| Collapsible | Root, Trigger, Content | CSS disclosure with `disabled`, `forceMount`, `--krate-collapsible-content-height`/`width` |
+| Context Menu | Root, Trigger, Portal, Content, Group, Item, CheckboxItem, RadioGroup, RadioItem, ItemIndicator, Sub, SubTrigger, SubContent, Label, Separator, Arrow | Right click, touch long-press, Shift+F10, controlled state, typeahead, submenus, collision positioning |
+| Dialog | Root, Trigger, Portal, Overlay, Content, Title, Description, Close | Modal and `modal={false}` nonmodal mode, Escape/outside/autofocus callbacks, focus return |
+| Dropdown Menu | Root, Trigger, Portal, Content, Group, Item, CheckboxItem, RadioGroup, RadioItem, ItemIndicator, Sub, SubTrigger, SubContent, Label, Separator, Arrow | Arrow keys, typeahead, submenus, outside dismissal, collision positioning |
+| Form | Root, Field, Label, Control, Message, ValidityState, Input, Textarea, Submit, ErrorSummary | Native zero-JS submission or composable Radix validation matching (sync/async) and server error clearing |
+| Hover Card | Root, Trigger, Portal, Content, Arrow | Controlled state, `openDelay`/`closeDelay`, hover, focus, Escape, collision positioning |
+| Label | Root (`Label`) with `htmlFor` | Native association |
+| Menubar | Root, Menu, Trigger, Portal, Content, Group, Item, CheckboxItem, RadioGroup, RadioItem, ItemIndicator, Sub, SubTrigger, SubContent, Label, Separator, Arrow | Arrow navigation across top-level triggers, submenus, typeahead, `loop`, `dir` |
+| Navigation Menu | Root, List, Item, Sub, Trigger, Content, Link, Indicator, Viewport | CSS panels, active links, `--krate-navigation-menu-viewport-width`/`height`, directional `data-motion` |
+| One Time Password Field | Root, Input, HiddenInput or shorthand | Controlled/uncontrolled values, `validationType`, `sanitizeValue`, `autoSubmit`, `orientation`, `onInvalid` |
+| Password Toggle Field | Root, Input, Toggle, Icon, Slot or shorthand | Controlled/uncontrolled `visible`, visibility callbacks |
+| Popover | Root, Trigger, Anchor, Portal, Content, Arrow, Title, Description, Close | Nonmodal or `modal`, collision positioning, Escape/outside/autofocus callbacks |
+| Progress | Root, Indicator | Native zero-JS `<progress>` or compound `Progress.Indicator` with `getValueLabel` and `data-state` |
+| Radio Group | Root, Item, Indicator | Native arrow keys, `orientation`, `loop`, `dir`, form name and validation |
+| Scroll Area | Root, Viewport, Scrollbar, Thumb, Corner | Native zero-JS scrollbars by default, or custom scrollbars with `type` visibility modes and thumb drag |
+| Select | Root, Trigger, Value, Icon, Portal, Content, Viewport, Group, Label, Item, ItemText, ItemIndicator, Separator, ScrollUpButton, ScrollDownButton, Arrow or `options` shorthand | Both full compound tree with typeahead/positioning and searchable `options` shorthand (plus `NativeSelect`) |
+| Separator | Root (`Separator`) with `orientation` | Decorative or semantic |
+| Slider | Root, Track, Range, Thumb or native shorthand | Zero-JS native range for single-thumb shorthand, or multi-thumb ranges, vertical, inverted, `minStepsBetweenThumbs`, `onValueCommit` |
+| Switch | Root, Thumb | Native checkbox with switch semantics, `data-state` and `data-disabled` |
+| Tabs | Root, List, Trigger, Content | `activationMode="automatic"|"manual"`, `orientation`, `dir`, `loop`, `forceMount`, standalone lightweight `csstabs.js` boot |
+| Toast | Provider, Viewport, Root, Title, Description, Action, Close (plus imperative `toast()`) | Swipe-to-dismiss gestures, pause/resume timers, F8 viewport hotkey, minimal-JS standalone `<Toast>` |
+| Toggle | Root (`Toggle`) | Pressed button, `asChild`, minimal-JS uncontrolled path |
+| Toggle Group | Root, Item (plus `ToggleGroupMultiple`) | Unified `type="single"|"multiple"`, `orientation`, `loop`, `disabled` |
+| Toolbar | Root, Button, Link, Group, Separator, ToggleGroup, ToggleItem | Roving tab stop, integrated toggle groups, `orientation`, RTL and optional looping |
+| Tooltip | Provider, Root, Trigger, Portal, Content, Arrow | `delayDuration`, `skipDelayDuration`, `disableHoverableContent`, controlled state, collision positioning |
+
+`OverlayPortal` keeps compiler-generated controller inputs in their original CSS
+scope while mounting panels into `document.body` (or a custom `container`), so
+portalled CSS-scope overlays stay synchronized. Use `computePosition`,
+`placeOverlay` or `positionOverlay` for custom floating surfaces.
+
+Browser tests exercise representative compiled examples. Check the final
+theme with keyboard navigation, zoom, forced colours and a screen reader,
+including the announcement of validation errors and changes in live regions.
+
 ## Layout & content
 
 | Component | Description | Props |
@@ -112,11 +299,12 @@ with dotted parts and literal `value`s:
 
 This applies to `Tabs`, `Accordion`/`AccordionMultiple`, `Collapsible`,
 `ToggleGroup`/`ToggleGroupMultiple`, `DropdownMenu`, `MenuBar`,
-`NavigationMenu`, `Popover`, `Dialog`, `AlertDialog`, `Sheet`, and `Toast`. See
+`NavigationMenu`, `Popover`, `Dialog`, `AlertDialog` and `Sheet`. See
 [CSS Scopes](/docs/core-concepts/css-signals/) for the model.
 
 `Switch`, `Checkbox`, `RadioGroup`, `Progress`, and `NativeSelect` are built on
-native elements or pure CSS. `Select`, `ContextMenu`, `Command`, `OTPField`,
+native elements or pure CSS. Uncontrolled Toggle and Toast use small delegated
+click handlers. Toolbar hydrates for roving focus. `Select`, `ContextMenu`, `Command`, `OTPField`,
 `PasswordToggleField`, `Pagination`, `Tooltip`, and `HoverCard` use runtime
 signals or event handlers and hydrate on the page (the tooltip and the hover card
 need them for Escape dismissal).

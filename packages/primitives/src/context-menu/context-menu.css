@@ -1,0 +1,8 @@
+.krate-context-menu[data-state="closed"] > .krate-context-menu-content {
+  display: none;
+}
+.krate-context-menu-content {
+  position: fixed;
+  left: var(--cm-x, 0);
+  top: var(--cm-y, 0);
+}

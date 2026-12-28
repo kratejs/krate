@@ -606,13 +606,14 @@ function Trigger(props: { asChild?: boolean; children?: any }) {
 }
 export default function P() {
   const [n, setN] = createSignal(0);
-  return <main><Trigger asChild><button id="real" class="b" onClick={() => setN(n() + 1)}>{n()}</button></Trigger></main>;
+  return <main><Slot class="wrapper"><section><Trigger asChild><button id="real" class="b" onClick={() => setN(n() + 1)}>{n()}</button></Trigger></section></Slot></main>;
 }"#,
     );
     let cfg = config(&root);
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let html = read(&cfg.out_dir, "index.html");
     let body = root_html(&html);
+    assert!(body.contains(r#"<section class="wrapper">"#), "{body}");
     // The child's own id wins; the classes are joined, the Slot's first.
     assert!(
         body.contains(r#"<button id="real" class="t b" data-trigger="yes">0</button>"#),
@@ -769,6 +770,11 @@ fn barrel_imports_keep_only_used_components() {
         "@krate/components",
         &repo().join("packages/components"),
     );
+    link_package(
+        &root,
+        "@krate/primitives",
+        &repo().join("packages/primitives"),
+    );
     link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
     write(
         &root,
@@ -777,6 +783,18 @@ fn barrel_imports_keep_only_used_components() {
 export default function Gallery() {
   return <main><Card title="Static">Body</Card><Badge>New</Badge></main>;
 }"#,
+    );
+    write(
+        &root,
+        "src/pages/unstyled.tsx",
+        r#"import { Checkbox, CommandDialog, Tooltip } from "@krate/primitives";
+export default function Page() { return <Checkbox>Accept</Checkbox>; }"#,
+    );
+    write(
+        &root,
+        "src/pages/styled.tsx",
+        r#"import { Checkbox } from "@krate/components";
+export default function Page() { return <Checkbox>Accept</Checkbox>; }"#,
     );
     let cfg = config(&root);
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
@@ -798,6 +816,16 @@ export default function Gallery() {
     ] {
         assert!(!css.contains(unused), "{unused} is imported but not used");
     }
+    let plain = read(&cfg.out_dir, "unstyled/index.html");
+    let styled = read(&cfg.out_dir, "styled/index.html");
+    for page in [&plain, &styled] {
+        assert!(page.contains("krate-checkbox-input"));
+        assert!(!page.contains("<script"));
+    }
+    let plain_css = linked_css(&cfg.out_dir, &plain);
+    assert!(!plain_css.contains(".krate-tooltip"));
+    assert!(!plain_css.contains(".krate-checkbox-input"));
+    assert!(linked_css(&cfg.out_dir, &styled).contains(".krate-checkbox-input"));
 }
 
 /// CSS signal scope classes are short and numbered across the app, as in

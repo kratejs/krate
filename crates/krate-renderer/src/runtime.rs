@@ -412,6 +412,7 @@ mod tests {
         let names = helper_runtime_names();
         assert!(names["hydrateRoot"].contains("adoptValue"));
         assert!(names["list"].contains("krateList"));
+        assert!(names["Slot"].contains("withVNodes"));
         // capture is reached through dyn.
         assert!(names["dyn"].contains("krateGetOwner"));
     }

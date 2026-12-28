@@ -1,0 +1,2 @@
+:where(.krate-select-trigger, .krate-select-item) { min-height: 24px; }
+.krate-select-content[hidden] { display: none !important; }

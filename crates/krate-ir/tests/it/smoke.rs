@@ -77,6 +77,7 @@ fn smoke_real_sources() {
         "examples/src",
         "packages/web/src",
         "packages/components/src",
+        "packages/primitives/src",
     ] {
         tsx_files(&root.join(dir), &mut files);
     }

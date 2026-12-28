@@ -71,6 +71,7 @@ const workspacePath = join(root, 'pnpm-workspace.yaml');
 let workspace = readFileSync(workspacePath, 'utf-8');
 const kratePackages = [
   '@krate/components',
+  '@krate/primitives',
   '@krate/core-darwin-arm64',
   '@krate/core-darwin-x64',
   '@krate/core-linux-arm64',

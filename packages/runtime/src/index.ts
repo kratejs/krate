@@ -54,6 +54,7 @@ export {
 } from './navigation.js';
 export type { AppRouterInstance } from './navigation.js';
 export { clsx, cn, cva, twMerge, Slot, cloneElement } from './class-helpers.js';
+export { Slottable, createSlot, createSlottable } from './slot.js';
 export type { ClassValue, CVAConfig } from './class-helpers.js';
 export { krateParam } from './hook-args.js';
 export { createContext, createScope, createScopeFlags, resetContexts } from './context.js';

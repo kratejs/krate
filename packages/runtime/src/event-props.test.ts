@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { cloneElement, Slot } from './class-helpers.js';
+import { cloneElement, markSlottable, Slot } from './class-helpers.js';
 import { adoptValue, h, krateCustomProp, krateSpread, withVNodes } from './dom.js';
 import { Image, jsx, Link, renderToString } from './server.js';
 import { createSignal, krateFlushSync } from './signal.js';
@@ -76,4 +76,16 @@ test('cloneElement replaces children from props unless explicit children win', (
   expect(node.textContent).toBe('last');
   cloneElement(node, { children: undefined });
   expect(node.textContent).toBe('');
+});
+
+test('Slot keeps sibling order and applies props only to the marked child', () => {
+  const button = document.createElement('button');
+  button.textContent = 'draft';
+  const prefix = document.createElement('span');
+  prefix.textContent = 'Save ';
+  const slot = Slot({ children: [[prefix], markSlottable(button), '!'], class: 'merged' });
+  expect(slot).toBe(button);
+  expect(button.textContent).toBe('Save draft!');
+  expect(button.className).toBe('merged');
+  expect(prefix.className).toBe('');
 });

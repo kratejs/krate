@@ -1,0 +1,6 @@
+.krate-tooltip-content { visibility: hidden; }
+.krate-tooltip:hover > .krate-tooltip-content,
+.krate-tooltip:focus-within > .krate-tooltip-content { visibility: visible; }
+.krate-tooltip[data-dismissed="true"] > .krate-tooltip-content { visibility: hidden; }
+.krate-tooltip-content[data-state]:not([data-state="closed"]) { visibility: visible; }
+.krate-tooltip-content[data-state="closed"] { visibility: hidden; }

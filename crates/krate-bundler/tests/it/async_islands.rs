@@ -820,6 +820,11 @@ fn direct_site(name: &str) -> (tempfile::TempDir, AppConfig) {
         "@krate/components",
         &repo().join("packages/components"),
     );
+    link_package(
+        root,
+        "@krate/primitives",
+        &repo().join("packages/primitives"),
+    );
     // Node loads it for the compiled package below.
     link_package(root, "@krate/runtime", &repo().join("packages/runtime"));
     let button = |name: &str, extra: &str| {
@@ -1488,15 +1493,12 @@ fn library_components_are_complete_in_the_server_html() {
     let root = &cfg.root;
     std::fs::remove_dir_all(root.join("src/pages")).unwrap();
     // A copy, as an install makes it: its modules are below node_modules.
-    copy_dir(
-        &repo().join("packages/components/src"),
-        &root.join("node_modules/@krate/components/src"),
-    );
-    std::fs::copy(
-        repo().join("packages/components/package.json"),
-        root.join("node_modules/@krate/components/package.json"),
-    )
-    .unwrap();
+    for package in ["components", "primitives"] {
+        let source = repo().join("packages").join(package);
+        let installed = root.join("node_modules/@krate").join(package);
+        copy_dir(&source.join("src"), &installed.join("src"));
+        std::fs::copy(source.join("package.json"), installed.join("package.json")).unwrap();
+    }
     write(
         root,
         "src/pages/list.tsx",

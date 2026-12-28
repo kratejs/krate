@@ -1,0 +1,3 @@
+:where(.krate-toast-action, .krate-toast-close) { min-height: 24px; min-width: 24px; }
+:where(.krate-toast[data-swipe-direction=left], .krate-toast[data-swipe-direction=right]) { touch-action: pan-y; }
+:where(.krate-toast[data-swipe-direction=up], .krate-toast[data-swipe-direction=down]) { touch-action: pan-x; }

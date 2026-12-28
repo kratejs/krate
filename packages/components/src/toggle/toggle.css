@@ -12,9 +12,10 @@
   border: 1px solid transparent;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-/* The scope sets --krate-active* on the trigger label when checked. Declare the
-   variant backgrounds after the hover rule (and lower the hover specificity with
-   :where) so a checked toggle keeps its active colour on hover. */
+.krate-toggle[aria-pressed=true] {
+  --krate-active-bg: var(--krate-surface-hover, #e5e5e5);
+  --krate-active-color: var(--krate-primary, #c2410c);
+}
 .krate-toggle:where(:hover) {
   background: var(--krate-surface-hover, #e5e5e5);
 }

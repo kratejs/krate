@@ -1745,11 +1745,11 @@ export function cssScope(scope, d, token, props, label) {
   };
   scope.$radio = (v) => input(v, false);
   scope.$own = (v) => input(v, true);
-  const label_ = (v, alt) => {
+  const label_ = (v, alt, slot) => {
     const o = opt(v);
     if (o === undefined) return null;
     if (alt && (k !== 'group' || o === '')) return null;
-    const a = { for: alt ? radioId('') : choice ? radioId(o) : checkId(o) };
+    const a = { [slot ? 'data-kfor' : 'for']: alt ? radioId('') : choice ? radioId(o) : checkId(o) };
     if (!alt && off(o)) a['aria-disabled'] = 'true';
     if (d.tr) {
       a['data-ka'] = alt ? 'a' : 't';
@@ -1760,15 +1760,15 @@ export function cssScope(scope, d, token, props, label) {
     }
     return a;
   };
-  scope.$label = (v) => label_(v, false);
+  scope.$label = (v, slot) => label_(v, false, slot);
   scope.$alt = (v) => label_(v, true);
   scope.$cls = (v, user) => join(user, k === 'toggle' ? c + '-t' : c + '-t-' + cssToken(opt(v) || ''));
   scope.$altCls = (v, user) => {
     const t = cssToken(opt(v) || '');
     return join(user, k === 'toggle' ? c + '-t' : c + '-t-' + t + ' ' + c + '-ta-' + t);
   };
-  scope.$close = () => {
-    const a = { for: k === 'toggle' ? checkId('on') : radioId('') };
+  scope.$close = (slot) => {
+    const a = { [slot ? 'data-kfor' : 'for']: k === 'toggle' ? checkId('on') : radioId('') };
     if (d.tr) {
       a['data-ka'] = 'c';
       a.role = d.it || 'button';
@@ -1805,10 +1805,19 @@ export function cssScope(scope, d, token, props, label) {
 // Slot's first), styles merged and event handlers both run.
 const slotValue = (v) => (typeof v === 'function' ? v() : v);
 export function Slot(props) {
-  let child = props.children;
+  let child = props.children, siblings, index;
   for (let i = 0; i < 8; i++) {
     if (child && typeof child.__read === 'function') child = withVNodes(child.__read);
-    else if (Array.isArray(child)) child = child.find((c) => Array.isArray(c) || isValidElement(c) || (c && c.__read));
+    else if (Array.isArray(child)) {
+      const nodes = flatten(child, []);
+      const at = nodes.findIndex(c => c.type?.__krateSlottable);
+      if (at === -1) child = nodes.find(c => isValidElement(c) || c.__read);
+      else {
+        siblings = nodes;
+        index = at;
+        child = nodes[at].props.children;
+      }
+    } else if (child?.type?.__krateSlottable) child = child.props.children;
     else break;
   }
   if (!isValidElement(child)) return null;
@@ -1821,12 +1830,12 @@ export function Slot(props) {
     if (k === 'class' || k === 'className') {
       slotClass = v;
     } else if (k === 'ref') {
-      if (!('ref' in cp)) merged.ref = v;
+      merged.ref = cp.ref && v && cp.ref !== v ? refs(cp.ref, v) : cp.ref || v;
     } else if (/^on[A-Z]/.test(k) && typeof v === 'function' && typeof cp[k] === 'function') {
       const own = cp[k];
       merged[k] = (...a) => {
         own(...a);
-        v(...a);
+        if (!a[0]?.defaultPrevented) v(...a);
       };
     } else if (k === 'style' && cp.style && v && typeof slotValue(v) === 'object') {
       merged.style = () => ({ ...slotValue(v), ...slotValue(cp.style) });
@@ -1838,6 +1847,11 @@ export function Slot(props) {
     const key = 'class' in cp || !('className' in cp) ? 'class' : 'className';
     const theirs = cp[key];
     merged[key] = () => [slotValue(slotClass), slotValue(theirs)].filter(Boolean).join(' ');
+  }
+  if (siblings) {
+    const content = child.__kv === 1 ? child.children : cp.children;
+    siblings.splice(index, 1, ...flatten(content, []));
+    return cloneElement(child, merged, ...siblings);
   }
   return cloneElement(child, merged);
 }

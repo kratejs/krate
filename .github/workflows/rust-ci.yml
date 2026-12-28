@@ -179,6 +179,10 @@ jobs:
       - name: Build krate-rs CLI
         run: cargo build -p krate-cli
 
+      - name: Check primitive accessibility and script budgets
+        if: matrix.os == 'ubuntu-26.04'
+        run: node packages/primitives/browser/check.mjs "$KRATE_BIN"
+
       - name: Build, serve, edit and deploy a site
         run: node scripts/rust-site-smoke.mjs "$KRATE_BIN"
         env:
@@ -812,6 +816,8 @@ jobs:
 
       - name: Run browser tests
         run: |
+          cargo build -p krate-cli
+          node packages/primitives/browser/check.mjs target/debug/krate-rs
           cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
           cargo test -p krate-build --test it -- hydration::
         env:

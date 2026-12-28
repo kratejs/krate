@@ -13,7 +13,8 @@ describe('Command', () => {
     const el = Command({ items, grouped: true, id: 'c' }) as unknown as HTMLElement;
     const groups = Array.from(el.querySelectorAll('[role=group]'), (g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('[role=option]'), (o) => o.id + ' ' + o.textContent)]);
     expect(groups).toEqual([['Pages', 'c-opt-0 Home', 'c-opt-1 Orders'], ['Actions', 'c-opt-2 Theme']]);
-    expect(el.querySelector('[role=option] a')!.getAttribute('tabindex')).toBe('-1');
+    expect(el.querySelector('[role=option] a')).toBeNull();
+    expect(el.querySelector('a[role=option]')!.getAttribute('tabindex')).toBe('-1');
   });
 });
 

@@ -27,7 +27,7 @@ if [ $# -ge 2 ]; then
   roots="$2"
   fixture_roots=""
 else
-  roots="$repo/examples/src:$repo/packages/web/src:$repo/packages/components/src:$repo/packages/base-docs-theme"
+  roots="$repo/examples/src:$repo/packages/web/src:$repo/packages/components/src:$repo/packages/primitives/src:$repo/packages/base-docs-theme"
   fixture_roots="$fixtures"
 fi
 case "$out" in /*) ;; *) out="$PWD/$out" ;; esac

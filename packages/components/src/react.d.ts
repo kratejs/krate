@@ -4,3 +4,7 @@
 declare module 'react' {
   export function useId(): string;
 }
+
+declare module 'react-dom' {
+  export function createPortal(children: unknown, container: Element | DocumentFragment): JSX.Element;
+}
