@@ -13,6 +13,8 @@ struct Boundary {
     end: f32,
     text_end: f32,
     start: f32,
+    score_end: f32,
+    score_start: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -26,12 +28,19 @@ pub(super) fn reflow<B: Brush>(
     text: &str,
     width: f32,
     balance: bool,
+    joined: Option<&Layout<B>>,
 ) -> bool {
     let count = layout.len();
     let first = if balance {
         0
     } else {
-        let last = layout.get(count - 1).unwrap();
+        // Reshaping every potential break may itself move the last word.
+        // Check for a short final line in the original paragraph.
+        let last = joined
+            .filter(|l| l.len() == count)
+            .unwrap_or(layout)
+            .get(count - 1)
+            .unwrap();
         let Some(tail) = text.get(last.text_range()) else {
             return false;
         };
@@ -46,7 +55,7 @@ pub(super) fn reflow<B: Brush>(
         }
         count.saturating_sub(4)
     };
-    let Some((boundaries, pos)) = candidates(layout, text, first) else {
+    let Some((boundaries, pos)) = candidates(layout, text, first, joined.filter(|_| !balance)) else {
         return false;
     };
     // A three-word paragraph would still leave one word alone.
@@ -67,14 +76,17 @@ pub(super) fn reflow<B: Brush>(
         for j in (0..=end).rev() {
             best[j] = None;
             for k in (0..j).rev() {
-                let text_width = boundaries[j].text_end - boundaries[k].start;
-                if text_width > width + tolerance {
+                let text_width = boundaries[j].score_end - boundaries[k].score_start;
+                // Neither the original score nor the temporary glyphs may
+                // overrun the measure. The final break may restore a glyph.
+                let trial_width = boundaries[j].text_end - boundaries[k].start;
+                if text_width.max(trial_width) > width + tolerance {
                     break;
                 }
                 let Some(mut plan) = best[k] else { continue };
                 // Scoring can fit a closing edge past the measure. Keep the
                 // greedy layout if that would reduce the number of lines.
-                if i + 2 < count - first && pos.text_end - boundaries[j].start <= width + tolerance
+                if i + 2 < count - first && pos.score_end - boundaries[j].score_start <= width + tolerance
                 {
                     return false;
                 }
@@ -90,10 +102,12 @@ pub(super) fn reflow<B: Brush>(
     // line. Chromium's measured penalties are 50,000 squared CSS pixels
     // for pretty, and 10,000 when also balancing the final line.
     let mut chosen: Option<Plan> = None;
-    let earliest = if balance { 0 } else { end - 1 };
+    // A split adds an opportunity inside the last word. The best final
+    // line can now begin more than one boundary before the last break.
+    let earliest = if balance || joined.is_some() { 0 } else { end - 1 };
     for j in (earliest..=end).rev() {
-        let final_width = pos.text_end - boundaries[j].start;
-        if final_width > width + tolerance {
+        let final_width = pos.score_end - boundaries[j].score_start;
+        if final_width.max(pos.text_end - boundaries[j].start) > width + tolerance {
             break;
         }
         let Some(mut plan) = best[j] else {
@@ -147,7 +161,38 @@ fn candidates<B: Brush>(
     layout: &Layout<B>,
     text: &str,
     first: usize,
+    joined: Option<&Layout<B>>,
 ) -> Option<(Vec<Boundary>, Boundary)> {
+    // A trial shapes punctuation separately at each possible break. Score
+    // intact spans with their original advances. Inside a ligature, measure
+    // the prefix as drawn, but the next candidate from the glyph origin.
+    // Keep the actual trial advances for the line breaker below.
+    let mut ligatures = Vec::new();
+    if let Some(original) = joined {
+        for line in original.lines() {
+            for run in line.runs() {
+                for c in run.clusters() {
+                    if c.is_ligature_start() {
+                        ligatures.push((c.text_range(), c.advance()));
+                    } else if c.is_ligature_continuation() {
+                        let (range, advance) = ligatures.last_mut()?;
+                        if range.end != c.text_range().start {
+                            return None;
+                        }
+                        range.end = c.text_range().end;
+                        *advance += c.advance();
+                    }
+                }
+            }
+        }
+    }
+    // Only punctuation may have been reshaped by reshape_at_break.
+    ligatures.retain(|(span, _)| {
+        text.get(span.clone()).is_some_and(|s| s.as_bytes().iter().all(u8::is_ascii_punctuation))
+    });
+    let mut next = ligatures.into_iter().peekable();
+    let mut delta = 0.0;
+    let mut partial = 0.0;
     let mut boundaries = vec![Boundary::default()];
     let mut pos = Boundary::default();
     let unit = layout.scale() / 64.0;
@@ -166,7 +211,8 @@ fn candidates<B: Brush>(
                 return None;
             }
             for cluster in run.clusters() {
-                let content = text.get(cluster.text_range())?;
+                let range = cluster.text_range();
+                let content = text.get(range.clone())?;
                 // Match the space Parley reserves for completed spans. If
                 // we use raw glyph advances the chosen line can wrap early.
                 if content != "\u{fffc}" && content != super::strut::JOINER_STR {
@@ -183,10 +229,26 @@ fn candidates<B: Brush>(
                     if boundaries.len() == MAX_BREAKS {
                         return None;
                     }
-                    boundaries.push(pos);
+                    boundaries.push(Boundary {
+                        score_end: pos.text_end + delta,
+                        score_start: pos.start + delta - partial,
+                        ..pos
+                    });
+                }
+                while next.peek().is_some_and(|(span, _)| span.end <= range.start) {
+                    next.next();
+                }
+                if let Some((span, advance)) = next.peek()
+                    && span.start <= range.start
+                {
+                    partial += cluster.advance();
+                    if span.end == range.end {
+                        delta += *advance - partial;
+                        partial = 0.0;
+                    }
                 }
                 let is_edge = if content == "\u{fffc}" {
-                    let index = cluster.text_range().start;
+                    let index = range.start;
                     while edges.peek().is_some_and(|e| e.index < index) {
                         edges.next();
                     }
@@ -208,5 +270,6 @@ fn candidates<B: Brush>(
             }
         }
     }
+    pos.score_end = pos.text_end + delta;
     Some((boundaries, pos))
 }

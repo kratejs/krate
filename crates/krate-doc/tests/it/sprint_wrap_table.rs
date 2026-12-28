@@ -366,7 +366,9 @@ fn wrapped_punctuation_is_reshaped_only_at_a_line_break() {
             "<!doctype html><style>\
              @font-face{font-family:Inter;src:url(/fonts/inter.woff2);font-weight:100 900}\
              body{margin:0;font:500 16px/24px Inter}\
-             </style><div>City -> Harbor</div><p>City -> Z</p>",
+             </style><div>City -> Harbor</div><p>City -> Z</p>\
+             <section>City -> Harbor -> Bay</section><aside>Chart -> Point -> I</aside>\
+             <nav>A -> B -> C -> D -> E</nav>",
             scale,
         );
         for (selector, style, width, expected, first_width) in [
@@ -380,6 +382,15 @@ fn wrapped_punctuation_is_reshaped_only_at_a_line_break() {
             ("p", "auto", 59, "City -> |Z", 50.265625),
             ("p", "pretty", 59, "City -|> Z", 42.40625),
             ("p", "pretty", 66, "City -> Z", 64.796875),
+            // Chromium 161. Score the intact first arrow until the second
+            // line can take its suffix. Widening again must join both.
+            ("section", "pretty", 93, "City -> |Harbor -|> Bay", 50.265625),
+            ("section", "pretty", 94, "City -|> Harbor -|> Bay", 42.40625),
+            ("section", "pretty", 105, "City -|> Harbor -|> Bay", 42.40625),
+            ("section", "pretty", 106, "City -> |Harbor -> Bay", 50.265625),
+            ("section", "auto", 94, "City -> |Harbor -> |Bay", 50.265625),
+            ("aside", "pretty", 62, "Chart -|> Point |-> I", 54.03125),
+            ("nav", "pretty", 67, "A -> B -|> C -> D |-> E", 57.3125),
         ] {
             let id = doc.select(selector).unwrap();
             set_style(doc.inner_mut(), id, "text-wrap-style", style);
