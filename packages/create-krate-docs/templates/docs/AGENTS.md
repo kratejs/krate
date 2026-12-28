@@ -12,7 +12,7 @@ plugin.
 ## Commands
 
 ```bash
-npm install      # install deps (@krate/core CLI + @krate/runtime + @krate/components)
+npm install      # install CLI, runtime, components, and @krate/base-docs-theme
 npm run dev      # dev server with hot reload (native file watching, no polling)
 npm run build    # production build into dist/
 npm run serve    # build and serve the production output
@@ -33,8 +33,9 @@ src/
 - `src/content/docs/` files are auto-discovered; `order`/`title` frontmatter control
   sidebar position and page title.
 - `@/` maps to `src/` (see `tsconfig.json` paths); use `@/components/...` for imports.
-- Treat any file/dir whose name starts with `_` as internal/private; the watcher
-  and compiler skip these.
+- `_layout.tsx` is a recognized layout convention and remains watched.
+  Other `_`-prefixed files/directories are generally private; check the
+  routing guide before using them as routes.
 
 ## Writing docs
 
@@ -73,20 +74,32 @@ order: 1
 
 ## Key runtime APIs
 
-- Hit pages use the shared `SiteLayout` (`src/pages/_layout.tsx`); docs pages use
+- Site pages use the shared `SiteLayout` (`src/pages/_layout.tsx`); docs pages use
   the `@krate/base-docs-theme` layout via the docs plugin (`theme`).
 - `Head`, `Icon`, `Link` are provided globally for head/icon/link content.
-- This is NOT React — use `@krate/runtime` signals, plain `class=`, no React hooks.
+- Prefer `@krate/runtime` signals and plain `class=` in native components.
+  The compiler also transpiles supported React source APIs; consult the
+  React compatibility guide for limits.
 
 ## Gotchas
 
-- `dist/` is build output — never edit; the dev watcher ignores it plus `.krate`,
-  `node_modules`, `.git`, and `_`-prefixed internal files.
+- `dist/` is build output; never edit it. The watcher excludes generated
+  output, dependency directories, and internal artifacts while watching
+  recognized layout files. Follow `.gitignore` for generated declarations.
 - Don't run `krate build`/`dev` from inside `dist/`.
 - If you add/rename a docs page, the sidebar and search index rebuild
   automatically on `dev`/`build`.
 
+- Builds do not replace full TypeScript checking or browser testing. This
+  template has no typecheck/test scripts or TypeScript dev dependency. If
+  adding typechecking, install TypeScript locally, add a `tsc --noEmit`
+  script, and generate route/content declarations with
+  `npm exec -- krate types` first. Align `baseUrl` and `paths` for TypeScript:
+  with `baseUrl: "./src"`, use `"@/*": ["./*"]`; Krate's project-root fallback
+  can mask an alias mismatch.
+
 ## Docs
 
-- Krate docs: https://kratejs.pages.dev/docs/
-- Customizing the docs site: https://kratejs.pages.dev/docs/guides/customizing-docs/
+- Krate docs: https://krate.js.org/docs/
+- Customizing the docs site: https://krate.js.org/docs/guides/customizing-docs/
+- React compatibility: https://krate.js.org/docs/guides/react-compatibility/

@@ -5,7 +5,9 @@ Guidance for AI agents and human contributors working in this Krate app.
 __PROJECT_DISPLAY_NAME__ is a [Krate](https://github.com/kratejs/krate) app — a
 Go-native static site generator with signal-based reactivity. Pages are TSX/JSX
 that compile to static HTML at build time; interactivity is hydrated by a tiny
-signal-based runtime (`@krate/runtime`), not React.
+signal-based runtime (`@krate/runtime`). This template uses native Krate
+signals; supported React source syntax can also be transpiled by the compiler
+(see the React compatibility guide for limits).
 
 ## Commands
 
@@ -33,16 +35,18 @@ src/
 - `src/pages/_layout.tsx` wraps every page in a shared shell (nav + footer).
 - `src/pages/404.tsx` is the not-found page.
 - `@/` maps to `src/` (see `tsconfig.json` paths); use `@/components/...` for imports.
-- Treat any file/dir whose name starts with `_` as internal/private (e.g.
-  `_layout.tsx`); the watcher and compiler skip these, so don't add routes there.
+- `_layout.tsx` is a recognized layout convention and its edits trigger
+  rebuilds. Other `_`-prefixed files/directories are generally private and
+  do not become standalone routes; check the routing guide for exceptions.
 
 ## Page & component conventions
 
 - Default-export a component from each file in `src/pages/`; the filename becomes
   the route.
 - Use the `Head` component for per-page `<head>` content (title, meta).
-- Import `createSignal` and friends from `@krate/runtime`; this is NOT React —
-  no `useState`, `useEffect`, etc. `onClick={() => setCount(c => c + 1)}` works.
+- Prefer `createSignal` and related native APIs from `@krate/runtime` in
+  this template. `onClick={() => setCount(c => c + 1)}` works. For imported
+  React source, consult the supported transpilation APIs before rewriting it.
 - Use plain `class=` (not `className`).
 - CSS modules: import `styles from './X.module.css'` for component-scoped styles;
   global styles live in `public/` (e.g. `global.css`).
@@ -54,14 +58,20 @@ src/
 
 ## Gotchas
 
-- `dist/` is build output — never edit, and the dev watcher ignores it plus
-  `.krate`, `node_modules`, `.git`, and `_`-prefixed internal files.
+- `dist/` is build output; never edit it. The dev watcher excludes generated
+  output, dependency directories, and internal artifacts; recognized layout
+  files remain watched. Follow `.gitignore` for generated route declarations.
 - Don't run `krate build`/`dev` from inside `dist/`.
-- The compiler runs as a Go binary; runtime/type errors surface as compile
-  errors on `dev`/`build`. If TypeScript typechecking is needed beyond what the
-  CLI reports, `npx tsc --noEmit` uses the project tsconfig.
+- `dev`/`build` report compiler diagnostics; they do not replace a full
+  TypeScript check or browser testing. The template has no typecheck/test
+  scripts or TypeScript dev dependency. If adding typechecking, install
+  TypeScript locally, add a `tsc --noEmit` script, and generate route/content
+  declarations with `npm exec -- krate types` (or a build) first. Align
+  `baseUrl` and `paths` for TypeScript: with `baseUrl: "./src"`, use
+  `"@/*": ["./*"]`. Krate's project-root fallback can mask an alias mismatch.
 
 ## Docs
 
-- Krate docs: https://kratejs.pages.dev/docs/
-- Getting started: https://kratejs.pages.dev/docs/getting-started/
+- Krate docs: https://krate.js.org/docs/
+- Getting started: https://krate.js.org/docs/getting-started/
+- React compatibility: https://krate.js.org/docs/guides/react-compatibility/
