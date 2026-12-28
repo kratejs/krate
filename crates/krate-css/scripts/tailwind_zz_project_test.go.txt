@@ -1,0 +1,176 @@
+package build
+
+import (
+	"bytes"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kratejs/krate/packages/compiler/internal/config"
+	"github.com/kratejs/krate/packages/compiler/internal/css"
+)
+
+// Temporary dump of the build's Tailwind sequence for one project, for the
+// Rust port (copied in by crates/krate-css/scripts/regen-tailwind.sh and
+// removed again). The steps are the builder's own: projectUsesTailwind,
+// processCSSDirectives per page stylesheet, then tailwindCSS and the
+// writeGlobalCSS directive pass and minification.
+//
+// The page stylesheets stand in for the CSS the pages import: every .css file
+// outside node_modules, .git, .krate, dist, out, build, .next, coverage,
+// public and the output directory, in lexical order, with its @source paths
+// made absolute. The module graph stands in as every source file outside the
+// same directories.
+//
+// KRATE_ZZ_TWP_ROOT  project root
+// KRATE_ZZ_TWP_OUT   output JSON file
+// KRATE_ZZ_TWP_BASE  paths in the output are relative to it when inside
+// KRATE_ZZ_TWP_FORCE "1" turns Tailwind on even when the project does not use it
+
+var zzSkip = map[string]bool{"node_modules": true, ".git": true, ".krate": true, "dist": true, "out": true,
+	"build": true, ".next": true, "coverage": true, "public": true}
+
+func zzWalk(root, outDir string, keep func(path string) bool) []string {
+	if outDir != "" && !filepath.IsAbs(outDir) {
+		outDir = filepath.Join(root, outDir)
+	}
+	var files []string
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != root && (zzSkip[d.Name()] || path == outDir) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() && keep(path) {
+			files = append(files, path)
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return files
+}
+
+var zzSourceExts = map[string]bool{".tsx": true, ".jsx": true, ".ts": true, ".js": true, ".mdx": true,
+	".md": true, ".html": true, ".mjs": true, ".cjs": true}
+
+func TestZZTailwindProject(t *testing.T) {
+	out := os.Getenv("KRATE_ZZ_TWP_OUT")
+	if out == "" {
+		t.Skip("KRATE_ZZ_TWP_OUT not set")
+	}
+	root, _ := filepath.Abs(os.Getenv("KRATE_ZZ_TWP_ROOT"))
+	base := os.Getenv("KRATE_ZZ_TWP_BASE")
+	rel := func(p string) string {
+		if base != "" {
+			if r, err := filepath.Rel(base, p); err == nil && !strings.HasPrefix(r, "..") {
+				return filepath.ToSlash(r)
+			}
+		}
+		if r, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(r, "..") {
+			return "<root>/" + filepath.ToSlash(r)
+		}
+		return p
+	}
+	res := map[string]any{}
+	write := func() {
+		enc, err := json.MarshalIndent(res, "", " ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, append(enc, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		res["config_error"] = err.Error()
+		write()
+		return
+	}
+	res["uses_tailwind"] = projectUsesTailwind(root, cfg.OutDir)
+	b := New(root, cfg)
+	var warn bytes.Buffer
+	b.SetStderr(&warn)
+	if os.Getenv("KRATE_ZZ_TWP_FORCE") == "1" {
+		b.Cfg.Tailwind.Enabled = true
+	}
+	res["enabled"] = b.Cfg.Tailwind.Enabled
+	if !b.Cfg.Tailwind.Enabled {
+		write()
+		return
+	}
+
+	pages := []any{}
+	for _, p := range zzWalk(root, cfg.OutDir, func(p string) bool { return strings.HasSuffix(p, ".css") }) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		text := css.AbsolutizeSourcePaths(string(data), filepath.Dir(p))
+		o, info := b.processCSSDirectives(text, nil)
+		pages = append(pages, map[string]any{"path": rel(p), "out": o, "min": css.Minify(o), "extras": info.extras})
+		b.setTailwindPage(p, info)
+	}
+	res["pages"] = pages
+	for _, f := range zzWalk(root, cfg.OutDir, func(p string) bool { return zzSourceExts[strings.ToLower(filepath.Ext(p))] }) {
+		b.depGraph[f] = []string{"zz"}
+	}
+
+	// b.tailwindCSS, step by step, keeping the result.
+	start := time.Now()
+	opts := b.tailwindOptions()
+	opts.SourceFiles = b.moduleSourceFiles()
+	twCfg := b.loadTailwindConfigCached(opts)
+	d := css.NewTailwindDirectives(b.Root)
+	var extras []string
+	keys := make([]string, 0, len(b.twPages))
+	for p := range b.twPages {
+		keys = append(keys, p)
+	}
+	sort.Strings(keys)
+	for _, p := range keys {
+		if info := b.twPages[p]; info.dirs != nil {
+			d.MergeFrom(info.dirs)
+		}
+		extras = append(extras, b.twPages[p].extras...)
+	}
+	d.MergeFrom(css.ScanTailwindDirectives(b.Root, opts))
+	r, err := css.GenerateTailwindDirectives(b.Root, twCfg, opts, d)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet := appendMissingBlocks(r.CSS, extras)
+	if len(extras) > 0 {
+		sheet = css.WithPropertiesFallback(sheet)
+	}
+	srcRel := []string{}
+	for _, f := range opts.SourceFiles {
+		srcRel = append(srcRel, rel(f))
+	}
+	res["source_files"] = srcRel
+	res["scan_dirs"] = opts.ScanDirs
+	res["content"] = opts.ContentOverrides
+	res["preflight"] = opts.Preflight
+	res["raw"] = r.CSS
+	res["unknown"] = r.Unknown
+	res["dropped"] = r.Dropped
+	res["warnings"] = r.Warnings
+	res["extras"] = extras
+	res["sheet"] = sheet
+	global, _ := b.processCSSDirectives(sheet, nil)
+	res["global"] = global
+	res["min"] = css.Minify(global)
+	res["dedupe"] = css.RemoveDuplicateDeclarations(global)
+	res["elapsed_ms"] = float64(elapsed.Microseconds()) / 1000
+	write()
+}

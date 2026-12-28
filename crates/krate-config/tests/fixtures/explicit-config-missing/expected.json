@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m --config nope/krate.config.ts: file not found (looked in $ROOT/nope/krate.config.ts; relative paths are resolved against the project directory)\n"
+}

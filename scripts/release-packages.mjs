@@ -11,15 +11,17 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  * depends on, and @krate/core last, once its platform packages and
  * @krate/plugin exist.
  *
- * set-version.mjs, check-version.mjs and smoke-install.mjs read this list;
- * check-release.mjs fails when the release workflow's publish step or release
- * notes disagree with it, or when a package that is not private is missing.
+ * set-version.mjs, check-version.mjs, smoke-install.mjs, publish-packages.mjs
+ * and release-notes.mjs read this list; check-release.mjs fails when a package
+ * that is not private is missing.
  */
 export const releasePackages = [
   'runtime',
   'components',
   'plugin',
   'ts-plugin',
+  'tsconfig',
+  'eslint-plugin',
   'base-docs-theme',
   'simple-docs-theme',
   'auth',

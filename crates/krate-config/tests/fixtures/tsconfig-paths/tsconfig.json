@@ -1,0 +1,12 @@
+{
+  // JSONC with comments and trailing commas
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": "./src",
+    "paths": {
+      "@/*": ["./src/*"],
+      "@components/*": ["./src/components/*",],
+      "~": "./src/index.ts",
+    },
+  },
+}

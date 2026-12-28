@@ -5,6 +5,216 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Fixed
+
+- **First paint under a provider.** A page in a layout that wraps `{children}` in a provider of an npm package (every
+  Next.js `_app` with providers) had no content in its HTML, and the build did not say so. The page, its title and its
+  islands are now rendered at build time and hydrated in place. When a prop of the provider is not known at build time,
+  the build warns with `KR8008`.
+- **Islands with stylesheets.** One island that imported a CSS module took the HTML of all islands on static pages away.
+- **Client components over packages.** A `"use client"` component whose own imports need Preact was rendered as other
+  islands than the browser mounts, which threw its HTML away.
+- **`next/router` after a migration.** `useRouter()` of the generated helper has its values when a static page is built.
+  Run `krate migrate nextjs` again, or copy the new `src/migrated/next-router.ts`, in a migrated project.
+- **Route in islands.** `krateCurrentRoute()` in an island gave the first page's path in the HTML of every page.
+- **`classnames`.** Its calls are folded at build time, as those of `clsx` are.
+- **Data missing from the HTML.** Values read from an imported file could be missing from a page's HTML, all of them, when
+  code near it formatted a number or a date, added up a total, named the data in a type (`typeof posts`) or drew on a
+  canvas after load. The build now sees that none of these change the data.
+
+## 0.7.0-alpha.8 (2026-12-26)
+
+A security fix for pages cached with `revalidate`, API routes on scriptc, and fixes for what 0.7.0-alpha.7 did worse than
+0.5 in a large app: blank pages, dead table rows, open menus and a late first paint.
+
+### Security
+
+- **Cached pages.** `krate start` could show one visitor's content to others: a page with `revalidate` was cached when a
+  part inside `<Suspense>` read `cookies()` or `headers()` after the rest of the page was done. Such a page is now
+  rendered for each visitor. Only the 0.7 alphas had this, and only with `krate start` and `krate serve`.
+
+### Added
+
+- **API routes on scriptc** (experimental) are back: with `ssr.apiRuntime: "scriptc"`, `krate build` compiles the
+  TypeScript routes that [scriptc](https://scriptc.dev) accepts into one native server. The others run on Node, with a
+  warning that says why. The 0.7 alphas read the setting and ran every route on Node.
+- **Docs for 0.7.** The docs describe the Rust compiler, with a guide for
+  [upgrading from 0.6](https://krate.js.org/docs/guides/upgrading/#from-06-to-07). Every README is new.
+
+### Changed
+
+- **Settings that did nothing.** The build warns about `ssr.rendererPort` and `ssr.nodeHeapLimit`: 0.7 does not use them.
+- **Error codes.** The explanations of codes about Go components and native plugins say what 0.7 does.
+- **Less JavaScript.** A component of a `"use client"` file that only draws elements (no state, hooks, handlers,
+  components or browser globals) is markup when a server component renders it, and sends no code to the browser.
+
+### Fixed
+
+- **Query strings.** A page with `revalidate` that reads `searchParams` or `useSearchParams()` is rendered per request, as
+  in Next.js. Everyone got the page of the first visitor's query.
+- **Tags in Suspense.** `revalidateTag` also reaches data that a `<Suspense>` part of a cached page fetched late.
+- **Navigation.** A link to a page with another layout no longer blanks the site with a `NotFoundError` from
+  `insertBefore`. The title of the new page is announced to screen readers again.
+- **Tables.** Client components in a table that a server component renders work again. Their rows showed twice, did not
+  react and kept old content.
+- **Menus.** A Radix menu closes when you follow a `<Link>` in it: `Link` passes on the `ref` it gets.
+- **First paint.** Large pages paint sooner: only the first six modules are preloaded in the head, so they no longer hold
+  back the stylesheets. Over HTTP/2 the first modules are not downloaded twice.
+- **Fonts.** Pages preload their web fonts again, and an `@font-face` without a `font-display` gets `swap`. The 0.7 alphas
+  ignored the [`fonts` config](https://krate.js.org/docs/reference/config/#fonts). A font your own `<Head>` preloads gets
+  no second link, and `preloadLimit` counts the fonts of a page, not of each stylesheet.
+- **Error pages.** Each route group can have its own `error.tsx`, `404.tsx` or other status page.
+- **Hydration.** `useSyncExternalStore` uses its server snapshot on the server and for the first render, as React does.
+- **`krate dev`.** An edit that lands while a not-found page is made no longer answers with a bare "404 page not found",
+  and pages built by `--eager` stay when the system tells late of files that did not change, as macOS does.
+- **Mac disk images.** Packaging an app as a `.dmg` no longer fails now and then with "No space left on device".
+
+## 0.7.0-alpha.7 (2026-12-25)
+
+A new JavaScript engine, Opon, for builds and native apps, which can also run server code without Node. This is a
+prerelease: install it with `npm install @krate/core@alpha`.
+
+### Added
+
+- The server can run JavaScript API routes, middleware, pages rendered per request and server actions in its own
+  process, on Krate's engine Opon: set `ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime` to `"opon"`. The
+  machine then needs no Node, Bun or Deno. `Intl` has the data of common locales. Packages are bundled, and what
+  needs Node is a build error with its place; `export const runtime = "nodejs"` in a file leaves it to Node, which
+  starts only then. Node stays the default. See
+  [API routes](https://krate.js.org/docs/features/api-routes/#running-routes-inside-the-server-opon).
+
+### Changed
+
+- `"quickjs"` as `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is the old name of `"opon"` and now does
+  what it says. The 0.7 alphas read it and used Node.
+- An unknown `ssr.middlewareRuntime` or `ssr.ssrRuntime` is a config error, as one of `ssr.apiRuntime` was.
+- [Opon](https://github.com/kratejs/opon), a JavaScript engine in Rust, takes the place of QuickJS: for config files,
+  plugins, custom checks and `generateStaticParams`, and for the TypeScript host code of native apps, where it compiles
+  hot code to machine code. JavaScript runs faster in both. `native.host.runtime` calls it `"opon"`; `"quickjs"`
+  stays valid.
+- Standard (TC39) decorators work in config files and plugins, exported classes included.
+
+### Fixed
+
+- An MDX expression without its closing brace is reported at its own line and column again, not at the start of the
+  document.
+- `--port 0` no longer gives a port that browsers refuse to open, such as 10080.
+
+## 0.7.0-alpha.6 (2026-12-24)
+
+Faster rebuilds in `krate dev`, and fixes for visual editors and other tools that work on a site while it runs. This is
+a prerelease: install it with `npm install @krate/core@alpha`.
+
+### Changed
+
+- `krate dev` builds a page faster after an edit: it bundles and renders again only what the edit changed.
+
+### Fixed
+
+- `krate dev` writes source locations again (`devServer.sourceLocations`, `KRATE_DEV_SOURCE_LOCATIONS=1`): the 0.7
+  alphas read the option and marked nothing. Pages rendered per request now have them too, except `data-krate-comp`.
+- A build stages its output in `.krate/` instead of `.dist.next-*` in the project directory, so the git work tree
+  stays clean while it runs.
+- `krate dev`: an open tab still hears of build errors after a page was added or removed, and an event stream without
+  a page (a tool that shows several) hears of those of every page.
+- `krate dev` no longer misses a page that is saved while an edit to another file is being built: it went on serving the
+  old page, without an error, until the next save.
+- `krate dev` finds files that are added or removed without a restart: a page that imported a file before it was there
+  kept failing once it was, and an import went on resolving to the file it had resolved to first.
+
+## 0.7.0-alpha.5 (2026-12-23)
+
+Host code of native apps in Rust, helpers for tests and new projects, and fixes for slow machines. This is a
+prerelease: install it with `npm install @krate/core@alpha`. Native apps made with an earlier version add
+`"rootDirs": [".", ".krate/native/types"]` to `compilerOptions` of their `tsconfig.json`, so that the editor finds the
+types of Go and Rust host code.
+
+### Added
+
+- Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
+  the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
+  ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
+- `@krate/tsconfig` and `@krate/eslint-plugin`: shared TypeScript settings, and rules for common signal mistakes.
+- `create-krate-app --ci` adds a GitHub Actions workflow. Both scaffolders check the Node version first.
+- Components: `EmptyState` and `CopyButton`.
+- `mockRouter` in `@krate/runtime/testing`, for components that use the router.
+- A Playwright fixture in `@krate/core` that builds, serves and stops the app.
+- Port 0 takes any free port and prints it: `--port 0`, and `PORT=0` for `krate start` and the deployed `server.mjs`.
+
+### Changed
+
+- A folder named `lib` or `main` in `src/api`, and a `Cargo.toml` with its own `tokio` features, no longer break
+  Rust API routes. `krate native build` goes on after a build whose host code did not compile.
+- `Error::new` of Rust API routes also takes a code, such as `Error::new("quota", "...")`, besides a status.
+
+### Fixed
+
+- `krate build` refuses marks for the host code of native apps (`KR7173`) instead of ignoring them.
+- A more specific prerendered page beats a server-rendered catch-all route. A page that a catch-all listed does not
+  hide a more specific route on a deployed server either.
+- `useActionState` with an inline action keeps the captured values in a form posted without JavaScript.
+- A hash link moves focus to its target.
+- `onClose` and `onCancel` are typed on `<dialog>`.
+- Rows that leave a keyed list no longer stay in memory.
+- `krate dev`: Ctrl+C or SIGTERM right after the start or during a restart was lost, and Ctrl+Z right after the
+  start left the shell a terminal that does not show what is typed. A config that broke while the server started
+  ended it instead of being reported.
+- The first visitor of a slow machine waits for the renderer as long as it may take to start, not 15 seconds, and
+  that wait is no longer part of an API route's `maxDuration`.
+- Native apps on Windows keep a cookie that a remote page set right before its window was released and shown again.
+- Native apps on Linux run a script that is sent to a window while its page is still coming back.
+- Native apps on Windows: the zoom of a window, and a search in it, right after it was opened were refused.
+
+## 0.7.0-alpha.4 (2026-12-23)
+
+The compiler, the servers and Krate Native are written in Rust. This is a prerelease: install it with
+`npm install @krate/core@alpha`. Upgrade from alpha.3: `krate dev` and builds fail on Windows, and some values
+on a page stay at their first value.
+
+### Changed
+
+- A dynamic page that looks up or transforms its param is rendered per request for URLs the build did not list,
+  so it needs Node or a platform function. On static targets the page stays a file, with a warning.
+- A page rendered per request that reaches server code and has no state, effects or handlers is a server
+  component, `async` or not.
+- Browser code that uses a Node built-in stops the build (`KR8009`). Server modules no longer end up in browser
+  code because a barrel file names them.
+- `krate build` prints the size table with `--table` only.
+- Native plugins of Krate Native are gone, as Go components and Go plugins are. Go host code runs as a program of
+  its own; apps with only Go host code are about 12 MB.
+
+### Added
+
+- Krate Native in Rust: `krate native init`, `dev`, `build`, `test`, `build --release`, `package`, `sign`,
+  `notarize`, `keygen`, `rollout`, `patch`, `doctor` and `profile`, on Linux, macOS and Windows.
+- API routes in Rust, `src/api/*.rs`, next to TypeScript and Go.
+- Components: sidebar, command dialog, file upload, multi-select, number field, virtual list, `confirm()`, theme
+  toggle, form error summary; toasts with actions and `toast.promise()`.
+- `create-krate-app` has `--template dashboard`, `--tailwind`, `--with auth,drizzle,vitest` and `add`.
+- `createResource` has shared keys, retries, refetching and optimistic updates. Server components call server
+  functions directly.
+- `krate types`, `typecheck`, `upgrade`, `plugin add` and `go:init`; `devServer.proxy`; `?raw` and `?url` imports.
+- Builds show a progress tree, and errors a code frame, a hint and a link. `--simple`, pipes and CI get plain lines.
+- Guides: moving a Vite React app to Krate, and recipes.
+
+### Fixed
+
+- An expression on a page is live unless the compiler can show that it never changes. Signals from helpers,
+  objects, pairs and other modules used to stay at their first value.
+- When state changes, what contains an effect updates before it: rows and conditions that are about to go do not
+  run again.
+- `error.tsx` catches errors thrown in the browser, and always has its `error` and a working `reset`.
+- Icons, client components and installed packages in async pages; links under a base path; state that a new prop
+  reset; form actions in `<Form>`.
+- `krate dev` on Windows, also for URLs with characters that Windows has no file names for.
+- `krate dev` could answer the first page that renders per request without its content when a file changed at that
+  moment, most often on macOS right after the start.
+- `krate` starts without a warning of the system's loader on Debian 12 and Ubuntu 22.04.
+- The node server listens on localhost in a container. A request right after a crash of an API host waits for the
+  next one.
+
 ## 0.6.0 (2026-12-15)
 
 ### Deprecated
@@ -626,7 +836,7 @@ Upgrading from 0.4: see the Breaking list below and
 - `krate migrate nextjs` moves `@react-three/fiber` and `@react-three/drei` code to `@krate/three` when every
   fiber and drei API the project's modules use is provided, and adds `@krate/three` to `package.json`. The 3D
   pages then stop shipping React, react-dom and a second copy of the React libraries around the canvas (on
-  DigitalDesigns, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
+  one large app, Radix was bundled once per runtime). One unsupported API anywhere (another drei helper,
   `<Environment preset>`, fiber's `reconciler`, a package built on fiber) keeps every fiber module on the
   real-React island, and the report names each blocking use.
 - `@krate/three/drei`: drei's `OrbitControls`, `Environment` (rendered from `Lightformer` children, or a `map`),

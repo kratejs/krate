@@ -1,0 +1,39 @@
+@import "./app.css";
+
+/* One accent colour changes every component; see
+   https://krate.js.org/docs/guides/theming/ for the other variables. */
+:root {
+  --krate-primary: #4f46e5;
+  --chart: #4f46e5;
+}
+
+:root[data-theme="dark"] {
+  --krate-primary-text: #a5b4fc;
+  --krate-focus-ring: #818cf8;
+  --chart: #818cf8;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--krate-bg);
+  color: var(--krate-text);
+  font-family: var(--krate-font);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+p,
+dl,
+dd,
+ul {
+  margin: 0;
+  padding: 0;
+}

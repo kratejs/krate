@@ -1,57 +1,58 @@
 import './table.css';
+import type { NativeTableProps, NativeTablePartProps, NativeTdProps, NativeThProps } from '../native';
 
-export interface TableProps {
-  children?: any;
-  class?: string;
-}
+/** Every attribute of `<table>`; `class` and the others go on that element. */
+export type TableProps = NativeTableProps;
 
 export function Table(props: TableProps) {
-  var className = "krate-table";
-  if (props.class) className += " " + props.class;
+  const { class: cls, className, children, ...rest } = props;
   return (
     <div class="krate-table-wrap">
-      <table class={className}>{props.children}</table>
+      <table {...rest} class={"krate-table" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</table>
     </div>
   );
 }
 
 /** @deprecated Use `Table.Header` instead. */
-export function TableHeader(props: { children?: any }) {
-  return <thead class="krate-table-header">{props.children}</thead>;
+export function TableHeader(props: NativeTablePartProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <thead {...rest} class={"krate-table-header" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</thead>;
 }
 
 /** @deprecated Use `Table.Body` instead. */
-export function TableBody(props: { children?: any }) {
-  return <tbody class="krate-table-body">{props.children}</tbody>;
+export function TableBody(props: NativeTablePartProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <tbody {...rest} class={"krate-table-body" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</tbody>;
 }
 
 /** @deprecated Use `Table.Footer` instead. */
-export function TableFooter(props: { children?: any }) {
-  return <tfoot class="krate-table-footer">{props.children}</tfoot>;
+export function TableFooter(props: NativeTablePartProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <tfoot {...rest} class={"krate-table-footer" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</tfoot>;
 }
 
 /** @deprecated Use `Table.Row` instead. */
-export function TableRow(props: { children?: any }) {
-  return <tr class="krate-table-row">{props.children}</tr>;
+export function TableRow(props: NativeTablePartProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <tr {...rest} class={"krate-table-row" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</tr>;
 }
 
 /** @deprecated Use `Table.Head` instead. */
-export function TableHead(props: { children?: any; class?: string }) {
-  var className = "krate-table-head";
-  if (props.class) className += " " + props.class;
-  return <th class={className} scope="col">{props.children}</th>;
+export function TableHead(props: NativeThProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <th scope="col" {...rest} class={"krate-table-head" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</th>;
 }
 
 /** @deprecated Use `Table.Cell` instead. */
-export function TableCell(props: { children?: any; class?: string; colspan?: number }) {
-  var className = "krate-table-cell";
-  if (props.class) className += " " + props.class;
-  return <td class={className} colspan={props.colspan}>{props.children}</td>;
+export function TableCell(props: NativeTdProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <td {...rest} class={"krate-table-cell" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</td>;
 }
 
 /** @deprecated Use `Table.Caption` instead. */
-export function TableCaption(props: { children?: any }) {
-  return <caption class="krate-table-caption">{props.children}</caption>;
+export function TableCaption(props: NativeTablePartProps) {
+  const { class: cls, className, children, ...rest } = props;
+  return <caption {...rest} class={"krate-table-caption" + (cls ? " " + cls : "") + (className ? " " + className : "")}>{children}</caption>;
 }
 
 export interface Table {

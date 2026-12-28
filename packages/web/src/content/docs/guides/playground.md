@@ -1,14 +1,14 @@
 ---
 title: Playground
-description: Build Krate projects in the browser with the real compiler running as WebAssembly.
+description: Build Krate projects in the browser with the legacy Go compiler running as WebAssembly.
 order: 23
 ---
 
 # Playground
 
 The [playground](/playground/) runs the Krate compiler in your browser. It is
-the same Go code as `krate build`, compiled to WebAssembly and run in a Web
-Worker, so what you see is what the CLI would build, with no server involved.
+the legacy Go compiler compiled to WebAssembly in a Web Worker. Check your
+project with the Rust CLI before deploying. Output and diagnostics can differ.
 
 Open it, pick an example, and edit. Each change rebuilds after a short pause (or
 press `Ctrl+Enter` / `Cmd+Enter` to rebuild now). The output panel shows:
@@ -39,7 +39,7 @@ the playground.
 - `@krate/components`
 - CSS, CSS Modules and Tailwind
 - Markdown pages
-- Static output (SSG) with the same HTML, CSS and JavaScript the CLI produces
+- Static output (SSG) with HTML, CSS and JavaScript
 
 ## What does not
 
@@ -49,7 +49,7 @@ one are left out:
 - `krate.config.ts`: the playground builds with default settings. Minify and
   dev mode are toggles in the toolbar.
 - `generateStaticParams` and other build steps that run a JavaScript runtime
-- Go server components, API routes, server actions, SSR, ISR and middleware
+- API routes, server actions, SSR, ISR and middleware
 - Plugins and installing other npm packages
 - Network access during the build
 

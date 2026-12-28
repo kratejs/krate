@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { krateBindList, krateList } from './list.js';
 import { h } from './dom.js';
 import { createSignal, krateFlushSync } from './signal.js';
+import { krateWithOwner } from './effects.js';
 
 describe('krateList', () => {
   it('carries its arguments for custom renderers', () => {
@@ -117,6 +118,30 @@ describe('keyed row updates', () => {
   });
 });
 
+describe('rows without markers (k:ID;1)', () => {
+  it('adopts one element per item with the items keys and reorders them', () => {
+    const ul = document.createElement('ul');
+    ul.innerHTML = '<!--k:3;1--><li>a</li><li>b</li><li>a</li><!--/k:3;1-->';
+    const [a, b, a2] = Array.from(ul.children);
+    const [items, setItems] = createSignal(['a', 'b', 'a']);
+    krateBindList(ul.firstChild as Comment, items, (i) => i, (item) => h('li', null, String(item)), 0);
+    expect(Array.from(ul.children)).toEqual([a, b, a2]);
+    setItems(['b', 'a', 'a', 'c']);
+    krateFlushSync();
+    expect(ul.textContent).toBe('baac');
+    expect(ul.children[0]).toBe(b);
+    expect(ul.children[1]).toBe(a);
+  });
+
+  it('renders again when the rows do not match the items', () => {
+    const ul = document.createElement('ul');
+    ul.innerHTML = '<!--k:4;1--><li>x</li><!--/k:4;1-->';
+    const [items] = createSignal(['a', 'b']);
+    krateBindList(ul.firstChild as Comment, items, (i) => i, (item) => h('li', null, String(item)), 0);
+    expect(ul.textContent).toBe('ab');
+  });
+});
+
 describe('keyed hydration and order changes', () => {
   it('adopts an unknown server key by position without stealing an explicit match', () => {
     const ul = document.createElement('ul');
@@ -144,5 +169,35 @@ describe('keyed hydration and order changes', () => {
     setItems(items().slice().reverse());
     krateFlushSync();
     expect(ul.textContent).toBe('0b1A');
+  });
+});
+
+describe('krateList memory', () => {
+  it('keeps nothing of removed rows under a component', () => {
+    // Every effect state put into a set, to see which still hold the rows'.
+    const states: Array<[Set<unknown>, { root?: boolean }]> = [];
+    const add = Set.prototype.add;
+    // Put back below, whatever happens.
+    // oxlint-disable-next-line no-extend-native
+    Set.prototype.add = function (v: unknown) {
+      if (v && typeof v === 'object' && 'cleanups' in v) states.push([this, v as { root?: boolean }]);
+      return add.call(this, v);
+    };
+    try {
+      const [items, setItems] = createSignal<number[]>([]);
+      const ul = document.createElement('ul');
+      krateWithOwner(() => ul.appendChild(krateList(items, (i) => i, (i) => h('li', null, () => String((i as () => number)())), 1).mount()));
+      setItems([1, 2, 3]);
+      krateFlushSync();
+      setItems([]);
+      krateFlushSync();
+      // A state is marked as a root after it is listed.
+      const rows = states.filter(([, v]) => v.root);
+      expect(rows).not.toHaveLength(0);
+      expect(rows.filter(([set, v]) => set.has(v))).toHaveLength(0);
+    } finally {
+      // oxlint-disable-next-line no-extend-native
+      Set.prototype.add = add;
+    }
   });
 });

@@ -66,8 +66,8 @@ function without calling it (passing it, aliasing it, a namespace import,
 
 ## How they are evaluated
 
-- TypeScript build functions are bundled with esbuild together with the
-  modules they import and run in a bare QuickJS VM: the ECMAScript built-ins,
+- TypeScript build functions are bundled with the
+  modules they import and run in a bare Opon VM: the ECMAScript built-ins,
   no `fetch`, timers, file system, `process`, or the SDK. Methods that depend
   on the locale or time zone (`toLocaleString`, `Date#toString`, ...) throw, so
   the value does not depend on the build machine. Keep a module that holds
@@ -91,7 +91,7 @@ a Go function that returns a channel or nothing is KR7244.
 ## Calling the SDK from host code
 
 The same `@krate/app/<area>` imports work in TypeScript host code. In the
-webview they go over HTTP; in host code, which runs in the shell's QuickJS VM,
+webview they go over HTTP; in host code, which runs in the shell's Opon VM,
 `@krate/app` finds `globalThis.__krateHost.call` and dispatches **in-process**
 into the shell's registry, with no HTTP:
 

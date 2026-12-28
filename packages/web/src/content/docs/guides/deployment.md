@@ -84,7 +84,7 @@ krate deploy --target cloudflare  # _redirects (+ _headers)
 krate deploy --target vercel      # vercel.json at the project root
 krate deploy --target gh-pages    # .nojekyll + 404.html
 krate deploy --target docker      # Dockerfile + .dockerignore (server hosting)
-krate deploy --target node        # dist/.krate/server/server.mjs (plain Node, no Go binary)
+krate deploy --target node        # dist/.krate/server/server.mjs (plain Node, no Krate binary)
 ```
 
 Projects with server features also deploy to `vercel`, `netlify` and `cloudflare`
@@ -129,6 +129,14 @@ static pages from a platform target, pass `--static-only`:
 krate deploy --target netlify --static-only
 ```
 
+A dynamic page that [looks its params up](/docs/features/typed-routes/) renders per
+request for the URLs `generateStaticParams` does not list, which is a server feature
+too: on Vercel, Netlify and Cloudflare a site with such a page is deployed with a
+function. With `--static-only` and on `gh-pages` it stays a static site. The build
+then names the page in a warning: the file for its unlisted URLs has placeholders,
+which the browser replaces only on a page with client code, and the host needs a
+rewrite to serve that file. List the params in `generateStaticParams` to have a real page for each.
+
 Server-only folders under `dist/.krate/` are removed from the output of every
 platform target so they cannot be uploaded.
 
@@ -171,7 +179,8 @@ krate deploy --target node          # build + bundle once, in CI
 PORT=8080 node dist/.krate/server/server.mjs
 ```
 
-`server.mjs` binds `PORT` (default `server.port`/3000) and `HOST` (default
+`server.mjs` binds `PORT` (default `server.port`/3000; `0` takes any free port
+and prints it) and `HOST` (default
 `0.0.0.0`), serves static files from the `dist/` directory it sits in
 (override with `KRATE_DIST`), and on `SIGTERM`/`SIGINT` stops accepting
 connections and drains in-flight requests (15 seconds, `server.shutdownTimeout`).
@@ -384,8 +393,8 @@ With it the revalidation warning above does not apply.
 ### What is refused
 
 `krate deploy` fails, naming the feature and suggesting `--target docker`, for
-anything that cannot run in JavaScript: Go API routes (`src/api/*.go`), Go
-components rendered at request time, a custom API sidecar (`api.sidecar`),
+anything that cannot run in JavaScript: Go and Rust API routes (`src/api/*.go`,
+`src/api/*.rs`), a custom API sidecar (`api.sidecar`),
 `compat.userAgent`, and community plugins (they may use serve hooks). Legacy
 `(req, res)` API handlers are not supported by the portable server: export
 named `GET`/`POST` handlers.
@@ -490,8 +499,8 @@ in only what `krate start` reads:
 - `krate.config.*` (the server evaluates it, imports included),
 - `package.json` and `node_modules` without dev dependencies.
 
-No sources and no Go toolchain end up in the runtime image (Go API routes compile
-in the build stage). The image runs as the unprivileged `node` user, has a
+No sources, no Go toolchain and no cargo end up in the runtime image (Go and Rust
+API routes compile in the build stage). The image runs as the unprivileged `node` user, has a
 `HEALTHCHECK` on `/healthz`, and starts `krate start` (SSR, ISR, API routes,
 actions and middleware all work) without rebuilding.
 
@@ -534,7 +543,7 @@ CMD ["krate", "start"]
 
 `krate start` reads the port from `KRATE_SERVE_PORT` or `PORT` (platforms such
 as Heroku and Cloud Run set `PORT`). It handles `SIGTERM` by draining in-flight
-requests (15 seconds by default, `server.shutdownTimeout`), stopping its
+requests (10 seconds by default, `server.shutdownTimeout`), stopping its
 sidecars and exiting 0, so rolling deploys do not cut requests off.
 
 Behind a load balancer or reverse proxy that terminates TLS or rewrites `Host`,
@@ -543,7 +552,7 @@ server-action origin check see the original scheme, host and client address.
 The client address is the `X-Forwarded-For` entry `server.trustedProxies` hops
 from the right (default 1), never an entry the client put at the front. Krate
 appends the address of the proxy that connected to it once, and pages, middleware,
-and Node, Go and scriptc API routes all see that same header: behind one proxy, a
+and Node, Go and Rust API routes all see that same header: behind one proxy, a
 handler reads the client as the second entry from the right.
 
 ### Proxy trust on the serverless targets
@@ -580,7 +589,7 @@ AES-256-GCM (encrypted and authenticated), and an unsealed, tampered or forged
 one is never read. `krate start` uses a per-process secret; set
 `KRATE_FLASH_SECRET` to a random string of at least 32 bytes to share the key
 between instances (replicas behind a load balancer, serverless instances). It is
-read by the Go host, the Node action sidecar and the portable handler, so a cookie
+read by the Rust server, the Node action sidecar and the portable handler, so a cookie
 one instance wrote is accepted by the others. When it is not set:
 
 - the Node target and `krate start` seal with a random per-process key (no-JS
@@ -637,14 +646,11 @@ steps:
 
 ## Notes
 
-- **Pagefind (default)** - the recommended `search.engine: "pagefind"` backend
+- **Pagefind** - the recommended `search.engine: "pagefind"` backend
   writes a `pagefind/` bundle at build time as a set of static assets. Pagefind
   fetches its index chunks at search time, so it needs no special
   `Content-Type`, but the files must be deployed as-is.
-- **docfind WASM** - if you use `search.engine: "docfind"` (also what dev builds
-  use), the search module (`docs/search/docfind_bg.wasm`) is a static asset; make
-  sure your host serves `.wasm` with `Content-Type: application/wasm`. Most hosts
-  do by default; the search UI falls back to the JSON index if not.
+- **JSON search** - include `docs/data/search-index.json` in the deployment.
 - **Trailing slashes** - routes are emitted as directory index files
   (`/docs/foo/index.html`), so both `/docs/foo` and `/docs/foo/` work on hosts
   with clean-URL rewriting.

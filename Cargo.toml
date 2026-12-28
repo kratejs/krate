@@ -1,0 +1,275 @@
+[workspace]
+resolver = "2"
+exclude = ["fuzz", "crates/vendor"]
+members = [
+  "crates/krate-diag",
+  "crates/krate-config",
+  "crates/krate-jseval",
+  "crates/krate-frontend",
+  "crates/krate-css",
+  "crates/krate-markdown",
+  "crates/krate-highlight",
+  "crates/krate-eval",
+  "crates/krate-ir",
+  "crates/krate-renderer",
+  "crates/krate-bundler",
+  "crates/krate-build",
+  "crates/krate-serve",
+  "crates/krate-webapi",
+  "crates/krate-dev",
+  "crates/krate-tools",
+  "crates/krate-native",
+  "crates/krate-native-embed",
+  "crates/krate-native-proto",
+  "crates/krate-native-platform",
+  "crates/krate-native-update",
+  "crates/krate-shell",
+  "crates/krate-doc",
+  "crates/krate-script",
+  "crates/krate-native-renderer",
+  "crates/krate-soft",
+  "crates/krate-native-shell",
+  "crates/krate-native-logic",
+  "crates/krate-js-rt",
+  "crates/krate-logic-abi",
+  "crates/krate-cli",
+]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/kratejs/krate"
+homepage = "https://krate.js.org"
+rust-version = "1.98"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+krate-diag = { path = "crates/krate-diag" }
+krate-config = { path = "crates/krate-config" }
+krate-jseval = { path = "crates/krate-jseval" }
+krate-frontend = { path = "crates/krate-frontend" }
+krate-css = { path = "crates/krate-css" }
+krate-markdown = { path = "crates/krate-markdown" }
+krate-highlight = { path = "crates/krate-highlight" }
+krate-eval = { path = "crates/krate-eval" }
+krate-ir = { path = "crates/krate-ir" }
+krate-renderer = { path = "crates/krate-renderer" }
+krate-bundler = { path = "crates/krate-bundler" }
+krate-build = { path = "crates/krate-build", default-features = false }
+krate-serve = { path = "crates/krate-serve" }
+krate-dev = { path = "crates/krate-dev" }
+krate-tools = { path = "crates/krate-tools" }
+krate-native = { path = "crates/krate-native" }
+krate-native-embed = { path = "crates/krate-native-embed" }
+krate-native-proto = { path = "crates/krate-native-proto" }
+krate-native-platform = { path = "crates/krate-native-platform", default-features = false }
+krate-native-update = { path = "crates/krate-native-update" }
+krate-shell = { path = "crates/krate-shell", default-features = false }
+krate-soft = { path = "crates/krate-soft" }
+krate-doc = { path = "crates/krate-doc" }
+krate-script = { path = "crates/krate-script" }
+krate-logic-abi = { path = "crates/krate-logic-abi" }
+krate-js-rt = { path = "crates/krate-js-rt" }
+krate-native-logic = { path = "crates/krate-native-logic" }
+krate-native-renderer = { path = "crates/krate-native-renderer", default-features = false }
+krate-webapi = { path = "crates/krate-webapi" }
+
+# oxc crates move together; keep every oxc_* on the same version.
+# The JavaScript engine. Its feature `intl` adds 7 MB: the command has it, the
+# shell of native apps does not.
+opon = { git = "https://github.com/kratejs/opon", rev = "1e22b32401118ba9ef68d6cbaf7d1bc877020131", default-features = false }
+oxc_allocator = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
+oxc_codegen = "0.163"
+oxc_diagnostics = "0.163"
+oxc_parser = "0.163"
+oxc_semantic = "0.163"
+oxc_span = "0.163"
+oxc_syntax = "0.163"
+oxc_transformer = "0.163"
+oxc_resolver = "11.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# The shell of native apps, which every app has a copy of: small first. What
+# does the work, the engines in C, keeps its speed.
+[profile.shell]
+inherits = "release"
+lto = "fat"
+opt-level = "s"
+[profile.shell.package.libsqlite3-sys]
+opt-level = 2
+[profile.shell.package.opon-vm]
+opt-level = 3
+[profile.shell.package.opon-regexp]
+opt-level = 3
+[profile.shell.package.ring]
+opt-level = 3
+[profile.shell.package.zlib-rs]
+opt-level = 3
+# With fat LTO the last crate says how all are optimized: from "s", loops over
+# pixels are not vectorized in any of them. The others keep their own level.
+[profile.shell.package.krate-native-shell]
+opt-level = 3
+
+# What only starts things, waits or talks to other programs: as small as can be.
+[profile.shell.package.accesskit]
+opt-level = "z"
+[profile.shell.package.accesskit_atspi_common]
+opt-level = "z"
+[profile.shell.package.accesskit_consumer]
+opt-level = "z"
+[profile.shell.package.accesskit_unix]
+opt-level = "z"
+[profile.shell.package.atspi-common]
+opt-level = "z"
+[profile.shell.package.fontconfig-parser]
+opt-level = "z"
+[profile.shell.package.fontique]
+opt-level = "z"
+[profile.shell.package.http]
+opt-level = "z"
+[profile.shell.package.hyper]
+opt-level = "z"
+[profile.shell.package.image]
+opt-level = "z"
+[profile.shell.package.krate-native-platform]
+opt-level = "z"
+[profile.shell.package.krate-native-proto]
+opt-level = "z"
+[profile.shell.package.krate-native-update]
+opt-level = "z"
+[profile.shell.package.krate-shell]
+opt-level = "z"
+[profile.shell.package.png]
+opt-level = "z"
+[profile.shell.package.roxmltree]
+opt-level = "z"
+[profile.shell.package.rustls]
+opt-level = "z"
+[profile.shell.package.rustls-webpki]
+opt-level = "z"
+[profile.shell.package.serde_json]
+opt-level = "z"
+[profile.shell.package.simplecss]
+opt-level = "z"
+[profile.shell.package.svgtypes]
+opt-level = "z"
+[profile.shell.package.ureq]
+opt-level = "z"
+[profile.shell.package.ureq-proto]
+opt-level = "z"
+[profile.shell.package.usvg]
+opt-level = "z"
+[profile.shell.package.winit]
+opt-level = "z"
+[profile.shell.package.x11rb]
+opt-level = "z"
+[profile.shell.package.x11rb-protocol]
+opt-level = "z"
+[profile.shell.package.xml5ever]
+opt-level = "z"
+[profile.shell.package.zbus]
+opt-level = "z"
+[profile.shell.package.zbus_names]
+opt-level = "z"
+[profile.shell.package.zip]
+opt-level = "z"
+[profile.shell.package.zvariant]
+opt-level = "z"
+
+# Drawing on the CPU: every pixel of a frame goes through these.
+[profile.shell.package.krate-doc]
+opt-level = 3
+[profile.shell.package.vello_cpu]
+opt-level = 3
+[profile.shell.package.vello_common]
+opt-level = 3
+
+# The engine is slow without optimizations, also in tests.
+[profile.dev.package.opon-vm]
+opt-level = 2
+[profile.dev.package.opon-jit]
+opt-level = 2
+[profile.dev.package.opon-regexp]
+opt-level = 2
+
+# Image codecs run in tests and debug builds: unoptimized, an AVIF encode
+# takes minutes.
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.ravif]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+[profile.dev.package.brotli]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+# Patches between programs sort all their bytes.
+[profile.dev.package.krate-native-update]
+opt-level = 3
+# Highlighting compiles hundreds of patterns.
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+
+# Styles, layout and drawing of the native renderer in debug builds: without
+# optimizing them a page takes seconds.
+[profile.dev.package.stylo]
+opt-level = 2
+[profile.dev.package.selectors]
+opt-level = 2
+[profile.dev.package.taffy]
+opt-level = 2
+[profile.dev.package.parley]
+opt-level = 2
+[profile.dev.package.blitz-dom]
+opt-level = 2
+[profile.dev.package.blitz-paint]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
+
+# Forks of crates of the native renderer, which only it uses. Their changes
+# are in crates/vendor/PATCHES.md.
+[patch.crates-io]
+blitz-dom = { path = "crates/vendor/blitz-dom" }
+blitz-paint = { path = "crates/vendor/blitz-paint" }
+stylo_taffy = { path = "crates/vendor/stylo_taffy" }
+stylo = { path = "crates/vendor/stylo" }
+parley = { path = "crates/vendor/parley" }
+parley_engine = { path = "crates/vendor/parley_engine" }
+winit = { path = "crates/vendor/winit" }
+accesskit_atspi_common = { path = "crates/vendor/accesskit_atspi_common" }

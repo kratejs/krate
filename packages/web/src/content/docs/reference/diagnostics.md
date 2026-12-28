@@ -4,8 +4,8 @@ description: Every stable KRxxxx diagnostic code the Krate compiler reports, wit
 order: 5
 ---
 
-<!-- Generated from internal/diag by TestDiagnosticsDocUpToDate. Do not edit by hand; run
-     KRATE_DIAG_DOCS_UPDATE=1 go test ./internal/diag from packages/compiler. -->
+<!-- Generated from crates/krate-diag/src/codes_table.rs. Do not edit by hand; run
+     KRATE_UPDATE_DOCS=1 cargo test -p krate-diag docs_page -->
 
 # Diagnostic Codes
 
@@ -18,7 +18,7 @@ Codes are grouped by area:
 
 | Range | Area |
 |-------|------|
-| `KR1xxx` | syntax and parsing |
+| `KR1xxx` | syntax, imports and project setup |
 | `KR2xxx` | React effects, dependency arrays and hooks |
 | `KR3xxx` | class components and error boundaries |
 | `KR4xxx` | Suspense, lazy, use() and transitions |
@@ -28,9 +28,61 @@ Codes are grouped by area:
 | `KR8xxx` | islands, compiled packages and general React compatibility |
 | `KR9xxx` | routing, segment pages and rendering errors |
 
-## KR1xxx: syntax and parsing
+## KR1xxx: syntax, imports and project setup
 
-No codes are registered in this range yet.
+### KR1001
+
+**Syntax error**
+
+The file could not be parsed as JavaScript, TypeScript or JSX, so nothing after this point was read. The usual causes are a bracket, brace, quote or JSX tag that is opened and not closed, sometimes many lines before the reported position. When the hint names where something was opened, start there. Fix the first error of a file first: later ones often come from it.
+
+### KR1002
+
+**Import could not be resolved**
+
+No file or installed package has the name that is imported. For a path (`./x`, `../x` or an alias such as `@/x`), check the spelling, upper and lower case (they matter on Linux) and the `paths` of tsconfig.json. For a package, install it with your package manager; in a monorepo it has to be a dependency of this app, not only of the workspace. When the import is optional, load it with `import()` and handle the failure.
+
+### KR1003
+
+**Page has no component**
+
+A file under the pages directory is a route, and its default export is the component Krate renders for it. This file exports no component, or several without a default one. Add `export default function Page() { ... }`. A file that is not a page belongs outside the pages directory, or gets a name that starts with an underscore.
+
+### KR1004
+
+**@krate/runtime is not installed**
+
+Pages run on `@krate/runtime`, and it was not found in node_modules of the project or its parents. Run your package manager's install, and add `@krate/runtime` to package.json when it is missing there. In a checkout of Krate itself the package also has to be built. `KRATE_RUNTIME_DIST` points a build at another copy.
+
+### KR1005
+
+**Config file could not be read**
+
+krate.config.ts (or a file it imports) has a syntax error or fails while it is evaluated, so no command that needs the project's settings can run. Fix the reported position. `krate config` prints the settings once the file loads.
+
+### KR1006
+
+**generateStaticParams failed**
+
+The function that lists the pages of a dynamic route runs while the site is built, and it threw or returned something else than an array of params objects. It cannot read a request (`headers()`, `cookies()`), and what it reads (files, a database, an API) has to be reachable from the machine that builds. To render the route on request instead, remove the function and export `dynamic = "force-dynamic"`.
+
+### KR1007
+
+**No pages found**
+
+The pages directory has no file that is a page. It is `src/pages`, unless `pagesDir` in krate.config.ts names another. Pages are `.tsx`, `.jsx`, `.md` and `.mdx` files, and `.ts` or `.js` files with a default export; names that start with an underscore are not pages. Create `src/pages/index.tsx` for the home page.
+
+### KR1008
+
+**Component is not defined**
+
+A JSX tag that starts with a capital letter names a component, and no import or declaration in the file has that name, so the tag renders nothing. Import the component, or check the spelling. A tag that is meant as an HTML element is written in lower case.
+
+### KR1009
+
+**Node.js module in browser code**
+
+A component that runs in the browser imports a Node.js module (`node:fs`, `path`, `crypto` and others), which browsers do not have. Move that code to where it runs on the server: a server action, an API route under `src/api`, `generateStaticParams`, or an async server component that passes the result down as props.
 
 ## KR2xxx: React effects, dependency arrays and hooks
 
@@ -550,15 +602,15 @@ Code that is highlighted in the browser (a `<Code>` whose text changes at run ti
 
 ### KR7160
 
-**API not supported by the embedded API runtime**
+**API not supported by the embedded engine**
 
-API routes and middleware run in Krate's embedded QuickJS runtime unless `ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or `"deno"`. The build scans the modules each route or middleware bundles and finds globals that runtime lacks, such as `Buffer`, `__dirname`, `process.cwd`, `TransformStream` or `WebSocket`. Only global references count: an import or local variable of the same name, a `typeof X` check and code guarded by one are not reported. When `ssr.apiRuntime` (or `ssr.middlewareRuntime`) is unset, an API route or middleware whose bundled modules use such a global is served by the Node sidecar instead, and the build prints one line naming the first use. The diagnostic is therefore a warning for a use that the build cannot move (a scan that is incomplete, or a middleware with `ssr.middlewareRuntime: "quickjs"`) and an error when the embedded runtime was requested explicitly (`ssr.apiRuntime: "quickjs"`, or `export const runtime = "edge"` in the route), because the route would fail at run time with a `NotSupportedError` carrying the same code. In a dependency of an explicitly embedded route the report stays a warning, once per package and API, since libraries often detect features before using them. A route that imports a `node:` builtin, or exports `runtime = "nodejs"`, is served by Node and is not scanned. The full list is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
+Server code runs on Krate's own engine Opon, inside the server, when `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is `"opon"`. It has the Web APIs and the common parts of some Node modules, but not all of Node. The build looks at the modules that end up in each bundle and refuses what would fail at run time: an import of a Node built-in that is not there (`node:fs`, `node:net`), or of a name that is not (`scryptSync` of `node:crypto`), a native addon, a package that is left out of the bundle, and a global such as `WebSocket` or `WebAssembly` in your own routes, middleware and actions. A `typeof X` check is not reported, and an `import()` inside a package is a warning, since packages often try what may be missing. Add `export const runtime = "nodejs"` to the file the hint names to run it in Node, or do without the API. What the engine has is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
 
 ### KR7161
 
 **API routes run on the default embedded runtime**
 
-When `ssr.apiRuntime` is unset, `krate serve` runs JS/TS API routes that do not require Node in Krate's embedded QuickJS runtime. That keeps a single binary with no Node process, and serves one request at a time by default (`ssr.apiWorkers` defaults to 1, and QuickJS serializes its allocator process-wide). During a production build targeting `docker` or when `ssr.apiWorkers` or `ssr.nodeWorkers` is set above 1, if at least one route stays on the embedded runtime and `node` or `bun` is on `PATH`, the build prints this warning once. For higher throughput when the server has Node or Bun, set `ssr.apiRuntime: "node"` (or `"bun"`) in `krate.config.ts`. To keep the embedded runtime and silence this warning, set `ssr.apiRuntime: "quickjs"` explicitly. See [API Routes](/docs/features/api-routes/#runtime-model-and-performance).
+Krate no longer reports this. Up to 0.6, API routes without `ssr.apiRuntime` ran on an embedded engine that served one request at a time, and this warning suggested Node for servers that have it. Since 0.7 they run in Node unless you choose another runtime. With `ssr.apiRuntime: "opon"` they run inside the server, on as many engines as the machine has processors, at most 8. See [API Routes](/docs/features/api-routes/#running-routes-inside-the-server-opon).
 
 ### KR7170
 
@@ -636,7 +688,7 @@ The compiler type-checks the Go package behind a `.go` import with the Go toolch
 
 **Import from a .go file is not host code**
 
-In a native build a UI import from a `.go` file must name either a Go component (a function in a `*.server.go` / `*.runtime.go` file or marked `//krate:component`) or exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.
+In a native build a UI import from a `.go` file must name exported host code: a function with a supported signature, or a package-level variable created with `krate.NewSignal`. Types, constants, other variables, methods and unexported or missing names cannot be imported. Export a function that returns the value instead.
 
 ### KR7184
 
@@ -672,7 +724,7 @@ The host entry and the host modules it imports are bundled into one ES2020 scrip
 
 **Host code uses an API the embedded runtime lacks**
 
-Host code runs on an embedded JavaScript runtime (QuickJS) by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules and no DOM. The build found a reference to an API the runtime does not provide, so the call would throw. Implement the work as a Go host function, or run the module on a full runtime with `native.host.islands`. A reference inside a feature check such as `typeof X !== "undefined"` is not reported.
+Host code runs on an embedded JavaScript engine, Opon, by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules and no DOM. The build found a reference to an API the runtime does not provide, so the call would throw. Implement the work as a Go host function, or run the module on a full runtime with `native.host.islands`. A reference inside a feature check such as `typeof X !== "undefined"` is not reported.
 
 ### KR7195
 
@@ -732,25 +784,31 @@ A native build works out the SDK permissions the app needs from the code (import
 
 **Release executable failed to compile**
 
-`krate native build --release` links the platform layer, the SDK, the app's Go host code and the UI assets into one executable with `go build`. The output of the Go command is shown. Check that the Go host packages compile for the target (`CGO_ENABLED=0`, so cgo packages cannot be used), and run `go mod tidy` in the project.
+Krate no longer reports this. Up to 0.6, `krate native build --release` compiled the shell and the app's Go code into one executable with `go build`. Since 0.7 the shell is prebuilt, and only Go host code is compiled, as a program of its own.
 
 ### KR7212
 
 **The Go toolchain is required**
 
-Apps with Go host code always need `go` on PATH to build, and `native.release.compile: "always"` asks for a compiled release executable. Install Go (the version in the native module's go.mod), or for an app without Go host code set `native.release.compile` to "auto" or "never" to get the prebuilt-shell layout (`dist-native/app` next to `krate-shell`).
+Apps with Go host code always need `go` on PATH to build: the code is type-checked and compiled with the Go toolchain. Install Go (the version in the native module's go.mod), or move the host code to TypeScript.
 
 ### KR7213
 
 **Cannot determine the native module version**
 
-A release build of an app without Go code generates a small Go module that requires `github.com/kratejs/krate/packages/native`. Outside the Krate monorepo it needs the module version that matches this compiler. A development build of the compiler has none: set `KRATE_NATIVE_VERSION` (for example `v0.5.0`), or build from a release of `krate`.
+Krate no longer reports this. Up to 0.6, a release build generated a Go module that required `github.com/kratejs/krate/packages/native` at the version of the compiler. Since 0.7 the shell is prebuilt, so an app without Go code needs no Go module.
 
 ### KR7214
 
 **krate native profile cannot collect a profile**
 
 `krate native profile` builds the app (a release executable when Go is available), runs it with `KRATE_CPUPROFILE` set and copies the profile to `native.release.pgo` when the app exits. The message says which step failed: the app produced no profile (it must exit normally, for example by closing its window or sending SIGINT), or the profile could not be copied.
+
+### KR7215
+
+**No shell for the target of a release**
+
+`krate native build --release` puts the app into a copy of the shell for each target. There was no shell for the target, or the one found cannot carry an app. The shell for this machine comes with `@krate/core`; those for other systems are downloaded from the npm registry in the version of `krate`. Without the network, set `KRATE_SHELL_<OS>_<ARCH>` (for example `KRATE_SHELL_LINUX_ARM64`) to a `krate-shell` of the same version, or pass `--shell`.
 
 ### KR7220
 
@@ -814,9 +872,9 @@ Packaging needs `native.appId` (reverse-DNS), `native.productName` and a semanti
 
 ### KR7230
 
-**Host code imports a Node built-in on the QuickJS runtime**
+**Host code imports a Node built-in on the embedded engine**
 
-Host code runs on an embedded QuickJS runtime by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules, so an import of `node:fs`, `node:path` or any other built-in cannot work and the build refuses it. Run the host code on a full runtime with `native.host.runtime` set to `"node"`, `"bun"` or `"deno"`, or run only the module (or package) that needs the built-in there with `native.host.islands`, for example `{ "sharp": "node" }`. Go host functions are the third option.
+Host code runs on the embedded engine Opon by default. It has the ECMAScript built-ins and a small set of web APIs, but no Node built-in modules, so an import of `node:fs`, `node:path` or any other built-in cannot work and the build refuses it. Run the host code on a full runtime with `native.host.runtime` set to `"node"`, `"bun"` or `"deno"`, or run only the module (or package) that needs the built-in there with `native.host.islands`, for example `{ "sharp": "node" }`. Go host functions are the third option.
 
 ### KR7231
 
@@ -846,7 +904,7 @@ A release build turns each host child into a self-contained executable: a Node s
 
 **scriptc cannot compile this host code**
 
-With `native.host.runtime` set to `"scriptc"` the host code is compiled to a native executable that has no JavaScript engine, so code scriptc rejects fails the build; there is no fallback to an interpreter. The message carries scriptc's own diagnostic code (SC####) and hint. Rewrite the code as the hint suggests, move it to a Go host function, or run it on QuickJS or Node. `krate native check --scriptc` reports these without building.
+With `native.host.runtime` set to `"scriptc"` the host code is compiled to a native executable that has no JavaScript engine, so code scriptc rejects fails the build; there is no fallback to an interpreter. The message carries scriptc's own diagnostic code (SC####) and hint. Rewrite the code as the hint suggests, move it to a Go host function, or run it on Opon or Node. `krate native check --scriptc` reports these without building.
 
 ### KR7236
 
@@ -864,7 +922,7 @@ The host code compiled, but scriptc rejected a line of the Krate host child runt
 
 **API route cannot be compiled by scriptc**
 
-With `ssr.apiRuntime` set to `"scriptc"` (experimental), each TypeScript API route that scriptc accepts is compiled into one native server executable. A route scriptc rejects, or one that cannot be compiled on its own (a default export, `export *`, no HTTP method export, a `runtime = "nodejs"` route), is reported here and keeps running on the embedded QuickJS runtime. The message carries scriptc's own diagnostic code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. `scriptc coverage <entry> --fail-on=blockers` reports the same blockers by hand.
+With `ssr.apiRuntime` set to `"scriptc"` (experimental), `krate build` compiles each TypeScript API route that scriptc accepts into one native server. A route that scriptc rejects, that has no HTTP method exported by name (a default export, `export *`), or that uses what the compiled server does not have (`@krate/*` and `next/*` modules, `request.cookies`, `cookies()`, `revalidatePath()`) is reported here and runs on Node. The message has scriptc's own code (SC####) and hint, or the reason Krate left the route out. Set `ssr.scriptcStrict` to make each of these a build error. See [API Routes](/docs/features/api-routes/).
 
 ### KR7240
 
@@ -906,49 +964,85 @@ The value a build function returned is embedded in the app, so it has to be plai
 
 **Plugin has no krate-plugin.json**
 
-Every entry of `native.plugins` names a directory, an npm package or a Go module that contains a `krate-plugin.json` next to its Go package. The compiler could not find one at the resolved location. Check the path or package name, install the package (npm i), or create the manifest with `krate native plugin init <name>`.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7251
 
 **Invalid plugin manifest**
 
-`krate-plugin.json` must be valid JSON with a `name` (lowercase words joined by hyphens, 2 to 40 characters), a `go` import path, optional `version`, `krate` (the minimum Krate version), `ts`, `permissions` (a list of `{name, description}`) and `ops` (a list of `{name, go, permission, manual}`). Op names are lowerCamel like the SDK ops (`info`, `cpuLoad`; the Go function is the name with its first letter upper-cased, or the op's `go` field); permission names are lowerCamel too, and an op's `permission` must be one the manifest declares. The message names the field.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7252
 
 **Duplicate plugin, op or permission**
 
-Plugin names, the ops of one plugin and the permissions of one plugin must each be unique, because an op is the host id `plugin/<name>.<op>` and a permission is `plugin:<name>.<permission>`. Rename one of the two, or remove the plugin that is listed twice in `native.plugins`.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7253
 
 **Plugin Go import path does not resolve**
 
-The `go` field of `krate-plugin.json` must be the import path of the plugin's Go package: the module path from the nearest `go.mod` plus the package's directory inside that module. The plugin also has to live in a Go module (its own `go.mod`, or the app's). For a `go:` plugin the module has to be downloadable (`go mod download`); give the version after an `@` or require it in the app's go.mod.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7254
 
 **Plugin needs a newer Krate**
 
-The plugin's `krate` field names the oldest Krate version it works with, and this compiler is older. Upgrade Krate (`npm i @krate/core@latest`) or use an older release of the plugin.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7255
 
 **Unknown or disallowed plugin permission**
 
-A plugin permission is written `plugin:<plugin>.<permission>` and has to be declared by an enabled plugin. It appears in `native.permissions` or `native.window.permissions` without such a plugin or declaration. A build derives the plugin permissions the code needs; list them in `native.permissions` only to restrict the app.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
 
 ### KR7256
 
 **Could not build the shell for the app's plugins**
 
-An app with native plugins runs under a shell that is built for it with the Go toolchain, because plugins are Go code linked into the shell process. The Go command failed or is missing. The output of `go build` is shown; the plugin's package has to compile for the target with CGO_ENABLED=0, and its module has to be resolvable (`go mod download`).
+`native.plugins` lists a plugin. A native plugin was a Go package linked into the shell, and since 0.7 the shell is prebuilt and links no Go code. Move the plugin's code into Go host code of the app and remove `native.plugins`. [Native plugins](/docs/native/plugins/) has the steps.
 
 ### KR7257
 
 **Plugin op cannot be bound**
 
-Each op in `krate-plugin.json` (not marked `manual`) must be an exported function or an exported `*krate.Signal[T]` variable of the plugin's Go package, with a signature the host-call bindings support (see Go host code). The Go error is shown with the position in the plugin.
+Krate no longer reports this. It was about native plugins, Go packages linked into the shell up to 0.6. Krate 0.7 has none, and an app that lists one stops with KR7256. [Native plugins](/docs/native/plugins/) says how to move a plugin into the app.
+
+### KR7260
+
+**The page cannot use this name of a Rust file**
+
+The UI imports functions and signals of a `.rs` file by name: `import { list, COUNT } from "./tasks.rs"`. Each has to be a `pub fn` or a `pub static` with a `krate::Signal`; a constant or another static is read through a function. `import * as tasks` and `export *` hide the names that the compiler has to bind. Two files that differ only in their language cannot both give the page the same name. Without a native app there is no host code: on the web, serve the function as an API route in `src/api`.
+
+### KR7261
+
+**The page cannot call this Rust function**
+
+A host function takes owned values (`String`, not `&str`; `Vec<T>`, not `&[T]`), after an optional first `Ctx`, and returns nothing, a value, a stream, or a `Result` of one. It cannot be generic, unsafe or a method. `init` in `src/_state.rs` is `pub async fn init() -> krate::Result<State>`. Write a small function with such a signature around the code you want to call.
+
+### KR7262
+
+**Unknown TypeScript type of a Rust type**
+
+The declarations for the editor are made from the source of the host code: structs, enums and aliases of the project with serde's derives and attributes, and well-known types of other crates. What another crate, a hand-written `Serialize` or a macro makes of a type cannot be told, so the page sees it as `unknown`. The app works; only the type is missing. Return a type of your own that derives `Serialize`, or check the value in the page.
+
+### KR7263
+
+**Rust host failed to compile**
+
+`cargo build` failed for the Rust host code of the app. An error of rustc is shown at the line in your file. Values for the page derive `Serialize`, and parameters `Deserialize`. An error without a place comes from cargo: a crate that does not exist, a version that does not fit, or no network.
+
+### KR7264
+
+**Rust is needed to build this app**
+
+The UI imports a `.rs` file, and Rust host code is compiled with cargo, version 1.88 or newer. Install Rust from https://rustup.rs and open a new terminal. For `--target` the standard library of that target has to be installed too (`rustup target add <triple>`), and a linker for it; building on the system itself is simpler. An app without `.rs` imports needs no Rust.
+
+### KR7265
+
+**Rust file is no module of the host code**
+
+Every `.rs` file below `src` is a module by its path: `src/lib/tasks.rs` is `crate::lib::tasks`. Files do not declare each other with `mod x;`, except in a folder with a `mod.rs`, which is an ordinary module. API routes (`src/api`), `src/bin` and folders with a `Cargo.toml` of their own are not part of it. The code is also reported for a file that is not valid Rust.
 
 ### KR7270
 
@@ -1003,6 +1097,30 @@ A Mac App Store build (`--target mas`) needs `native.bundle.macos.mas.teamId` an
 **Flatpak or Snap package cannot be generated**
 
 The Flatpak manifest, AppStream metadata and snapcraft.yaml are generated from `native.*` values; a value that breaks the format (an invalid license expression, a Flatpak runtime version that is not a number, an unknown Snap grade) is reported with the field and a hint.
+
+### KR7310
+
+**The page scripts could not be compiled**
+
+With `native.renderer` set to `native` and `native.scripts.compile` set to `always`, `krate native build` turns the page scripts into a library with cargo and fails when it cannot: no cargo or rustc, a Rust that is older than needed, no linker or no standard library for the target, or a compiler error. The message says which and the hint what to install. With `auto` the same build succeeds, says what it skipped and runs the pages on the script engine.
+
+### KR7320
+
+**Needs a web engine**
+
+The app is built with `native.renderer: "native"`, which draws pages without a webview, and uses something only a web engine has: a frame with another site, WebRTC, the camera, microphone or screen, geolocation, protected (DRM) media, a PDF or a plugin in the page, `window.print`, or remote content, browser extensions, cookies, downloads, printing, the automation endpoint or the media prompts of `@krate/app`. It is an error where the code uses it without asking first. Code that checks first (`"geolocation" in navigator`, `supports()`, an early return) is not reported, and where that cannot be decided it is a warning. Remove the use, guard it, or build with `native.renderer: "webview"`. When the app handles it in a way that is not seen, `native.lean.ignore: ["KR7320"]` makes these warnings. Only the source of the project is read, not that of packages.
+
+### KR7321
+
+**Not in the native renderer yet**
+
+The app is built with `native.renderer: "native"` and uses something the renderer does not have yet, such as a canvas, WebGL, video and audio playback, frames, WebSocket or workers in a page, IndexedDB, WebAssembly, `Intl`, `crypto.subtle`, custom elements, shadow DOM, or a library that draws on a canvas. Nothing here needs a web engine by definition; it is not written. The build goes on, and the page finds the feature missing when it runs. Code that checks for the feature first is not reported.
+
+### KR7323
+
+**Shell with the native renderer not found**
+
+An app with `native.renderer: "native"` runs on `krate-shell-native`, and none was found. It is looked for in `--shell`, `$KRATE_SHELL`, and next to the `krate` executable, where the `@krate/core-<platform>` package has it. Reinstall `@krate/core`, or build it in a checkout of Krate with `cargo build --release -p krate-native-shell` and set `KRATE_SHELL`.
 
 ## KR8xxx: islands, compiled packages and general React compatibility
 
@@ -1070,7 +1188,7 @@ Krate lowers `createPortal(children, container)` when it is a child (`{createPor
 
 **Expression has no build-time value and no client binding**
 
-The compiler could not compute the value of this expression while building the page (it calls a function it cannot see into, reads an unsupported built-in, or depends on data that only exists at runtime) and the component has no client code that could fill it in, so the page renders it as empty text. Move the value into component state or an effect, compute it from values the build can see, or make the component interactive so the browser evaluates it.
+The compiler could not compute the value of this expression while building the page (it calls a function it cannot see into, reads an unsupported built-in, or depends on data that only exists at runtime) and the component has no client code that could fill it in, so the page renders it as empty text. Move the value into component state or an effect, compute it from values the build can see, or make the component interactive so the browser evaluates it. Content and attributes of a component with client code are reported when only the browser can compute them (they read `location`, say): the page's HTML is without them until the script has run, so a reader without JavaScript and a search engine never see them. Start from a value the build can compute, and read the browser's in an effect.
 
 ### KR8012
 
@@ -1184,7 +1302,7 @@ The state of a CSS signal lives in the page (hidden inputs and :has() selectors)
 
 **outDir would delete project sources**
 
-The build empties outDir before it writes the site, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: ".."`, `"."`, `"src"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a dedicated directory such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine. Setting KRATE_ALLOW_UNSAFE_OUTDIR=1 skips this check.
+A build replaces the output directory, and `krate clean` deletes it. An outDir that is, or contains, the project root, the pages directory or the public directory (`outDir: ".."`, `"."`, `"src"`) would delete the project's own files, so the build stops before anything is removed. Point outDir at a directory of its own such as `dist`; a directory outside the project that holds none of your sources, such as `../site-dist`, is fine.
 
 ### KR8351
 
@@ -1232,7 +1350,7 @@ A component without state (no `"use client"`, no signals or handlers) is rendere
 
 **Locale formatting cannot run at build time**
 
-A component without state is rendered at build time, but the build has no `Intl` and models only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's `toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
+A component without state is rendered at build time, but the build models only the en-US locale: dates in the UTC time zone (`toLocaleDateString`, `toLocaleTimeString`, `toLocaleString`) and numbers (`toLocaleString("en-US")` and `Intl.NumberFormat("en-US")`, see Dates and times at build time). This value uses another locale or time zone, a number format without a locale or with other options, `localeCompare`, or another part of `Intl` (`Intl.DateTimeFormat`, ...), so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
 
 ### KR8359
 
@@ -1354,7 +1472,7 @@ An `<Icon name="...">` is compiled to inline SVG while the site is built. A name
 
 **Conflicting segment pages**
 
-Two files define the same role for one URL directory: 404.tsx and not-found.tsx, error.tsx and 500.tsx, or the same file name in two route groups that resolve to one directory. Krate cannot tell which one to use. Keep one file per role in a directory.
+Two files define the same role for one URL directory: 404.tsx and not-found.tsx, or error.tsx and 500.tsx. Krate cannot tell which one to use. Keep one file per role in a directory. Route groups count as directories: each can have its own.
 
 ### KR9002
 

@@ -1,0 +1,92 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/krate-diag",
+  "crates/krate-config",
+  "crates/krate-jseval",
+  "crates/krate-frontend",
+  "crates/krate-css",
+  "crates/krate-markdown",
+  "crates/krate-eval",
+  "crates/krate-ir",
+  "crates/krate-renderer",
+  "crates/krate-bundler",
+  "crates/krate-build",
+  "crates/krate-tools",
+  "crates/krate-native",
+  "crates/krate-cli",
+]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/kratejs/krate"
+homepage = "https://krate.js.org"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+krate-diag = { path = "crates/krate-diag" }
+krate-config = { path = "crates/krate-config" }
+krate-jseval = { path = "crates/krate-jseval" }
+krate-frontend = { path = "crates/krate-frontend" }
+krate-css = { path = "crates/krate-css" }
+krate-markdown = { path = "crates/krate-markdown" }
+krate-eval = { path = "crates/krate-eval" }
+krate-ir = { path = "crates/krate-ir" }
+krate-renderer = { path = "crates/krate-renderer" }
+krate-bundler = { path = "crates/krate-bundler" }
+krate-build = { path = "crates/krate-build", default-features = false }
+krate-tools = { path = "crates/krate-tools" }
+krate-native = { path = "crates/krate-native" }
+
+# oxc crates move together; keep every oxc_* on the same version.
+oxc_allocator = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
+oxc_codegen = "0.163"
+oxc_diagnostics = "0.163"
+oxc_parser = "0.163"
+oxc_semantic = "0.163"
+oxc_span = "0.163"
+oxc_syntax = "0.163"
+oxc_transformer = "0.163"
+oxc_resolver = "11.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Image codecs run in tests and debug builds: unoptimized, an AVIF encode
+# takes minutes.
+[profile.dev.package.rav1e]
+opt-level = 3
+[profile.dev.package.ravif]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.fast_image_resize]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.image-webp]
+opt-level = 3
+[profile.dev.package.libwebp-sys]
+opt-level = 3
+[profile.dev.package.brotli]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3

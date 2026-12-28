@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: checks.failOn: \"off\" is not a valid failOn value (valid values: \"error\", \"warning\"); to run no checks set checks.enabled to false\n"
+}

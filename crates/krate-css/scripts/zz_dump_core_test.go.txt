@@ -1,0 +1,269 @@
+package css
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// Temporary dump of the core CSS functions for the Rust port (copied in by
+// crates/krate-css/scripts/regen.sh and removed again).
+//
+// KRATE_ZZ_CSS_OUT      output JSON file
+// KRATE_ZZ_CSS_BASE     base directory; file keys are relative to it
+// KRATE_ZZ_CSS_FILES    newline-separated list of absolute .css paths
+// KRATE_ZZ_CSS_CASES    cases.json of handwritten inputs (optional)
+// KRATE_ZZ_CSS_IMPORTS  the imports fixture directory
+
+const zzModern = "@supports selector(:has(*)){/*krate:modern*/"
+const zzLegacy = "@supports not selector(:has(*)){/*krate:legacy*/"
+
+func zzEnc(in, out string) any {
+	if out == in {
+		return map[string]any{"same": true}
+	}
+	if utf8.ValidString(out) {
+		return out
+	}
+	return map[string]any{"hex": hex.EncodeToString([]byte(out))}
+}
+
+func zzURL(ref string) (string, bool) {
+	r := strings.TrimSpace(ref)
+	if r == "" || strings.HasPrefix(r, "data:") || strings.HasPrefix(r, "#") || strings.Contains(r, "://") || strings.Contains(r, "keep") {
+		return "", false
+	}
+	if strings.HasSuffix(r, ".svg") {
+		return "/assets/sp ace/" + r, true
+	}
+	return "/assets/" + r + "?h=1", true
+}
+
+func zzComposed(spec string) (map[string]string, error) {
+	switch {
+	case strings.Contains(spec, "missing"):
+		return nil, fmt.Errorf("cannot resolve %q", spec)
+	case spec == "./shared.module.css":
+		return map[string]string{"base": "base_sh1 extra_sh1", "btn": "btn_sh1"}, nil
+	}
+	return map[string]string{"q": "q_" + strings.TrimPrefix(spec, "./")}, nil
+}
+
+func zzResolver(imports string) func(spec, fromDir string) string {
+	return func(spec, fromDir string) string {
+		var p string
+		switch {
+		case strings.HasPrefix(spec, "pkg/"):
+			p = filepath.Join(imports, "root", "vendor", spec)
+		case strings.HasPrefix(spec, "ext/"):
+			p = filepath.Join(imports, "outside", strings.TrimPrefix(spec, "ext/"))
+		default:
+			return ""
+		}
+		if _, err := os.Stat(p); err != nil {
+			return ""
+		}
+		return p
+	}
+}
+
+type zzRel struct{ imports, base string }
+
+func (r zzRel) fix(s string) string {
+	s = strings.ReplaceAll(s, r.imports, "<IMP>")
+	return strings.ReplaceAll(s, r.base, "<BASE>")
+}
+
+func zzModule(key, src string) map[string]any {
+	run := func() map[string]any {
+		res := ProcessModuleWith("/krate/"+key, src, ModuleOptions{Composed: zzComposed})
+		warns := append([]string{}, res.Warnings...)
+		sort.Strings(warns)
+		from := res.ComposesFrom
+		if from == nil {
+			from = []string{}
+		}
+		return map[string]any{"css": zzEnc(src, res.CSS), "mapping": res.Mapping, "warnings": warns, "composes_from": from}
+	}
+	first := run()
+	for i := 0; i < 40; i++ {
+		if !reflect.DeepEqual(first, run()) {
+			first["nondet"] = true
+			break
+		}
+	}
+	return first
+}
+
+func zzInline(src, baseDir, root string, imports string, rel zzRel, plain bool) map[string]any {
+	reads := []string{}
+	warns := []string{}
+	missing := [][]any{}
+	var opts ImportOptions
+	if plain {
+		opts = ImportOptions{Warn: func(m string) { warns = append(warns, rel.fix(m)) }}
+	} else {
+		opts = ImportOptions{
+			Root:       root,
+			AllowRoots: []string{filepath.Join(imports, "allowed")},
+			Resolve:    zzResolver(imports),
+			RewriteURLs: func(c, d string) string {
+				return Balance(RewriteURLs(AbsolutizeSourcePaths(c, d), zzURL))
+			},
+			OnRead:   func(p string) { reads = append(reads, rel.fix(p)) },
+			Warn:     func(m string) { warns = append(warns, rel.fix(m)) },
+			Missing:  func(m MissingImport) { missing = append(missing, []any{m.Target, rel.fix(m.From), m.Line, m.Col, rel.fix(m.Msg), m.Hint}) },
+			Tailwind: TailwindKeep,
+		}
+	}
+	out := rel.fix(InlineImportsWith(src, baseDir, opts))
+	return map[string]any{"out": zzEnc(src, out), "reads": reads, "warns": warns, "missing": missing}
+}
+
+func zzRecord(key, src, baseDir, root, imports string, rel zzRel) map[string]any {
+	r := map[string]any{}
+	// A Go panic is recorded instead of aborting the dump.
+	set := func(name string, f func() any) {
+		defer func() {
+			if e := recover(); e != nil {
+				r[name] = map[string]any{"panic": fmt.Sprint(e)}
+			}
+		}()
+		r[name] = f()
+	}
+	set("minify", func() any { return zzEnc(src, Minify(src)) })
+	set("dedupe", func() any { return zzEnc(src, RemoveDuplicateDeclarations(src)) })
+	set("hoist", func() any { return zzEnc(src, HoistImports(src)) })
+	set("rewrite", func() any { return zzEnc(src, RewriteURLs(src, zzURL)) })
+	set("balance", func() any { return zzEnc(src, Balance(src)) })
+	set("check_syntax", func() any {
+		probs := [][]any{}
+		for _, p := range CheckSyntax(src) {
+			probs = append(probs, []any{p.Line, p.Col, p.Message})
+		}
+		return probs
+	})
+	set("split_rules", func() any {
+		rules := []any{}
+		for _, s := range SplitCSSRules(src) {
+			rules = append(rules, zzEnc("\x00never", s))
+		}
+		return rules
+	})
+	set("compat_modern", func() any { return zzEnc(src, UnwrapAtRuleBlock(RemoveAtRuleBlock(src, zzLegacy), zzModern)) })
+	set("compat_legacy", func() any { return zzEnc(src, UnwrapAtRuleBlock(RemoveAtRuleBlock(src, zzModern), zzLegacy)) })
+	set("props", func() any { return zzEnc(src, WithPropertiesFallback(src)) })
+	set("absolutize", func() any { return zzEnc(src, AbsolutizeSourcePaths(src, "/abs/dir")) })
+	set("inline", func() any { return zzInline(src, baseDir, root, imports, rel, false) })
+	set("inline_plain", func() any { return zzInline(src, baseDir, root, imports, rel, true) })
+	if utf8.ValidString(src) {
+		set("module", func() any { return zzModule(key, src) })
+		set("split_parts", func() any {
+			parts := [][]any{}
+			for _, p := range SplitParts(src) {
+				parts = append(parts, []any{p.Key, zzEnc(src, p.CSS)})
+			}
+			return parts
+		})
+		set("strip_parts", func() any { return zzEnc(src, StripPartMarkers(src)) })
+		// Without markers MapParts is fn(text); keep that path for the cases only.
+		if strings.HasPrefix(key, "case/") || strings.Contains(src, "/*krate:css-part ") {
+			set("map_parts", func() any { return zzEnc(src, MapParts(src, func(s string) string { return "[" + s + "]" })) })
+		}
+	}
+	return r
+}
+
+func TestZZCoreDump(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_CSS_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_CSS_OUT not set")
+	}
+	base := os.Getenv("KRATE_ZZ_CSS_BASE")
+	imports := os.Getenv("KRATE_ZZ_CSS_IMPORTS")
+	rel := zzRel{imports: imports, base: base}
+	records := map[string]any{}
+
+	if cases := os.Getenv("KRATE_ZZ_CSS_CASES"); cases != "" {
+		data, err := os.ReadFile(cases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list []struct {
+			Name  string `json:"name"`
+			Input string `json:"input"`
+			Hex   string `json:"hex"`
+		}
+		if err := json.Unmarshal(data, &list); err != nil {
+			t.Fatal(err)
+		}
+		root := filepath.Join(imports, "root")
+		for _, c := range list {
+			src := c.Input
+			if c.Hex != "" {
+				b, err := hex.DecodeString(c.Hex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				src = string(b)
+			}
+			records["case:"+c.Name] = zzRecord("case/"+c.Name, src, root, root, imports, rel)
+		}
+	}
+
+	if list := os.Getenv("KRATE_ZZ_CSS_FILES"); list != "" {
+		data, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, abs := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if abs == "" {
+				continue
+			}
+			src, err := os.ReadFile(abs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := filepath.Rel(base, abs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key = filepath.ToSlash(key)
+			records[key] = zzRecord(key, string(src), filepath.Dir(abs), base, imports, rel)
+		}
+	}
+
+	keys := make([]string, 0, len(records))
+	for k := range records {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var sb strings.Builder
+	sb.WriteString("{\n")
+	for i, k := range keys {
+		kj, _ := json.Marshal(k)
+		vj, err := json.Marshal(records[k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb.Write(kj)
+		sb.WriteString(": ")
+		sb.Write(vj)
+		if i < len(keys)-1 {
+			sb.WriteString(",")
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("}\n")
+	if err := os.WriteFile(outPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d records", len(keys))
+}

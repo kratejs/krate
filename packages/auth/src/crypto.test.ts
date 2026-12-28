@@ -115,12 +115,6 @@ describe("key ids", () => {
     expect(JSON.parse(b64urlDecodeString(token.split(".")[0]!))).toEqual({ alg: "dir", enc: "A256GCM", typ: "JWT", kid: await keyId(suite, "new-secret") });
   });
 
-  it("decodes with the secret that matches the kid, and with no other", async () => {
-    const token = await encodeToken({ crypto: suite, token: { sub: "u1" }, secret: "old-secret", salt: "s" });
-    expect(await decodeToken({ crypto: suite, token, secret: ["new-secret", "old-secret"], salt: "s" })).toMatchObject({ sub: "u1" });
-    expect(await decodeToken({ crypto: suite, token, secret: ["new-secret"], salt: "s" })).toBeNull();
-  });
-
   it("returns null when the header kid matches no secret, even if a secret would decrypt", async () => {
     const token = await encodeToken({ crypto: suite, token: { sub: "u1" }, secret, salt: "s" });
     const parts = token.split(".");

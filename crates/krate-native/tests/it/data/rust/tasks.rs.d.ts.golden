@@ -1,0 +1,62 @@
+// generated: types of the host stub; calls are async
+import type { CallOptions, ReadonlyHostSignal } from "@krate/app";
+
+export interface Due {
+  at: Date;
+}
+
+export type Filter = "All" | { "by-tag": string } | { Between: [number, number] };
+
+export interface PageTask {
+  items: Task[];
+  filter: Filter;
+}
+
+export type State = { kind: "open" } | { kind: "done_by"; user_name: string } | { kind: "due" } & Due;
+
+/** Something to do. */
+export interface Task {
+  id: number;
+  title: string;
+  createdAt: Date;
+  note: string | null;
+  tags?: string[];
+  icon: Uint8Array;
+  state: State;
+  parent: Task | null;
+}
+
+/** Something to do. */
+export interface TaskInput {
+  id: number;
+  title: string;
+  createdAt: Date;
+  note?: string | null;
+  tags?: string[];
+  icon: Uint8Array;
+  state: State;
+  parent?: TaskInput | null;
+}
+
+export declare const COUNT: ReadonlyHostSignal<number, number | undefined>;
+export declare const TITLES: ReadonlyHostSignal<string[], string[] | undefined>;
+export declare function add(title: string, tags?: string[] | null, opts?: CallOptions): Promise<Task>;
+export declare function crash(opts?: CallOptions): Promise<number>;
+export declare function crash_blocking(opts?: CallOptions): Promise<number>;
+declare function delete_(id: number, opts?: CallOptions): Promise<void>;
+export { delete_ as delete };
+export declare function echo(task: TaskInput, opts?: CallOptions): Promise<Task>;
+export declare function endless(opts?: CallOptions): AsyncIterable<Uint8Array>;
+export declare function fails(opts?: CallOptions): AsyncIterable<number>;
+export declare function find(filter: Filter, opts?: CallOptions): Promise<PageTask>;
+/** Never answers. Its future is dropped when the caller leaves. */
+export declare function forever(opts?: CallOptions): Promise<void>;
+export declare function later(at: Date, by: number, opts?: CallOptions): Promise<Date>;
+/** All tasks. */
+export declare function list(opts?: CallOptions): Promise<Task[]>;
+export declare function numbers(to: number, opts?: CallOptions): AsyncIterable<number>;
+export declare function read(opts?: CallOptions): Promise<string>;
+export declare function refused(opts?: CallOptions): AsyncIterable<number>;
+export declare function reverse(data: Uint8Array, opts?: CallOptions): Promise<Uint8Array>;
+export declare function sizes(opts?: CallOptions): Promise<Record<string, [number, boolean]>>;
+export declare function window(opts?: CallOptions): Promise<string>;

@@ -1,7 +1,7 @@
 ---
 title: Core Concepts
 order: 1
-description: How Krate builds sites: signals, static-first rendering, and a single Go compiler.
+description: How Krate builds sites: signals, static-first rendering, and a single Rust compiler.
 sidebar:
   label: Concepts
   order: 1
@@ -17,7 +17,7 @@ Three ideas shape everything else in Krate:
    the exact signals they read. There is no virtual DOM diffing on the client.
 2. **Static-first.** Every page is evaluated at build time to static HTML. The
    runtime hydration bundle only binds the dynamic parts.
-3. **One Go binary.** The lexer, parser, bundler, renderer, CSS pipeline, and
+3. **One Rust binary.** The lexer, parser, bundler, renderer, CSS pipeline, and
    Tailwind are all built into the compiler.
 
 :::tip

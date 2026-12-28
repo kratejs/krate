@@ -1,16 +1,18 @@
-# @krate/konva
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/konva
 
-> **Labs.** `@krate/konva` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+2D canvas in JSX, with the react-konva API. No React on the page.
 
-A [Konva](https://konvajs.org) 2D canvas renderer for
-[Krate](https://krate.js.org), with the API of
-[react-konva](https://github.com/konvajs/react-konva): `<Stage>`, `<Layer>`,
-every Konva shape as an element, `on*` event props, refs to Konva nodes and
-`<Transformer>`. No React ships to the page. `@krate/runtime` and `konva` are peer dependencies.
+[![npm](https://img.shields.io/npm/v/@krate/konva?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/konva) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Docs](https://krate.js.org/docs/features/konva/)
+
+## Install
 
 ```sh
-pnpm add @krate/konva konva
+npm install @krate/konva konva
 ```
+
+## Example
 
 ```tsx
 import { createSignal } from '@krate/runtime';
@@ -45,20 +47,32 @@ export default function Editor() {
 }
 ```
 
+## What is in it
+
+`<Stage>`, `<Layer>`, every Konva shape as an element, `on*` events, refs to the Konva nodes, and
+`<Transformer>`.
+
+## Coming from react-konva
+
+Change the import from `react-konva` to `@krate/konva`. In a `"use client"` component the same import
+gives the Preact build.
+
+<details>
+<summary><b>How props are applied</b></summary>
+
 Props follow react-konva's rules: attributes are set with `setAttrs` (a
 removed prop is set to `undefined`), `on*` props are bound as Konva events
 in the `.react-konva-event` namespace after the attributes and rebound only
 when the handler changes, and a node moved by drag keeps its position until
 a prop changes it (`useStrictMode(true)` resets it on every update).
 
-In a `"use client"` component (a Preact island) the build resolves
-`@krate/konva` to `@krate/konva/island`, the same API rendered by Preact, so
-a react-konva module runs with `react-konva` imports changed to
-`@krate/konva`.
+Filters are not included unless you import them.
 
-The engine imports Konva's core and its shapes; the filters are not pulled
-in unless the app imports them.
+</details>
 
-Documentation: https://krate.js.org/docs/features/konva/
+Has code from [react-konva](https://github.com/konvajs/react-konva) under the MIT License, see NOTICE.
 
-Code ported from react-konva is used under the MIT License, see NOTICE.
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

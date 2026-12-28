@@ -12,6 +12,7 @@ var krateReleases = []krateRelease{
 	{Name: "@krate/components", Dir: "components", Version: "0.1.0"},
 	{Name: "@krate/core", Dir: "core", Version: "0.1.0"},
 	{Name: "@krate/docs", Dir: "docs", Version: "0.1.0"},
+	{Name: "@krate/eslint-plugin", Dir: "eslint-plugin", Version: "0.1.0"},
 	{Name: "@krate/konva", Dir: "konva", Version: "0.1.0"},
 	{Name: "@krate/motion", Dir: "motion", Version: "0.1.0"},
 	{Name: "@krate/plugin", Dir: "plugin", Version: "0.1.0"},
@@ -20,4 +21,5 @@ var krateReleases = []krateRelease{
 	{Name: "@krate/simple-docs-theme", Dir: "simple-docs-theme", Version: "0.1.0"},
 	{Name: "@krate/three", Dir: "three", Version: "0.1.0"},
 	{Name: "@krate/ts-plugin", Dir: "ts-plugin", Version: "0.1.0"},
+	{Name: "@krate/tsconfig", Dir: "tsconfig", Version: "0.1.0"},
 }

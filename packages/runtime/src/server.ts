@@ -3,11 +3,14 @@
 
 import { ATTR_ALIASES } from './htmlspec-attributes.js';
 import { withBase } from './base-path.js';
+import { LINK_OPTIONS, linkMarks, linkRoute } from './link.js';
 import { highlight as highlightCode, trimSpace } from './highlight.js';
 import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, getRequestContext, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
 import { usePathname } from './navigation-server.js';
 import { sha256Hex } from './sha256.js';
+import { Slot } from './class-helpers.js';
+import { KRATE_CONTEXT, krateWithContexts, type Context } from './context.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
 import { encodeProp, settleThenables } from './flight-props.js';
 
@@ -35,6 +38,7 @@ export { resolveMetadata, renderMetadataTags, metadataHeadTags } from './metadat
 export { renderSitemapXML, renderRobotsTXT, renderManifestJSON } from './metadata-routes.js';
 export type { MetadataRoute, SitemapEntry, RobotsFile, RobotsRule, ManifestFile } from './metadata-routes.js';
 export { ImageResponse } from './og.js';
+export { tableHosts } from './table-hosts.js';
 export type { ImageResponseOptions } from './og.js';
 export type { Metadata, ResolvingMetadata, ResolvingViewport, Viewport, MetadataSegment, MetadataModule, MetadataProps } from './metadata.js';
 
@@ -143,6 +147,8 @@ interface JSXElement {
   type: string | Function | object | symbol;
   props: Record<string, any>;
   children: JSXNode[];
+  /** Whether `children` holds the one value of the prop, not its array. */
+  single?: boolean;
   /** The element's React key, when it has one (a client island carries it, see clientBoundary). */
   key?: string;
 }
@@ -159,6 +165,7 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
     ? [children]
     : [];
   const el: JSXElement = { type, props: rest, children: childArray };
+  if (children != null && !Array.isArray(children)) el.single = true;
   // The automatic runtime passes the key apart; createElement leaves it in props.
   const k = key ?? rest.key;
   if (k != null) el.key = String(k);
@@ -166,6 +173,14 @@ export function jsx(type: string | Function | object | symbol, props: Record<str
 }
 
 export const jsxs = jsx;
+
+// The props a component is called with. Its children are what React passes:
+// absent when there are none, the value itself when there is one.
+function componentProps(el: JSXElement, children: unknown = el.children): Record<string, any> {
+  const list = children as unknown[];
+  if (Array.isArray(list) && list.length === 0) return { ...el.props };
+  return { ...el.props, children: el.single && Array.isArray(list) ? list[0] : children };
+}
 
 // HTML Rendering
 
@@ -277,7 +292,7 @@ function ServerSlot(allProps: Record<string, any>): JSXNode {
   const kids = childElements(Array.isArray(children) ? children.flat(Infinity) : children == null ? [] : [children]);
   const child = kids.length === 1 ? normalizeNode(kids[0]) : undefined;
   if (!isElement(child)) return kids as JSXNode;
-  return { type: child.type, props: mergeSlotProps(slotProps, child.props), children: child.children };
+  return { ...child, props: mergeSlotProps(slotProps, child.props) };
 }
 
 // toReactElement converts a React element object (made by a package's own
@@ -291,6 +306,7 @@ function normalizeNode(node: unknown): unknown {
   const { children, ref: _ref, ...rest } = node.props ?? {};
   const kids = Array.isArray(children) ? children.flat(Infinity) : children != null ? [children] : [];
   const el: JSXElement = { type: node.type as JSXElement["type"], props: rest, children: kids };
+  if (children != null && !Array.isArray(children)) el.single = true;
   const k = (node as any).key;
   if (k != null) el.key = String(k);
   return el;
@@ -326,6 +342,20 @@ function consumerChild(props: Record<string, any>): (value: unknown) => unknown 
 // resolve. Sibling subtrees resolve in parallel, so the values travel with the
 // walk instead of living on the context object.
 type ContextValues = ReadonlyMap<ForeignContext, unknown>;
+
+// The Krate context a component provides (`<Ctx.Provider>` or `<Ctx>`). Its own
+// render makes DOM nodes, so the server renders the children under the value.
+function krateContextOf(fn: any): Context<unknown> | undefined {
+  return fn.__kctxOf ?? (fn.$$typeof === KRATE_CONTEXT ? fn : undefined);
+}
+
+// withKrateValues runs a component with the Krate context values in scope, which
+// its use() calls read from the context.
+function withKrateValues<T>(vals: ContextValues | undefined, run: () => T): T {
+  const entries: [Context<unknown>, () => unknown][] = [];
+  if (vals) for (const [ctx, value] of vals) if ((ctx as any).$$typeof === KRATE_CONTEXT) entries.push([ctx as unknown as Context<unknown>, () => value]);
+  return entries.length > 0 ? krateWithContexts(entries, run) : run();
+}
 
 // exoticType resolves a non-string, non-function element type to something
 // the renderer can run. A pending React.lazy throws its promise.
@@ -485,9 +515,19 @@ function actionEndpoint(action: any, name: string): string {
   return action.actionUrl + (action.actionUrl.includes('?') ? '&' : '?') + '__krate_bound=' + encodeURIComponent(token);
 }
 
+const ATTR_START = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD';
+const VALID_ATTRIBUTE = new RegExp('^[' + ATTR_START + '][' + ATTR_START + '.0-9\u00B7\u0300-\u036F\u203F-\u2040-]*$');
+
+function attributeName(key: string): string {
+  if (!VALID_ATTRIBUTE.test(key)) return "";
+  return Object.prototype.hasOwnProperty.call(ATTR_ALIASES, key) ? ATTR_ALIASES[key] : key;
+}
+
 function setAttr(key: string, val: any): string {
+  if (/^on[a-z]/i.test(key) || key.startsWith("__")) return "";
   if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
-  const name = ATTR_ALIASES[key] || key;
+  const name = attributeName(key);
+  if (!name) return "";
   if (val == null || val === false) return "";
   if (val === true) return ` ${name}`;
   if (name === "action" && isServerAction(val)) {
@@ -502,7 +542,6 @@ function setAttr(key: string, val: any): string {
     const css = styleString(val as Record<string, unknown>);
     return css ? ` style="${escapeHTML(css)}"` : "";
   }
-  if (key.startsWith("on") || key.startsWith("__")) return "";
   let text = String(val);
   if (URL_ATTRS.has(name.toLowerCase()) && JS_URL.test(text)) text = BLOCKED_URL;
   return ` ${name}="${escapeHTML(text)}"`;
@@ -524,6 +563,70 @@ export function renderToString(node: JSXNode): string {
 export async function renderToStringAsync(node: unknown): Promise<string> {
   const resolved = await resolveTree(node);
   return renderNode(resolved);
+}
+
+/** Where renderToStreamAsync hands the boundaries it defers. */
+export interface StreamSink {
+  /** A boundary rendered as its fallback; html settles with its content. */
+  defer(id: string, html: Promise<string>): void;
+}
+
+// The sink travels in the context values of the render (one per request),
+// under a key no Provider uses.
+const STREAM_KEY = { __krateStream: true } as unknown as ForeignContext;
+
+/**
+ * renderToStreamAsync is renderToStringAsync with streamed boundaries: a
+ * top-level <Suspense> whose content is still pending once the current
+ * work settles renders its fallback between <!--krate:h:sN--> markers and
+ * hands its content to `sink`, so the document can be sent before it.
+ * Boundaries nested in a deferred one resolve with it.
+ */
+export async function renderToStreamAsync(node: unknown, sink: StreamSink): Promise<string> {
+  const vals: ContextValues = new Map([[STREAM_KEY, { sink, next: 0 }]]);
+  return renderNode(await resolveTree(node, vals));
+}
+
+// The innermost streamed boundary of a component, in the same way. A resource
+// loads in the browser, so a boundary that reads one shows its fallback.
+const BOUNDARY_KEY = { __krateBoundary: true } as unknown as ForeignContext;
+
+/** Runs a component; a loading resource it reads marks `boundary`. */
+function watchResources<T>(boundary: { loading: boolean } | undefined, run: () => T): T {
+  if (!boundary) return run();
+  const g = globalThis as { __krateSuspenseHook?: unknown };
+  const outer = g.__krateSuspenseHook;
+  g.__krateSuspenseHook = { current: () => null, suspend: () => void (boundary.loading = true) };
+  try {
+    return run();
+  } finally {
+    g.__krateSuspenseHook = outer;
+  }
+}
+
+async function streamBoundary(props: Record<string, any>, children: unknown, vals: ContextValues): Promise<unknown> {
+  const state = vals.get(STREAM_KEY) as { sink: StreamSink; next: number };
+  // "ks" ids, in document order: the client adopts <!--k:ksN--> as a
+  // boundary's server content; the host renames a deferred boundary's
+  // markers to that form once its content is in.
+  const id = "ks" + state.next++;
+  const inner = new Map(vals);
+  inner.delete(STREAM_KEY);
+  const boundary = { loading: false };
+  inner.set(BOUNDARY_KEY, boundary);
+  const work = resolveTree(children, inner).then(renderNode);
+  const done = await Promise.race([
+    work.then(() => true, () => true),
+    new Promise<boolean>((ok) => setTimeout(ok, 0, false)),
+  ]);
+  if (done) {
+    const html = await work;
+    if (!boundary.loading) return raw(`<!--k:${id}-->${html}<!--/k:${id}-->`);
+  }
+  const fallback = renderNode(await resolveTree(props.fallback, inner));
+  if (done) return raw(`<!--k:${id}:fallback-->${fallback}<!--/k:${id}:fallback-->`);
+  state.sink.defer(id, work);
+  return raw(`<!--krate:h:${id}-->${fallback}<!--/krate:h:${id}-->`);
 }
 
 function isElement(v: unknown): v is JSXElement {
@@ -568,13 +671,19 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
       await e;
     }
   }
-  if (fn.__krateSuspense) return { out: children, vals };
-  let callProps: Record<string, any> = { ...props, children };
+  if (fn.__krateSuspense) {
+    if (vals?.has(STREAM_KEY)) return { out: await streamBoundary(props, children, vals), vals };
+    return { out: children, vals };
+  }
+  const provided = krateContextOf(fn);
+  if (provided) return { out: children, vals: new Map(vals).set(provided as unknown as ForeignContext, props.value) };
+  if (fn === Slot) fn = ServerSlot;
+  let callProps = componentProps(node);
   if (fn.__krateEagerChildren) {
     const entries = await Promise.all(
       Object.entries(props).map(async ([k, v]) => [k, isJSXValue(v) ? await resolveTree(v, vals) : v] as const),
     );
-    callProps = { ...Object.fromEntries(entries), children: await resolveTree(children, vals) };
+    callProps = componentProps({ ...node, props: Object.fromEntries(entries) }, await resolveTree(children, vals));
   }
   if (isClassComponent(fn)) {
     const instance = new fn(callProps);
@@ -589,7 +698,21 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
     return { out: consumerChild(callProps)(vals?.has(ctx) ? vals.get(ctx) : ctx._currentValue), vals };
   }
   // A client boundary also gets the context values in scope (slotValues).
-  let out: unknown = fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps);
+  // A component that suspends (throws a promise, as use() does) renders
+  // again once the promise settles.
+  let out: unknown;
+  for (;;) {
+    try {
+      const boundary = vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined;
+      out = withKrateValues(vals, () =>
+        watchResources(boundary, () => (fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps))),
+      );
+      break;
+    } catch (e) {
+      if (!isThenable(e)) throw e;
+      await Promise.resolve(e).then(undefined, () => {});
+    }
+  }
   if (isThenable(out)) out = await out;
   if (fn.__krateForeignProvider) {
     return { out, vals: new Map(vals).set(fn.__krateForeignProvider as ForeignContext, props.value) };
@@ -626,8 +749,11 @@ function renderElement(el: JSXElement): string {
     return renderElement({ ...el, type: fn });
   }
   if (typeof type === "function") {
+    const provided = krateContextOf(type);
+    if (provided) return krateWithContexts([[provided, () => props.value]], () => renderNode(children));
+    if ((type as unknown) === Slot) return renderElement({ ...el, type: ServerSlot as any });
     if (isClassComponent(type)) {
-      const instance = new (type as any)({ ...props, children });
+      const instance = new (type as any)(componentProps(el));
       try {
         return renderNode(instance.render());
       } catch (error) {
@@ -635,8 +761,8 @@ function renderElement(el: JSXElement): string {
       }
     }
     const result = (type as any).__krateClient
-      ? (type as any)({ ...props, children }, undefined, RENDER_CALL, el.key)
-      : type({ ...props, children });
+      ? (type as any)(componentProps(el), undefined, RENDER_CALL, el.key)
+      : type(componentProps(el));
     if (isThenable(result)) throw asyncInSyncRender(`<${componentName(type)}>`);
     return withProviderValue(type, props, () => renderNode(result));
   }
@@ -1265,32 +1391,16 @@ function linkActiveKind(href: string, currentPath: string): "" | "exact" | "segm
 // linkAttributes computes the attributes of a <Link> anchor. An empty string
 // stands for a boolean attribute.
 function linkAttributes(props: Record<string, any>): Record<string, string> {
-  const { href = "", prefetch, replace, scroll, basePath: noBase, children: _children, ...rest } = props;
+  const { href = "", children: _children, ...rest } = props;
+  for (const option of LINK_OPTIONS) delete rest[option];
   const attrs: Record<string, string> = {};
-  // basePath={false}: the URL belongs to another app on the host.
-  const outside = noBase === false;
-  if (href) attrs.href = outside ? href : withBase(href);
-
-  const external =
-    outside ||
-    /^(https?:|mailto:|tel:|#|javascript:)/.test(href) ||
-    href.startsWith("//") ||
-    rest.target === "_blank" ||
-    rest.download !== undefined;
-
-  if (external) {
-    attrs["data-krate-external"] = "";
-    if (outside) attrs["data-krate-no-base"] = "";
-  } else {
-    attrs["data-krate-link"] = "";
-    if (prefetch !== false) attrs["data-prefetch"] = "";
-    if (replace) attrs["data-krate-replace"] = "";
-    if (scroll === false) attrs["data-krate-scroll"] = "false";
-    if (href && getRequestContext()) {
-      const active = linkActiveKind(href, normLinkPath(usePathname()));
-      if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
-      if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
-    }
+  const route = props.basePath === false ? href : linkRoute(href);
+  if (href) attrs.href = props.basePath === false ? href : withBase(route);
+  Object.assign(attrs, linkMarks(props));
+  if ("data-krate-link" in attrs && href && getRequestContext()) {
+    const active = linkActiveKind(route, normLinkPath(usePathname()));
+    if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
+    if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
   }
 
   for (const key of ["target", "rel", "title", "id", "aria-label"]) {
@@ -1302,9 +1412,10 @@ function linkAttributes(props: Record<string, any>): Record<string, string> {
   // Every other attribute reaches the anchor, so data-*, aria-*, class and
   // style that a Slot (asChild) merges onto a Link are not lost.
   for (const [key, v] of Object.entries(rest)) {
-    const name = ATTR_ALIASES[key] || key;
+    const name = attributeName(key);
+    if (!name) continue;
     if (name in attrs || v == null || v === false || typeof v === "function") continue;
-    if (key === "key" || key === "ref" || key === "className" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
+    if (key === "key" || key === "ref" || key === "className" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
     if (key === "style" && typeof v === "object") {
       const css = styleString(v as Record<string, unknown>);
       if (css) attrs.style = css;
@@ -1346,8 +1457,9 @@ export function Image(props: { src?: string; alt?: string; width?: number; heigh
   const { priority } = props;
   for (const [key, v] of Object.entries(props)) {
     if (v == null || v === false || typeof v === "function" || IMAGE_ONLY_PROPS.has(key)) continue;
-    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
-    const name = ATTR_ALIASES[key] || key;
+    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
+    const name = attributeName(key);
+    if (!name) continue;
     if (key === "style" && typeof v === "object") {
       const css = styleString(v as Record<string, unknown>);
       if (css) attrs.style = css;

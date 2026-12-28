@@ -1,6 +1,8 @@
 import './toast.css';
 import { createScope, createCSSToggle } from '@krate/runtime';
 
+export * from './toast-api';
+
 const ToastCtx = createScope<boolean>();
 
 export interface ToastProps {

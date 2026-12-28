@@ -133,7 +133,9 @@ export function createContext<T>(defaultValue: T): Context<T> {
     if (Array.isArray(fn)) fn = fn.find((c) => typeof c === 'function');
     return typeof fn === 'function' ? toNode(fn(useContext())) : toNode(null);
   };
-  const ctx = ((props: { value: T; children?: any }) => Provider(props)) as Context<T>;
+  // The client renderer installs an owner-aware provider after creation.
+  // Keep <Ctx value={...}> in sync with <Ctx.Provider value={...}>.
+  const ctx = ((props: { value: T; children?: any }) => ctx.Provider(props)) as Context<T>;
   ctx.$$typeof = KRATE_CONTEXT;
   ctx.id = id;
   ctx.defaultValue = defaultValue;

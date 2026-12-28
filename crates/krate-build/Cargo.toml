@@ -1,0 +1,69 @@
+[package]
+name = "krate-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["avif", "pagefind"]
+# The AVIF encoder (ravif and rav1e): most of the codec code in the binary.
+avif = ["image/avif"]
+# The docs search index for `search.engine: "pagefind"`, built in process.
+pagefind = ["dep:pagefind", "dep:tokio"]
+
+[dependencies]
+ab_glyph = "0.2"
+base64 = "0.23"
+blake3 = "1.8"
+brotli = "9"
+fast_image_resize = "6"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "rayon"] }
+krate-bundler.workspace = true
+krate-config.workspace = true
+krate-css.workspace = true
+krate-diag.workspace = true
+krate-eval.workspace = true
+krate-frontend.workspace = true
+krate-highlight.workspace = true
+krate-ir.workspace = true
+krate-jseval.workspace = true
+krate-markdown.workspace = true
+krate-renderer.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_diagnostics.workspace = true
+oxc_parser.workspace = true
+oxc_resolver.workspace = true
+oxc_span.workspace = true
+pagefind = { version = "1.6", default-features = false, optional = true }
+png = "0.18"
+rayon = "1"
+roxmltree = "0.21"
+scraper = "0.29"
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+# pagefind needs tokio's file and io helpers, which only its server feature turns on.
+tokio = { version = "1", default-features = false, features = ["rt", "io-util", "fs", "sync"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+toml = "1"
+webp = { version = "0.3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
+
+[[example]]
+name = "compare"
+test = true
+
+[dev-dependencies]
+krate-config.workspace = true

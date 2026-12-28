@@ -67,7 +67,8 @@ as a native POST target and the page still needs no client React runtime.
 
 - **Without JavaScript**, the browser submits the form to the endpoint. The
   action runs, then the server responds with `303 See Other` back to the form
-  page (or to the action's redirect).
+  page (or to the action's redirect). A form with a file input needs
+  `encType="multipart/form-data"`, or the browser sends only the file names.
 - **With JavaScript**, the runtime intercepts the submit and runs the action
   like React 19: inside an async transition, with
   [`useFormStatus`](#useformstatus) pending state, **without reloading the
@@ -222,6 +223,11 @@ Several updates compose in order; without an update function the update
 replaces the value. An update made outside any action is dropped on the next
 microtask.
 
+For a list loaded with `createResource`, use its
+[`optimistic`](/docs/features/data-fetching/#show-a-change-before-the-server-has-it)
+action instead: it takes back only a change that failed and requests the list
+again afterwards.
+
 ### requestFormReset
 
 `requestFormReset(form)` from `react-dom` resets the form's uncontrolled fields
@@ -318,8 +324,9 @@ different action, is rejected with `400`.
   close over nothing, and the build reports [`KR7001`](#diagnostics) otherwise.
 - Captured values must be strings, numbers, booleans, `null`, `undefined`,
   `bigint`, `Date`, or plain objects and arrays of those. A function, class
-  instance, `Map`, symbol or circular value fails the render naming the
-  variable; read it inside the action instead. The token travels in the URL, so
+  instance, symbol or circular value fails the render of a form or client
+  component that gets the action, naming the variable; read it inside the
+  action instead. The token travels in the URL, so
   capture ids and look the rest up in the action (it must stay under about 3.5
   KB).
 - Module-level imports and constants the function uses move into the generated
@@ -347,18 +354,51 @@ different action, is rejected with `400`.
   captured values were produced by your server for this action, not who is
   submitting, and it can be replayed. Authorize inside the action.
 
+## Calling an action from a server component
+
+A server component that calls a function of a `"use server"` module runs it right
+there, in the render. No request is made, so arguments and results may be anything
+(a `Map`, a class instance, a function), and `cookies()`, `headers()`, `redirect()`
+and `notFound()` act on the page's own request:
+
+```tsx
+// src/pages/projects/[id].tsx
+import { getProject, renameProject } from "../../actions/projects";
+import RenameButton from "../../components/RenameButton";
+
+export default async function Project({ params }) {
+  const project = await getProject((await params).id); // runs here
+  return (
+    <main>
+      <h1>{project.name}</h1>
+      <form action={renameProject}>...</form>
+      <RenameButton id={project.id} />
+    </main>
+  );
+}
+```
+
+In a client component such as `RenameButton` the same import is a call to the
+endpoint. An inline action called during the render works the same way, and the
+values it closes over are used as they are.
+
+Every export of a `"use server"` module is also an endpoint anyone can call. A
+function that only server components use belongs in an ordinary module.
+
 ## Execution runtime
 
-Actions run in the Node-family sidecar (`node`, `bun`, or `deno`). They are not
-executed in the embedded QuickJS runtime yet, so `krate serve` starts a Node
-sidecar when an action manifest exists even if `ssr.apiRuntime` is `quickjs`.
-`krate build` still needs no Node. A static-only deployment must provide a
-server endpoint for `/__krate/action/*` or it cannot use actions. Restart
-`krate dev` after adding the first action file so the sidecar and endpoint are
-started.
+Actions run where pages render: in Node by default, or inside the server with
+`ssr.ssrRuntime: "opon"` (see
+[API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon) for what
+that engine has and what it does not). An action module that needs Node says so with
+`export const runtime = "nodejs"`; it is the one export that is not a function. For an
+inline action, the line goes into the file the action is in.
 
-Each action is bundled with its dependencies (third-party packages stay
-external and resolve from the project's `node_modules`). The sidecar loads each
+A static-only deployment must provide a server endpoint for `/__krate/action/*` or it
+cannot use actions.
+
+Each action is bundled with its dependencies (for Node, third-party packages stay
+external and resolve from the project's `node_modules`). The server loads each
 action module once in production and re-imports it after a rebuild in dev.
 
 ## Request input and context

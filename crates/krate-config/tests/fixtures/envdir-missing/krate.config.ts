@@ -1,0 +1,1 @@
+export default { envDir: "nope" };

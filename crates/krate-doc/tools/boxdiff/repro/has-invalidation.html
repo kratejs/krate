@@ -1,0 +1,34 @@
+<!doctype html><html><head><style>
+body{margin:0;font:16px/20px sans-serif}
+.panel{display:none;height:30px}
+/* descendant inside :has(), the pattern Krate's CSS signals emit */
+.tabs:has(#t2:checked) .panel{display:block}
+.tabs:has(#t2:checked){width:500px}
+/* a sibling combinator inside :has() */
+.row{height:10px;width:100px}
+.row:has(+ .row.on){width:200px}
+.row:has(~ .row.last.on){height:14px}
+/* :hover and :focus inside :has() */
+.card{width:100px;height:20px}
+.card:has(.hit:hover){width:300px}
+.card:has(input:focus){height:40px}
+/* :has() that is not the subject: a later sibling and a descendant of it */
+.lead:has(.flag.on) ~ .follow{width:240px}
+.lead:has(.flag.on) ~ .follow .deep{height:9px}
+.follow{width:100px;height:12px}.deep{height:4px}
+/* an attribute and an id inside :has() */
+.attr:has([data-state=open]){width:260px}
+.attr:has(#named){height:22px}
+.attr{width:100px;height:11px}
+/* :not(:has()) */
+main:not(:has(.wide)){width:400px}
+</style></head><body>
+<div class=tabs id=tabs><input type=radio name=t id=t1 checked><input type=radio name=t id=t2>
+<div class=panel id=panel>panel</div></div>
+<div class=row id=r1></div><div class=row id=r2></div><div class="row last" id=r3></div>
+<div class=card id=card><span class=hit id=hit>hover me</span><input id=field></div>
+<div class=lead id=lead><span class=flag id=flag>x</span></div><div class=follow id=follow><div class=deep id=deep></div></div>
+<div class=attr id=attr><span id=state data-state=closed>s</span><span id=unnamed>n</span></div>
+<main id=main><div id=maybe>m</div></main>
+<div id=after style="height:5px"></div>
+</body></html>

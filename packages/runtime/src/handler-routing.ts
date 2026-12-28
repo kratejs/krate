@@ -219,11 +219,21 @@ export function escapeHTML(s: string): string {
 export function applyDynamicRouteParams(templateHTML: string, params: Record<string, string>): string {
   const injectScript = "<script>window.__KRATE_PARAMS__=" + goJSON(params) + "</script>";
   const at = templateHTML.indexOf("</head>");
-  let out = at === -1 ? templateHTML : templateHTML.slice(0, at) + injectScript + templateHTML.slice(at);
-  for (const [name, value] of Object.entries(params)) {
-    out = out.split(dynamicParamSentinel(name)).join(goHTMLEscape(value));
-  }
-  return out;
+  // One pass: a value that looks like a sentinel stays a value.
+  const names = Object.keys(params).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const fill = (html: string) =>
+    names.length === 0
+      ? html
+      : html.replace(new RegExp(`__KRATE_PARAM(JSON|URL|)_(${names.join("|")})__`, "g"), (_, kind: string, name: string) => goHTMLEscape(paramText(kind, params[name])));
+  return at === -1 ? fill(templateHTML) : fill(templateHTML.slice(0, at)) + injectScript + fill(templateHTML.slice(at));
+}
+
+/** A param as the place of its sentinel holds it: inside a JSON string, in a URL's path, or as it is. */
+function paramText(kind: string, value: string): string {
+  if (kind === "JSON") return JSON.stringify(value).slice(1, -1);
+  // What a browser encodes in a path, and a literal "%".
+  if (kind === "URL") return value.replace(/[\u0000- "#%<>?\\^`{}\u007F-\uFFFF]+/g, encodeURIComponent);
+  return value;
 }
 
 /** json.Marshal of a string map: sorted keys, HTML-significant characters escaped. */

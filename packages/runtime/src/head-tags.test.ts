@@ -45,3 +45,14 @@ describe("media-qualified meta tags", () => {
     expect(out).not.toContain("#fff");
   });
 });
+
+describe("font preloads", () => {
+  it("keeps the page's own link to a font the build preloads", () => {
+    const font = (name: string, type = ' type="font/woff2"') => `<link rel="preload" as="font"${type} href="/${name}.woff2" crossorigin>`;
+    const doc = DOC.replace("</head>", font("a") + font("b") + "</head>");
+    const out = mergeHead(doc, "", font("a", ""));
+    expect(out.match(/\/a\.woff2/g)).toHaveLength(1);
+    expect(out).toContain(font("a", ""));
+    expect(out).toContain(font("b"));
+  });
+});

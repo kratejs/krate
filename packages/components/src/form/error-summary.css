@@ -1,0 +1,30 @@
+.krate-error-summary-slot:empty {
+  display: none;
+}
+.krate-error-summary {
+  padding: 14px 16px;
+  border: 1px solid var(--krate-danger, #dc2626);
+  border-inline-start-width: 4px;
+  border-radius: var(--krate-radius-sm, 6px);
+  background: color-mix(in srgb, var(--krate-danger, #dc2626) 6%, transparent);
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-error-summary:focus {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: 2px;
+}
+.krate-error-summary-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+.krate-error-summary-list {
+  margin: 6px 0 0;
+  padding-inline-start: 18px;
+  font-size: 0.875rem;
+}
+.krate-error-summary-list a {
+  color: var(--krate-danger-text, #b91c1c);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

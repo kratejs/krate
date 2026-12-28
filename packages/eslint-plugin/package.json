@@ -1,0 +1,53 @@
+{
+  "name": "@krate/eslint-plugin",
+  "version": "0.1.0",
+  "description": "ESLint rules for common Krate mistakes, such as reading a signal without calling it.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://krate.js.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kratejs/krate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kratejs/krate/issues"
+  },
+  "keywords": [
+    "krate",
+    "eslint",
+    "eslintplugin",
+    "eslint-plugin",
+    "signals"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit",
+    "test": "vitest run --testTimeout=60000 --hookTimeout=60000"
+  },
+  "peerDependencies": {
+    "eslint": ">=9.10.0"
+  },
+  "devDependencies": {
+    "@types/estree": "^1.0.8",
+    "@types/node": "^20.19.43",
+    "eslint": "^10.0.0",
+    "typescript": "^5.5.0",
+    "vitest": "^5.0.3"
+  }
+}

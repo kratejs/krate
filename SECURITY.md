@@ -30,8 +30,8 @@ The following are in scope:
 - XSS via SSR output, hydration bindings, `$esc()`, or HTML entity escaping
 - Path traversal in the bundler, CSS `@import` inlining, icons, plugins, or API route resolution
 - Handler/script string injection (escaping of inline JS)
-- The embedded QuickJS plugin/API runtime sandbox
-- The Go API sidecar and middleware execution
+- The sandbox of the embedded engine Opon, for plugins and server code
+- The Go and Rust API sidecars and middleware execution
 - Request handling in `krate serve` (headers, body limits, timeouts, panic
   isolation)
 
@@ -39,18 +39,13 @@ The following are in scope:
 
 `krate serve` and `krate dev` apply these by default:
 
-- Read-header/read/write/idle timeouts on the HTTP server; SSE and streaming
-  responses extend their own write deadline.
-- Panic recovery per request: a panic returns `500` and is logged, it does not
-  take the process down.
-- Request bodies for API routes/middleware are capped (`maxRequestBodyBytes`).
+- Request body limits for API routes and middleware (`server.maxBodySize`).
 - Security headers: `X-Content-Type-Options`, `X-Frame-Options`,
   `Referrer-Policy`, `Permissions-Policy`, and HSTS when `seo.baseUrl` is https.
 - `Content-Security-Policy` as an HTTP header when `csp.enabled` is set
   (hashes are generated for inline scripts/styles; the header adds
   `frame-ancestors`, which a `<meta>` CSP cannot express).
-- Request IDs (`X-Request-Id`) for correlation, with structured `log/slog`
-  request logs.
+- Request IDs (`X-Request-Id`) for correlation.
 
 ## Safe Harbor
 
@@ -65,7 +60,8 @@ will not face legal action from us.
 - Never interpolate user content into HTML or JS without escaping.
 - The `$esc()` sanitizer and `escapeHTML()` are security boundaries. Do not
   weaken them.
-- JS plugins run in QuickJS with a 32 MB memory limit, a 256 KB stack, and a
-  `30s` eval timeout (`packages/native/jsruntime/jsruntime.go`). Plugin file writes go
-  through `pluginapi.WriteFileToRoot`, which rejects paths that escape the
-  project root (`WithinRoot`). Preserve these guarantees.
+- JS plugins run in Opon with a 128 MB memory limit, a 768 KB stack, and a
+  `30s` eval timeout (`crates/krate-jseval`). Server code there has a 256 MB
+  heap per engine and `10s` without a pause (`crates/krate-serve/src/embedded`),
+  and loads modules from the server's own output only. Plugin file writes must stay inside the project root.
+  Preserve the path and symlink checks in `crates/krate-build/src/plugins/api.rs`.

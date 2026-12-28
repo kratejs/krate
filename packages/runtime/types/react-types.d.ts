@@ -34,10 +34,11 @@ declare global {
     interface Element extends React.ReactElement<any, any> {}
 
     // React components may return any ReactNode (Suspense, icon libraries,
-    // Radix); TS 5.1+ reads this to validate a component's return type.
+    // Radix), and Krate's own (context providers, Slot, @krate/components) a DOM
+    // Node; TS 5.1+ reads this to validate a component's return type.
     type ElementType =
       | string
-      | ((props: any) => React.ReactNode | Promise<React.ReactNode>)
+      | ((props: any) => React.ReactNode | Node | Promise<React.ReactNode | Node>)
       | (new (props: any) => React.Component<any, any>)
       // The global <Image> is the DOM Image constructor; its instance type
       // carries the JSX props (HTMLImageElement.__jsxProps in jsx-types).

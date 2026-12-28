@@ -1,0 +1,22 @@
+// The computed values both engines report, in output order.
+export const PROPS = [
+  'display',
+  'position',
+  'color',
+  'background-color',
+  'font-size',
+  'font-weight',
+  'font-family',
+  'line-height',
+  'opacity',
+  'visibility',
+  'overflow-x',
+  'overflow-y',
+  'border-top-width',
+  'border-top-left-radius',
+  'border-top-right-radius',
+  'border-bottom-right-radius',
+  'border-bottom-left-radius',
+  'z-index',
+  'transform',
+];

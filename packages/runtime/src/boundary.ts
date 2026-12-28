@@ -16,7 +16,7 @@
 // setup function and is remounted by running it again.
 
 import { setOwnerHooks, untrack, krateGetOwner, krateSetOwner, krateCurrentScope, krateOnDispose, krateScopeOfId } from './signal.js';
-import { krateForgetOwner, krateOnHookError } from './effects.js';
+import { krateForgetOwner, krateOnHookError, krateLookup, krateProvide } from './effects.js';
 
 /** Second argument of componentDidCatch. */
 export interface ErrorInfo {
@@ -116,6 +116,47 @@ export function getOwner(): Owner | null {
   return current;
 }
 
+// The owner tree follows component instances (effects.ts owners) through the
+// owners attached to them. Key of an attached owner there.
+const ATTACHED = Symbol('krate.owner');
+let attachedCount = 0;
+
+/**
+ * Attaches owner to a component instance (default: the current one, see
+ * krateWithOwner): code of that instance and its descendants, which runs
+ * outside runWithOwner, resolves to it. Its effects' and hook effects' errors
+ * and update loops are routed to its boundaries, and createOwner and
+ * componentOwner find it. This makes the boundary tree follow the component
+ * tree a renderer builds with h().
+ */
+export function attachOwner(owner: Owner, instance?: unknown): void {
+  krateProvide(ATTACHED, owner, instance);
+  attachedCount++;
+}
+
+/**
+ * The owner of a component instance (default: the current one): the nearest
+ * owner attached to it or an ancestor (attachOwner), or null.
+ */
+export function componentOwner(instance?: unknown): Owner | null {
+  if (attachedCount === 0) return null;
+  return krateLookup<Owner>(ATTACHED, instance) || null;
+}
+
+/**
+ * Routes a value thrown by code of component instance `instance` (default: the
+ * current one) to the error boundaries of its owner (componentOwner) and that
+ * owner's ancestors; `name` is the failing component's name for the component
+ * stack. Returns false when the instance has no owner, so the caller can
+ * rethrow. A value no boundary handles is reported, as handleError does.
+ */
+export function krateHandleError(thrown: unknown, instance?: unknown, name?: string): boolean {
+  const b = componentOwner(instance) as OwnerImpl | null;
+  if (!b) return false;
+  route(thrown, b, null, (name ? '\n    at ' + name : '') + componentStack(b));
+  return true;
+}
+
 /**
  * Creates a mounted owner under parent (default: the current owner). Use it for
  * regions created at runtime; run code in it with runWithOwner.
@@ -179,12 +220,18 @@ export function componentStack(source: Owner | null): string {
  */
 export function handleError(thrown: unknown, source: Owner | null = current): void {
   if (!source) throw thrown;
-  const info: ErrorInfo = { componentStack: componentStack(source) };
-  for (let b = source.parent as OwnerImpl | null; b; b = b.parent as OwnerImpl | null) {
+  route(thrown, source.parent as OwnerImpl | null, source as OwnerImpl, componentStack(source));
+}
+
+// Offers thrown to the boundaries from `from` up. With no source (an error
+// routed by krateHandleError) an unhandled value is only reported.
+function route(thrown: unknown, from: OwnerImpl | null, source: OwnerImpl | null, stack: string): void {
+  const info: ErrorInfo = { componentStack: stack };
+  for (let b = from; b; b = b.parent as OwnerImpl | null) {
     if (b.state !== 'mounted' || !b.boundary) continue;
     let handled = false;
     try {
-      handled = b.boundary(thrown, info, source);
+      handled = b.boundary(thrown, info, source || b);
     } catch (next) {
       // The boundary itself failed (getDerivedStateFromError threw): the new
       // error propagates from the boundary.
@@ -193,13 +240,20 @@ export function handleError(thrown: unknown, source: Owner | null = current): vo
     }
     if (handled) return;
   }
-  reportUncaught(thrown, info, source as OwnerImpl);
+  if (source) reportUncaught(thrown, info, source);
+  else report(thrown, info, 'Component');
 }
 
 // Uncaught errors. React 18 unmounts the whole root; Krate keeps the page's
 // server-rendered HTML and unmounts only the component that threw (and its
 // descendants), logging the error like React does.
 function reportUncaught(thrown: unknown, info: ErrorInfo, source: OwnerImpl): void {
+  report(thrown, info, source.name);
+  source.blocked = true;
+  unmountOwner(source);
+}
+
+function report(thrown: unknown, info: ErrorInfo, name: string): void {
   const g = globalThis as { __krateErrs?: string[] };
   try {
     const msg = String((thrown as Error)?.stack || (thrown as Error)?.message || thrown);
@@ -210,12 +264,10 @@ function reportUncaught(thrown: unknown, info: ErrorInfo, source: OwnerImpl): vo
   if (typeof console !== 'undefined') {
     console.error(thrown);
     console.error(
-      'The above error occurred in the <' + source.name + '> component:' + info.componentStack +
+      'The above error occurred in the <' + name + '> component:' + info.componentStack +
         '\n\nAdd an error boundary (a class component with static getDerivedStateFromError) to recover from it.',
     );
   }
-  source.blocked = true;
-  unmountOwner(source);
 }
 
 function safely(fn: () => void, owner: OwnerImpl | null): void {
@@ -479,9 +531,9 @@ export function __krateOnError(err: unknown, node?: Node | null): boolean {
 }
 
 // React hook effects (effects.ts) report errors to the component's owner.
-krateOnHookError((err, id) => {
+krateOnHookError((err, id, instance) => {
   const o = id ? byId.get(id) : undefined;
-  if (!o) return false;
+  if (!o) return krateHandleError(err, instance);
   if (o.state === 'mounted') {
     commitPhaseDepth++;
     try {
@@ -517,4 +569,5 @@ setOwnerHooks({
     if (o.state === 'mounted') handleError(err, o);
     return true;
   },
+  route: (instance, err) => krateHandleError(err, instance),
 });

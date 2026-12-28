@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: checks.a11y: unknown severity \"loud\" (expected error|warning|off)\n"
+}

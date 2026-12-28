@@ -1,0 +1,42 @@
+[
+ [
+  "<div><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><p>x</p></krate-island></div>",
+  "<div><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><p>x</p></krate-island></div>"
+ ],
+ [
+  "<table><tbody><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><tr><td>1</td></tr></krate-island></tbody></table>",
+  "<table><tbody><!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><tr><td>1</td></tr><!--/krate-host--></tbody></table>"
+ ],
+ [
+  "<table><krate-children style=\"display:contents\"><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><tbody><krate-children style=\"display:contents\"></krate-children></tbody></krate-island></krate-children></table>",
+  "<table><!--krate-host krate-children style=\"display:contents\"--><!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><tbody><!--krate-host krate-children style=\"display:contents\"--><!--/krate-host--></tbody><!--/krate-host--><!--/krate-host--></table>"
+ ],
+ [
+  "<table><tr><td><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><b>x</b></krate-island></td></tr></table>",
+  "<table><tr><td><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><b>x</b></krate-island></td></tr></table>"
+ ],
+ [
+  "<table><tr><td>a<td><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">b</krate-island><tr><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><td>c</krate-island></table>",
+  "<table><tr><td>a<td><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">b</krate-island><tr><!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><td>c<!--/krate-host--></table>"
+ ],
+ [
+  "<table><tr><td><table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"></krate-island></table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">x</krate-island></td></tr></table>",
+  "<table><tr><td><table><!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><!--/krate-host--></table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">x</krate-island></td></tr></table>"
+ ],
+ [
+  "<krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><!--k:s0--> <tr><td><krate-children style=\"display:contents\">x</krate-children></td></tr></krate-island>",
+  "<!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><!--k:s0--> <tr><td><krate-children style=\"display:contents\">x</krate-children></td></tr><!--/krate-host-->"
+ ],
+ [
+  "<table><tbody><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><tr></tr></krate-island></tbody></table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><p></p></krate-island>",
+  "<table><tbody><!--krate-host krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1&gt;0&quot;}\"--><tr></tr><!--/krate-host--></tbody></table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><p></p></krate-island>"
+ ],
+ [
+  "<script>\"<table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">\"</script><!--<table>--><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">y</krate-island><p title=\"table\"><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">y</krate-island></p><tr>",
+  "<script>\"<table><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">\"</script><!--<table>--><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">y</krate-island><p title=\"table\"><krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\">y</krate-island></p><tr>"
+ ],
+ [
+  "<krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><table><tbody><krate-children style=\"display:contents\"><tr></tr></krate-children></tbody></table></krate-island>",
+  "<krate-island data-island=\"a\" style=\"display:contents\" data-krate-cap=\"{&quot;k&quot;:&quot;1>0&quot;}\"><table><tbody><!--krate-host krate-children style=\"display:contents\"--><tr></tr><!--/krate-host--></tbody></table></krate-island>"
+ ]
+]

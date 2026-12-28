@@ -1,0 +1,195 @@
+[package]
+name = "krate-soft"
+description = "Plain windows for the native renderer, drawn on the CPU"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+gpui = ["dep:gpui", "dep:gpui_renderer_d3d11"]
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+gpui = { version = "=0.3.0", default-features = false, optional = true }
+gpui_renderer_d3d11 = { version = "=0.3.0", optional = true }
+
+[dependencies]
+krate-doc.workspace = true
+krate-native-platform.workspace = true
+krate-native-renderer.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit = "0.25"
+accesskit_atspi_common = "0.21"
+accesskit_unix = { version = "0.24", default-features = false, features = ["tokio"] }
+bytes = "1"
+png = "0.18"
+scoped-tls = "1"
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
+x11rb = { version = "0.13", default-features = false, features = ["randr", "shape"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit = "0.25"
+accesskit_macos = "0.27"
+block2 = "0.6"
+bytes = "1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "NSActionCell",
+    "NSCell",
+    "NSControl",
+    "NSCursor",
+    "NSDatePicker",
+    "NSDatePickerCell",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSGraphics",
+    "NSImage",
+    "NSMenuItem",
+    "NSPopover",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSTextInputClient",
+    "NSTextInputContext",
+    "NSTrackingArea",
+    "NSView",
+    "NSViewController",
+    "NSWindow",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+    "CFCGTypes",
+    "CFDate",
+    "CFDictionary",
+    "CFNumber",
+    "CFRunLoop",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGDirectDisplay"] }
+objc2-core-video = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2",
+    "objc2-core-graphics",
+    "CVBase",
+    "CVDisplayLink",
+    "CVReturn",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSAttributedString",
+    "NSDate",
+    "NSDictionary",
+    "NSGeometry",
+    "NSObject",
+    "NSRange",
+    "NSRunLoop",
+    "NSString",
+    "NSTimeZone",
+    "NSUserDefaults",
+    "NSValue",
+] }
+# That of accesskit_macos, for a point it takes.
+objc2-foundation-old = { package = "objc2-foundation", version = "0.2", default-features = false, features = ["NSGeometry"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = [
+    "std",
+    "libc",
+    "objc2",
+    "objc2-core-foundation",
+    "IOSurfaceRef",
+    "IOSurfaceTypes",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CALayer",
+    "CADisplayLink",
+    "CATransaction",
+] }
+
+[target.'cfg(windows)'.dependencies]
+accesskit = "0.25"
+accesskit_windows = "0.35"
+bytes = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Performance",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_Globalization",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+       "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# The macro that makes COM objects names it.
+windows-core = "0.62"
+
+[dev-dependencies]
+accesskit_consumer = "0.39"
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+http = "1"
+krate-native-renderer = { workspace = true, features = ["script"] }
+serde.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tempfile = "3"
+x11rb = { version = "0.13", default-features = false, features = ["randr", "xtest"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+http = "1"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSScreen"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "CGEvent",
+    "CGEventSource",
+    "CGEventTypes",
+    "CGRemoteOperation",
+] }
+png = "0.18"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+# The loop of winit needs the main thread, which the test harness keeps for
+
+[target.'cfg(windows)'.dev-dependencies]
+http = "1"
+png = "0.18"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+# The loops of the windows need the main thread, which the test harness keeps for
+# itself.
+[[test]]
+name = "it"
+harness = false

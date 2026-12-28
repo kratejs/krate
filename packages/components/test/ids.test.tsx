@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, test } from 'vitest';
+import { OTPField } from '../src/otp-field/otp-field';
 import { Command } from '../src/command/command';
 import { Select } from '../src/select/select';
 
@@ -43,4 +44,10 @@ describe('generated ids', () => {
     const all = [...ids(a), ...ids(b)];
     expect(new Set(all).size).toBe(all.length);
   });
+});
+
+test('assigns a distinct accessible label to each OTP digit', () => {
+  const field = OTPField({ length: 3, label: 'Code' }) as HTMLElement;
+  expect(Array.from(field.querySelectorAll('input'), (input) => input.getAttribute('aria-label')))
+    .toEqual(['Code digit 1 of 3', 'Code digit 2 of 3', 'Code digit 3 of 3']);
 });

@@ -27,8 +27,7 @@ and has no automatic repair; see [Upgrading](/docs/guides/upgrading/).
 
 ## `config uses imports/requires but could not be executed`
 
-The compiler could not evaluate `krate.config.ts` in-process (esbuild plus the
-embedded JS runtime). This usually means a dependency is missing. Run
+The compiler could not evaluate `krate.config.ts` in Opon. This usually means a dependency is missing. Run
 `npm install` in the project root, then retry.
 
 ## `@krate/runtime` / `@krate/components` not found
@@ -88,9 +87,8 @@ See [Quality Checks](/docs/features/quality-checks/) for the rule list.
 
 - ISR serves cached HTML and refreshes in the background. Increase/reduce
   `revalidate` on the page to change cadence.
-- Missing or slow refreshes: check the terminal for `ISR revalidation failed`.
-- The cache persists to `dist/.krate/isr-cache.json`; delete it to force a cold
-  start.
+- Missing or slow refreshes: check the terminal for `ISR refresh of`.
+- Restarting the Rust server clears its in-memory ISR page cache.
 - A 500 on the first visit of an ISR page after a deploy is a failed first
   render: Krate does not serve the HTML baked at build. See
   [when an ISR page is first rendered](/docs/guides/caching-and-revalidation/#when-an-isr-page-is-first-rendered).
@@ -103,9 +101,8 @@ Set a different port:
 devServer: { port: 3210 }
 ```
 
-In `krate dev` the SSR renderer and the other sidecars listen on free loopback ports the OS
-picks, so dev servers on neighbouring ports do not collide (`ssr.rendererPort` pins the renderer).
-`krate serve` and `krate start` derive them from the server port (`port + 10` for the renderer).
+The JavaScript sidecar asks the OS for a free loopback port in `krate dev`,
+`krate serve` and `krate start`. You only need to choose the public port.
 
 ## Generated JS is larger than expected
 

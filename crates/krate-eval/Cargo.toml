@@ -1,0 +1,31 @@
+[package]
+name = "krate-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Build-time JavaScript evaluator over the oxc AST"
+
+[lints]
+workspace = true
+
+[dependencies]
+krate-diag.workspace = true
+indexmap = "2"
+num-bigint = "0.5"
+num-integer = "0.1"
+num-traits = "0.2"
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_regular_expression = "0.163"
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
+regress = { version = "0.12", features = ["utf16"] }
+rustc-hash = "2"
+zmij_ecma = "1.0.23"
+
+[dev-dependencies]
+oxc_parser.workspace = true
+rayon = "1"
+serde_json.workspace = true

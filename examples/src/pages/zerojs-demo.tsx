@@ -1,4 +1,5 @@
 import {
+  Tabs,
   Accordion,
   AccordionMultiple,
   Collapsible,

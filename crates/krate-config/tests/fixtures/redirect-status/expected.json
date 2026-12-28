@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: redirects[0].statusCode must be 301, 302, 303, 307 or 308, got 305\n"
+}

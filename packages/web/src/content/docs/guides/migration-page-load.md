@@ -13,7 +13,7 @@ production build and by the app after `krate migrate nextjs`, loaded in a
 throttled browser. Every cell below is **Next.js / Krate**. These are the
 figures behind [Why use Krate?](/why/).
 
-Measured 2026-12-14 with Krate 0.5.1-dev (the apps were migrated with 0.5.0-rc.20 and rebuilt with 0.5.1-dev) on Linux 6.12.118+deb13-amd64 x64, 12 CPUs (AMD EPYC-Rome Processor); Node v24.22.2, Chromium 156.0.8078.4; median of 5 loads.
+Measured 2026-12-21 with Krate 0.6.0 (rust) (the apps were migrated with 0.5.0-rc.20 and rebuilt with 0.6.0 (rust)) on Linux 6.12.118+deb13-amd64 x64, 12 CPUs (AMD EPYC-Rome Processor); Node v24.22.2, Chromium 156.0.8078.4; median of 3 loads.
 
 ## The apps
 
@@ -78,20 +78,20 @@ What these numbers are not:
 
 | Entry | Page | First paint | Main content (LCP) | Fully loaded | Blocking | Transferred | JavaScript | Requests |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| Tailwind Starter Blog | `/` | 0.80 s / 0.75 s | 0.80 s / 0.75 s | 2.93 s / 2.62 s | 467 ms / 249 ms | 364 KB / 291 KB | 227 KB / 241 KB | 27 / 39 |
-| Tailwind Starter Blog | `/blog` | 0.92 s / 0.88 s | 0.92 s / 0.88 s | 3.46 s / 2.76 s | 599 ms / 336 ms | 393 KB / 298 KB | 228 KB / 244 KB | 31 / 39 |
+| Tailwind Starter Blog | `/` | 0.80 s / 0.60 s | 0.80 s / 0.60 s | 2.95 s / 1.64 s | 467 ms / 99 ms | 364 KB / 202 KB | 227 KB / 149 KB | 28 / 16 |
+| Tailwind Starter Blog | `/blog` | 0.93 s / 0.75 s | 0.93 s / 0.75 s | 3.40 s / 1.84 s | 593 ms / 139 ms | 393 KB / 203 KB | 228 KB / 150 KB | 32 / 17 |
 | Next.js Learn Dashboard | `/` | 0.61 s / 0.51 s | 1.73 s / 1.71 s | 2.62 s / 1.69 s | 173 ms / 0 ms | 280 KB / 262 KB | 142 KB / 68 KB | 23 / 17 |
 | Next.js Learn Dashboard | `/login` | 0.60 s / 0.53 s | 1.91 s / 0.53 s | 1.45 s / 1.20 s | 212 ms / 0 ms | 215 KB / 158 KB | 133 KB / 88 KB | 16 / 17 |
 | Next.js Learn Dashboard, signed in | `/dashboard/invoices` | 0.64 s / 0.56 s | 0.64 s / 0.56 s | 3.14 s / 1.55 s | 157 ms / 0 ms | 293 KB / 203 KB | 152 KB / 105 KB | 48 / 24 |
 | Next.js Learn Dashboard, signed in | `/dashboard/customers` | 0.63 s / 0.57 s | 0.63 s / 0.57 s | 2.79 s / 1.48 s | 239 ms / 4 ms | 259 KB / 209 KB | 148 KB / 98 KB | 36 / 25 |
-| Next.js SaaS Starter | `/` | 0.74 s / 0.69 s | 0.74 s / 0.69 s | 2.74 s / 1.91 s | 230 ms / 60 ms | 259 KB / 184 KB | 197 KB / 146 KB | 32 / 24 |
+| Next.js SaaS Starter | `/` | 0.78 s / 0.71 s | 0.78 s / 0.71 s | 2.84 s / 1.25 s | 266 ms / 14 ms | 259 KB / 123 KB | 197 KB / 84 KB | 32 / 14 |
 | Next.js SaaS Starter | `/pricing` | 0.74 s / 0.66 s | 0.74 s / 0.66 s | 2.74 s / 2.02 s | 219 ms / 27 ms | 253 KB / 187 KB | 197 KB / 151 KB | 32 / 25 |
 | Next.js SaaS Starter, signed in | `/dashboard` | 0.74 s / 0.69 s | 0.74 s / 0.69 s | 2.65 s / 2.41 s | 234 ms / 119 ms | 250 KB / 195 KB | 196 KB / 156 KB | 26 / 30 |
 | Next.js SaaS Starter, signed in | `/dashboard/general` | 0.70 s / 0.66 s | 0.70 s / 0.66 s | 2.56 s / 2.17 s | 228 ms / 52 ms | 245 KB / 192 KB | 193 KB / 154 KB | 25 / 28 |
 | Next Starter | `/en` | 0.69 s / 0.51 s | 0.69 s / 0.51 s | 2.12 s / 2.02 s | 312 ms / 27 ms | 356 KB / 257 KB | 171 KB / 76 KB | 14 / 23 |
-| Virtual Event Starter Kit | `/` | 0.54 s / 0.56 s | 3.05 s / 2.22 s | 3.26 s / 1.99 s | 310 ms / 148 ms | 427 KB / 238 KB | 406 KB / 218 KB | 19 / 50 |
-| Virtual Event Starter Kit | `/schedule` | 0.50 s / 0.49 s | 0.50 s / 0.49 s | 4.04 s / 2.33 s | 290 ms / 131 ms | 589 KB / 219 KB | 419 KB / 207 KB | 28 / 38 |
-| Benchmark page | `/` | 0.27 s / 0.26 s | 0.27 s / 0.26 s | 0.89 s / 0.66 s | 205 ms / 0 ms | 105 KB / 23 KB | 103 KB / 22 KB | 6 / 4 |
+| Virtual Event Starter Kit | `/` | 0.66 s / 2.25 s | 3.30 s / 2.25 s | 3.52 s / 2.55 s | 383 ms / 0 ms | 463 KB / 277 KB | 406 KB / 223 KB | 19 / 27 |
+| Virtual Event Starter Kit | `/schedule` | 0.59 s / 0.62 s | 0.59 s / 0.62 s | 4.32 s / 1.72 s | 362 ms / 169 ms | 625 KB / 263 KB | 419 KB / 216 KB | 28 / 17 |
+| Benchmark page | `/` | 0.26 s / 0.25 s | 0.26 s / 0.25 s | 1.06 s / 0.56 s | 227 ms / 0 ms | 139 KB / 16 KB | 136 KB / 15 KB | 7 / 4 |
 
 ## Fully loaded, by visitor city
 
@@ -99,14 +99,14 @@ The first page of each entry, with the round trip to each city.
 
 | Entry | New York (8 ms) | London (76 ms) | Sao Paulo (111 ms) | Tokyo (145 ms) | Lagos (173 ms) | Sydney (194 ms) | Mumbai (216 ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Tailwind Starter Blog | 2.49 s / 1.71 s | 2.77 s / 2.13 s | 2.86 s / 2.35 s | 2.99 s / 2.59 s | 3.13 s / 2.81 s | 3.14 s / 2.96 s | 3.24 s / 3.17 s |
+| Tailwind Starter Blog | 2.54 s / 1.21 s | 2.76 s / 1.46 s | 2.87 s / 1.53 s | 3.05 s / 1.70 s | 3.11 s / 1.75 s | 3.10 s / 1.84 s | 3.19 s / 1.90 s |
 | Next.js Learn Dashboard | 1.94 s / 1.41 s | 2.28 s / 1.55 s | 2.50 s / 1.62 s | 2.63 s / 1.70 s | 2.74 s / 1.76 s | 2.83 s / 1.83 s | 2.92 s / 1.92 s |
 | Next.js Learn Dashboard, signed in | 2.14 s / 1.19 s | 2.77 s / 1.40 s | 2.89 s / 1.44 s | 3.19 s / 1.52 s | 3.54 s / 1.63 s | 3.68 s / 1.72 s | 3.84 s / 1.77 s |
-| Next.js SaaS Starter | 2.08 s / 1.23 s | 2.31 s / 1.56 s | 2.53 s / 1.75 s | 2.76 s / 1.91 s | 2.91 s / 2.06 s | 2.93 s / 2.21 s | 3.13 s / 2.32 s |
+| Next.js SaaS Starter | 2.05 s / 0.84 s | 2.35 s / 1.00 s | 2.48 s / 1.13 s | 2.73 s / 1.23 s | 3.01 s / 1.29 s | 3.00 s / 1.36 s | 3.12 s / 1.47 s |
 | Next.js SaaS Starter, signed in | 2.01 s / 1.41 s | 2.27 s / 1.85 s | 2.49 s / 2.13 s | 2.60 s / 2.37 s | 2.75 s / 2.63 s | 2.85 s / 2.75 s | 2.80 s / 2.91 s |
 | Next Starter | 1.85 s / 1.46 s | 1.97 s / 1.66 s | 2.04 s / 1.77 s | 2.11 s / 1.94 s | 2.16 s / 2.13 s | 2.20 s / 2.29 s | 2.25 s / 2.41 s |
-| Virtual Event Starter Kit | 2.83 s / 1.43 s | 3.07 s / 1.57 s | 3.10 s / 1.75 s | 3.23 s / 2.00 s | 3.34 s / 2.18 s | 3.38 s / 2.33 s | 3.50 s / 2.51 s |
-| Benchmark page | 0.59 s / 0.23 s | 0.73 s / 0.43 s | 0.81 s / 0.54 s | 0.88 s / 0.65 s | 0.92 s / 0.73 s | 0.98 s / 0.79 s | 1.01 s / 0.86 s |
+| Virtual Event Starter Kit | 3.06 s / 1.98 s | 3.29 s / 2.20 s | 3.33 s / 2.33 s | 3.52 s / 2.56 s | 3.67 s / 2.67 s | 3.60 s / 2.82 s | 3.63 s / 2.95 s |
+| Benchmark page | 0.78 s / 0.25 s | 0.92 s / 0.34 s | 0.98 s / 0.44 s | 1.07 s / 0.56 s | 1.12 s / 0.64 s | 1.15 s / 0.69 s | 1.20 s / 0.76 s |
 
 ## Run it on your own app
 

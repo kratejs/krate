@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m \n$ROOT/krate.config.json:3:3: invalid JSON in config: invalid character '/' looking for beginning of object key string\n  // comments are not JSON\n  ^\n  hint: check krate.config.json near this position for a missing comma, bracket or quote; JSON does not allow comments or trailing commas\n"
+}

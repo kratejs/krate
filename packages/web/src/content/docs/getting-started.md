@@ -20,14 +20,9 @@ This guide scaffolds a project, runs it, and builds a first interactive page.
 
 ## Prerequisites
 
-- **Node.js 20+** - to run `create-krate-app` and the npm CLI wrapper, and for
-  `generateStaticParams` and the SSR / API-route sidecars. A static site with a
-  plain config builds without running any Node code: the `krate` binary
-  evaluates `krate.config.ts` itself
-- **Go 1.26+** - only needed when building the compiler from source
-
-The published CLI ships pre-built binaries for macOS, Linux and Windows, so you
-do not need Go to build a site.
+Use Node.js 20 or later for the scaffolder and npm wrapper. The published
+CLI includes a Rust binary for macOS, Linux or Windows. It runs config files
+and `generateStaticParams` in Opon. Node is the default for server JavaScript.
 
 ## Create a project
 
@@ -39,16 +34,23 @@ npm run dev
 
 `create-krate-app` scaffolds a complete project: `krate.config.ts`,
 `tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. In a
-terminal it asks which starter to use; pass `--template react|krate` to choose
-without the prompt:
+terminal it asks which starter to use, whether to set up
+[Tailwind CSS](/docs/core-concepts/styling/#tailwind-css), and which add-ons you want; pass
+`--template react|krate|dashboard` and `--tailwind` or `--no-tailwind` to choose without the
+prompts, and `--ci` for a GitHub Actions workflow. The starters:
 
 - `react` (the default) writes components the way you write them in React:
   `useState` from `"react"`, `className`, and `@types/react` for the types.
   Krate compiles them without shipping React.
 - `krate` writes the native API: `createSignal` and `class`.
+- `dashboard` is a larger example in the React style: sign-in, a sidebar, a chart, a
+  table and forms (see [the dashboard starter](/docs/cli/#the-dashboard-starter)).
 
-Both run on the same compiler and can be mixed in one project. The dev server
+All run on the same compiler, and the two styles can be mixed in one project. The dev server
 runs on http://localhost:3000 with hot reload.
+
+`--with auth,drizzle,vitest` adds sign-in, a database or a test setup (see
+[add-ons](/docs/cli/#add-ons)).
 
 ## Build and run
 
@@ -59,6 +61,8 @@ scripts run it:
 npm run dev       # dev server with hot reload (krate dev)
 npm run build     # production build -> dist/ (krate build)
 npm run serve     # serve the production build (krate serve)
+npm run check     # build, then check accessibility, SEO and size (krate check)
+npm run typecheck # generate types and run tsc (krate typecheck)
 ```
 
 To use `krate` directly from the shell, install it globally with
@@ -233,37 +237,9 @@ hash scrolling, and `aria-current` for the active route.
 
 ## Using Go
 
-Server and runtime components, and API routes, can also be written in **Go**.
-Install the Go toolchain, run `krate go:init` once for editor intellisense, then
-drop a `.server.go` / `.runtime.go` component under `src/components` or a route
-under `src/api`:
-
-```go
-// src/components/badge.server.go
-package components
-
-import kr "github.com/kratejs/krate/packages/compiler/goext/krate"
-
-type BadgeProps struct {
-    Label string `json:"label"`
-}
-
-// krate:component server
-func Badge(p BadgeProps) kr.Node {
-    return kr.Span(kr.Class("badge"), kr.Text(p.Label))
-}
-```
-
-```tsx
-import { Badge } from "@/components/badge.server.go";
-
-export default function Page() {
-  return <Badge label="Go!" />;
-}
-```
-
-See [Go Components](/docs/features/go-components/) and
-[API Routes](/docs/features/api-routes/) for the full guide.
+Install Go to build [Go API routes](/docs/features/api-routes/#go-routes).
+Run `krate go:init` from the project root for editor support, then add a
+handler under `src/api`. Use TSX for components.
 
 ## Next steps
 

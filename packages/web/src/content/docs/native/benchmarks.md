@@ -1,15 +1,14 @@
 ---
 title: Benchmarks
 order: 22
-description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Linux numbers and a CI workflow.
+description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Linux numbers.
 ---
 
 # Benchmarks
 
-> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). The harness runs on Linux,
-> macOS and Windows in CI. The numbers below were measured on Linux only, on a
-> shared developer machine (see [Caveats](#caveats)). Read them as a first data
-> point, not as a verdict.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). These Linux
+> measurements used the pre-0.7 Go shell on a shared machine. They do not
+> measure the Rust shell. See [Caveats](#caveats).
 
 The same small app is built three ways: a Krate Native app (TSX page plus a Go
 host function), an Electron app (the same page as HTML and JavaScript,
@@ -28,8 +27,8 @@ not install it.
 | Installer size | The files each tool produces for a user to download: `deb` and AppImage on Linux, `dmg` on macOS, an NSIS installer on Windows. |
 | On-disk size | The app as installed, without the installer: the release directory (Krate), the unpacked app directory (Electron), the release binary or `.app` bundle (Tauri). |
 
-Memory numbers come from `packages/native/memstat`, the code behind
-`krate native profile --memory`, through the small `krate-memtree` command, so
+Memory numbers come from `packages/native/memstat`, which reads what
+`krate native profile --memory` reads, through the small `krate-memtree` command, so
 all three apps are read the same way:
 
 | OS | Number | Notes |
@@ -50,7 +49,7 @@ paint. Versions: Krate Native at commit `eecdafa0` with WebKitGTK 2.54 (Debian
 13 packages), Electron 45.3.1 (Chromium 156) packaged with electron-builder
 26.18.0, Go 1.26.1. Tauri is not in this table: the machine has no WebKitGTK
 development files, so the Tauri app could only be type-checked here (against the
-Windows target); CI builds and measures it.
+Windows target).
 
 | App | Cold start, median (range) | Idle memory, PSS, median (range) | Processes | Installer | On disk |
 |-----|---------------------------|----------------------------------|-----------|-----------|---------|
@@ -60,7 +59,7 @@ Windows target); CI builds and measures it.
 
 What this does and does not say:
 
-- **Size** is the clear result. The Krate release executable is the Go shell with
+- **Size** is the clear result. The Krate release executable was the Go shell with
   the app embedded; the system's WebKitGTK is a package dependency, not part of
   the download. Electron ships Chromium. Tauri also uses the system webview, and
   on Windows and macOS so does Krate (WebView2 and WKWebView are part of or
@@ -112,7 +111,7 @@ What this does and does not say:
 node packages/benchmark/native/bench.mjs --runs 5 --idle 5
 ```
 
-It builds the `krate` CLI and `krate-memtree`, then builds, packages and runs
+The historical harness builds the Go CLI and `krate-memtree`, then builds, packages and runs
 each app, and writes `results/native-bench-<os>-<arch>.json` and `.md`. Useful
 flags: `--apps krate,electron,tauri`, `--out <dir>`, `--skip-build`,
 `--no-package`.
@@ -126,13 +125,9 @@ pinned by their own lockfiles in `packages/benchmark/native/electron` and
 
 ## Numbers for all three systems
 
-The `Native benchmark` workflow (`.github/workflows/native-bench.yml`) runs the
-harness on `ubuntu-latest`, `macos-latest` and `windows-latest`: on demand, every
-Monday, and on pull requests that touch the benchmark. It installs Rust and the
-Tauri Linux packages, runs Linux under Xvfb, writes the table to the job summary
-and uploads the JSON, the Markdown and the app logs as the `native-bench-<os>`
-artifact. It is informational: it is not a required check, and a failed app
-shows up as a failed row.
+Run the harness on each system: `ubuntu-latest`, `macos-latest` and
+`windows-latest` runners have what it needs apart from Rust and the Tauri Linux
+packages, and Linux needs Xvfb. Krate's own CI does not run it.
 
 Hosted runners are shared virtual machines, so compare the apps within one run
 and look at the range, not at a single number from one run to the next.

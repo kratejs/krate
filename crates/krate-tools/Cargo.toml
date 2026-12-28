@@ -1,0 +1,53 @@
+[package]
+name = "krate-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+krate-build.workspace = true
+krate-bundler.workspace = true
+krate-css.workspace = true
+krate-config.workspace = true
+krate-diag.workspace = true
+krate-frontend.workspace = true
+krate-jseval.workspace = true
+krate-markdown.workspace = true
+krate-highlight.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_semantic.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
+oxc_syntax = "0.163"
+oxc_str = "0.163"
+# Built-page structure for the page tools; both already linked by krate-build.
+scraper = "0.29"
+ego-tree = "0.11"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+base64 = "0.22"
+regex = "1"
+fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode", "perf"] }
+sha2 = "0.10"
+# MCP over HTTP (`krate mcp --http`); the same versions krate-serve uses.
+bytes = "1"
+futures-core = "0.3"
+getrandom = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

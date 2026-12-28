@@ -67,9 +67,7 @@ The module id is the path of the `.go` file from the project root, without its
 extension: `src/lib/tasks.go` has the id `src/lib/tasks`, and `List` is called
 as `src/lib/tasks.List`. The glue lives inside your Go module, so it can import
 the package and its internal packages. The stubs replace the `.go` file in the
-UI bundle only; no Go code or Go type reaches the webview. A Go component
-(`*.server.go`, `*.runtime.go`, `//krate:component`) imported from the same file
-keeps its web behavior.
+UI bundle only; no Go code or Go type reaches the webview.
 
 ## The Go host binary
 
@@ -106,8 +104,7 @@ cross-compiles the binary.
 The `//go:debug` lines make Windows treat NTFS junctions, which pnpm uses to
 link `node_modules`, as symlinks, as Go did before 1.23: `os.Lstat` reports
 them as links and `filepath.EvalSymlinks` follows them. Every binary Krate
-generates (the Go host, the release shell, the dev shell with plugins) carries
-them. If your own Go code resolves paths through such links outside those
+builds from Go carries them. If your own Go code resolves paths through such links outside those
 binaries (its tests, another command in the module), add the same setting to
 your `go.mod`:
 

@@ -1,0 +1,108 @@
+package build
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
+)
+
+// Temporary dump of route export detection for the Rust port (copied in by
+// crates/krate-frontend/scripts/regen.sh and removed again).
+func TestZZRouteDump(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_ROUTE_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_ROUTE_OUT unset")
+	}
+	base := os.Getenv("KRATE_ZZ_GRAPH_BASE")
+	var files []string
+	for _, r := range filepath.SplitList(os.Getenv("KRATE_ZZ_GRAPH_ROOTS")) {
+		_ = filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", ".krate", "dist", ".git":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			switch filepath.Ext(p) {
+			case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	sort.Strings(files)
+	result := map[string]any{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(data)
+		hasMeta, hasFn := moduleMetadataExports(src)
+		dyn, reval := metaRouteSchedule(src)
+		out := map[string]any{
+			"gspExportRe":         gspExportRe.MatchString(src),
+			"gspAnyExportRe":      gspAnyExportRe.MatchString(src),
+			"metadataExportRe":    metadataExportRe.MatchString(src),
+			"generateMetadataRe":  generateMetadataRe.MatchString(src),
+			"moduleMetadata":      []bool{hasMeta, hasFn},
+			"mayExportMetadata":   mayExportMetadata(src),
+			"routeHandlerMethod":  routeHandlerMethodRe.MatchString(src),
+			"nonGetMethod":        nonGetMethodExportRe.MatchString(src),
+			"defaultExportRe":     defaultExportRe.MatchString(src),
+			"generateSitemapsRe":  generateSitemapsRe.MatchString(src),
+			"metaRouteSchedule":   []any{dyn, reval},
+			"isPagesRouteHandler": isPagesRouteHandler(f),
+		}
+		if m := dynamicExportRe.FindStringSubmatch(src); m != nil {
+			out["dynamicExportRe"] = m[1]
+		}
+		if m := revalidateExportRe.FindStringSubmatch(src); m != nil {
+			out["revalidateExportRe"] = m[1]
+		}
+		prog, errs := tsstrip.Parse(f, src, tsstrip.Options{})
+		if prog == nil || len(errs) > 0 {
+			out["parseError"] = true
+		} else {
+			cfg := parsePageConfig(prog)
+			var dp any
+			if cfg.dynamicParams != nil {
+				dp = *cfg.dynamicParams
+			}
+			var issues []string
+			for _, is := range cfg.issues {
+				issues = append(issues, is.message)
+			}
+			out["pageConfig"] = map[string]any{
+				"streaming": cfg.streaming, "ssr": cfg.ssr, "isr": cfg.isr, "revalidate": cfg.revalidate,
+				"lang": cfg.lang, "dynamicParams": dp, "hasRevalidateExport": cfg.hasRevalidateExport,
+				"revalidateExport": cfg.revalidateExport, "revalidateForever": cfg.revalidateForever,
+				"dynamic": cfg.dynamic, "issues": issues,
+			}
+			mode, rv, ok := explicitRenderMode(cfg)
+			out["explicitRenderMode"] = []any{mode.String(), rv, ok}
+			out["pageRevalidateExport"] = pageRevalidateExport(prog)
+			n, diags := apiMaxDurationFromProgram(f, src, prog)
+			var msgs []string
+			for _, d := range diags {
+				msgs = append(msgs, d.Message)
+			}
+			out["maxDuration"] = []any{n, msgs}
+			out["hasGenerateStaticParams"] = hasGenerateStaticParams(prog)
+		}
+		rel, _ := filepath.Rel(base, f)
+		result[filepath.ToSlash(rel)] = out
+	}
+	enc, _ := json.MarshalIndent(result, "", " ")
+	if err := os.WriteFile(outPath, append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

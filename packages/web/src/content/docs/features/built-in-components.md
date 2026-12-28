@@ -156,8 +156,8 @@ Inline CSS is captured into `<head>`.
   `target="_blank"` auto-adds `rel="noopener noreferrer"`.
 - **Attributes** - `className` (-> `class`), `target`, `rel`, `title`, `id`,
   `aria-label`, and other static attributes are forwarded.
-- **Active link** - after navigation, the link matching the current path gets
-  `aria-current="page"`.
+- **Active link** - the link to the current page gets `aria-current="page"`, in the
+  HTML, after a navigation and when it appears later.
 
 ## `<Icon>`
 
@@ -193,6 +193,19 @@ Inline CSS is captured into `<head>`.
 - An icon that is not in `icons/` and cannot be fetched fails the build with
   [KR8840](/docs/reference/diagnostics/) and the file and line of the `<Icon>`.
   Nothing about the failure is written into the page.
+- The browser gets only the icons its own code can render: a name written on
+  the tag ships with the component that has the tag, and an icon of a server
+  component ships none. Where a client component computes the name, the page's
+  script has the icons that tag rendered at build time and those named by the
+  rule for computed names below.
+- On pages rendered per request the icons are part of the server bundle, so
+  no request waits for the API. The build collects the names written on the tags, and
+  for a computed name (`<Icon name={item.icon} />`) the strings the code writes
+  under the same name: `icon: "lucide:home"`, `<Row icon="lucide:home" />`,
+  `const icon = "lucide:home"`. A name that only exists at request time, such as
+  one from a database, renders an empty `<span>` and is reported in the server's log;
+  list the possible names in the code (`const icon = { a: "lucide:home" }`,
+  then `<Icon name={icon[row.kind]} />`).
 
 ## `<Image>`
 
@@ -209,16 +222,13 @@ Inline CSS is captured into `<head>`.
 />
 ```
 
-`<Image>` compiles to a **WebP-first `<picture>`** at build time (pure-Go
-encoder, no cgo):
+`<Image>` builds a responsive `<picture>` for local raster images.
 
-- **WebP + fallback** - every variant is emitted twice: a
-  `<source type="image/webp">` (lossy WebP via a pure-Go encoder) and a
-  `<source>` in the original codec (JPEG, or PNG when the source has
-  transparency). The `<img>` falls back to the original file for browsers
-  without `<picture>`.
-- **Responsive** - a `srcset` at breakpoints (640/768/1024/1280/original
-  width) for both codecs, plus `sizes`.
+- **Formats** - Krate includes a configured WebP or AVIF source when it beats
+  the fallback at every width. Vector, animated and remote images pass through.
+- **Responsive** - a requested width produces 1x and 2x candidates. Otherwise
+  Krate uses breakpoints below the original width and the full image.
+
 - **CLS mitigation** - `width`/`height` attributes and `aspect-ratio:W/H`
   (intrinsic ratio; width wins if props mismatch) reserve space.
 - **Blur placeholder (LQIP)** - a 16px box-blurred, base64 data-URI as the

@@ -72,6 +72,14 @@ function click(el: Element): void {
   el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 }
 
+/** Goes back or forward and waits for the browser to say so, then for the page. */
+async function traverse(dir: 'back' | 'forward'): Promise<void> {
+  const popped = new Promise((r) => window.addEventListener('popstate', r, { once: true }));
+  history[dir]();
+  await popped;
+  await settle();
+}
+
 async function settle(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
   await new Promise((r) => setTimeout(r, 0));
@@ -583,12 +591,7 @@ describe('a kept provider island whose server children change', () => {
     expect(inside).toBe(text);
     expect(rest).toBe('');
   };
-  const pop = async (dir: 'back' | 'forward') => {
-    if (dir === 'back') history.back();
-    else history.forward();
-    await new Promise((r) => setTimeout(r, 20));
-    await settle();
-  };
+  const pop = traverse;
   const start = async (path: string) => {
     for (const p in pages) routes[p] = { body: pages[p]() };
     await krateRouter.push(path);
@@ -654,22 +657,15 @@ describe('a kept provider island whose server children change', () => {
 
 describe('back/forward cache', () => {
   const docFetches = () => fetchMock.mock.calls.map((c) => new URL(c[0], location.href).pathname);
-  const back = async () => {
-    history.back();
-    await new Promise((r) => setTimeout(r, 20));
-    await settle();
-  };
-  const forward = async () => {
-    history.forward();
-    await new Promise((r) => setTimeout(r, 20));
-    await settle();
-  };
+  const back = () => traverse('back');
+  const forward = () => traverse('forward');
 
   it('renders a visited entry without fetching it again', async () => {
     await krateRouter.push('/about');
     await krateRouter.push('/docs');
     // Let the idle fetch of the first entry run.
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.waitFor(() => expect(docFetches()).toContain('/'), { timeout: 30_000 });
+    await settle();
     fetchMock.mockClear();
     await back();
     expect(location.pathname).toBe('/about');
@@ -688,6 +684,33 @@ describe('back/forward cache', () => {
     await back();
     expect(scrolls).toContain(420);
     spy.mockRestore();
+  });
+
+  it('focuses the target of a hash link, as the browser does', async () => {
+    routes['/about'] = { body: page('About', `<h1>About</h1><input id="email">`) };
+    await krateRouter.push('/about');
+    await krateRouter.push('/about#email');
+    expect(document.activeElement!.id).toBe('email');
+  });
+
+  it('focuses a hash target that takes no focus until the focus leaves it', async () => {
+    routes['/about'] = { body: page('About', `<h2 id="more">More</h2><form id="form"><input name="focus"></form><input id="email">`) };
+    await krateRouter.push('/about');
+    await krateRouter.push('/about#more');
+    const heading = document.getElementById('more')!;
+    expect(document.activeElement).toBe(heading);
+    document.getElementById('email')!.focus();
+    expect(heading.hasAttribute('tabindex')).toBe(false);
+    await krateRouter.push('/about#form');
+    expect(document.activeElement!.id).toBe('form');
+  });
+
+  it('leaves the focus alone when a page with a hash refreshes', async () => {
+    routes['/about'] = { body: page('About', `<h2 id="more">More</h2><input id="email">`) };
+    await krateRouter.push('/about#more');
+    document.getElementById('email')!.focus();
+    await krateRouter.refresh();
+    expect(document.activeElement!.id).toBe('email');
   });
 
   it('scrolls through a registered page scroller and natively without one', async () => {
@@ -723,8 +746,8 @@ describe('back/forward cache', () => {
   it('fetches the first, hard-loaded entry in idle time and serves back from it', async () => {
     routes['/'] = { body: page('Home', `<h1>Home again</h1>${link('/about', 'About')}`) };
     await krateRouter.push('/about');
-    await new Promise((r) => setTimeout(r, 120));
-    expect(docFetches()).toEqual(['/about', '/']);
+    await vi.waitFor(() => expect(docFetches()).toEqual(['/about', '/']), { timeout: 30_000 });
+    await settle();
     fetchMock.mockClear();
     await back();
     expect(location.pathname).toBe('/');
@@ -755,7 +778,8 @@ describe('back/forward cache', () => {
   it('does not keep a first entry the server marked no-store', async () => {
     routes['/'] = { body: page('Home', '<h1>Home again</h1>'), headers: { 'cache-control': 'private, no-store' } };
     await krateRouter.push('/about');
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.waitFor(() => expect(docFetches()).toContain('/'), { timeout: 30_000 });
+    await settle();
     fetchMock.mockClear();
     await back();
     expect(docFetches()).toEqual(['/']);
@@ -783,7 +807,8 @@ describe('back/forward cache', () => {
     await krateRouter.push('/docs');
     fetchMock.mockClear();
     await back();
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The idle copy of the first entry may still come.
+    expect(docFetches()).not.toContain('/about');
     expect(document.querySelector('#root h1')!.textContent).toBe('About v2');
   });
 });
@@ -807,9 +832,7 @@ describe('view transitions', () => {
     expect(start).toHaveBeenCalledTimes(2);
     // Back to another page is a change of page too (the location already
     // shows the target when popstate fires).
-    history.back();
-    await new Promise((r) => setTimeout(r, 20));
-    await settle();
+    await traverse('back');
     expect(document.querySelector('#root h1')!.textContent).toBe('About q');
     expect(start).toHaveBeenCalledTimes(3);
   });

@@ -1,0 +1,37 @@
+---
+source: crates/krate-ir/tests/it/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+cells:
+  c0 signal theme module = "light"
+  c1 signal items #0 = [{"id":1,"n":"a"},{"id":2,"n":"b"}]
+  c2 signal on #1 = false
+tree:
+  <Page> #0 tier=client island=s0 props={}
+    <section>
+      <Toggle> #1 tier=client
+        <button s4> class=dyn(s1 [c0] {theme()} Default = "light") on:onClick
+          text s2 [c2] {label()} = "Off"
+          cond Show s3 [c2] {on()} taken=1
+            <i>
+              "off"
+      list For s5 [c1] {items()} keyed items=2
+        item key=Some("1")
+          <p>
+            "0"
+            ":"
+            "a"
+        item key=Some("2")
+          <p>
+            "1"
+            ":"
+            "b"
+      <span>
+        "1"
+      <span>
+        "2"
+      <em>
+        "static show"
+
+html:
+<!--k:s0--><section><button class="light" data-k="s4"><!--k:s2-->Off<!--/k:s2--><!--k:s3--><i>off</i><!--/k:s3--></button><!--k:s5--><p>0:a</p><p>1:b</p><!--/k:s5--><span>1</span><span>2</span><em>static show</em></section><!--/k:s0-->

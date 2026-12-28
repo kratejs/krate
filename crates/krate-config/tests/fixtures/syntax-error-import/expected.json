@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m \n$ROOT/shared.ts:1:23: syntax error in shared.ts, imported by the config: Unexpected \";\"\nexport const shared = ;\n                      ^\n  hint: check shared.ts near this position for a missing comma, bracket, quote or stray text\n"
+}

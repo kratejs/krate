@@ -1,51 +1,43 @@
 # __PROJECT_DISPLAY_NAME__
 
-A [Krate](https://github.com/kratejs/krate) app scaffolded with
-[`create-krate-app`](https://www.npmjs.com/package/create-krate-app).
+A [Krate](https://krate.js.org) app.
 
-Krate is a Go-native, static-first web framework with signal-based reactivity.
-It compiles TSX/JSX pages into static HTML at build time and ships a tiny
-hydration bundle that makes pages interactive on the client. Routes that need a
-server can use SSR, streaming, API routes and server actions.
-
-## Getting started
-
-Install dependencies and start the dev server:
+## Start
 
 ```bash
 npm install
-npm run dev
+npm run dev        # http://localhost:3000, reloads as you edit
 ```
 
-Open [http://localhost:3000](http://localhost:3000) to see your app.
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Production build into `dist/` |
+| `npm run serve` | Build, then serve the result |
+| `npm run check` | Build, then check accessibility, SEO and page size |
+| `npm run typecheck` | Generate types and run `tsc` |
 
-## Scripts
+## Where things are
 
-| Command          | Description                                     |
-| ---------------- | ----------------------------------------------- |
-| `npm run dev`    | Start the dev server with hot reload            |
-| `npm run build`  | Build a production bundle into `dist/`          |
-| `npm run serve`  | Build and serve the production output           |
+| Path | What it is |
+| --- | --- |
+| `src/pages/` | One file for each page: `about.tsx` is `/about` |
+| `src/pages/_layout.tsx` | The frame around every page |
+| `src/pages/404.tsx` | The page for an address that does not exist |
+| `src/components/` | Your components |
+| `src/styles/` | CSS for the whole site |
+| `public/` | Files served as they are |
+| `krate.config.ts` | Settings |
+| `.env.example` | The variables the app reads. Copy it to `.env`, which git ignores |
 
-## Project structure
+## Put it online
 
+```bash
+npx krate deploy --target vercel   # or netlify, cloudflare, gh-pages, docker, node
 ```
-.
-+-- krate.config.ts      # Krate configuration
-+-- tsconfig.json        # TypeScript configuration
-+-- public/              # Static assets served at /
-+-- src/
-    +-- pages/           # File-based routes (pages/layouts/404)
-    +-- components/      # Reusable components
-    +-- styles/          # Global CSS (imported by pages/_layout.tsx)
-```
 
-- `src/pages/index.tsx` maps to `/`
-- `src/pages/_layout.tsx` wraps every page in a shared shell
-- `src/pages/404.tsx` is the not-found page
+This builds the site and writes the files the host needs. The
+[deployment guide](https://krate.js.org/docs/guides/deployment/) has the next steps for each.
 
 ## Learn more
 
-- [Krate documentation](https://krate.js.org/docs/)
-- [Getting started guide](https://krate.js.org/docs/getting-started/)
-- [GitHub](https://github.com/kratejs/krate)
+[Docs](https://krate.js.org/docs/) · [Add sign-in](https://krate.js.org/docs/features/authentication/) · [Troubleshooting](https://krate.js.org/docs/guides/troubleshooting/)

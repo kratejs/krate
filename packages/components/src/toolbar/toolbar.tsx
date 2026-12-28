@@ -45,9 +45,9 @@ export interface ToolbarLinkProps {
 /** @deprecated Use `Toolbar.Link` instead. */
 export function ToolbarLink(props: ToolbarLinkProps) {
   return (
-    <a class={"krate-toolbar-link" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")} href={props.href}>
+    <Link prefetch={false} class={"krate-toolbar-link" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")} href={props.href as string}>
       {props.children}
-    </a>
+    </Link>
   );
 }
 

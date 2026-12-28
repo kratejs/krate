@@ -21,7 +21,7 @@ export default defineConfig({
       contentDir: "src/content/docs",
       title: "My Docs",
       theme: baseDocsTheme(),
-      search: { enabled: true, engine: "pagefind" }, // recommended; "docfind" | "json"
+      search: { enabled: true, engine: "pagefind" }, // or "json"
       links: [{ icon: "lucide:github", url: "https://github.com/me/project" }],
     }),
   ],
@@ -40,6 +40,7 @@ export default defineConfig({
 | `rootLayout` | Wrap generated docs pages in the app's root `_layout` (default `false`, see [Using the app's root layout](#using-the-apps-root-layout)) |
 | `defaultTheme` | Colour mode when none is stored: `"light"`, `"dark"` or `"system"` (default, follows `prefers-color-scheme`) |
 | `themeScript` | Inject the pre-paint colour-mode script (default `true`, see [Colour mode](#colour-mode)) |
+| `pageMarkdown` | Write each page's Markdown as `<page>/index.md` (default `true`, see [Markdown pages](#markdown-pages)) |
 
 ## What the plugin generates
 
@@ -60,7 +61,7 @@ The generated page passes render props only, so a theme can lay out the sidebar,
 breadcrumbs, search, and footer however it likes.
 
 It also writes `docs/data/sidebar.json` and `docs/data/search-index.json` plus
-the search assets (Pagefind bundle, or docfind WASM) under `docs/search/`.
+the client under `docs/search/`. Pagefind writes its bundle under `pagefind/`.
 
 ## File conventions
 
@@ -164,6 +165,28 @@ A page's `# Heading` is part of `children`, so a layout cannot put the frontmatt
 plugin then removes the leading `<h1>` from `children` and passes it as
 `titleHTML`; render it, then the description, then `{children}`. Themes without
 the flag keep the heading in `children`. Both built-in themes use it.
+
+## Markdown pages
+
+Every docs page also exists as Markdown: `/docs/guide/` has
+`/docs/guide/index.md`. It holds the title, the description and the text, without
+MDX imports, and its links work outside the page.
+
+Both built-in themes show a **Copy page** button that copies this file, for
+example to paste into an AI chat. To hide the button, or to write no Markdown
+files at all:
+
+```ts
+docs({ theme: baseDocsTheme({ copyPage: false }) });
+docs({ pageMarkdown: false }); // the button goes too
+```
+
+Drafts and pages behind [`auth.protect`](/docs/features/authentication/) get no
+file. If your own `middleware.ts` guards some docs pages, make sure it covers
+their `index.md` too, or turn `pageMarkdown` off.
+
+Your own theme gets the file's URL as `markdownUrl`; it is missing when the page
+has none.
 
 ## Theming
 

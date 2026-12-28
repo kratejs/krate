@@ -69,7 +69,7 @@ real windows; `--workers <n>` runs several.
 | `--grep <regexp>` | Run only tests whose name matches (`node --test-name-pattern`). |
 | `--workers <n>` | Test files run at once (default 1). |
 | `--list` | Print the test files and stop. |
-| `--shell <path>` | The shell binary, as for `krate native dev`. An app that uses native plugins runs under a shell built for it. |
+| `--shell <path>` | The shell binary, as for `krate native dev`. |
 
 The first argument is the project directory when it holds a `krate.config.*`
 file. The exit code is Node's: 0 when every test passed.
@@ -178,4 +178,4 @@ The tests open real windows, so the machine needs a desktop session.
   have an interactive desktop; run `krate native test` directly. Windows needs
   the WebView2 runtime, which hosted runners include.
 - The Go host code is compiled during the build, so the job needs a Go toolchain
-  when the app has Go host code.
+  when the app has Go host code. Install Rust for apps with Rust host code.

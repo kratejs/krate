@@ -1,0 +1,1 @@
+{"name":"app","imports":{"#util":"./src/util.ts","#lib/*":"./src/lib/*.ts","#lib/a":"./src/lib/index.ts","#dep":"plain","#dep/*":"plain/lib/*.js","#cond":{"browser":"./src/b.ts","node":"./src/n.ts","default":"./src/d.ts"},"#null":null,"#arr":["./missing.ts","./src/util.ts"],"#req":{"require":"./src/d.ts"},"#missing":"./src/nope.ts"}}

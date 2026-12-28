@@ -12,10 +12,10 @@ description: Move an Electron app to Krate Native - concepts, a full API mapping
 > workaround that does not exist.
 
 An Electron app is a Node.js main process, one or more Chromium renderer
-processes and a preload script between them. A Krate Native app is a Go shell
-that shows your pages in the **system webview** (WebKitGTK on Linux, WKWebView
+processes and a preload script between them. A Krate Native app is a small
+shell that shows your pages in the **system webview** (WebKitGTK on Linux, WKWebView
 on macOS, WebView2 on Windows) and runs your **host code** (Go, or TypeScript
-on an embedded QuickJS) in the native process. The UI is TSX that Krate
+on the embedded engine Opon) beside them. The UI is TSX that Krate
 compiles; the page is plain HTML, CSS and a small signal runtime.
 
 What carries over: HTML, CSS and the web platform your pages use, TypeScript,
@@ -31,7 +31,7 @@ repository: [`examples/native-from-electron`](https://github.com/kratejs/krate/t
 
 | Electron | Krate Native |
 |----------|--------------|
-| Main process (`main.js`) | **Host code**: Go files, or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Go host code](/docs/native/go-host/)). It runs in the native process. There is no `app.on('ready')`; startup work runs from Go `init`/`main` code or from the first page. |
+| Main process (`main.js`) | **Host code**: Go or Rust files, or TypeScript marked `@host` or named `*.host.ts` ([Host code](/docs/native/host-code/), [Go host code](/docs/native/go-host/)). It runs in the native process. There is no `app.on('ready')`; startup work runs from Go `init`/`main` code or from the first page. |
 | Renderer process | A page: a route of your app, prerendered at build time and shown in the system webview. Pages are TSX (`src/pages`). |
 | Preload script and `contextBridge.exposeInMainWorld` | Nothing to write. The page `import`s a host module and calls its functions; the compiler generates the stubs and the `.d.ts` types ([Splitting host code from the UI](/docs/native/host-code/#splitting-host-code-from-the-ui)). The page always runs isolated, with no Node. |
 | `ipcMain.handle` and `ipcRenderer.invoke` | An exported host function and a call to it. Rejections arrive as a `KrateError` with a `code`. |
@@ -44,7 +44,7 @@ repository: [`examples/native-from-electron`](https://github.com/kratejs/krate/t
 | `session` | Cookies and site data for the app's own pages ([`cookies`](/docs/native/webcontents/#cookies-and-site-data)); for remote pages, a [partition](/docs/native/remote/#the-security-model) with its own storage, user agent, proxy and request rules. |
 | `protocol.handle`, `webRequest` | The app's pages are served by the shell from the app directory over a fixed scheme (`krate://app`, `https://app.localhost` on Windows). You cannot register another scheme or intercept the app's own requests. For remote pages: [request rules](/docs/native/remote/#request-rules) (block, redirect, headers). |
 | `utilityProcess.fork` | [Workers](/docs/native/processes/#workers): `native.workers`, started by name, with their own narrowed permissions. |
-| Child processes (`child_process`) | Go host code uses `os/exec`; TypeScript host code on QuickJS has no `child_process`; use a [worker](/docs/native/processes/#workers) or a Node, Bun or Deno [host runtime](/docs/native/runtimes/). |
+| Child processes (`child_process`) | Go host code uses `os/exec`; TypeScript host code on Opon has no `child_process`; use a [worker](/docs/native/processes/#workers) or a Node, Bun or Deno [host runtime](/docs/native/runtimes/). |
 | `MessageChannelMain` | [Ports](/docs/native/processes/#message-ports), shell-backed (the engines cannot share a real `MessagePort`). |
 | `app.getPath('userData')` | `appDataDir()` from `@krate/app/os`. |
 | `electron-store` or a JSON file in `userData` | `@krate/app/kv` (a key-value store), `@krate/app/db` (SQLite), or files through `@krate/app/fs`. |
@@ -151,7 +151,7 @@ What changed:
 - **No registration, no channel names.** The export is the API. The page imports
   it (`import { saveDraft } from '../lib/store.host'`) and the compiler turns the
   import into a call to the id `src/lib/store.host.saveDraft`.
-- **No `fs` from Node.** TypeScript host code runs on an embedded QuickJS by
+- **No `fs` from Node.** TypeScript host code runs on the embedded engine Opon by
   default, which has no Node built-ins (importing `node:fs` is `KR7230`). The
   same `@krate/app/fs` and `@krate/app/kv` the page can use also work in host
   code, in-process. A relative path is relative to the app data directory, so
@@ -292,7 +292,7 @@ async function saveAs() {
 (`reason: "outside_scope"`) for every other path outside the app directories.
 That is stricter than Electron, where the main process reads whatever path the
 renderer sends it. If you want Electron's shape (the page only passes a request),
-put the dialog and the read in a Go or TypeScript host function; host code is
+put the dialog and the read in a host function; host code is
 trusted and is not scoped. Filters use glob patterns (`*.txt`), not extensions.
 Cancelling gives `[]` or `null`, not `{ canceled: true }`.
 
@@ -430,7 +430,7 @@ equivalent in this release.
 | `safeStorage` | `secretSet`, `secretGet`, `secretDelete` from `@krate/app/os` | OS credential store (Keychain, Credential Manager, Secret Service). Needs `os:secrets` and `os:secrets.read`. |
 | `electron-store` | `kv.get`, `kv.set`, `kv.delete`, `kv.keys` | |
 | `better-sqlite3` | `db.exec`, `db.query`, `db.transaction` from `@krate/app/db` | SQLite. |
-| `net.request`, `net.fetch` | `fetch` in the page; `net/http` in Go host code | Use `fetch` in the page or `net/http` in Go host code. TypeScript host code on QuickJS has a limited API surface ([`KR7193`](/docs/native/host-code/#other-errors) warns about APIs it lacks). The `net` permission is reserved. |
+| `net.request`, `net.fetch` | `fetch` in the page; `net/http` in Go host code | Use `fetch` in the page or `net/http` in Go host code. TypeScript host code on Opon has a limited API surface ([`KR7193`](/docs/native/host-code/#other-errors) warns about APIs it lacks). The `net` permission is reserved. |
 | `nativeImage` | none | Images are PNG bytes. |
 
 ### System
@@ -522,7 +522,7 @@ page runs, and the rest differs in these ways.
 | Universal macOS build | `--target darwin/universal` or `--arch universal` |
 | `.icns` / `.ico` from a source image | `native.icons` (one PNG; the packager writes the rest) |
 | asar | none; the app directory is copied as is, or embedded in a [release executable](/docs/native/release/) |
-| Bundled Chromium and Node | none: the system webview and a Go shell. A release is one executable per platform with the app embedded; the shell binary alone is about 16 MB on Linux, 11 MB stripped (see [Getting started](/docs/native/getting-started/#footprint-linux-measured)) |
+| Bundled Chromium and Node | none: the system webview and a shell of 9 to 12 MB on Linux. A release is one executable per platform with the app embedded (see [Getting started](/docs/native/getting-started/#footprint-linux-measured)) |
 | `CSC_LINK`, `WIN_CSC_LINK`, `notarize` | `krate native sign` and `notarize`, `KRATE_MACOS_IDENTITY`, `KRATE_WINDOWS_PFX`, `KRATE_GPG_KEY`, notary credentials ([Signing](/docs/native/signing/)) |
 | `latest.yml`, `electron-updater` publish providers | A JSON feed you host anywhere over https (`latest-{target}.json`, written by `package` with `--update-base-url`) and an Ed25519 key from `krate native keygen` |
 | Differential updates (blockmap) | `--delta-from <dir>`: signed bsdiff patches against earlier releases, with fallback to the full download |
@@ -539,10 +539,9 @@ Differences to plan for:
   update. You need both, and Krate does not sign for you without your keys.
 - **Stores forbid self-updating.** Under Flatpak, Snap, the Mac App Store and the
   Microsoft Store the `updater` calls report the store's own mechanism.
-- **Building.** `krate native build` runs without a Go toolchain when a shell is
-  available and the app has no Go host code or plugins; Go host code, plugins and
-  `--release` single-file executables need Go. Cross-compiling uses
-  `CGO_ENABLED=0`, so you can build every platform from one machine, apart from
+- **Building.** `krate native build` needs a toolchain only for Go host code, with
+  `--release` too: the shells are compiled ahead, and the one of another platform
+  is downloaded. So you can build every platform from one machine, apart from
   formats that need a platform tool (`dmg`, `makensis`, `appimagetool`).
 
 ## Testing
@@ -593,7 +592,7 @@ See [Development](/docs/native/dev/).
   there. WebKit has no `MessagePort` sharing between webviews, which is why
   [ports](/docs/native/processes/#message-ports) are shell-backed.
 - **No Node in the page, and no Node by default in host code.** TypeScript host
-  code runs on QuickJS unless you choose `node`, `bun` or `deno`. Many npm
+  code runs on Opon unless you choose `node`, `bun` or `deno`. Many npm
   packages that touch `fs`, `path` or `child_process` belong in Go host code, in a
   worker or in a Node host child.
 - **No `require`, no `remote`, no synchronous IPC.** Every host call is
@@ -603,9 +602,8 @@ See [Development](/docs/native/dev/).
   actions are errors in a native build. Move per-request work into host code.
 - **Routing.** Use `<Link>` for navigation. A plain `<a href>` is a full page
   load. Dynamic routes are prerendered as a shell that matches at run time.
-- **Startup and size.** Cold start to a visible window is about 0.2 s and a
-  release executable about 16 MB (10.9 MB stripped) on the Linux test machine;
-  memory is mostly the system webview. These are order-of-magnitude figures; see
+- **Size and memory.** A release executable is 9 to 13 MB on Linux, and Go host
+  code adds a few more; memory is mostly the system webview. See
   [Getting started](/docs/native/getting-started/#footprint-linux-measured).
 - **Window lifetime.** The app quits when the last window closes, unless
   `native.window.keepAlive` is set. The tray exists as long as it is set.

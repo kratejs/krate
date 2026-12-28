@@ -1,11 +1,12 @@
 import './tooltip.css';
-import { createContext, onMount, Slot } from '@krate/runtime';
+import { useId } from 'react';
+import { createContext, Slot } from '@krate/runtime';
 
 const TooltipCtx = createContext<string>('');
 
 export interface TooltipProps {
   children?: any;
-  /** Optional id for the content. Without it the trigger is linked to the content when the page loads. */
+  /** Optional id for the content. Defaults to a per-instance id shared by the trigger and content. */
   id?: string;
   class?: string;
   /** Alias of `class`. */
@@ -27,19 +28,8 @@ export interface TooltipProps {
  * To describe a real button or link, use `<Tooltip.Trigger asChild>` around it.
  */
 export function Tooltip(props: TooltipProps) {
-  var root: HTMLElement | null = null;
-  var given = props.id || "";
-
-  // Without an explicit `id`, link the trigger to the content on mount: the
-  // ids must be unique per instance and are not known when the page is built.
-  onMount(function () {
-    if (!root) return;
-    var trigger = root.querySelector(".krate-tooltip-trigger") as HTMLElement | null;
-    var content = root.querySelector(".krate-tooltip-content") as HTMLElement | null;
-    if (!trigger || !content) return;
-    if (!content.id) content.id = "krate-tooltip-" + Math.random().toString(36).slice(2, 8);
-    trigger.setAttribute("aria-describedby", content.id);
-  });
+  const generated = useId();
+  const given = props.id || "krate-tooltip-" + generated;
 
   // Escape dismisses the tip even when only the pointer is over it, so listen
   // on the document while the pointer is inside.
@@ -74,7 +64,6 @@ export function Tooltip(props: TooltipProps) {
     <TooltipCtx.Provider value={given}>
       <span
         class={"krate-tooltip" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-        ref={function (el: Element) { root = el as HTMLElement; }}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onKeyDown={onKeyDown}

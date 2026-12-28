@@ -1,36 +1,22 @@
 import './input.css';
+import type { NativeInputProps } from '../native';
 
-export interface InputProps {
+/**
+ * Every attribute and event of `<input>` is accepted and put on the element,
+ * in the React (`maxLength`) or HTML (`maxlength`) spelling.
+ */
+export interface InputProps extends NativeInputProps {
+  /** Input type (default "text"). */
   type?: string;
-  value?: string;
-  placeholder?: string;
-  name?: string;
-  id?: string;
-  disabled?: boolean;
-  required?: boolean;
-  readonly?: boolean;
-  autocomplete?: string;
-  class?: string;
-  onInput?: (e: Event) => void;
 }
 
 export function Input(props: InputProps) {
-  var type = props.type || "text";
-  var className = "krate-input";
-  if (props.class) className += " " + props.class;
+  const { type, class: cls, className, ...rest } = props;
   return (
     <input
-      class={className}
-      type={type}
-      value={props.value}
-      placeholder={props.placeholder}
-      name={props.name}
-      id={props.id}
-      disabled={props.disabled}
-      required={props.required}
-      readonly={props.readonly}
-      autocomplete={props.autocomplete}
-      onInput={props.onInput}
+      {...rest}
+      class={"krate-input" + (cls ? " " + cls : "") + (className ? " " + className : "")}
+      type={type || "text"}
     />
   );
 }

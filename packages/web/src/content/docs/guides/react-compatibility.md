@@ -1260,7 +1260,9 @@ React-library island (below) always mounts at load.
 The islands of a page that mount at load are bundled into one chunk, and the
 page preloads it (`<link rel="modulepreload">`) together with every module it
 imports, so the browser fetches them all in parallel instead of discovering
-them one import at a time. Code that only a deferred island or a lazy
+them one import at a time. The head links at most six modules; the links of any
+others are added right after the first paint, which their responses would hold
+up. Code that only a deferred island or a lazy
 `import()` uses stays out of that chunk and is not preloaded.
 
 ## Libraries built on React hooks (islands)
@@ -1343,7 +1345,7 @@ interaction it was clicked or typed into.
 | sonner | works: `<Toaster />` in a static or async layout and `toast()` from a client component of a page, one store; toasts on screen are dropped by a client-side navigation | 2.0.8 |
 | styled-components, `@emotion/styled`, emotion `css` prop, MUI `Button` | work, client-only (see below); a `ThemeProvider` in a layout reaches them | 6.6.0, 11.14.1, 11.14.0, 9.5.0 |
 
-These were run by hand against the real packages. `TestBrowserEcosystemLibraries`
+These checks used real packages with the legacy Go compiler. Its `TestBrowserEcosystemLibraries`
 repeats the checks for motion, cmdk, embla-carousel-react, @dnd-kit,
 TanStack Table, next-themes and sonner against the pinned versions in
 `packages/compiler/internal/build/testdata/ecosystem_libs/package.json`; it is
@@ -1387,59 +1389,27 @@ export default function Layout({ children }) {
 }
 ```
 
-The layout itself is compiled by Krate, and an island is a Preact tree, so
-context cannot cross between them. Krate therefore lifts the wrappers out of the
-layout: the layout renders `{children}` as if they were not there, and the chain
-(`Provider > QueryClientProvider > ThemeProvider`, with the props as written)
-becomes a generated module that every island of the page renders inside. This
-holds on the server too: the markup rendered at build time already contains the
-context, and the island hydrates onto it.
+The outermost provider and what it wraps is one Preact island of the layout. The
+page is its content: Krate renders the page as it would without the provider and
+places it where the provider renders its children. This holds in the HTML too. The
+page, its `<title>` and the provider's own markup (react-aria's `OverlayProvider`
+adds a `<div>`) are in the file the build writes, and the browser hydrates them in
+place.
 
-- **One instance per page and site.** The props are evaluated once, in the
-  generated module, and that module is shared by all islands and all pages, so
-  they receive the same `QueryClient`, store or theme object. A client created
-  with `useState(() => new QueryClient())` in the layout is created once, not per
-  render and not per island.
-- **Nested layouts** compose: the providers of the outer layout wrap those of
-  the inner one, so an inner `ThemeProvider` overrides the outer one for the
-  pages under it.
-- **Which wrappers.** A tag on the path to `{children}` that comes from an npm
-  package built on React, or from a module of the project that renders such a
-  component around its `children` (a `Providers` component), is lifted. Other
-  elements stay in the layout.
-- **Props.** A prop can be a literal, an import, a module-level value, or a
-  value the layout component computes from those: a plain `const`,
-  `useState(() => value)` with no setter in use, or `useMemo(() => value, [])`.
-  Computing a prop from the layout's own `params`, from a signal, or from a
-  state setter cannot work, because the islands would not see it change: the
-  build reports `KR8015` with the reason. A prop that calls server-only code
-  (`value={{ fallback: { '/api/user': getUser() } }}` with a database query)
-  cannot reach the browser at all: the layout renders its children without the
-  provider and `KR8015` names the import. Fetch that data in the page or an API
-  route.
-- **No markup of its own.** A lifted wrapper must render only its children. One
-  that adds elements (a `<div>` around them, as react-aria's `OverlayProvider`
-  does) cannot move into the islands, since Krate renders the page content: the
-  build renders the wrapper's markup at build time, puts the page inside it and
-  reports `KR8016`. The wrapper does not run in the browser, so the islands do
-  not see its context. Scripts are the exception: a provider that adds a
-  `<script>` next to its children (next-themes' anti-flash script) is lifted,
-  and the script is part of every island's server markup.
-- **Client shells.** A `"use client"` component of the project with state
-  around `{children}` (a dashboard shell with a sidebar toggle) is rendered
-  the same way in a synchronous layout, without its state and event handlers,
-  and `KR8016` says so. Make the layout `async`: an async layout renders client
-  components as islands that receive the page as their children, as in Next.js.
-- **Async pages.** The client components of an `async` page are rendered per
-  request as client boundaries, which a lifted provider cannot reach. Under
-  such a page, a synchronous layout that wraps `{children}` in a provider (of
-  an npm package, or a `"use client"` `Providers` module of the project)
-  renders per request with the page instead, as an async layout does: the
-  provider is a client boundary whose children are the page, and the client
-  components inside it see its context on the server and in the browser.
-- **Layout components stay Krate's.** Krate components in the layout still
-  cannot read the provider's context, and a hook of a React library called
-  inside the layout is still `KR8013`.
+- **One instance.** The islands of the page mount under the same provider, so they
+  share its state, and it keeps that state when the router changes the page.
+- **Nested layouts** compose: the providers of the outer layout wrap those of the
+  inner one.
+- **Values the build does not know.** The provider needs all its props to render at
+  build time. With one that only the browser has (`localStorage`, a value from
+  `fetch`), the page stays out of the HTML until the script has run. The build
+  reports `KR8008` and names the value.
+- **Async pages.** Under an `async` page the provider is a client boundary whose
+  children are the page, as in Next.js.
+- **Krate components** cannot read the context of a package's provider. Read it in
+  a `"use client"` component that uses a hook of the package.
+- **Real React.** A layout wrapper that runs on real React (`react.islands`)
+  renders the page in the browser only.
 
 ### Islands in a layout
 
@@ -1754,8 +1724,7 @@ reaches both kinds of island (see
 
 ### What it costs
 
-Real React is not part of Krate's runtime, and the 22 KB counter-page figure
-does not include it. The cost is paid only by pages that load a real-React
+Krate loads React separately from its own runtime. The cost is paid only by pages that load a real-React
 island, as one shared chunk of `react`, `react-dom` and the libraries, cached
 across those pages: React plus `react-dom` is roughly 60 KB gzipped for the
 client renderer, and `react-reconciler` libraries add their own weight (Three.js
@@ -1976,7 +1945,7 @@ Compatibility limits are reported with stable diagnostic codes (`KR2001`,
 `KR8001`, ...). Every code, with the reason it fires and what to do instead, is
 listed in the [diagnostic codes reference](/docs/reference/diagnostics/).
 
-Behavior is checked against React itself. A browser differential runs a corpus
+The following results are from the Go compiler. Its browser differential runs a corpus
 of React 18 source components and a React 19 reference app in both real
 React 19 and Krate, drives them with the same clicks and keystrokes in
 Chromium, Firefox and WebKit, and compares the DOM, form state, focus and the

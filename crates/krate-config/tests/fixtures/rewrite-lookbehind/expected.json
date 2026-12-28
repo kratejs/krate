@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: [KR8355] rewrites[1]: source \"/docs/:slug((?<=x)y)\": the regex \"(?<=x)y\" uses a feature Go's RE2 engine cannot run (invalid named capture: `(?<=x)y`); only a leading negative lookahead such as (?!compare$) is supported. Rewrite the pattern without that feature, or handle the rule in middleware\n"
+}

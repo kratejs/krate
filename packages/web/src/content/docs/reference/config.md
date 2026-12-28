@@ -29,13 +29,11 @@ error boundaries and class components) that the site's pages reference. The
 chunk is bundled from the runtime's ES modules, so within those pieces only the
 functions the site's code calls (and what they use) ship, and only those are
 defined on `window`. The router API (`krateRouter`, `navigate()`) is always
-defined. A counter page ships about 22 KB of gzipped JS (about
-10 KB with `spa: false`); each extra piece adds between 1 and 5 KB gzipped.
+defined. Use `krate build --table` to measure the scripts your pages load.
 `krate dev` always serves the full runtime.
 
 The SPA router is not in the runtime chunk when the build can see all of the
-site's client code. It is a chunk of its own (`chunks/router.<hash>.js`, about
-11 KB gzipped) that the runtime loads once the page has settled, or at the
+site's client code. It is a chunk of its own (`chunks/router.<hash>.js`) that the runtime loads once the page has settled, or at the
 first pointer, touch, key or focus event, whichever comes first. The page
 hydrates without waiting for it, which takes about half of the JS off the
 path to an interactive page. Until the router has loaded, a link click is a
@@ -390,10 +388,39 @@ and opens it on click. `toolbar: false` removes the dock, its panel, the command
 menu and the component inspector; the overlay still opens on errors unless
 `overlay` is off too. See [the dev overlay](/docs/guides/error-handling/#the-dev-overlay). `proxy` forwards matching
 path prefixes to a backend only in dev (longest prefix wins), so you can run a
-separate backend without CORS. In development, the JavaScript generated for each
+separate backend without CORS; see [Dev proxy](#dev-proxy). In development, the JavaScript generated for each
 page is unminified (with component comments) so devtools are readable; the shared
 `@krate/runtime` chunk is the prebuilt, already minified runtime in both modes.
 Production output minifies the page scripts too.
+
+### Dev proxy
+
+`devServer.proxy` maps a path prefix to a backend's URL:
+
+```typescript
+devServer: {
+  proxy: {
+    "/api": "http://localhost:4000",      // /api/users -> http://localhost:4000/api/users
+    "/files": "http://localhost:5000/v1", // /files/a   -> http://localhost:5000/v1/files/a
+  },
+}
+```
+
+- A prefix takes whole path segments (`/api` and `/api/users`, not `/apis`), and
+  the longest one wins. `"/"` takes everything but Krate's own `/__krate/`
+  endpoints and the health checks.
+- The path is not rewritten. A path in the target goes in front of it.
+- The backend sees the `Host` of the dev server (`localhost:3000`), the same as
+  `changeOrigin: false` in Vite, with `X-Forwarded-Host`, `X-Forwarded-For` and
+  `X-Forwarded-Proto` beside it. A hosted API that picks a site by `Host` needs a
+  small [API route](/docs/features/api-routes/) that calls it instead.
+- Request and response bodies, event streams and WebSockets pass through as they
+  arrive. `server.maxBodySize` (1 MB by default) applies to uploads: a larger
+  one is a `413`.
+- When the backend is down the answer is a `502` that names the target, and the
+  terminal shows the error.
+- The proxy runs before middleware, redirects and API routes. `krate start` has no
+  proxy: use `rewrites` or your web server there.
 
 ## Logs
 
@@ -406,8 +433,8 @@ logs: {
 ```
 
 With `logs.enabled`, `krate dev`, `build`, `serve`, `start`, `check` and `deploy`
-write everything they print to `<dir>/<timestamp>.log` (colors removed, each line
-stamped in UTC) and print the path when they finish. Add the directory to
+write everything they print to `<dir>/<timestamp>.log` (colors removed, the name
+and each line stamped in UTC) and print the path when they finish. Add the directory to
 `.gitignore`; the default `.krate/logs` is already inside `.krate`.
 
 ## Update notifier
@@ -422,6 +449,9 @@ line on stderr when a newer krate version exists:
 ```
 Update available: krate v0.5.0 -> v0.5.1. Run `krate upgrade` to update ...
 ```
+
+A prerelease such as `0.7.0-alpha.3` hears about its own channel (`alpha`) and
+about newer releases; a release only about `latest`.
 
 The line comes from a cached lookup, so it never slows a command down. The cache
 (`update-check.json` in your user cache directory) is refreshed from the npm
@@ -527,105 +557,60 @@ runtime: "node",              // "node" | "bun" | "deno"
 ```typescript
 ssr: {
   streaming: false,           // force all *static* pages to streaming SSR
-  ssrRuntime: "node",         // sidecar runtime: "node" | "bun" | "deno"
-  rendererPort: 0,            // renderer sidecar port (0 = default)
-  timeout: 5000,              // max render time (ms)
+  ssrRuntime: "node",         // renders pages and runs actions: opon | node | bun | deno
+  timeout: 60000,             // wait for sidecar readiness in ms (minimum 5 seconds)
   maxCacheSize: 512,          // ISR in-memory cache entries
-  cacheMemory: 64,            // MB for the in-memory render and data caches, per process
-  nodeHeapLimit: 0,           // MB V8 heap per Node process (0 = from the container limit, -1 = V8 default)
-  middlewareRuntime: "quickjs",  // middleware.ts runtime
-  apiRuntime: "quickjs",        // API route runtime: quickjs | node | bun | deno | scriptc (experimental)
+  cacheMemory: 64,            // MiB for the Rust server ISR cache
+
+  middlewareRuntime: "node",    // middleware.ts: opon | node | bun | deno
+  apiRuntime: "node",           // API routes: opon | node | bun | deno | scriptc (experimental)
   scriptcStrict: false,         // apiRuntime "scriptc": fail the build for a route scriptc cannot compile
-  apiWorkers: 1,                // embedded QuickJS API worker pool (default 1)
-  apiIsolation: false,          // true = fresh VM per request (no shared state; slower)
-  nodeWorkers: 1,               // Node sidecar worker processes (cluster)
-  rendererWorkers: 1,           // SSR renderer worker processes (cluster; default 1)
+  apiWorkers: 1,                // these three: Node processes, or the most engines
+  nodeWorkers: 1,               //   with "opon"; the largest one counts
+  rendererWorkers: 1,
 }
 ```
 
-- **`ssrRuntime`** - which runtime launches the SSR sidecar that renders
-  SSR/ISR/streaming regions. `"node"` (default) runs the staged renderer driver
-  with plain `node`; `"bun"` runs it with `bun run`; `"deno"` runs it with
-  `deno run --allow-net --allow-read --allow-env --allow-sys`.
+- **`ssrRuntime`**, **`middlewareRuntime`** and **`apiRuntime`** say what runs pages
+  rendered per request and server actions, the middleware, and API routes. `"node"`
+  (default) is a Node process next to the server. `"opon"` is Krate's own JavaScript
+  engine inside the server's process: no Node has to be there, and what the engine cannot
+  run is a [`KR7160`](/docs/reference/diagnostics/#kr7160) build error, unless the file has
+  `export const runtime = "nodejs"`, which leaves it to Node. See
+  [Running routes inside the server](/docs/features/api-routes/#running-routes-inside-the-server-opon)
+  for what it has and how it differs. `"quickjs"` is its old name. `"bun"` (run with
+  `bun run`) and `"deno"` (`deno run --allow-net --allow-read --allow-env --allow-sys`)
+  take the place of Node: there is one such process for all three settings, and
+  `ssrRuntime` chooses it. The build bundles each module for what runs it, so run
+  `krate build` again after a change. `"opon"` cannot be combined with `cache.adapter`.
 - **`streaming`** - forces all *static* (SSG) pages into streaming mode.
   Explicit per-page `isr`/`ssr` config still wins.
-- **`middlewareRuntime`** and **`apiRuntime`** (`"quickjs"` | `"node"` |
-  `"bun"` | `"deno"`; `apiRuntime` also accepts `"scriptc"`, below) choose which runtime executes middleware and API routes.
-  Unset (default) uses the embedded QuickJS runtime with no Node.js
-  dependency, and serves an API route from the Node sidecar when it imports a
-  Node built-in or uses a global the embedded runtime lacks (`Buffer`,
-  `__dirname`, `process.cwd()`, ...) without a feature check. `"quickjs"` pins
-  every route to the embedded runtime: such a use is then a `KR7160` build error
-  (a route can still opt into Node with `export const runtime = "nodejs"`); `"node"`/`"deno"` use the Node `http` sidecar; **`"bun"` uses a
-  Bun-native sidecar built on `Bun.serve`** (no Node http stack, no cluster
-  shim) - the fastest JS/TS sidecar option. The build bundles each API route
-  only for the runtime that serves it, so run `krate build` again after
-  changing `apiRuntime`; `krate serve` warns when the build is for another one.
-- **`apiRuntime: "scriptc"`** is experimental and production only. `krate build`
-  compiles the TypeScript routes that [scriptc](https://scriptc.dev) accepts
-  into one native executable (needs `scriptc` on `PATH`, which needs Node 24 or
-  later, and `clang` or `zig`; a missing tool is
-  [`KR7236`](/docs/reference/diagnostics/#kr7236)); `krate serve` runs it as a
-  sidecar. A route scriptc rejects keeps running on the embedded runtime and
-  is reported as [`KR7238`](/docs/reference/diagnostics/#kr7238); **`scriptcStrict`**
-  makes that an error. `krate dev` runs every route on the embedded runtime. See
-  [API routes](/docs/features/api-routes/#native-typescript-routes-with-scriptc-experimental).
-- **`nodeWorkers`** forks that many Node worker processes (`cluster`) for the
-  API sidecar when `apiRuntime` (or `middlewareRuntime`) is
-  `node`/`bun`/`deno`. Default `1`: one process that serves requests itself,
-  like `next start`. Each extra worker loads its own copy of the routes, their
-  dependencies and their connection pools, so raise it only for CPU-bound
-  routes. (Ignored by the Bun sidecar, which is single-process.)
-- **`rendererWorkers`** forks that many Node worker processes (`cluster`) for the
-  SSR renderer, so page/region rendering uses more than one CPU. Default `1`
-  (single process). Region and ISR caches are per-worker, and ISR disk
-  persistence is disabled while clustered. Irrelevant when all request-time
-  regions render on the Go host (Go components).
-- **`cacheMemory`** is the memory budget, in MB, of each process's in-memory
-  caches (default `64`): rendered ISR pages get half, PPR regions and the data
-  cache (`fetch` and `unstable_cache`) a quarter each. Least-recently-used
-  entries are evicted to stay under it, alongside the `maxCacheSize` entry
-  limit, and a single entry larger than its share is not cached. With a shared
-  `cache` adapter (Redis) this only bounds the local fallback.
-- **`nodeHeapLimit`** caps the V8 old-generation heap of each Node process the
-  server starts (the SSR renderer and the API sidecar's workers), in MB. The
-  default `0` derives it from the memory limit of the server's cgroup (cgroup
-  v2 or v1: a container limit or a systemd `MemoryMax`, the strictest on the
-  way from its own cgroup to the root):
-  60% of the limit split between the Node processes, at least 256 MB, so V8
-  collects garbage before the container is killed instead of sizing its heap
-  from the host's memory. Without a container limit V8's default is kept. `-1`
-  turns it off, and a `--max-old-space-size` in `NODE_OPTIONS` wins.
-- **`apiWorkers`** sizes the embedded QuickJS API worker pool (default `1`).
-  Workers are long-lived VMs that each load a route once and reuse it, so
-  module state persists across requests (Node semantics) and a pool larger than
-  one runs requests in parallel. The default is 1 because the embedded VM's
-  allocator takes one process-wide lock, so extra VMs mostly add contention;
-  raise it for handlers that wait on I/O or timers.
-- **`apiRouteWorkers`** maps compiled filenames from `.krate/api-routes.json`
-  to dedicated embedded pools of 1–4096 workers each. For example,
-  `{ "events/[topic].js": 5 }` reserves a separate pool for all topic values.
-  Workers start on demand and keep independent module state. Use this for
-  endpoints waiting on timers or streams. A queued request can time out
-  with HTTP 504 after its route budget expires. Client cancellation removes
-  it from the queue. Development, isolation mode and sidecars ignore these
-  pools.
-- **`apiIsolation`** runs every API request in a fresh VM (no shared module
-  state). Slower; dev uses it automatically so route edits are picked up.
+- **`apiRuntime: "scriptc"`** is experimental and for production only. `krate build`
+  compiles the TypeScript routes that [scriptc](https://scriptc.dev) accepts into one
+  native server. The others run on Node, with a warning, or an error with
+  `scriptcStrict: true`. See [API routes](/docs/features/api-routes/#native-typescript-routes-with-scriptc-experimental).
+- **`nodeWorkers`**, **`rendererWorkers`** and **`apiWorkers`**: the largest of them is
+  the number of Node processes (`cluster`) the server uses for JavaScript. Default `1`,
+  like `next start`. Each one loads its own copy of the routes, their dependencies and
+  their connection pools, and has caches and module state of its own. With `"opon"` it is
+  the most engines the server starts (default: the number of CPUs, at most 8), for which
+  the same is true.
+- **`cacheMemory`** sets the Rust server's ISR cache budget in MiB (default
+  `64`). The server also limits the number of entries with `maxCacheSize`
+  (default `512`). It evicts least recently used entries first.
 
 Page-level rendering is opted into per page via
 `export const config = { isr | ssr | streaming, revalidate }` - see
 [Rendering](/docs/core-concepts/rendering/). SSR/ISR/streaming pages render in
-the sidecar, which resolves only the page's dynamic regions against the baked
-static shell; the embedded QuickJS runtime is used for middleware, API routes,
-and community plugins.
+what `ssrRuntime` names, which resolves only the page's dynamic regions against the baked
+static shell.
 
 ## Shared cache
 
 ```typescript
 cache: {
   adapter: "redis",                 // "memory" (default) | "redis" | a module path / package
-  url: process.env.REDIS_URL,       // redis://[user:password@]host:6379/0, rediss:// for TLS
+  url: process.env.REDIS_URL,       // redis://[user:password@]host:6379/0
   urlEnv: "REDIS_URL",              // variable a deployed bundle reads the URL from
   prefix: "krate:",                 // key prefix, so apps can share one store
   timeoutMs: 250,                   // one cache call; slower counts as down
@@ -634,8 +619,8 @@ cache: {
 }
 ```
 
-Moves the ISR page cache and the data cache out of process memory and makes
-`revalidatePath` / `revalidateTag` reach every instance. See
+The Node sidecar can share cached data. The Rust server keeps ISR pages in
+memory and uses Redis for invalidation over TCP (`redis://` only). See
 [Sharing caches between instances](/docs/guides/caching-and-revalidation/#sharing-caches-between-instances).
 `krate deploy` bundles the settings without `url`; the deployed server reads
 `urlEnv` (or `KRATE_CACHE_URL`).
@@ -798,6 +783,7 @@ docs({
   rootLayout: false,       // wrap docs pages in the app's root _layout (default false)
   defaultTheme: "system",  // "light" | "dark" | "system" when no choice is stored
   themeScript: true,       // the pre-paint colour-mode script (default true)
+  pageMarkdown: true,      // write each page's Markdown as <page>/index.md (default true)
 })
 ```
 
@@ -907,7 +893,7 @@ works unchanged:
 Matching is case sensitive and, in `redirects`, `/x` does not match `/x/` for a plain
 path. Rewrite sources and patterns with parameters also match a trailing slash.
 
-Regexes run on Go's RE2 engine, which has no lookahead or lookbehind. One form
+Regexes run on Rust's `regex` engine, which has no lookahead or lookbehind. One form
 is supported: a negative lookahead at the start of a parameter's regex, as in
 `:slug((?!compare$)[^/]+)`. Krate checks the parameter value against the
 lookahead's alternatives (`$` means the end of the value). Any other pattern RE2
@@ -1178,16 +1164,17 @@ contains a `<pre>` or `<code>` element. A face counts as monospace when its fami
 name contains `mono`, `code`, `courier`, `consolas` or `menlo`, or when it is listed
 in a `font-family` stack or custom property (such as `--font-mono`) that includes
 the `monospace` keyword. Code that only appears after client rendering does not
-count, so such a page loads its monospace font on demand. A face whose file the
+count, so such a page loads its monospace font on demand, and neither does code in
+the part of a page that is rendered per request. A font the page's own head
+already preloads gets no second link. A face whose file the
 site does not serve (for example `url('/fonts/x.woff2')` with no `public/fonts/x.woff2`)
 is not preloaded, and the build prints one warning per URL. Reference fonts with a
 relative `url()` to have the build copy and content-hash them.
 
 ## Go (components & API routes)
 
-:::warning Deprecated
-Go components (`go.componentDirs`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use TSX Server Components instead. Go API routes (`go.apiDirs`) remain supported.
-:::
+The `go` options configure [Go API routes](/docs/features/api-routes/#go-routes).
+Krate 0.7 removed Go components. Remove `componentDirs` from older configs.
 
 ```typescript
 go: {
@@ -1197,27 +1184,16 @@ go: {
   replaces: [{ from: "example.com/x", to: "../local/x" }],
   exclude: [{ path: "github.com/a/b", version: "v9.9.9" }],
   tidy: false,                            // run `go mod tidy` before building
-  componentDirs: ["src/components"],      // scanned for *.go components
   apiDirs: ["src/api"],                   // Go API routes (first dir is used)
   apiEnabled: true,                       // build Go API routes
 },
 ```
 
-`go` configures the unified Go host that compiles **Go API routes**
-(`src/api/**/*.go`) and **Go components** (`componentDirs/**/*.go`, see
-[Go Components](/docs/features/go-components/)) into one binary. It supersedes
-the older `goApi` block (deprecated; its values are folded into `go`, and a
-config that sets it gets a warning).
-
-Go is **enabled by default** with `componentDirs: ["src/components"]` and
-`apiDirs: ["src/api"]`, so no config is needed for the default layout. Run
-`krate go:init` once to set up editor intellisense (a project `go.mod` +
-`go.work`, the vendored helpers under `.krate/goext`, and `.krate/types` in your
-`tsconfig.json`). Go requires the Go toolchain at build time.
+With the default layout, install Go and put routes under `src/api`.
+Run `krate go:init` to set up the editor workspace and vendor the helpers.
 
 Source trees are preserved: helper files keep their package, and each route file
-compiles into its own generated package. A `src/api/go.mod` or
-`src/components/go.mod` is used verbatim; otherwise a project-root `go.mod` is
+compiles into its own generated package. A `src/api/go.mod` is used when present; otherwise a project-root `go.mod` is
 merged (its `require`/`replace`/`exclude` directives are copied and relative
 `replace` paths rebased), falling back to a generated module. The helper
 packages (`krate`, `runtime`) are vendored under `.krate/goext` and imported via
@@ -1296,18 +1272,20 @@ it at the same path. See [Deployment](/docs/guides/deployment/#sub-paths-and-cus
 server: {
   host: "",             // bind address for `krate serve` (default: all interfaces, for containers)
   port: 3000,           // falls back to devServer.port, then 3000
-  maxBodySize: 1048576, // request body cap in bytes (0 = defaults)
+  maxBodySize: 10485760, // request body cap in bytes (0 = defaults)
   trustProxy: false,    // honor X-Forwarded-Proto/Host/For from a reverse proxy
   trustedProxies: 1,    // reverse proxies in front of Krate (with trustProxy)
-  shutdownTimeout: 15,  // seconds in-flight requests get to finish on SIGTERM
+  shutdownTimeout: 10,  // seconds in-flight requests get to finish on SIGTERM
 },
 ```
 
 The port comes from `--port`, then the `KRATE_SERVE_PORT` and `PORT`
 environment variables (serve/start only), then `server.port` (or
 `devServer.port`); `--host` overrides `server.host` the same way
-(`KRATE_SERVE_HOST` for serve/start). Request bodies are capped
-(1 MiB for pages/middleware, 25 MiB for API routes by default). `GET /healthz`
+(`KRATE_SERVE_HOST` for serve/start). The Rust server defaults to a 10 MiB request body limit.
+The dev proxy defaults to 1 MiB. Portable deployments default to 1 MiB for
+general requests and 25 MiB for API requests. A positive `server.maxBodySize`
+overrides those defaults in bytes. `GET /healthz`
 is a liveness probe; `GET /readyz` is readiness (fails while an expected SSR
 sidecar is down). Both stay reachable at the root even under a `basePath`.
 
@@ -1327,7 +1305,7 @@ proxy of yours, `false` trusts none. See
 [Proxy trust on the serverless targets](/docs/guides/deployment/#proxy-trust-on-the-serverless-targets).
 
 On `SIGINT`/`SIGTERM`/`SIGHUP` the server stops accepting connections, lets in-flight
-requests finish for `shutdownTimeout` seconds (default 15), then stops its
+requests finish for `shutdownTimeout` seconds (default 10), then stops its
 sidecars and exits with status 0. A second signal (more than half a second
 after the first) exits immediately.
 
@@ -1406,7 +1384,7 @@ Preflight `OPTIONS` requests are answered automatically when enabled.
 ## API sidecar
 
 Forward `/api/*` to your own HTTP service. Requests are forwarded first, and a
-`404` falls through to Krate's built-in Go/TS/QuickJS routes, so the sidecar can
+`404` falls through to Krate's built-in API routes, so the sidecar can
 own exactly the routes it wants (including dynamic segments like
 `/users/[id]`) with no route declarations.
 

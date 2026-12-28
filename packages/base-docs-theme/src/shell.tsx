@@ -85,7 +85,11 @@ export function ThemePrePaint(props: { storageKey?: string; defaultTheme?: Defau
 
 export function ThemeToggle(props: { storageKey?: string; defaultTheme?: DefaultTheme }) {
   const storageKey = props.storageKey || "theme";
-  const [theme, setTheme] = createSignal("light");
+  const [theme, setTheme] = createSignal(
+    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark"
+      ? "dark"
+      : "light"
+  );
   var btnRef: HTMLElement | null = null;
 
   onMount(function () {

@@ -164,7 +164,7 @@ function adoptRow(state: ListState, row: Row, item: unknown, i: number): void {
   try {
     withVNodes(() =>
       renderInRoot(state, row, item, i, (v) => {
-        const c: AdoptCursor = { parent, next: row.start.nextSibling };
+        const c: AdoptCursor = { parent, next: row.start.nextSibling, end: row.end };
         withDOM(() => adoptValue(v, c));
         removeRest(c, row.end);
       }),
@@ -434,10 +434,32 @@ function update(state: ListState, items: unknown[]): void {
 
 // Collect the server-rendered rows between the list markers. Anything else
 // between the markers (stray text, unexpected nodes) is removed.
-function collectServerRows(state: ListState): void {
+function collectServerRows(state: ListState, items: unknown[]): void {
   const { start, end } = state;
   const parent = start.parentNode as Node;
   const id = (start.nodeValue || '').slice(2);
+  // `<!--k:ID;1-->`: every row is one element and carries no markers of its
+  // own. The rows are the server's render of these items, so they take the
+  // items' keys in order (and get markers here).
+  if (id.endsWith(';1')) {
+    const nodes: Node[] = [];
+    for (let c: Node | null = start.nextSibling; c && c !== end; c = c.nextSibling) nodes.push(c);
+    if (nodes.length === items.length && nodes.every((c) => c.nodeType === 1)) {
+      const seen = new Map<string, number>();
+      state.rows = nodes.map((node, i) => {
+        let key = keyOf(state.keyFn, items[i], i);
+        const count = seen.get(key);
+        seen.set(key, (count ?? 0) + 1);
+        if (count !== undefined) key = '!' + count + ':' + key;
+        const s = document.createComment('k:' + id + ':' + i);
+        const e = document.createComment('/k:' + id + ':' + i);
+        parent.insertBefore(s, node);
+        parent.insertBefore(e, node.nextSibling);
+        return { key, item: undefined, index: i, start: s, end: e, setItem: null, setIndex: null, live: false };
+      });
+      return;
+    }
+  }
   const prefix = 'k:' + id + ':';
   const rows: Row[] = [];
   let n: Node | null = start.nextSibling;
@@ -486,7 +508,7 @@ function run(state: ListState, getItems: () => unknown, adopt: boolean): void {
     untrack(() => {
       if (first) {
         first = false;
-        if (adopt) collectServerRows(state);
+        if (adopt) collectServerRows(state, items);
       }
       update(state, items);
     });
@@ -558,12 +580,12 @@ export function krateList(getItems: () => unknown, keyFn: KeyFn, render: RenderF
       // A server-rendered list is a `<!--k:ID-->` ... `<!--/k:ID-->` pair at
       // the cursor (closing markers of preceding slots are skipped).
       let n = c.next;
-      while (n && n.nodeType === 8 && (n.nodeValue || '').indexOf('/k:') === 0) n = n.nextSibling;
-      if (n && n.nodeType === 8 && (n.nodeValue || '').indexOf('k:') === 0) {
+      while (n && n !== c.end && n.nodeType === 8 && (n.nodeValue || '').indexOf('/k:') === 0) n = n.nextSibling;
+      if (n && n !== c.end && n.nodeType === 8 && (n.nodeValue || '').indexOf('k:') === 0) {
         const closeValue = '/' + n.nodeValue;
         let m: Node | null = n.nextSibling;
-        while (m && !(m.nodeType === 8 && m.nodeValue === closeValue)) m = m.nextSibling;
-        if (m) {
+        while (m && m !== c.end && !(m.nodeType === 8 && m.nodeValue === closeValue)) m = m.nextSibling;
+        if (m && m !== c.end) {
           c.next = m.nextSibling;
           withDOM(() => run(newState(n as Comment, m as Comment, keyFn, render, mode), getItems, true));
           return;

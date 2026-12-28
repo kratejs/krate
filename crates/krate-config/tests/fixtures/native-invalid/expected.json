@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: native.appId must be a reverse-DNS identifier, got \"1bad\"\n  hint: use dot-separated segments of letters, digits and hyphens, for example \"com.acme.app\"\n"
+}

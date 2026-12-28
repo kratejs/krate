@@ -1,7 +1,7 @@
 ---
 title: API Runtime Compatibility
 order: 6
-description: Which Web APIs and Node globals the embedded QuickJS runtime for API routes and middleware supports, generated from the compiler ledger.
+description: Which Web APIs and Node globals the embedded JavaScript engine has, for server code and for host code of native apps.
 ---
 
 <!-- Generated from packages/native/jsruntime/compat.json by
@@ -10,18 +10,38 @@ description: Which Web APIs and Node globals the embedded QuickJS runtime for AP
 
 # API Runtime Compatibility
 
-API routes and middleware run in Krate's embedded QuickJS runtime unless
-`ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or
-`"deno"`. This page lists what that runtime provides. It is generated from the
-ledger the compiler embeds, and every supported row names the Go tests that
-verify it. Tests named `corpus:<case>` are cases of the differential corpus
-(`packages/compiler/internal/build/testdata/api_runtime_corpus`), which runs
-each route under QuickJS and under Node and compares the responses; a row that
-cites a case with a recorded difference from Node is at most partial.
+Krate has a JavaScript engine of its own, Opon. It runs server code inside the
+server when `ssr.apiRuntime`, `ssr.middlewareRuntime` or `ssr.ssrRuntime` is
+`"opon"` (see [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon)),
+and TypeScript host code of [native apps](/docs/native/). The tables list what
+both have, and [On the server](#on-the-server) what server code has besides.
+They come from a ledger; the tests it names are those of the Go version, whose
+scripts the engine still uses.
 
-Each feature group below is installed the first time code reads one of its
-globals, so a route pays only for the APIs it uses. Pooled API and middleware
-workers install the groups the build found in their sources when they start.
+## On the server
+
+Server code has everything below, and:
+
+| API | |
+|---|---|
+| `ReadableStream` | also `tee`, `pipeTo` and `pipeThrough`; no BYOB readers |
+| `WritableStream`, `TransformStream`, `TextEncoderStream`, `TextDecoderStream` | yes |
+| `Request` and `Response` | bodies that stream both ways, and `clone()` of them |
+| `fetch` | answers stream; redirects, `gzip`, `deflate` and `br`; HTTP/1.1 and TLS with the certificates of Mozilla and `NODE_EXTRA_CA_CERTS`. A request body that is a stream is read before it is sent |
+| `crypto.subtle` | also AES-GCM (128 and 256 bits, IVs of 12 bytes), HKDF, and signatures: RSASSA-PKCS1-v1_5, RSA-PSS, ECDSA (P-256 with SHA-256, P-384 with SHA-384) and Ed25519; keys as `raw`, `jwk`, `spki` and `pkcs8`. `generateKey` makes AES-GCM, HMAC and Ed25519 keys |
+| `Buffer` | `from`, `alloc`, `concat`, `compare`, `byteLength`; `toString`, `slice`, `equals`, `copy`, `write`, `fill`, `indexOf` and reading and writing numbers |
+| `Intl` | all of it, with the data of common locales; `toLocaleString()` and the like use it |
+| `process` | `env`, `cwd()`, `nextTick`, `hrtime`, `uptime()`, `platform`, `arch`, `pid`, `stdout.write`, `emitWarning`; `versions` is empty |
+| `node:async_hooks` | `AsyncLocalStorage`, `AsyncResource` |
+| `node:crypto` | `createHash` and `createHmac` (SHA-1, 256, 384, 512), `createCipheriv` and `createDecipheriv` (AES-GCM), `pbkdf2`, `hkdfSync`, `randomBytes`, `randomInt`, `randomUUID`, `randomFillSync`, `timingSafeEqual`, `webcrypto` |
+| `node:assert`, `buffer`, `events`, `module`, `path`, `perf_hooks`, `process`, `querystring`, `string_decoder`, `timers`, `timers/promises`, `url`, `util` | their common functions; `path` is the POSIX one |
+
+Other modules of Node are not there, and neither are `WebAssembly`,
+`WebSocket`, `EventSource`, `Worker` and `CompressionStream`. The build refuses
+code that needs them ([`KR7160`](/docs/reference/diagnostics/#kr7160)), with the
+file and the line, unless it says `export const runtime = "nodejs"`.
+
+Each feature group is installed the first time code reads one of its globals.
 
 Coverage: The WinterTC Minimum Common Web Platform API globals, plus the Node globals route handlers commonly reach for (Buffer, process, setImmediate, require, node: modules as one class).
 
@@ -31,20 +51,6 @@ Coverage: The WinterTC Minimum Common Web Platform API globals, plus the Node gl
 - **Partial** - implemented with the limits given in the notes.
 - **Not supported** - undefined, or a stub that throws `NotSupportedError`.
 - **By design** - handled another way on purpose.
-
-## Build-time warnings
-
-When an API route or middleware is built for the embedded runtime, Krate scans
-the modules it bundles and reports each not-supported API it uses as
-[`KR7160`](/docs/reference/diagnostics/#kr7160), with the file, line and
-column and the hint from this table. The build still succeeds. Only global
-references count: imports and locals of the same name, `typeof X` checks and
-code guarded by them are not reported, and a dependency is reported once per
-package and API. Calling the API at run time throws a `NotSupportedError`
-whose message carries the same code. Instance methods (such as
-`ReadableStream.prototype.tee`) cannot be seen by the scan and only fail at
-run time. Routes that import a `node:` builtin are served by Node and are not
-scanned.
 
 ## Summary
 
@@ -75,7 +81,7 @@ DOMException, Event, EventTarget, AbortController and AbortSignal. Feature group
 
 ## Timers
 
-setTimeout and friends, queueMicrotask and performance, driven by the Go job loop. Feature group: `timers`.
+setTimeout and friends, queueMicrotask and performance, driven by the host event loop. Feature group: `timers`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
@@ -111,24 +117,24 @@ structuredClone. Feature group: `clone`.
 
 ## URL
 
-URL (parsed by the Go host) and URLSearchParams. Feature group: `url`.
+URL (parsed by the host) and URLSearchParams. Feature group: `url`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
-| `URL` | Partial | WHATWG parsing (Go host); URL.canParse and URL.parse. Host parsing differs from Node: IPv6 literals are kept as written (no zero compression), numeric IPv4 forms (hex, octal, shortened) are not normalized, file://localhost keeps localhost and every blob: URL has origin "null". The username and password setters re-encode existing percent escapes, and the protocol setter applies special/non-special scheme switches that Node ignores. |  | `TestCompatLedgerBehavior/URL`, `TestWebAPIMatrix/url parts`, `TestWebAPIMatrix/url relative`, `TestWebAPIMatrix/url invalid throws`, `TestURLRelativeResolution`, `corpus:url/blob-origin`, `corpus:url/credential-setters`, `corpus:url/credentials`, `corpus:url/file-localhost`, `corpus:url/idna-host`, `corpus:url/invalid-inputs`, `corpus:url/ipv4-number-forms`, `corpus:url/ipv6-literals`, `corpus:url/ipv6-serialization`, `corpus:url/normalization`, `corpus:url/origin`, `corpus:url/percent-encoding`, `corpus:url/protocol-setter-special`, `corpus:url/relative-resolution`, `corpus:url/request-url`, `corpus:url/search-params-mutation`, `corpus:url/serialization`, `corpus:url/setters`, `corpus:url/static-methods` |
+| `URL` | Partial | The Rust host parses URLs. URL.canParse and URL.parse are available. |  | `TestCompatLedgerBehavior/URL`, `TestWebAPIMatrix/url parts`, `TestWebAPIMatrix/url relative`, `TestWebAPIMatrix/url invalid throws`, `TestURLRelativeResolution`, `corpus:url/blob-origin`, `corpus:url/credential-setters`, `corpus:url/credentials`, `corpus:url/file-localhost`, `corpus:url/idna-host`, `corpus:url/invalid-inputs`, `corpus:url/ipv4-number-forms`, `corpus:url/ipv6-literals`, `corpus:url/ipv6-serialization`, `corpus:url/normalization`, `corpus:url/origin`, `corpus:url/percent-encoding`, `corpus:url/protocol-setter-special`, `corpus:url/relative-resolution`, `corpus:url/request-url`, `corpus:url/search-params-mutation`, `corpus:url/serialization`, `corpus:url/setters`, `corpus:url/static-methods` |
 | `URLSearchParams` | Supported |  |  | `TestCompatLedgerBehavior/URLSearchParams`, `TestWebAPIMatrix/urlsearchparams eq`, `TestWebAPIMatrix/urlsearchparams toString`, `TestWebAPIMatrix/url searchParams sync`, `corpus:urlsearchparams/constructors`, `corpus:urlsearchparams/duplicates`, `corpus:urlsearchparams/encoding`, `corpus:urlsearchparams/iteration`, `corpus:urlsearchparams/sort`, `corpus:url/search-params-mutation` |
 | `URLPattern` | Not supported |  | Match with a RegExp, or read the route params passed to the handler. |  |
 
 ## Fetch, Request and Response
 
-Headers, Request, Response and fetch (performed by the Go host). The API and middleware runners always use this feature. Feature group: `fetch`.
+Headers, Request, Response and fetch (performed by the host). The API and middleware runners always use this feature. Feature group: `fetch`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
 | `Headers` | Partial | Case-insensitive, iterable in sorted order, getSetCookie(). Values are only checked for NUL, CR and LF, so characters Node rejects (outside Latin-1) are accepted. |  | `TestCompatLedgerBehavior/Headers`, `TestWebAPIMatrix/headers case-insensitive`, `TestWebAPIMatrix/headers iterable sorted`, `TestWebAPIMatrix/getSetCookie`, `corpus:headers/append-vs-set`, `corpus:headers/case-insensitive`, `corpus:headers/constructors`, `corpus:headers/get-set-cookie`, `corpus:headers/iteration-order`, `corpus:headers/non-latin1-value`, `corpus:headers/response-headers`, `corpus:headers/set-cookie-multiple`, `corpus:headers/validation` |
 | `Request` | Partial | Bodies are promise-based (json, text, formData, arrayBuffer, blob, bytes); clone() of a request with a stream body throws NotSupportedError. A leading BOM is kept by text() (and makes json() throw SyntaxError) where Node strips it, and invalid UTF-8 in the incoming body becomes one U+FFFD per invalid sequence rather than per WHATWG maximal subpart. |  | `TestCompatLedgerBehavior/Request`, `TestWebAPIMatrix/req json async`, `TestWebAPIMatrix/body used`, `TestWebAPIMatrix/formData urlencoded`, `corpus:request/body-used`, `corpus:request/clone`, `corpus:request/constructed`, `corpus:request/consumers`, `corpus:request/headers`, `corpus:request/json-body`, `corpus:request/properties`, `corpus:request/text-body`, `corpus:unicode/bom-body-json`, `corpus:unicode/invalid-utf8-request` |
 | `Response` | Partial | Response.json, Response.redirect, Response.error and stream bodies; clone() of a response with a stream body throws NotSupportedError. Response.error() and Response.redirect() return mutable headers; the status must be an integer (200.5 throws RangeError) and statusText is not validated. |  | `TestCompatLedgerBehavior/Response`, `TestBinaryAPIBodies`, `TestWebAPIMatrix/response json`, `TestWebAPIMatrix/response redirect`, `TestWebAPIMatrix/stream body`, `corpus:response/body-types`, `corpus:response/body-used`, `corpus:response/clone`, `corpus:response/consumers`, `corpus:response/custom-status`, `corpus:response/error-static`, `corpus:response/headers-immutable-request`, `corpus:response/implicit-empty`, `corpus:response/json-returned`, `corpus:response/json-static`, `corpus:response/plain-object`, `corpus:response/redirect-headers-immutable`, `corpus:response/redirect-relative`, `corpus:response/redirect-returned`, `corpus:response/redirect-static`, `corpus:response/status-init-coercion`, `corpus:response/status-text` |
-| `fetch` | Supported | Performed by the Go host and buffered; honours cache and next.revalidate/tags options. |  | `TestCompatLedgerBehavior/fetch`, `TestFetchExists`, `TestQuickJSFetchOptions`, `TestBinaryFetch` |
+| `fetch` | Supported | Performed by the host and buffered; honours cache and next.revalidate/tags options. |  | `TestCompatLedgerBehavior/fetch`, `TestFetchExists`, `TestQuickJSFetchOptions`, `TestBinaryFetch` |
 | `WebSocket` | Not supported | Defined as a stub that throws NotSupportedError. | Open sockets from a Go API route, or set ssr.apiRuntime to "node" in krate.config.ts. |  |
 | `EventSource` | Not supported | Defined as a stub that throws NotSupportedError. Serving Server-Sent Events from a route works (return a ReadableStream body). | Read the event stream with fetch() and response.body, or set ssr.apiRuntime to "node" in krate.config.ts. |  |
 
@@ -161,7 +167,7 @@ ReadableStream and its default reader, plus the unsupported stream stubs. Featur
 
 ## Blob, File and FormData
 
-Blob, File and FormData, with multipart parsing in the Go host. Feature group: `formdata`.
+Blob, File and FormData, with multipart parsing in the host. Feature group: `formdata`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
@@ -171,7 +177,7 @@ Blob, File and FormData, with multipart parsing in the Go host. Feature group: `
 
 ## Crypto
 
-crypto.getRandomValues, randomUUID and crypto.subtle (digest, HMAC and PBKDF2 in the Go host). Feature group: `crypto`.
+crypto.getRandomValues, randomUUID and crypto.subtle (digest, HMAC and PBKDF2 in the host). Feature group: `crypto`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
@@ -197,7 +203,7 @@ crypto.getRandomValues, randomUUID and crypto.subtle (digest, HMAC and PBKDF2 in
 
 ## Console
 
-console methods backed by the Go host. Feature group: `console`.
+console methods backed by the host. Feature group: `console`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
@@ -232,22 +238,22 @@ The Node globals the embedded runtime provides outside the prelude (process.env,
 | `process.on` | Not supported | Not defined on the embedded process object. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
 | `process.stdout` | Not supported | Not defined on the embedded process object. | Use console.log. |  |
 | `process.stderr` | Not supported | Not defined on the embedded process object. | Use console.error. |  |
-| `Buffer` | Not supported | The Node Buffer global is not defined. | Use Uint8Array with TextEncoder/TextDecoder and atob/btoa, or set ssr.apiRuntime to "node" in krate.config.ts (an API route that imports { Buffer } from "node:buffer" is served by Node automatically). |  |
+| `Buffer` | Not supported | The Node Buffer global is not defined. | Use Uint8Array with TextEncoder/TextDecoder and atob/btoa. Server code also has Buffer as listed above. |  |
 | `global` | Not supported | Node's alias for the global object is not defined. | Use globalThis. |  |
 | `__dirname` | Not supported | Bundled routes have no module file path. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
 | `__filename` | Not supported | Bundled routes have no module file path. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
 | `require` | Partial | A run-time require() resolves only "fs" (readFileSync and readFile, utf-8) and "path" (join, resolve, basename, dirname, extname); static requires are bundled at build time. |  | `TestCompatLedgerBehavior/require` |
-| `node:*` | By design | An API route that imports a node: builtin (or anything else esbuild leaves external) is marked nodeOnly in .krate/api-routes.json and served by the Node sidecar, so it is not scanned for this ledger. A middleware that does so is built for the Node sidecar and recorded as nodeOnly in .krate/middleware.json. | Nothing to do: the route or middleware runs on Node automatically. Set ssr.middlewareRuntime to "node" to make that explicit. | `TestAPIRouteNodeBuiltinIsNodeOnly` |
+| `node:*` | By design | Opon supports the server modules listed above. Unsupported static Node imports in server code cause a build error (KR7160). | For code that needs Node, export const runtime = "nodejs" in that file. | `TestAPIRouteNodeBuiltinIsNodeOnly` |
 
 ## Engine built-ins
 
-Globals that come from the QuickJS engine itself, not the prelude. Feature group: `engine`.
+Globals that come from the engine itself, not the prelude. Feature group: `engine`.
 
 | API | Status | Notes | Instead | Tests |
 |---|---|---|---|---|
-| `globalThis` | Supported | Provided by QuickJS. |  | `TestCompatLedgerBehavior/globalThis` |
-| `WebAssembly` | Not supported | QuickJS has no WebAssembly engine. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
-| `Intl` | Not supported | QuickJS is built without Intl, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined. | Format dates and numbers by hand, or set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `globalThis` | Supported | Provided by the engine. |  | `TestCompatLedgerBehavior/globalThis` |
+| `WebAssembly` | Not supported | The engine does not run WebAssembly. | Set ssr.apiRuntime to "node" in krate.config.ts. |  |
+| `Intl` | Not supported | The shell of native apps leaves the locale data out, so Intl.DateTimeFormat, Intl.NumberFormat and friends are undefined there. Server code has them. | Format in the UI, or set native.host.runtime to "node" in krate.config.ts. |  |
 
 ## Global object
 

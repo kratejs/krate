@@ -94,10 +94,10 @@ The enforcement points are few, and each is one function:
 
 | Point | Where | What |
 |-------|-------|------|
-| Engine isolation | `NewRemoteWindow` / `AddRemoteView` in each platform (`platform/linux/remote.go`, `darwin/remote_darwin.go`, `windows/remote_windows.go`) | A separate web context, configuration or profile, created without the app's scheme handler or scripts. |
-| Navigation policy | `caps.RemotePolicy.Decide` (`platform/caps/remote.go`), called by each platform's navigation, frame, popup and `navigate` paths | The allowlist, scheme rules, `app.localhost`. |
-| Identity | `identify` in `shell/shell.go` and `IsRemoteView` | A request tagged with a remote view gets the empty scope. |
-| Message channel | `caps.ParseRemoteMessage`, `DeliverToRemoteScript` and `PostToRemote` | Token check, engine-reported origin, target origin check. |
+| Engine isolation | `remote.rs` of each system in `krate-native-platform` | A separate web context, configuration or profile, created without the app's scheme handler or scripts. |
+| Navigation policy | `RemotePolicy::decide`, called by each platform's navigation, frame, popup and `navigate` paths | The allowlist, scheme rules, `app.localhost`. |
+| Identity | The scheme handler of `krate-shell` | A request tagged with a remote view gets the empty scope. |
+| Message channel | The message channel in `remote.rs` | Token check, engine-reported origin, target origin check. |
 
 ## Windows and views
 

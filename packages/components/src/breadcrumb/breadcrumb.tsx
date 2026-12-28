@@ -26,7 +26,7 @@ export function BreadcrumbItem(props: { children?: any }) {
 /** @deprecated Use `Breadcrumb.Link`. */
 /** @deprecated Use `Breadcrumb.Link` instead. */
 export function BreadcrumbLink(props: { children?: any; href?: string }) {
-  return <a class="krate-breadcrumb-link" href={props.href || "#"}>{props.children}</a>;
+  return <Link class="krate-breadcrumb-link" href={props.href || "#"} prefetch={false}>{props.children}</Link>;
 }
 
 /** @deprecated Use `Breadcrumb.Page`. */

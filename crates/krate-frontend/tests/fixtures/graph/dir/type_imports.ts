@@ -1,0 +1,17 @@
+import type { A } from "./a";
+import { type B, C } from "./b";
+import { type D } from "./d";
+import E from "./e";
+import type F from "./f";
+import * as G from "./g";
+import { H } from "./h";
+import { I, J } from "./ij";
+import K, { L } from "./kl";
+import { M as N } from "./mn";
+import type * as O from "./o";
+let h: H = null as any;
+let i: I = J;
+const k: L = K;
+export const g: typeof G = G;
+export type T = A | B | D | F | O.X | N;
+console.log(C);

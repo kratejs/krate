@@ -12,11 +12,9 @@ describe('debounced', () => {
     expect(fn).not.toHaveBeenCalled();
     await Promise.resolve();
     expect(fn).not.toHaveBeenCalled();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fn).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fn).toHaveBeenCalledTimes(1), { timeout: 30_000 });
     run();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fn).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(fn).toHaveBeenCalledTimes(2), { timeout: 30_000 });
     run.cancel();
   });
 
@@ -30,14 +28,19 @@ describe('debounced', () => {
   });
 
   it('waits out a debounce', async () => {
-    const fn = vi.fn();
-    const run = debounced(fn, 20);
-    run();
-    await new Promise((r) => setTimeout(r, 5));
-    run();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fn).not.toHaveBeenCalled();
-    await new Promise((r) => setTimeout(r, 30));
-    expect(fn).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn();
+      const run = debounced(fn, 20);
+      run();
+      vi.advanceTimersByTime(15);
+      run();
+      vi.advanceTimersByTime(19);
+      expect(fn).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(fn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

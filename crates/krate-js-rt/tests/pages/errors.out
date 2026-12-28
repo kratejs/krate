@@ -1,0 +1,46 @@
+Uncaught Error: reported
+first error true Uncaught Error: reported reported true
+onerror true Uncaught Error: reported reported string number
+last reported false
+Uncaught TypeError: quiet
+first error true Uncaught TypeError: quiet quiet true
+onerror true Uncaught TypeError: quiet quiet string number
+last quiet true
+Uncaught text
+first error true Uncaught text Uncaught text true
+onerror true Uncaught text undefined string number
+last Uncaught text false
+Uncaught RangeError: in a listener
+first error true Uncaught RangeError: in a listener in a listener true
+onerror true Uncaught RangeError: in a listener in a listener string number
+last in a listener false
+the next listener runs
+after dispatch
+Uncaught Error: in a microtask
+first error true Uncaught Error: in a microtask in a microtask true
+onerror true Uncaught Error: in a microtask in a microtask string number
+last in a microtask false
+caught
+unhandled true true handled here
+onunhandled handled here true
+unhandled true true nobody
+onunhandled nobody false
+Uncaught (in promise) Error: nobody
+unhandled true true false
+onunhandled false false
+Uncaught Error: in a timer
+first error true Uncaught Error: in a timer in a timer true
+onerror true Uncaught Error: in a timer in a timer string number
+last in a timer false
+Uncaught Error: without onerror
+first error true Uncaught Error: without onerror without onerror true
+last without onerror false
+Uncaught Error: once
+first error true Uncaught Error: once once true
+last once false
+Uncaught Error: from the error listener
+m 3 true undefined 4 null
+Uncaught Error: last
+first error true Uncaught Error: last last true
+last last false
+Uncaught Error: from the error listener

@@ -52,17 +52,12 @@ export interface DocsHeadTag {
   attrs?: Record<string, string | undefined>;
 }
 
-/** Pagefind indexer options (only used when `search.engine` is `"pagefind"`). */
+/** @deprecated Krate 0.7 indexes with the defaults of Pagefind and reads none of these. */
 export interface PagefindOptions {
-  /** Extra CSS selectors Pagefind should not index. */
   excludeSelectors?: string[];
-  /** Characters Pagefind should keep when indexing (e.g. `"<>"`). */
   includeCharacters?: string;
-  /** Force a single index for this ISO 639-1 language code. */
   forceLanguage?: string;
-  /** Bundle directory under the output root (default: `"pagefind"`). */
   outputSubdir?: string;
-  /** Print extra indexing logs (default: false). */
   verbose?: boolean;
 }
 
@@ -71,27 +66,21 @@ export interface DocsSearchOptions {
   /** Search bar on/off (default: true). */
   enabled?: boolean;
   /**
-   * Index backend. `"pagefind"` (default, recommended) runs the Pagefind
-   * indexer after production builds, `"docfind"` builds the embedded WASM
-   * index, and `"json"` uses `search-index.json` only. Dev builds always use
-   * docfind (Pagefind's post-build index isn't regenerated on incremental
-   * rebuilds).
+   * What searches. `"json"` (default) loads one index of the whole site and
+   * searches it in the browser. `"pagefind"`, for large sites, indexes the built
+   * pages, and the browser loads only the parts a search needs. `"docfind"` is
+   * the same as `"json"` since Krate 0.7.
    */
   engine?: "pagefind" | "docfind" | "json";
-  /** Max number of results shown (default: 8). */
+  /** Max number of results shown (default: 10). */
   maxResults?: number;
   /** Search input placeholder (theme-rendered). */
   placeholder?: string;
   /** Keyboard shortcut hint shown by the theme (e.g. "/" or "mod+k"). */
   hotkey?: string;
-  /**
-   * When pages fetch the search module (default `"lazy"`). Lazy leaves it to the
-   * theme's search box, which loads it on first focus, hover or hotkey press;
-   * `"eager"` adds a deferred script to every docs page, for custom themes that
-   * expect `window.__krateSearch` to exist on load.
-   */
+  /** @deprecated Does nothing since Krate 0.7: the search box loads the module on first use. */
   load?: "lazy" | "eager";
-  /** Pagefind options (only used when `engine` is `"pagefind"`). */
+  /** @deprecated Does nothing since Krate 0.7. */
   pagefind?: PagefindOptions;
 }
 
@@ -144,6 +133,8 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   tocLabel?: string;
   /** "Edit this page" link (from `editUrl` or `editLinkBase`). */
   editUrl?: string;
+  /** URL of the page's Markdown file; absent without one (see `pageMarkdown`). */
+  markdownUrl?: string;
   /** Page tags (rendered as chips + included in search). */
   tags?: string[];
   /** Page categories (rendered as chips linking to category indexes). */
@@ -240,6 +231,12 @@ export interface DocsOptions {
    * manages the colour mode itself.
    */
   themeScript?: boolean;
+  /**
+   * Write the Markdown of each page as `<page>/index.md`, for the "Copy page"
+   * button and for tools that read Markdown (default true). Pages behind
+   * `auth.protect` get no file.
+   */
+  pageMarkdown?: boolean;
 }
 
 /**

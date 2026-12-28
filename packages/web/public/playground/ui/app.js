@@ -9,6 +9,8 @@ import { createEditor } from "./editor.js";
 import { highlightLines, langOf, pretty } from "./highlight.js";
 
 const $ = (id) => document.getElementById(id);
+const pgRoot = $("pg");
+const mounted = () => pgRoot !== null && pgRoot.isConnected;
 const STORAGE_KEY = "krate-playground:v1";
 const SPLIT_KEY = "krate-playground:split";
 const MAX_FILES = 40;
@@ -436,6 +438,7 @@ function resolveProjectFile(file) {
 
 function renderDiagnostics() {
   const root = $("pg-diags");
+  if (!root) return;
   if (!diagnostics.length) {
     root.innerHTML = '<p class="pg-empty">No diagnostics. The last build was clean.</p>' + logDetails();
     return;
@@ -731,6 +734,7 @@ function schedule(delay = 250) {
 
 async function runBuild() {
   clearTimeout(buildTimer);
+  if (!mounted()) return;
   if (!engineReady) {
     if (!engineStarting && shared.stage !== "unavailable") startEngine().then(() => runBuild(), () => {});
     return;
@@ -744,13 +748,14 @@ async function runBuild() {
     do {
       dirty = false;
       await buildOnce();
-    } while (dirty);
+    } while (dirty && mounted());
   } finally {
     building = false;
   }
 }
 
 async function buildOnce(retry = true) {
+  if (!mounted()) return;
   const t0 = performance.now();
   let res;
   try {
@@ -782,7 +787,8 @@ async function buildOnce(retry = true) {
 
 let buildCount = 0;
 async function afterBuild(ok, ms, files) {
-  $("pg").dataset.builds = String(++buildCount);
+  if (!mounted()) return;
+  pgRoot.dataset.builds = String(++buildCount);
   const errors = diagnostics.filter((d) => d.severity === "error").length;
   const warnings = diagnostics.length - errors;
   renderDiagnostics();
@@ -798,7 +804,7 @@ async function afterBuild(ok, ms, files) {
   const token = (afterBuild.token = (afterBuild.token || 0) + 1);
   const entries = Object.entries(files);
   const gz = await Promise.all(entries.map(([, t]) => gzipSize(t)));
-  if (token !== afterBuild.token) return;
+  if (token !== afterBuild.token || !mounted()) return;
   let js = 0;
   entries.forEach(([p], i) => {
     out.gz[p] = gz[i];
@@ -1117,6 +1123,7 @@ async function boot() {
   clearLogs();
   renderDiagnostics();
   const defaultId = await loadExamples();
+  if (!mounted()) return;
 
   // Initial project: shared link, example link, saved work, default example.
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
@@ -1166,6 +1173,7 @@ async function boot() {
     emit({ stage: "unavailable" });
     return;
   }
+  if (!mounted()) return;
   startEngine().then(() => runBuild(), () => {});
 }
 

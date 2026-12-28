@@ -1,0 +1,7 @@
+{
+  "title": "Tests with Vitest",
+  "devDependencies": { "vitest": "^5.0.0" },
+  "scripts": { "test": "vitest run", "test:watch": "vitest" },
+  "extensions": ["vitest.explorer"],
+  "next": ["Run the tests with `npm run test`. src/lib/pluralize.test.ts is an example: https://krate.js.org/docs/guides/testing/"]
+}

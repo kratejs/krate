@@ -1,0 +1,1 @@
+export default { basePath: "/docs/", site: { url: "https://example.com/other" }, seo: { siteName: "Old" }, goApi: { module: "example.com/api", deps: [{ path: "a", version: "v1" }] }, ssr: { scriptcStrict: true, rendererPort: 3000 }, devServer: { port: 3000 } };

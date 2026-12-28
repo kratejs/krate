@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m \n$ROOT/tsconfig.json:1:59: invalid JSON in config: invalid character '}' looking for beginning of object key string\n{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } }, }}\n                                                          ^\n  hint: check tsconfig.json near this position for a missing comma, bracket or quote; JSON does not allow comments or trailing commas\n"
+}

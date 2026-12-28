@@ -1,0 +1,69 @@
+<span class="nn">---</span><span class="w">
+</span><span class="nt">title</span><span class="p">:</span><span class="w"> </span><span class="l">Markdown &amp; MDX</span><span class="w">
+</span><span class="nt">order</span><span class="p">:</span><span class="w"> </span><span class="m">8</span><span class="w">
+</span><span class="nt">description</span><span class="p">:</span><span class="w"> </span><span class="l">Author content in Markdown or MDX - GFM, admonitions, math, diagrams, and components.</span><span class="w">
+</span><span class="nn">---</span><span class="w">
+</span>
+<span class="gh"># Markdown &amp; MDX
+</span>
+Content pages can be authored in Markdown (<span class="sb">`.md`</span>) or MDX (<span class="sb">`.mdx`</span>) - Markdown
+with embedded JSX components. Both compile to static HTML at build time.
+
+<span class="gu">## Frontmatter
+</span>
+Each content page starts with YAML frontmatter:
+
+<span class="s">```</span><span class="s">md</span><span class="s">
+</span><span class="nn">---</span><span class="w">
+</span><span class="nt">title</span><span class="p">:</span><span class="w"> </span><span class="l">My Page</span><span class="w">
+</span><span class="nt">order</span><span class="p">:</span><span class="w"> </span><span class="m">2</span><span class="w">
+</span><span class="nt">sidebar</span><span class="p">:</span><span class="w"> </span><span class="l">guides</span><span class="w">
+</span><span class="nt">keywords</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="l">setup, install]</span><span class="w">
+</span><span class="nn">---</span><span class="w">
+</span>
+<span class="gh"># Content starts here
+</span><span class="s">```</span>
+
+| Key | Purpose |
+|-----|---------|
+| <span class="sb">`title`</span> | Page title (used in the sidebar and <span class="sb">`&lt;title&gt;`</span>) |
+| <span class="sb">`order`</span> | Sort order within a directory (default <span class="sb">`999`</span>) |
+| <span class="sb">`sidebar`</span> | Sidebar section override, or <span class="sb">`[...]`</span> JSON for a fully custom sidebar |
+| <span class="sb">`keywords`</span> | Explicit search keywords for the search index |
+
+Frontmatter is a small YAML subset: scalars, quoted strings (with the usual
+<span class="sb">`\n`</span>, <span class="sb">`\t`</span>, <span class="sb">`\uXXXX`</span> escapes), <span class="sb">`[a, b]`</span> lists, nested maps, and block scalars
+(<span class="sb">`description: |`</span> keeps line breaks, <span class="sb">`description: &gt;`</span> folds them; <span class="sb">`|-`</span>/<span class="sb">`&gt;-`</span>
+strip the trailing newline). A quoted string can continue on the next lines;
+the break folds to a space. Anchors, aliases and tags are not supported. A
+<span class="sb">`+++`</span> (TOML) block, or a <span class="sb">`---`</span> block that is never closed, is not read; Krate
+warns with the line instead of rendering it as text.
+
+Frontmatter that is closed but malformed fails the build with the file, line and
+column, instead of shipping a wrong value: a quoted value that is never closed
+(<span class="sb">`title: &#34;bad`</span>), text after a closing quote (<span class="sb">`title: &#34;a&#34; b`</span>), a <span class="sb">`[`</span> or <span class="sb">`{`</span> that
+is never closed, or a line that is not <span class="sb">`key: value`</span>. Quote a value that contains
+<span class="sb">`: `</span> or <span class="sb">`#`</span>; <span class="sb">`title: &#34;Hello: World&#34;`</span> is fine.
+
+<span class="gu">## Markdown features
+</span>
+Markdown is parsed by [<span class="nt">goldmark</span>](<span class="na">https://github.com/yuin/goldmark</span>), a
+CommonMark implementation (the full CommonMark 0.31 example suite is part of
+Krate&#39;s tests), with these extensions:
+
+<span class="k">-</span> **GFM** - tables, task lists, strikethrough, and <span class="sb">`www.`</span>/URL/email autolinks.
+  Task lists render as disabled checkboxes. Each checkbox gets an
+  <span class="sb">`aria-label`</span> from its own task text, excluding nested tasks.
+<span class="k">-</span> **Heading anchors** - every heading gets an <span class="sb">`id`</span> for deep-linking and the
+  TOC. Ids are built from the heading&#39;s visible text (Unicode letters are kept,
+  so <span class="sb">`## Ünïcödé`</span> and CJK headings work) and repeated headings get <span class="sb">`-1`</span>, <span class="sb">`-2`</span>
+  suffixes.
+<span class="k">-</span> **Raw HTML** - HTML in a document is passed through as CommonMark specifies
+  (<span class="sb">`&lt;kbd&gt;`</span>, <span class="sb">`&lt;details&gt;`</span>, <span class="sb">`&lt;span&gt;`</span>, ...). Markdown content is trusted project
+  content; <span class="sb">`javascript:`</span>/<span class="sb">`data:`</span> link and image destinations are still
+  removed.
+<span class="k">-</span> **Code fence info** - ```<span class="sb">` `</span>`<span class="sb">`ts title=&#34;app.ts&#34; {1,3-5} `</span>``` sets the language
+  plus a <span class="sb">`title`</span> (shown in the code block header) and highlight line ranges
+  (emitted as <span class="sb">`data-highlight-lines`</span> for your theme). <span class="sb">`~~~`</span> fences work too.
+<span class="k">-</span> **GFM alerts** - <span class="sb">`&gt; [!NOTE]`</span>, <span class="sb">`&gt; [!TIP]`</span>, <span class="sb">`&gt; [!IMPORTANT]`</span>, <span class="sb">`&gt; [!WARNING]`</span>
+  and <span class="sb">`&gt; [!CAUTION]`</span> render like the <span class="sb">`:::note`</span> admonitions.

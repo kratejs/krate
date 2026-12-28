@@ -1,38 +1,29 @@
-# @krate/core
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/core
 
-The Krate CLI and Go-native compiler, distributed on npm.
+The `krate` command, and typed config for `krate.config.ts`.
 
-`@krate/core` installs the `krate` command: a small Node wrapper that finds and
-runs the compiler binary for your platform. It also exports the typed config
-helpers used in `krate.config.ts`. Use it to build, serve and check a Krate
-site; most people install it through a scaffolded project.
+[![npm](https://img.shields.io/npm/v/@krate/core?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/core) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Getting started](https://krate.js.org/docs/getting-started/) · [CLI reference](https://krate.js.org/docs/cli/) · [Config reference](https://krate.js.org/docs/reference/config/) · [Upgrading](https://krate.js.org/docs/guides/upgrading/)
 
 ## Install
 
+New project:
+
+```sh
+npm create krate-app@latest my-app     # an app
+npm create krate-docs@latest my-docs   # a documentation site
+```
+
+In a project you have:
+
 ```sh
 npm install -D @krate/core
-# or globally
-npm install -g @krate/core
 ```
 
-Requires Node 20 or newer to run the wrapper. The compiler itself is a Go
-binary and needs no Node toolchain for core compilation. The binary comes from
-a per-platform package that npm installs as an optional dependency:
-`@krate/core-darwin-arm64`, `-darwin-x64`, `-linux-arm64`, `-linux-x64`,
-`-linux-x64-musl`, `-win32-arm64` and `-win32-x64`. Set `KRATE_BINARY` to use
-a binary at another path.
+Needs Node 20 or newer to start the command. The compiler itself is a native program.
 
-## Usage
-
-```sh
-npx create-krate-app@latest my-app     # application
-npx create-krate-docs@latest my-docs   # documentation site
-
-cd my-app
-krate dev      # dev server with hot reload
-krate build    # production build into dist/
-krate start    # serve the existing build
-```
+## Example
 
 ```ts
 // krate.config.ts
@@ -44,42 +35,54 @@ export default defineConfig({
 });
 ```
 
+`@krate/core` also exports `defineContent`, the plugins `docs`, `feed`, `robots` and `llms`,
+and the config types. To write a plugin, see
+[`@krate/plugin`](https://www.npmjs.com/package/@krate/plugin).
+
 ## Commands
 
-`krate help` prints the canonical list; `krate <command> --help` prints one
-command's usage.
-
-| Command | Purpose |
+| Command | What it does |
 |---|---|
-| `build`, `dev`, `serve`, `start` | Production build, dev server, build then serve, serve an existing build |
-| `init` (alias `create`) | Scaffold a new project through `create-krate-app` |
-| `types`, `typecheck` | Generate route/content declarations; generate them and run `tsc` |
-| `check`, `fix`, `migrate` | Quality gates, safe source fixes, framework migrations |
-| `inspect`, `config`, `doctor`, `info`, `explain` | Inspect the site model, resolved config, toolchain and diagnostic codes |
-| `deploy`, `clean`, `upgrade` | Write host adapter files, remove build output, upgrade `@krate/*` packages |
-| `go:init`, `plugin add <pkg>` | Go component tooling, install a plugin |
-| `mcp` | MCP server for editors and agents |
-| `native` | Desktop target (Labs) |
-| `version` | Print the version |
+| `krate dev` | Dev server with hot reload |
+| `krate build` | Production build into `dist/` |
+| `krate serve` | Build, then serve the result |
+| `krate start` | Serve the build that is there |
+| `krate check` | Check accessibility, SEO and page size |
+| `krate typecheck` | Generate types and run `tsc` |
+| `krate migrate nextjs` | Plan a move from Next.js. `--apply` does it |
+| `krate deploy --target <name>` | Write the files a host needs |
+| `krate doctor` | Say what is wrong with the project or machine |
 
-Common flags: `--config <path>`, `--out-dir <path>`, `--watch`, `--verbose`.
+<details>
+<summary><b>Every other command</b></summary>
 
-## Exports
+| Command | What it does |
+|---|---|
+| `init` (or `create`) | Create a project with `create-krate-app` |
+| `types` | Generate the route and content types only |
+| `fix` | Safe source fixes. Shows them unless you add `--apply` |
+| `inspect`, `config` | Print the compiled site, or the resolved config |
+| `info`, `explain <code>` | A report for bug reports, and what a diagnostic code means |
+| `clean`, `upgrade` | Remove build output and cache, update the `@krate/*` packages |
+| `plugin add <pkg>` | Install a plugin |
+| `go:init` | Set up Go modules so that editors resolve Go API routes |
+| `mcp` | The MCP server for editors and AI agents |
+| `native` | Desktop apps (Labs) |
 
-From `@krate/core`: `defineConfig`, `defineContent`, the built-in plugin
-helpers `docs`, `sitemap`, `feed`, `robots` and `llms`, and the config types
-(`KrateConfig` and the types of its sections). Plugin authoring types live in
-[`@krate/plugin`](../plugin).
+`krate <command> --help` lists the flags of a command.
 
-## Docs
+</details>
 
-- [Getting started](https://krate.js.org/docs/getting-started/)
-- [CLI reference](https://krate.js.org/docs/cli/)
-- [Configuration](https://krate.js.org/docs/configuration/) and the [config reference](https://krate.js.org/docs/reference/config/)
-- [Deployment](https://krate.js.org/docs/guides/deployment/)
-- [Upgrading](https://krate.js.org/docs/guides/upgrading/)
-- [MCP server](https://krate.js.org/docs/features/mcp/)
+<details>
+<summary><b>Platforms, and your own binary</b></summary>
 
-## License
+npm installs the program of your platform as an optional dependency: Linux x64, ARM64 and
+Alpine x64, macOS on Intel and Apple silicon, Windows x64 and ARM64. If you install with
+`--omit=optional` it is missing. `KRATE_BINARY` points to a binary somewhere else.
 
-Apache-2.0
+</details>
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

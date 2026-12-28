@@ -1,0 +1,20 @@
+<!doctype html><html><head><style>
+body{margin:0;font:16px/20px sans-serif}
+.box{width:200px;height:100px;border:2px solid #888;margin:10px}
+#auto{overflow:auto}
+#scroll{overflow:scroll}
+#x{overflow-x:auto;white-space:nowrap}
+#hidden{overflow:hidden}
+.tall{height:300px;background:linear-gradient(#fdd,#ddf)}
+.wide{width:500px;height:40px;background:linear-gradient(90deg,#dfd,#fdf)}
+.sticky{position:sticky;top:0;height:20px;background:#fc0}
+pre{margin:10px;width:200px;overflow:auto;border:1px solid #888}
+</style></head><body>
+<div class=box id=auto><div class=sticky id=st>sticky</div><div class=tall id=a1>tall</div><p id=a2>end</p></div>
+<div class=box id=scroll><div class=tall id=s1>tall</div></div>
+<div class=box id=x><div class=wide id=x1>wide</div><span id=x2>some unbroken text that is quite long and overflows</span></div>
+<div class=box id=hidden><div class=tall id=h1>tall</div></div>
+<pre id=pre>a line of preformatted text that is far too long for its box
+second</pre>
+<div id=after>after</div>
+</body></html>

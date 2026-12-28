@@ -32,7 +32,12 @@ export default function Home() {
       split(
         'vertical',
         pane(toolbar, { height: 40 }),
-        split('horizontal', pane(sidebar, { minWidth: 180 }), split('vertical', pane(win.id), pane(log), 0.7), 0.25),
+        split(
+          'horizontal',
+          pane(sidebar, { minWidth: 180 }),
+          split('vertical', pane(win.id, { minWidth: 240, minHeight: 120 }), pane(log, { minHeight: 90 }), 0.7),
+          0.25,
+        ),
       ),
     );
   }

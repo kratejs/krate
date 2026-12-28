@@ -1,0 +1,8 @@
+.krate-copy-button-done,
+.krate-copy-button[data-copied] .krate-copy-button-copy {
+  display: none;
+}
+.krate-copy-button[data-copied] .krate-copy-button-done {
+  display: inline;
+  color: var(--krate-success-text, #15803d);
+}

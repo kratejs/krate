@@ -9,9 +9,10 @@ dist/
 src/krate-env.d.ts
 src/krate-content.d.ts
 
-# Local environment overrides (may hold secrets)
-.env.local
-.env.*.local
+# Environment files (may hold secrets); .env.example is the shared template
+.env
+.env.*
+!.env.example
 
 # Logs
 *.log
@@ -19,4 +20,6 @@ src/krate-content.d.ts
 # Editor / OS
 .DS_Store
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json

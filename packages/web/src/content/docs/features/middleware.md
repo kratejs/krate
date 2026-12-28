@@ -166,22 +166,20 @@ action as well, as the Next.js docs advise.
 
 ## How it's wired
 
-- `middleware.ts` is compiled to `.krate/middleware.js` during the build.
-- By default it runs in the **embedded QuickJS runtime**, from a pool of VMs
-  (one request does not wait for another). Set `ssr.middlewareRuntime: "node"`
-  (or `"bun"` / `"deno"`) to run it in the sidecar instead. The embedded
-  runtime has the same Web APIs as [API routes](/docs/reference/api-runtime-compat/),
-  and the build warns with [`KR7160`](/docs/reference/diagnostics/#kr7160) when
-  middleware uses one it lacks. A middleware that imports a Node built-in or a
-  database driver, or whose code (or a package it imports) uses a Node global
-  such as `__dirname` or `process.cwd()` without a feature check, cannot run
-  there: the build then compiles it for the Node sidecar on its own (unless
-  `ssr.middlewareRuntime` is `"quickjs"` by name), and `krate migrate nextjs` writes
-  `ssr.middlewareRuntime: "node"` for such a middleware. If a middleware fails
-  to load, `krate start` refuses to start (the Node sidecar and the serverless
-  handler answer 503) instead of serving without it.
-- In `krate dev`, the module is reloaded whenever `.krate/middleware.js`
-  changes (and picked up if you add it while the server runs).
+- `middleware.ts` is bundled into `.krate/server/` during the build.
+- By default it runs in Node, in the process that also runs API routes and renders
+  pages. Set `ssr.middlewareRuntime: "opon"` to run it on Krate's JavaScript engine
+  inside the server: a request that middleware lets through then takes no way to another
+  process, and the server needs no Node for it. The engine has the same Web APIs as for
+  [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon), and the
+  build refuses what it cannot run ([`KR7160`](/docs/reference/diagnostics/#kr7160)).
+  `export const runtime = "nodejs"`, or `runtime: "nodejs"` in the exported `config`,
+  keeps middleware on Node.
+- `@krate/auth` works both ways. When the middleware only calls `auth.middleware`, the
+  server applies its rules itself and runs no JavaScript for most requests.
+- Middleware that cannot run answers 503 or 500; a request never passes it by.
+- In `krate dev`, the module is loaded again when it changes (and picked up if you add it
+  while the server runs).
 - Combined with [redirects & rewrites](/docs/features/redirects-rewrites/),
   middleware gives you request-level control over routing.
 

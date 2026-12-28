@@ -1,0 +1,215 @@
+.krate-sidebar-layout {
+  --krate-sidebar-width: 256px;
+  --krate-sidebar-icon-width: 56px;
+  display: flex;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+.krate-sidebar-inset {
+  flex: 1;
+  min-width: 0;
+}
+/* A drawer by default: the browser hides a closed popover. */
+.krate-sidebar {
+  position: fixed;
+  inset-block: 0;
+  inset-inline: 0 auto;
+  box-sizing: border-box;
+  width: min(var(--krate-sidebar-width, 256px), 85vw);
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
+  border: 0;
+  border-inline-end: 1px solid var(--krate-border, #e5e5e5);
+  background: var(--krate-bg-subtle, #fafafa);
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-sidebar:popover-open {
+  display: flex;
+}
+.krate-sidebar::backdrop {
+  background: var(--krate-backdrop, rgba(0, 0, 0, 0.45));
+}
+:root:has(.krate-sidebar:popover-open) {
+  overflow: hidden;
+}
+.krate-sidebar-header,
+.krate-sidebar-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 8px;
+}
+.krate-sidebar-footer {
+  border-top: 1px solid var(--krate-border, #e5e5e5);
+}
+.krate-sidebar-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+.krate-sidebar-group + .krate-sidebar-group {
+  margin-top: 16px;
+}
+.krate-sidebar-group-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--krate-radius-sm, 6px);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--krate-text-muted, #636363);
+}
+summary.krate-sidebar-group-label {
+  cursor: pointer;
+  list-style: none;
+}
+summary.krate-sidebar-group-label::-webkit-details-marker {
+  display: none;
+}
+.krate-sidebar-chevron {
+  transition: transform 0.15s;
+}
+.krate-sidebar-chevron:dir(rtl) {
+  transform: scaleX(-1);
+}
+details[open] > summary .krate-sidebar-chevron {
+  transform: rotate(90deg);
+}
+.krate-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.krate-sidebar-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--krate-radius-sm, 6px);
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.krate-sidebar-item:hover {
+  background: var(--krate-surface-hover, #e5e5e5);
+}
+/* The router sets both: its own page, and a page below the item. */
+.krate-sidebar-item[aria-current='page'],
+.krate-sidebar-item[data-krate-active='segment']:not([data-exact]) {
+  background: color-mix(in srgb, var(--krate-primary, #c2410c) 12%, transparent);
+  color: var(--krate-primary-text, #c2410c);
+  font-weight: 600;
+}
+.krate-sidebar-item:focus-visible,
+summary.krate-sidebar-group-label:focus-visible {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: -2px;
+}
+.krate-sidebar-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+.krate-sidebar-initial {
+  display: none;
+}
+.krate-sidebar-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.krate-sidebar-badge {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--krate-text-muted, #636363);
+}
+/* Two classes: the button's own display must not win. */
+.krate-sidebar-trigger .krate-sidebar-collapse {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .krate-sidebar {
+    display: flex;
+    position: sticky;
+    inset-block: 0 auto;
+    inset-inline: auto;
+    flex-shrink: 0;
+    width: var(--krate-sidebar-width, 256px);
+    height: 100vh;
+    height: 100svh;
+    transition: width 0.2s var(--krate-ease-out, ease);
+  }
+  .krate-sidebar-trigger .krate-sidebar-open {
+    display: none;
+  }
+  .krate-sidebar-trigger .krate-sidebar-collapse {
+    display: inline-flex;
+  }
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='offcanvas'] {
+    display: none;
+  }
+  /* Icons only. The text stays for screen readers. */
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='icon'] {
+    width: var(--krate-sidebar-icon-width, 56px);
+  }
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='icon'] .krate-sidebar-text,
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='icon'] .krate-sidebar-badge {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='icon'] .krate-sidebar-initial {
+    display: inline-flex;
+    text-transform: uppercase;
+  }
+  :root[data-krate-sidebar='closed'] .krate-sidebar[data-collapsible='icon'] .krate-sidebar-group-label {
+    justify-content: center;
+    min-height: 12px;
+  }
+}
+
+/* Browsers without popovers: the sidebar stands above the page. */
+@supports not selector(:popover-open) {
+  @media (max-width: 767.98px) {
+    .krate-sidebar-layout {
+      flex-direction: column;
+    }
+    .krate-sidebar {
+      display: flex;
+      position: static;
+      width: 100%;
+      height: auto;
+    }
+    .krate-sidebar-trigger .krate-sidebar-open {
+      display: none;
+    }
+  }
+}

@@ -1,0 +1,71 @@
+name: Release macOS builds
+run-name: macOS packages of release ${{ inputs.release }}
+
+# Builds the two macOS packages of a release, each on its own Mac.
+# scripts/release-macos.mjs starts this from release.yml, queues it again when
+# GitHub had no Mac, and cancels it once both packages are there, so a
+# cancelled run here is normal.
+#
+# Macs are scarce. One that is done while the other still waits for a runner
+# builds the other's package too.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The run of release.yml this is for
+        required: true
+      sha:
+        description: The commit of the release
+        required: true
+      version:
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple silicon
+            runner: macos-latest
+            package: core-darwin-arm64
+            other: core-darwin-x64
+          - label: macOS Intel
+            runner: macos-26-intel
+            package: core-darwin-x64
+            other: core-darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: ./.github/actions/platform-package
+        with:
+          package: ${{ matrix.package }}
+          version: ${{ inputs.version }}
+          suffix: --${{ matrix.package }}
+
+      - name: Look whether the other Mac has started
+        id: other
+        shell: bash
+        run: |
+          waiting=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '[.jobs[] | select(.status == "queued" or .conclusion == "cancelled")] | length')
+          echo "waiting=$waiting" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: ./.github/actions/platform-package
+        if: steps.other.outputs.waiting != '0'
+        with:
+          package: ${{ matrix.other }}
+          version: ${{ inputs.version }}
+          suffix: --${{ matrix.package }}
+          setup: "false"

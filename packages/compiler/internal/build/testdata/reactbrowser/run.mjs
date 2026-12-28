@@ -59,7 +59,7 @@ const server = http.createServer((req, res) => {
 
 // Generous so loaded CI runners (or Firefox/WebKit in containers) do not
 // time out on actionable elements; a missing element still fails the step.
-const actionTimeout = plan.actionTimeout || 10000;
+const actionTimeout = plan.actionTimeout || 60000;
 
 async function settle(page, ms) {
   await page.evaluate(
@@ -72,7 +72,7 @@ async function settle(page, ms) {
 }
 
 function waitVisible(page, sel) {
-  return page.waitForSelector(sel, { state: "visible", timeout: 15000 });
+  return page.waitForSelector(sel, { state: "visible", timeout: 60000 });
 }
 
 function describeStep(step) {
@@ -131,9 +131,9 @@ async function runStep(page, step) {
       return loc.evaluate((form) => form.reset(), undefined, opts);
     case "waitFor":
       if (step.text !== undefined) {
-        return page.getByText(step.text, { exact: false }).first().waitFor({ timeout: step.timeout || 5000 });
+        return page.getByText(step.text, { exact: false }).first().waitFor({ timeout: step.timeout || 60000 });
       }
-      return page.waitForSelector(step.sel, { timeout: step.timeout || 5000, state: step.state || "attached" });
+      return page.waitForSelector(step.sel, { timeout: step.timeout || 60000, state: step.state || "attached" });
     case "wait":
       return page.waitForTimeout(step.ms || 0);
     case "dispatch":
@@ -295,7 +295,7 @@ async function runSide(browser, fx, url) {
   let fatal = "";
   try {
     const target = /^https?:/.test(url) ? url : `http://127.0.0.1:${server.address().port}${url}`;
-    const resp = await page.goto(target, { waitUntil: "load", timeout: 20000 });
+    const resp = await page.goto(target, { waitUntil: "load", timeout: 120000 });
     if (!resp || resp.status() >= 400) throw new Error(`GET ${target}: ${resp ? resp.status() : "no response"}`);
     let loadError = "";
     if (fx.ready) {

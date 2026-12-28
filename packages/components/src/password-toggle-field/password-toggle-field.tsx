@@ -1,22 +1,15 @@
 import './password-toggle-field.css';
 import { createSignal } from '@krate/runtime';
+import type { NativeInputProps } from '../native';
 
-export interface PasswordToggleFieldProps {
-  placeholder?: string;
-  value?: string;
-  disabled?: boolean;
-  id?: string;
-  name?: string;
+/** Every attribute and event of `<input>` is accepted and put on the input. */
+export interface PasswordToggleFieldProps extends NativeInputProps {
   /** Render the show/hide button (default true). */
   showToggle?: boolean;
-  required?: boolean;
-  autoComplete?: string;
-  class?: string;
-  /** Alias of `class`. */
-  className?: string;
 }
 
 export function PasswordToggleField(props: PasswordToggleFieldProps) {
+  const { showToggle, class: cls, className, ...rest } = props;
   var [visible, setVisible] = createSignal(false);
 
   function toggle() {
@@ -24,19 +17,13 @@ export function PasswordToggleField(props: PasswordToggleFieldProps) {
   }
 
   return (
-    <div class={"krate-password-toggle-field" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}>
+    <div class={"krate-password-toggle-field" + (cls ? " " + cls : "") + (className ? " " + className : "")}>
       <input
+        {...rest}
         class="krate-password-toggle-input"
         type={visible() ? "text" : "password"}
-        placeholder={props.placeholder || ""}
-        value={props.value || ""}
-        disabled={props.disabled}
-        id={props.id || ""}
-        name={props.name || ""}
-        required={props.required}
-        autoComplete={props.autoComplete}
       />
-      {props.showToggle === false ? null : <button
+      {showToggle === false ? null : <button
         class="krate-password-toggle-button"
         type="button"
         onClick={toggle}

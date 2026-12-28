@@ -1,0 +1,7 @@
+.box { width: 90px; height: 90px; margin: 10px; border-radius: 12px; display: inline-block; }
+.box:nth-child(3n) { background: #3366cc; animation: turn 2s linear infinite; }
+.box:nth-child(3n + 1) { background: #cc6633; animation: slide 1.5s ease-in-out infinite alternate; }
+.box:nth-child(3n + 2) { background: #33aa66; animation: fade 1s linear infinite alternate; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes slide { to { transform: translateX(40px); } }
+@keyframes fade { to { opacity: 0.2; background: #aa33aa; } }

@@ -68,6 +68,7 @@ import {
   renderSegmentPage,
   type SegmentEntry,
   SEGMENT_KIND_OF_STATUS,
+  type ServerError,
   type SegmentKind,
   type SegmentMatch,
 } from "./handler-segments.js";
@@ -168,7 +169,8 @@ export interface KrateServerData {
   pages: HandlerPage[];
   regions: Record<string, RegionMeta[]>;
   /** Every page of the build with its render mode (for revalidatePath). */
-  allPages: Array<{ route: string; mode: "ssg" | "ssr" | "isr" | "streaming"; segDir?: string }>;
+  /** pattern: the dynamic route that listed a prerendered page. */
+  allPages: Array<{ route: string; mode: "ssg" | "ssr" | "isr" | "streaming"; segDir?: string; pattern?: string }>;
   /** Baked shells of the request-time pages, keyed by manifest route. */
   shells: Record<string, string>;
   /** Dynamic SSG templates; pattern is the output dir ("blog/[slug]"). */
@@ -624,12 +626,12 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     return null;
   }
 
-  const ssgRoutes = data.allPages.filter((p) => p.mode === "ssg").map((p) => p.route);
+  const ssgPages = data.allPages.filter((p) => p.mode === "ssg");
 
   /** A prerendered page that matches urlPath with a more specific route than the request-time page that did. */
   function ssgShadows(urlPath: string, page: HandlerPage | null): boolean {
     if (!page) return false;
-    return ssgRoutes.some((r) => compareRouteSpecificity(r, page.route) < 0 && matchRoutePattern(urlPath, r) !== null);
+    return ssgPages.some(({ route, pattern = route }) => (pattern === page.route || compareRouteSpecificity(pattern, page.route) < 0) && matchRoutePattern(urlPath, route) !== null);
   }
 
   const templates = [...data.templates].sort((a, b) => compareRouteSpecificity(a.pattern, b.pattern));
@@ -1114,6 +1116,10 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
 
     const shell = loadShell(route);
     if (shell && shell.ok) {
+      if (outOfOrder && !isISR) {
+        const streamed = await streamPage(rs, shell, page, route, params, query, headers);
+        if (streamed) return streamed;
+      }
       const result = await servePageRegions(rs, shell, page, route, params, query, headers, isISR, reval, outOfOrder);
       if (result) return result;
     }
@@ -1125,7 +1131,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
   }
 
   /** Renders a segment page that renders per request, with the status of its role. Null: the baked shell answers. */
-  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number): Promise<Response | null> {
+  async function renderSegmentPage404(rs: ReqState, m: SegmentMatch, status: number, error?: ServerError): Promise<Response | null> {
     const route = m.route || "";
     const page = data.pages.find((p) => p.route === route);
     const shell = loadShell(route);
@@ -1134,7 +1140,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     rs.res.set("Cache-Control", "no-store");
     rs.res.delete("Etag");
     rs.res.delete("Last-Modified");
-    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status);
+    return servePageRegions(rs, shell, page, route, m.params || {}, queryOf(rs), headerMap(rs), false, 0, false, status, undefined, error);
   }
 
   interface Frame {
@@ -1183,6 +1189,23 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     });
   }
 
+  /** Answers a failed render with status 500 and the error page `page`, or a plain one. */
+  async function failedRender(rs: ReqState, route: string, page: ErrorPage | null, message: string, stack: string, digest: string): Promise<Response> {
+    const error = newServerError(message, stack, digest || sha256Hex(message + "\n" + stack).slice(0, 10), false);
+    console.error(`[krate] Render error (${route}) [digest ${error.digest}]: ${message}`);
+    if (stack) console.error(stack);
+    rs.res.set("X-Krate-Error", "render");
+    rs.res.delete("X-Krate-Cache");
+    rs.res.set("Cache-Control", "no-store");
+    rs.res.set("Content-Type", "text/html; charset=utf-8");
+    if (page && page.match && page.match.route) {
+      const rendered = await renderSegmentPage404(rs, page.match, 500, error);
+      if (rendered) return rendered;
+    }
+    if (page && page.match) return finish(rs, 500, renderSegmentPage(page.html, page.match, error));
+    return finish(rs, 500, page ? page.html : PLAIN_500);
+  }
+
   async function servePageRegions(
     rs: ReqState,
     shellInfo: RegionShell,
@@ -1195,12 +1218,14 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     revalidate: number,
     outOfOrder: boolean,
     segmentStatus = 0,
+    rendered?: Array<Promise<Frame>>,
+    error?: ServerError,
   ): Promise<Response | null> {
     const shell = shellInfo.shell;
     // A segment page renders for the URL that missed, not for its own route.
-    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query };
+    const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query, error };
     const skipIds = !isISR && !segmentStatus ? keptLayoutSkipSet(shellInfo, headers["x-krate-keep-layouts"] || "") : undefined;
-    const pending = startRegionRenders(page, route, shellInfo, renderReq, skipIds);
+    const pending = rendered ?? startRegionRenders(page, route, shellInfo, renderReq, skipIds);
 
     if (outOfOrder && !isISR && canStreamOutOfOrder(shellInfo.all) && (!page.serverComponents || allSuspense(shellInfo.all))) {
       return streamSiblingRegions(rs, route, shell, shellInfo, pending);
@@ -1270,28 +1295,26 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       }
     }
 
-    // A segment page that failed, or asked for another answer, leaves the response to its baked shell.
-    if (segmentStatus && (renderErr || fatalErr || notFound || denied || redirect)) {
-      if (renderErr) console.error(`[krate] Segment page render error (${route}): ${renderErr}`);
-      return null;
+    if (segmentStatus) {
+      // Its layout sends the visitor elsewhere (to sign in).
+      if (redirect) {
+        rs.res.set("Cache-Control", "no-store");
+        return goRedirect(redirect, rs.path, rs.method, redirectCode, rs.res);
+      }
+      // A layout that fails on a not-found page is a failed request. An error
+      // page that fails leaves the answer to its baked shell.
+      const failure = fatalErr || renderErr;
+      if (failure && segmentStatus !== 500) return failedRender(rs, route, errorPage(rs.path, 500), failure, errStack, errDigest);
+      if (failure) console.error(`[krate] Segment page render error (${route}): ${failure}`);
+      if (failure || notFound || denied) return null;
     }
     // A segment error page makes any failed render answer with that page
     // instead of the baked body (build/serve.go failOnRenderErr).
     const routeRef = { segDir: page.segDir !== undefined ? page.segDir : "" };
     const segError = errorPage(rs.path, 500, routeRef);
     if (segError && segError.match && renderErr && !fatalErr && !notFound && !denied && !redirect) fatalErr = renderErr;
-    if (fatalErr) {
-      // A server component failed: there is no meaningful baked body, so answer 500.
-      const srvErr = newServerError(fatalErr, errStack, errDigest || sha256Hex(fatalErr + "\n" + errStack).slice(0, 10), false);
-      console.error(`[krate] Render error (${route}) [digest ${srvErr.digest}]: ${fatalErr}`);
-      if (errStack) console.error(errStack);
-      rs.res.set("X-Krate-Error", "render");
-      rs.res.delete("X-Krate-Cache");
-      rs.res.set("Cache-Control", "no-store");
-      rs.res.set("Content-Type", "text/html; charset=utf-8");
-      if (segError && segError.match) return finish(rs, 500, renderSegmentPage(segError.html, segError.match, srvErr));
-      return finish(rs, 500, segError ? segError.html : PLAIN_500);
-    }
+    // A server component failed: there is no meaningful baked body, so answer 500.
+    if (fatalErr) return failedRender(rs, route, segError, fatalErr, errStack, errDigest);
     if (notFound || denied || redirect) {
       if (redirect) return goRedirect(redirect, rs.path, rs.method, redirectCode, rs.res);
       if (denied) return accessDenied(rs, denied, routeRef);
@@ -1360,6 +1383,61 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       `[krate] <Head> inside the streamed region ${id} of ${route} reaches the document only through the region's script: ` +
         "crawlers that do not run scripts will not see it. Move it into the page component outside <Suspense>.",
     );
+  }
+
+  /**
+   * A page that is one page region and whose module streams its slow
+   * <Suspense> boundaries (__krateStream, which the Rust compiler's deploy
+   * adapter adds): the page goes out with their fallbacks, then each
+   * boundary's chunk as it finishes, then the page's scripts. Null when the
+   * page does not stream that way. A render that fails or answers
+   * otherwise (not found, redirect) is assembled as usual.
+   */
+  async function streamPage(
+    rs: ReqState,
+    shellInfo: RegionShell,
+    page: HandlerPage,
+    route: string,
+    params: Record<string, string>,
+    query: Record<string, string>,
+    headers: Record<string, string>,
+  ): Promise<Response | null> {
+    const mod = modules.pages && modules.pages[page.bundlePath || ""];
+    if (!mod || typeof mod.__krateStream !== "function") return null;
+    if (shellInfo.all.length !== 1 || shellInfo.all[0].id !== "page") return null;
+    const renderReq: RenderRequest = { route, url: route, method: "GET", headers, params, query };
+    const chunks: Array<Promise<string>> = [];
+    let frame: Frame;
+    try {
+      frame = (await core.renderPageStream(page as ManifestPage, "page", renderReq, (c) => chunks.push(c))) as Frame;
+    } catch (err: any) {
+      const message = (err && err.message) || String(err);
+      frame = { type: "error", id: "page", status: 500, error: message };
+    }
+    const failed = frame.type !== "region" || (frame.status || 200) !== 200 || frame.error || frame.notFound || frame.denied || frame.redirect || frame.errorCaught;
+    if (failed || chunks.length === 0) {
+      return servePageRegions(rs, shellInfo, page, route, params, query, headers, false, 0, false, 0, [Promise.resolve(frame)]);
+    }
+    let html = "";
+    spliceShell(shellInfo.shell, shellInfo.roots, new Map([["page", frame.html || ""]]), (c) => (html += c));
+    if (frame.title || frame.head) html = mergeHead(html, frame.title || "", frame.head || "");
+    const [prefix, tail] = splitBodyScripts(html);
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(enc.encode(prefix));
+        await Promise.all(
+          chunks.map(async (p) => {
+            const c = await p.catch(() => "");
+            if (c) controller.enqueue(enc.encode(c));
+          }),
+        );
+        controller.enqueue(enc.encode(tail));
+        controller.close();
+      },
+    });
+    if (rs.method === "HEAD") return new Response(null, { status: 200, headers: rs.res });
+    return new Response(body, { status: 200, headers: rs.res });
   }
 
   /** Sibling Suspense regions stream in completion order after the shell. */

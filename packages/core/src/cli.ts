@@ -36,37 +36,10 @@ function scaffold(args: string[]): Promise<void> {
 async function main() {
   const args = process.argv.slice(2);
 
-  if (args.length === 0) {
-    console.log('Usage: krate <command> [options]');
-    console.log('');
-    console.log('Commands:');
-    console.log('  build     Build project for production');
-    console.log('  dev       Start development server');
-    console.log('  serve     Build and serve for preview');
-    console.log('  types     Generate route/content TypeScript declarations');
-    console.log('  typecheck Generate types and run tsc');
-    console.log('  check     Run compiler-enforced quality gates (a11y/SEO/perf)');
-    console.log('  fix       Apply safe source fixes');
-    console.log('  migrate   Plan or apply a framework migration');
-    console.log('  inspect   Print the compiled site model');
-    console.log('  deploy    Build and write host adapter files');
-    console.log('  clean     Remove build output and caches');
-    console.log('  doctor    Print a diagnostic summary');
-    console.log('  config    Print the resolved configuration');
-    console.log('  go:init   Set up Go module helpers');
-    console.log('  plugin    Manage plugins (e.g. `krate plugin add <pkg>`)');
-    console.log('  init      Scaffold a new project (alias: create)');
-    console.log('  version   Show version');
-    console.log('  mcp       Run the MCP (Model Context Protocol) for model interactions');
-    process.exit(0);
-  }
-
   const cmd = args[0];
 
-  // Commands handled by the JS wrapper itself (cross-platform scaffolding) or
-  // that need no Go binary. Everything else is forwarded to the native binary so
-  // the two command lists cannot drift - a missing entry here was previously
-  // swallowing `krate types` and `krate check`.
+  // The wrapper owns `init` and `create` only. Everything else, no command at
+  // all included, goes to the compiler, whose help is the one list of commands.
   switch (cmd) {
     case 'init':
     case 'create':
@@ -83,19 +56,6 @@ async function main() {
       } catch (err: any) {
         console.error(err.message);
         process.exit(1);
-      }
-      break;
-    case '--help':
-    case '-h':
-    case 'help':
-      // Forward help so command-specific help and the canonical command list
-      // come from the native binary instead of drifting here.
-      try {
-        await execBinary(args, undefined, version);
-      } catch (err: any) {
-        // A signal stop is the expected way to end `krate dev`/`start`.
-        if (!err.signal) console.error(err.message);
-        exitLikeChild(err);
       }
       break;
     default:

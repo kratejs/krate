@@ -17,7 +17,7 @@ for usage.
 ## Status key
 
 - **Stable** - covered by the corpus and the cross-browser gate.
-- **Supported** - implemented and backed by the tests listed under Evidence, which run in CI; edge cases may still change before v1.
+- **Supported** - implemented and backed by the tests listed under Evidence, some of which ran in CI only up to 0.7.0-alpha.3, before the compiler moved to Rust; edge cases may still change before v1.
 - **Partial** - a documented subset works; unsupported patterns must produce a diagnostic.
 - **Planned** - not part of the supported surface yet.
 - **Untested** - Krate Native only: the code exists and builds for that OS, but no test has run there. The row's known limits say what has and has not been checked.
@@ -82,19 +82,22 @@ for usage.
 
 Krate Native is in [Labs](/docs/guides/labs/): its API, `app.json` fields and SDK can change between
 releases. It targets Linux (GTK 3 and WebKitGTK 4.1 through purego), macOS (WKWebView)
-and Windows (WebView2), on x64 and arm64. The CI `native` job runs the GUI tests on
-all of them and blocks the pull request. A cell says Supported when tests that drive
-a real window on that OS pass there, and Untested when none do or the relevant ones
-skip. Real hardware (cameras, suspend), screen readers, notarization and store
+and Windows (WebView2), on x64 and arm64. A cell says Supported when tests that drive
+a real window on that OS passed there, and Untested when none did or the relevant ones
+skipped. Those tests, and the CI native job the details mention, last ran in CI for
+0.7.0-alpha.3; Krate Native is being ported to Rust. Real hardware (cameras, suspend), screen readers, notarization and store
 submission are listed as limits in the details.
 
 | Surface | Linux | macOS | Windows | v1 target |
 |---|---|---|---|---|
+| Native: CPU renderer windows (preview) | Partial | Partial | Partial | Krate Native Labs |
+| Native: installed CPU renderer (preview) | Partial | Partial | Partial | Krate Native Labs |
 | Native: window and custom scheme | Supported | Partial | Supported | Krate Native v1 |
 | Native: streaming responses | Supported | Supported | Supported | Krate Native v1 |
 | Native: host calls, streams and signals | Supported | Supported | Supported | Krate Native v1 |
 | Native: Go host code | Supported | Supported | Supported | Krate Native v1 |
-| Native: TypeScript host code on QuickJS | Supported | Supported | Supported | Krate Native v1 |
+| Native: Rust host code | Supported | Supported | Supported | Krate Native v1 |
+| Native: TypeScript host code in the shell | Supported | Supported | Supported | Krate Native v1 |
 | Native: Node, Bun and Deno host children | Supported | Partial | Partial | Krate Native v1 |
 | Native: SDK data areas (kv, db, fs, net, os) | Supported | Partial | Partial | Krate Native v1 |
 | Native: SDK windows | Partial | Partial | Partial | Krate Native v1 |
@@ -125,11 +128,11 @@ submission are listed as limits in the details.
 | Native: opening files | Supported | Supported | Supported | Krate Native v1 |
 | Native: dropped file paths | Supported | Supported | Untested | Krate Native v1 |
 | Native: release as a single executable | Supported | Supported | Supported | Krate Native v1 |
-| Native: prebuilt shell for apps without Go | Supported | Partial | Partial | Krate Native v1 |
+| Native: prebuilt shell for apps without Go | Supported | Supported | Supported | Krate Native v1 |
 | Native: krate native doctor | Supported | Supported | Supported | Krate Native v1 |
 | Native: krate native test and the app driver | Supported | Supported | Supported | Krate Native v1 |
 | Native: migration guides and the worked Electron port | Supported | Supported | Supported | Krate Native v1 |
-| Native: plugins | Supported | Supported | Supported | Krate Native v1 |
+| Native: plugins | Planned | Planned | Planned | Krate Native v1 |
 | Native: packaging formats | Partial | Supported | Supported | Krate Native v1 |
 | Native: signing and notarization | Partial | Partial | Partial | Krate Native v1 |
 | Native: macOS universal apps | Supported | Untested | Supported | Krate Native round 4 |
@@ -144,7 +147,7 @@ submission are listed as limits in the details.
 | Native: launch at login | Supported | Supported | Supported | Krate Native round 3 |
 | Native: system theme | Supported | Supported | Supported | Krate Native round 3 |
 | Native: crash reports | Supported | Supported | Supported | Krate Native round 3 |
-| Native: size, start-up and memory budgets | Supported | Supported | Supported | Krate Native v1 |
+| Native: size, start-up and memory budgets | Planned | Planned | Planned | Krate Native v1 |
 | Native: custom title bars, drag regions and transparency | Supported | Untested | Untested | Krate Native v1 |
 | Native: Mica, Acrylic, vibrancy, caption overlay and traffic lights | n/a | Supported | Supported | Krate Native v1 |
 | Native: tabs, sheets, document state, share menu, dock, thumbnail buttons and jump lists | n/a | Supported | Supported | Krate Native v1 |
@@ -352,13 +355,13 @@ Evidence: `TestPrepareActionsBuildsManifestAndBundle`, `TestRewriteActionImports
 
 **Source:** Supported - **Islands:** n/a - **SSR:** Supported
 
-@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache, QuickJS and Node API data caches before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).
+@krate/runtime/cache provides revalidatePath, revalidateTag, unstable_cache and unstable_noStore; server fetch honors next.tags/next.revalidate/cache options; pages accept export const revalidate and export const dynamic. Revalidation is applied across the SSR renderer workers, Go region cache and the data caches of Node and Opon before an action or API route responds; static (SSG) targets are reported as skipped (KR8603).
 
 Known limits:
 
 - Caches are in memory per server process; multiple krate serve instances do not share them.
 - Static (SSG) pages cannot be revalidated at runtime; revalidatePath reports them as skipped.
-- Tags are recorded for data read during the page render; region renders and Go components do not record tags.
+- Tags are recorded for data read during the page render; region renders do not record tags.
 
 Diagnostics: `KR8601`, `KR8602`, `KR8603`
 
@@ -601,9 +604,9 @@ Evidence: `TestIslandSignalPropBridge`, `TestIslandSSREscapesTextProps`, `browse
 
 **Source:** n/a - **Islands:** Supported - **SSR:** n/a
 
-The island build warns below 10.20. The conformance jobs exercise the minimum, an intermediate version, and the workspace version.
+The island build warns below 10.20. CI runs compiled-package and client islands in Chromium on the minimum, an intermediate version, and the workspace version.
 
-Evidence: `ci:preact-conformance`
+Evidence: `ci:rust-preact`
 
 ### Browser differential corpus
 
@@ -615,7 +618,7 @@ Known limits:
 
 - Four P2 render-count/useId formatting differences remain documented in testdata/reactbrowser/divergences.json.
 
-Evidence: `TestReactBrowserDifferential`, `ci:browser-conformance`
+Evidence: `TestReactBrowserDifferential`, `ci:rust-browser`
 
 ### React 19 reference app
 
@@ -635,7 +638,7 @@ Known limits:
 
 - ISR, region and data caches are per instance on serverless targets; revalidatePath/revalidateTag only reach the instance that handled the request (reported under skipped). Pass an isrStore to createKrateHandler to share the page cache.
 - With middleware, Vercel and Netlify send every page request to the function, which serves prerendered HTML from the bundle (bundle size grows with static pages); assets keep going to the CDN. A public file without an extension is treated as a page there.
-- Legacy (req, res) API handlers, Go API routes, Go components, the API sidecar and community plugin serve hooks are not supported on serverless targets.
+- Legacy (req, res) API handlers, Go and Rust API routes, the API sidecar and community plugin serve hooks are not supported on serverless targets.
 - Cloudflare bundles fail at build time for Node built-ins outside nodejs_compat (fs, vm, net, child_process).
 
 Evidence: `TestServerlessNodeParity`, `TestVercelServerOutput`, `TestCloudflareServerOutput`, `TestServerBundleHasNoSecrets`, `TestPlatformDeploysKeepSegmentPages`
@@ -664,11 +667,38 @@ Diagnostics: `KR7150`, `KR7151`
 
 Evidence: `TestParityCorpus`, `TestTranspiledRegexesMatchRegexp2`, `TestAdversarialInputs`, `TestThemeCSSMatchesChromaPerMode`, `TestSSRCodeHighlightingE2E`, `ci:code highlighting size budget`
 
+### Native: CPU renderer windows (preview)
+
+**Linux:** Partial - **macOS:** Partial - **Windows:** Partial
+
+The opt-in native renderer draws a page in a CPU window and can run QuickJS page scripts alongside the TypeScript host. Each desktop needs its own window, input and accessibility checks. System webview results do not establish renderer support.
+
+Known limits:
+
+- Linux glibc x64 targets X11. Physical 1× and 2× Orca, XIM and portal tests are open in #175. XWayland, ARM64 and musl desktop operation remain unqualified.
+- macOS needs separate physical 1× and 2× VoiceOver runs on Intel (#173) and Apple silicon (#174).
+- Windows x64 needs physical display checks at 100%, 125%, 150% and 200%, IME, Narrator and device input (#172). Windows ARM64 is outside the tested matrix.
+
+Evidence: `fixture:crates/krate-native-shell/tests/app.mjs`, `fixture:crates/krate-native-shell/tests/windows-input.mjs`, `ci:Rust native renderer`
+
+### Native: installed CPU renderer (preview)
+
+**Linux:** Partial - **macOS:** Partial - **Windows:** Partial
+
+The platform package includes a separate krate-shell-native. An explicit native release fails with KR7323 when that program is missing. Omitting the renderer keeps the system webview as the default.
+
+Known limits:
+
+- Tarball builds and a standalone launch do not qualify a signed installer or update. Physical installer and signing checks are open on Windows x64 (#172), macOS Intel (#173), macOS Apple silicon (#174) and Linux glibc x64 X11 (#175).
+- The window smoke test requires an interactive Mac or an isolated X11 display. On other builders it checks release construction and the missing-shell diagnostic.
+
+Evidence: `fixture:scripts/smoke-native-renderer.mjs`, `fixture:scripts/fixtures/installed-note/src/pages/index.tsx`, `ci:Install smoke test`
+
 ### Native: window and custom scheme
 
 **Linux:** Supported - **macOS:** Partial - **Windows:** Supported
 
-The shell opens a window around the system webview (WebKitGTK 4.1 through purego on Linux, WKWebView on macOS, WebView2 on Windows) and serves the built UI from an in-process custom scheme with a content security policy. Navigation away from the app origin is blocked, paths cannot escape the asset directory, and browser mode serves the same app on a loopback port behind a session token.
+The shell opens a window around the system webview (WebKitGTK 4.1 on Linux, WKWebView on macOS, WebView2 on Windows) and serves the built UI from an in-process custom scheme with a content security policy. Navigation away from the app origin is blocked, paths cannot escape the asset directory, and browser mode serves the same app on a loopback port behind a session token.
 
 Known limits:
 
@@ -698,7 +728,7 @@ The page calls host functions by id over the scheme: unary calls, server streams
 
 Known limits:
 
-- The scheme package is pure Go and identical on every OS; its tests run on Linux, macOS and Windows in CI, and TestGUIShell sends calls, streams and signals from a real WKWebView and WebView2 to host code.
+- The protocol is the same code on every OS; its tests run on Linux, macOS and Windows in CI, and TestGUIShell sends calls, streams and signals from a real WKWebView and WebView2 to host code.
 
 Evidence: `TestInvoke`, `TestBatchFastResultArrivesBeforeSlow`, `TestErrorMapping`, `TestEveryIDIsRegisteredAndGated`
 
@@ -706,7 +736,7 @@ Evidence: `TestInvoke`, `TestBatchFastResultArrivesBeforeSlow`, `TestErrorMappin
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-Go host code (functions, streams and signals in .go files next to the pages) runs in a child process under krate native dev and krate native build, and is linked into the single executable in a release build. The child restarts after a crash and reconnects subscriptions.
+Go host code (functions, streams and signals in .go files next to the pages) runs in a child process of the shell, in development and in a release, whose one executable carries the program of the host. The child restarts after a crash and reconnects subscriptions.
 
 Known limits:
 
@@ -715,16 +745,29 @@ Known limits:
 
 Evidence: `TestChildLifecycle`, `fixture:examples/native-tasks`
 
-### Native: TypeScript host code on QuickJS
+### Native: Rust host code
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded QuickJS engine with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.
+Rust host code (functions, streams and signals in .rs files that the UI imports) runs in a child process of the shell, in development and in a release, whose one executable carries the program of the host. Crates come from the project's Cargo.toml, and the native API is krate::sdk.
 
 Known limits:
 
-- QuickJS is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.
-- macOS and Windows: the embedded QuickJS engine is pure Go and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI. A TypeScript-only release executable is not run there.
+- Needs cargo 1.88 or newer on the build machine (krate native doctor reports it). Another target needs its rustup target and a linker.
+- The type of a value whose Serialize is not derived, or that is of an unknown crate, is unknown in the editor (KR7262).
+
+Evidence: `fixture:scripts/rust-native-host.mjs`
+
+### Native: TypeScript host code in the shell
+
+**Linux:** Supported - **macOS:** Supported - **Windows:** Supported
+
+TypeScript host code (*.host.ts files and @host functions) is bundled to one script and runs in the embedded engine Opon with no external runtime. Stack traces map back to the TypeScript sources, a watchdog stops runaway synchronous code, and the globals follow the published runtime compatibility ledger.
+
+Known limits:
+
+- Opon is not Node: only the globals in the runtime compatibility ledger exist; code that needs more selects a node, bun or deno host.
+- macOS and Windows: the embedded engine is in the shell and its tests (calls, streams, the compatibility ledger, runaway recursion) run on both in CI.
 
 Evidence: `TestCalls`, `fixture:examples/native-tasks`
 
@@ -1138,27 +1181,26 @@ Evidence: `TestGUIFileDropFromARealDrag`, `TestNativeE2EFilesGUI`
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-krate native build --release links the shell, the UI, the host code and only the SDK areas the app uses into one executable per target (CGO_ENABLED=0, stripped, with a report of linked and left-out areas). Cross-compiling to the other OSes is covered; an executable built on its own OS runs in the CI native job on macOS and Windows.
+krate native build --release puts the UI and the host code into a copy of a shell that was compiled ahead: one executable per target, with a report of the permissions and areas the app uses. The build takes the smallest of four shells (with or without Opon and SQLite) and downloads the one of another platform, so it needs no toolchain; Go host code is cross-compiled by Go.
 
 Known limits:
 
-- TestNativeReleaseE2EGUI builds a release executable on macos-latest and windows-latest and drives it in a real window, and the release tests that need no window run there too. Cross-compiling to another OS is checked for the executable format only; such an executable is never launched.
-- Needs Go on the build machine; without it (native.release.compile auto) the build falls back to the prebuilt-shell layout.
+- CI builds a release executable on Linux, macOS and Windows, installs it from its package and runs it. An executable that was built for another OS is checked for its format only.
+- SDK areas are not left out one by one as in the Go version, which linked a shell for each app: the four shells are the choice.
 
 Evidence: `TestNativeReleaseDerivesPermissionsAndReport`, `TestNativeReleaseE2EGUI`
 
 ### Native: prebuilt shell for apps without Go
 
-**Linux:** Supported - **macOS:** Partial - **Windows:** Partial
+**Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-The @krate/core-&lt;platform&gt; packages carry krate-shell next to krate. krate native build then writes a runnable dist-native/&lt;os&gt;-&lt;arch&gt;/&lt;productName&gt; with app/ beside it for a TypeScript-only app, with no Go toolchain, and krate native package turns that into tar.gz, deb and the other formats. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, a build from a Krate checkout.
+The @krate/core-&lt;platform&gt; packages carry four shells next to krate: krate-shell with everything, and krate-shell-ts, krate-shell-db and krate-shell-lean without SQLite, Opon or both. krate native build writes a runnable dist-native/&lt;os&gt;-&lt;arch&gt;/&lt;productName&gt; with app/ beside it, and a release takes the smallest shell that has what the app uses. The shell is found in order: --shell, $KRATE_SHELL, next to the krate executable, and for another platform in its npm package.
 
 Known limits:
 
-- The Linux test uses a stand-in shell executable placed next to a copy of the test krate binary and a PATH with no go command; it proves the layout and packaging, not a launch.
-- The packages for all seven platforms are built by scripts/build-platform-packages.mjs and checked by pnpm check:release; the npm install of them (scripts/smoke-install.mjs) runs in the release workflow.
-- Alpine (musl): the @krate/core-linux-x64-musl shell is linked with musl's loader (/lib/ld-musl-x86_64.so.1) instead of glibc's, so it starts and `krate-shell --doctor` runs; the install smoke test checks this on node:alpine in CI. A window needs WebKitGTK 4.1 from the distribution, which was not run on Alpine.
-- macOS and Windows: the lookup order, layout and packaging tests run in CI on both with a stand-in shell, and the install smoke test installs the @krate/core-&lt;platform&gt; package on macos-latest and windows-latest and runs its krate-shell --doctor. A dist-native build with the prebuilt shell is not launched there.
+- Alpine (musl): the shells of @krate/core-linux-x64-musl are linked with the loader of musl. The install smoke test runs each with --doctor on node:alpine and builds a release there in browser mode; a window with WebKitGTK 4.1 of the distribution was opened by hand.
+- There is no package for Linux on arm64 with musl.
+- The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12).
 
 Evidence: `TestLocateNativeShellOrder`, `TestNativePrebuiltShellWithoutGo`
 
@@ -1170,7 +1212,7 @@ Reports the Go toolchain, the shell binary and its path, the system webview (Web
 
 Known limits:
 
-- The report logic is tested with injected probes (TestHealthyTypeScriptOnlyLinuxWithoutGo, TestGoRequiredForGoHostAndCompileAlways). The install smoke test runs krate-shell --doctor from the installed platform package on macos-latest and windows-latest. No test checks what the macOS and Windows probes report for a missing or too old webview.
+- The report logic is tested with a machine of the test. The install smoke test runs krate native doctor and krate-shell --doctor from the installed platform package on Linux, Alpine, macOS and Windows. No test checks what the macOS and Windows probes report for a missing or too old webview.
 
 Evidence: `TestHealthyTypeScriptOnlyLinuxWithoutGo`, `TestGoRequiredForGoHostAndCompileAlways`
 
@@ -1178,7 +1220,7 @@ Evidence: `TestHealthyTypeScriptOnlyLinuxWithoutGo`, `TestGoRequiredForGoHostAnd
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-krate native test builds the app like native dev, bundles the project's *.native.test.ts files with esbuild and runs them with node --test. The @krate/app/driver module launches the real shell (--dev) per test file with isolated data directories and drives pages over the dev control channel: evaluate, click, fill, press, text, waitFor, url, errors, calls of host functions and SDK ids, several windows and views, and injected tray, menu and shortcut events for app logic behind native events. Input is DOM-level; real operating-system input is out of scope.
+krate native test builds the app like native dev, bundles the project's *.native.test.ts files with Rolldown and runs them with node --test. The @krate/app/driver module launches the real shell (--dev) per test file with isolated data directories and drives pages over the dev control channel: evaluate, click, fill, press, text, waitFor, url, errors, calls of host functions and SDK ids, several windows and views, and injected tray, menu and shortcut events for app logic behind native events. Input is DOM-level; real operating-system input is out of scope.
 
 Known limits:
 
@@ -1205,16 +1247,13 @@ Evidence: `fixture:examples/native-from-electron/tests/port.native.test.ts`
 
 ### Native: plugins
 
-**Linux:** Supported - **macOS:** Supported - **Windows:** Supported
+**Linux:** Planned - **macOS:** Planned - **Windows:** Planned
 
-A plugin is a Go package plus a krate-plugin.json (name, Go import path, permissions with descriptions, ops, minimum Krate). native.plugins enables local directories, npm packages and Go modules; ops are callable as plugin/&lt;name&gt;.&lt;op&gt; (lowerCamel op names like the SDK ids, bound to Go names by capitalizing or an explicit go field) with generated codecs and a typed krate/plugin/&lt;name&gt; TypeScript module (calls, streams, signals). Plugins run inside the shell process with a context (lifecycle hooks, Dispatch, platform capabilities, data directory), cannot register ids outside their namespace, and their permissions (plugin:&lt;name&gt;.&lt;permission&gt;) are derived from the code, enforced per window, listed by krate native check and shaken per op in release builds. An app with plugins runs under a per-app shell built with go (cached by plugin set, sources and Krate version) in dev and in builds; krate native plugin init scaffolds one.
+Missing in this version. A native plugin of the Go version was a Go package that was linked into a shell built for the app. The shells are compiled ahead now, so an app that lists native.plugins stops with KR7256; the Go code of a plugin moves into Go host code of the app, with the same generated functions, streams and signals.
 
 Known limits:
 
-- The plugin runtime and the build are exercised on all three OSes: TestNativePluginGUI builds a per-app shell and checks a granted call in a real window (the full CI runs add -run Plugin on macos-latest and windows-latest), TestNativePluginAllowlist checks the allowlist, and the shell and plugin package tests check namespaces and the permission gate. The system-info example's own tests run on all three on full runs; its macOS CPU load (ps) and Windows (GetSystemTimes) readings are checked for shape, not for accuracy.
-- Plugins are trusted Go code in the shell process; the namespace and permissions limit what a page can reach through them, not what the plugin does.
-- Plugin ops are callable from pages; TypeScript host code reaches them only by id (__krateHost.call). A go: plugin needs network or a populated module cache for the first build.
-- Editing a local plugin's Go code restarts native dev instead of hot-reloading it.
+- The tests named here are those of the Go version.
 
 Evidence: `TestInstallEnforcesNamespace`, `TestInstallRegistersGatedOps`, `TestSignalGate`, `TestParseManifestErrors`, `TestPluginNamedImports`, `TestNativePluginGUI`
 
@@ -1244,13 +1283,13 @@ Known limits:
 - Unit tests replace the signing tools with stand-ins (command lines, ordering and secret redaction). The CI native job also signs for real with throwaway certificates (scripts/native-smoke.mjs): macOS ad hoc and with a self-signed identity in a temporary keychain (codesign --verify --deep --strict), Windows with a self-signed Authenticode certificate (signtool verify /pa), Linux packages with a generated gpg key (gpg --verify, and a tampered copy must fail). Ad hoc signing and the Windows test certificate ran green on macos-latest and windows-latest; the temporary-keychain identity, signtool verify /pa and the gpg step are new and their first CI run is pending.
 - Notarization needs an Apple Developer account and stays manual, as do Developer ID identities, certificates from a CA (EV or OV Authenticode), timestamps from a paid authority and hardware or cloud signing services.
 
-Evidence: `TestSignMacAppDeepSignsInnerFirst`, `ci:native-smoke-sign`
+Evidence: `TestSignMacAppDeepSignsInnerFirst`, `fixture:scripts/native-smoke.mjs`
 
 ### Native: macOS universal apps
 
 **Linux:** Supported - **macOS:** Untested - **Windows:** Supported
 
-krate native build --release --arch universal compiles darwin/arm64 and darwin/amd64 and package merges them in pure Go into one .app: the executable and every shared Mach-O file (Go host child, compiled Bun and Deno hosts, Node single executables) become fat binaries with FAT_MAGIC, one fat_arch per slice and 2^14 alignment. The update target is darwin-universal (zip, latest-darwin-universal.json), which the running app learns from a krate-dist.json marker. The Linux and Windows columns mean the merge runs there (a cross build from any OS).
+krate native build --release --arch universal compiles darwin/arm64 and darwin/amd64 and package merges them into one .app: the executable and every shared Mach-O file (Go host child, compiled Bun and Deno hosts, Node single executables) become fat binaries with FAT_MAGIC, one fat_arch per slice and 2^14 alignment. The update target is darwin-universal (zip, latest-darwin-universal.json), which the running app learns from a krate-dist.json marker. The Linux and Windows columns mean the merge runs there (a cross build from any OS).
 
 Known limits:
 
@@ -1395,7 +1434,7 @@ Evidence: `TestNativeE2ESystemGUI`
 
 **Linux:** Supported - **macOS:** Supported - **Windows:** Supported
 
-A Go panic or fatal error in the shell or the Go host is written to a JSON report under the app's log directory (runtime/debug.SetCrashOutput, collected on the next launch), and a crashed or killed webview process is reported as an event and a report; krate/crash.* lists, reads and deletes reports, and can reload a crashed view automatically (at most three times in 30 seconds). WebKitGTK web-process-terminated, WKWebView webViewWebContentProcessDidTerminate: and WebView2 ProcessFailed.
+The Rust shell records panics and collects pending crash logs from the Go host under the app's log directory, and a crashed or killed webview process is reported as an event and a report; krate/crash.* lists, reads and deletes reports, and can reload a crashed view automatically (at most three times in 30 seconds). WebKitGTK web-process-terminated, WKWebView webViewWebContentProcessDidTerminate: and WebView2 ProcessFailed.
 
 Known limits:
 
@@ -1407,15 +1446,13 @@ Evidence: `TestRealCrashBecomesAReport`, `TestIDsCannotEscapeTheDirectory`, `Tes
 
 ### Native: size, start-up and memory budgets
 
-**Linux:** Supported - **macOS:** Supported - **Windows:** Supported
+**Linux:** Planned - **macOS:** Planned - **Windows:** Planned
 
-packages/native/budgets.json limits the stripped shell, Go-only, TypeScript-only and example release executables (bytes), the cold start of the example in a real window (ms) and its resident memory (KB). Limits are the measured value plus 25 percent. linux-amd64, linux-arm64, darwin-arm64, windows-amd64 and windows-arm64 have entries; a platform with entries is enforced by the same measured-plus-headroom rule, one without only reports and prints a paste-ready BUDGET-RECORD block.
+Missing in this version: limits for the size, the cold start and the memory of apps that CI enforces, as packages/native/budgets.json did for the Go version. krate native profile --memory measures the memory of an app next to a blank page on every OS, and a release reports the sizes of its shells.
 
 Known limits:
 
-- linux-amd64 was measured on a developer machine; linux-arm64, darwin-arm64, windows-amd64 and windows-arm64 were recorded from one green CI run on the GitHub-hosted runners, so they describe those runners rather than typical user machines.
-- CI multiplies every cold-start limit by 3 (KRATE_BUDGET_SCALE): hosted runners vary a lot in start-up time. Memory limits are not scaled; only appMinusFloor private dirty entries fail the job; PSS moves with how shared pages are split and only warns.
-- darwin-amd64 (Intel Macs) has no hosted runner in the CI matrix and no entries, so it only reports.
+- The tests named here are those of the Go version.
 
 Evidence: `TestNativeBudgetSizes`, `TestNativeBudgetGUI`
 
@@ -1623,13 +1660,13 @@ Evidence: `TestBrowserEcosystemLibraries`, `fixture:packages/compiler/internal/b
 
 **Source:** Partial - **Islands:** n/a - **SSR:** n/a
 
-With ssr.apiRuntime set to "scriptc", krate build compiles the TypeScript routes that scriptc accepts (checked with scriptc coverage per route) from their original sources into one native server, and krate serve runs it behind the same secret, middleware, body limits and route budgets as the Node sidecar. Routes scriptc rejects, default exports and Node-only routes keep running on the embedded runtime or Node with a KR7238 warning (an error with ssr.scriptcStrict). The Go tests run the whole build and serve path against a stand-in scriptc; TestScriptcBuildAndServeReal runs it with the real scriptc (0.4.x) when KRATE_SCRIPTC=1.
+With ssr.apiRuntime set to "scriptc", krate build compiles the TypeScript routes that scriptc accepts (checked with scriptc coverage) from their sources into one native server, and krate start runs it behind the same middleware, body limits and route budgets as the Node sidecar. Routes scriptc rejects, default exports and routes that need Krate or Next.js modules run on Node with a KR7238 warning (an error with ssr.scriptcStrict). The tests build and serve with a stand-in for scriptc, and with the real one (0.6.0) when KRATE_TEST_SCRIPTC=1.
 
 Known limits:
 
-- Experimental and production only: krate dev runs every route on the embedded runtime, so a route can fall back only in krate build.
-- The compiled server has no request.cookies, request.nextUrl, request-store helpers (cookies(), headers(), draftMode()), revalidatePath, revalidateTag or after(), and a route cannot import @krate/* or next/* modules; the build detects these by name in the route and the local modules it imports and runs such a route on the embedded runtime with KR7238.
-- Needs scriptc (Node 24 or later) and clang or zig at build time, and the executable is built for the build machine's platform; routes scriptc rejects fall back instead of failing unless ssr.scriptcStrict is set.
+- Experimental and for production only: krate dev runs every route on Node, so a route can only fall back in krate build.
+- The compiled server has no request.cookies, request.nextUrl, cookies(), headers(), draftMode(), revalidatePath, revalidateTag or after(), and a route cannot import @krate/* or next/* modules; the build finds these by name in the route and the modules of the project it imports, and leaves the route on Node.
+- Needs scriptc (Node 24 or later) and clang or zig at build time, and the server is built for the platform of the build machine.
 
 Diagnostics: `KR7236`, `KR7238`
 
@@ -1639,9 +1676,10 @@ Evidence: `TestScriptcPartitionAndFallback`, `TestScriptcEntryUsesNamedImportsOn
 
 The compiler and runtime suites pin lowering, diagnostics, and runtime
 primitives. The browser corpus runs Chromium, Firefox, and WebKit against the
-same built output, including the React demo, shadcn-style dashboard, forms,
-islands, styles, and event interactions. The Preact jobs cover the minimum,
-intermediate, and workspace versions.
+same built output: islands, compiled packages, hydration, styles and routing.
+The Preact jobs cover the minimum, intermediate, and workspace versions.
+Evidence names starting with `Test` are tests of the Go compiler, which
+CI no longer runs.
 
 Corpus:
 

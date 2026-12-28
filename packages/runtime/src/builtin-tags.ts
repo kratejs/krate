@@ -9,6 +9,7 @@
 // so these client-side values never decide what the server writes.
 
 import { h } from "./dom.js";
+import { LINK_OPTIONS, linkMarks, linkRoute } from "./link.js";
 
 type Props = Record<string, unknown> & { children?: unknown };
 
@@ -29,9 +30,25 @@ function suspenseTag(props: Props): unknown {
   return props.children ?? null;
 }
 
+/**
+ * The anchor of a <Link>, marked as the server marks it: hydration must keep
+ * the server's address, and the router must know a link that first appears in
+ * the browser. Changing props stay live. What kind of link it is does not
+ * change with them; the router checks the address again on a click.
+ */
 function linkTag(props: Props): unknown {
-  const { children, prefetch: _prefetch, replace: _replace, scroll: _scroll, passHref: _passHref, ...rest } = props;
-  return h("a", rest, children);
+  const attrs: Props = {};
+  for (const key of Object.keys(props)) {
+    if (key === "children" || LINK_OPTIONS.includes(key)) continue;
+    const read = (): unknown => {
+      const value = props[key];
+      // h() adds the base path.
+      return key === "href" && typeof value === "string" && props.basePath !== false ? linkRoute(value) : value;
+    };
+    const live = Object.getOwnPropertyDescriptor(props, key)?.get && !/^(on|ref$)/.test(key);
+    attrs[key] = live ? read : read();
+  }
+  return h("a", Object.assign(attrs, linkMarks(props)), props.children);
 }
 
 // The typed tags keep the prop types of their global declarations.

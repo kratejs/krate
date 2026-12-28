@@ -1,0 +1,6 @@
+{
+  "note": [["Tab", "text"], ["End", "text"], ["x", "text"], ["Tab", "save"], ["Enter", "save"]],
+  "table": [["Tab", "first"], ["Tab", "second"], ["Shift+Tab", "first"]],
+  "error": [["Tab", "title"], ["Tab", "rename"], ["Enter", "title"], ["x", "title"]],
+  "modal": [["Tab", "open"], ["Enter", "cancel"], ["Tab", "discard"], ["Shift+Tab", "cancel"], ["Escape", "open"]]
+}

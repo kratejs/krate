@@ -1,0 +1,85 @@
+.krate-multi-select {
+  position: relative;
+  width: 100%;
+}
+.krate-multi-select-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 4px 6px;
+  border: 1px solid var(--krate-border, #e5e5e5);
+  border-radius: 6px;
+  background: var(--krate-bg, #ffffff);
+  cursor: text;
+}
+.krate-multi-select-box:hover {
+  border-color: var(--krate-text-muted, #737373);
+}
+.krate-multi-select-box:has(.krate-multi-select-input:focus-visible) {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: 2px;
+}
+.krate-multi-select-box:has(.krate-multi-select-input[aria-invalid='true']) {
+  border-color: var(--krate-danger, #ef4444);
+}
+.krate-multi-select[data-disabled] {
+  opacity: 0.5;
+}
+.krate-multi-select-tags {
+  display: contents;
+  list-style: none;
+}
+.krate-multi-select-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding-inline-start: 8px;
+  border-radius: 4px;
+  background: var(--krate-surface-hover, #e5e5e5);
+  color: var(--krate-text, #0a0a0a);
+  font-size: 0.8rem;
+}
+.krate-multi-select-tag > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.krate-multi-select-remove {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--krate-text-muted, #636363);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.krate-multi-select-remove:hover {
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-multi-select-remove:focus {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: -2px;
+}
+.krate-multi-select-input {
+  flex: 1;
+  min-width: 80px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+  font: inherit;
+  font-size: 0.875rem;
+}
+.krate-multi-select-input::placeholder {
+  color: var(--krate-text-muted, #737373);
+}

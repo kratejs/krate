@@ -1,0 +1,49 @@
+[package]
+name = "krate-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+krate-diag.workspace = true
+base64 = "0.23"
+brotli = "9"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+http-body = "1"
+bytes = "1"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "server-graceful", "client-legacy", "http1"] }
+krate-config.workspace = true
+krate-webapi.workspace = true
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
+ml-kem = { version = "0.3.8", features = ["zeroize"] }
+opon = { workspace = true, features = ["intl", "jit", "loader"] }
+regex = "1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+url = "2"
+webpki-roots = "1"
+x-wing = { version = "0.1.1", features = ["getrandom", "zeroize"] }
+zeroize = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "signal", "process", "fs", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+krate-build.workspace = true
+krate-dev.workspace = true
+krate-bundler.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+

@@ -1,0 +1,1 @@
+{"steps":[{"op":"click","sel":"#a"},{"op":"press","key":"r"},{"op":"press","key":"v"},{"op":"press","key":"r"},{"op":"press","key":"v"},{"op":"click","sel":"#remove"}]}

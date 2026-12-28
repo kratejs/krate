@@ -1,0 +1,2 @@
+Plain text is escaped & kept <as is>.
+	Tabs stay.

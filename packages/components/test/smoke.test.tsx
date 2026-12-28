@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { Link } from '@krate/runtime';
 import { Card } from '../src/card/card';
 import { Input } from '../src/input/input';
 import { Textarea } from '../src/textarea/textarea';
@@ -9,6 +10,9 @@ import { Avatar } from '../src/avatar/avatar';
 import { Progress } from '../src/progress/progress';
 import { VisuallyHidden } from '../src/visually-hidden/visually-hidden';
 import { LinkCard } from '../src/link-card/link-card';
+
+// The compiler provides <Link> as a global.
+Object.assign(globalThis, { Link });
 
 // Smoke tests: each component renders to a real DOM node with its base class.
 describe('component smoke', () => {

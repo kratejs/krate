@@ -15,16 +15,40 @@ one; this page covers what a production server needs.
 
 | | `krate deploy --target node` | `krate deploy --target docker` | `krate start` |
 |---|---|---|---|
-| What runs | one Node process (`server.mjs`) | `krate start` in a container | the Go host plus sidecars |
+| What runs | one Node process (`server.mjs`) | `krate start` in a container | the server, plus Node when something needs it |
 | Needs the `krate` binary on the host | no | no (it is in the image) | yes |
-| JS API routes | in the Node process | Node sidecar (or embedded QuickJS) | Node sidecar (or embedded QuickJS) |
-| Go API routes and Go components | not supported | yes | yes |
+| JS API routes, middleware, pages per request | in the Node process | Node next to the server, or [inside it](#without-node) | Node next to the server, or [inside it](#without-node) |
+| Go API routes | not supported | yes | yes |
+| [Rust API routes](/docs/features/rust-api-routes/) | not supported | yes | yes |
 | Output | `dist/` with a self-contained `dist/.krate/server/` | `Dockerfile` | `dist/` plus `.krate/` and `node_modules` |
 
 If you use only TypeScript/JavaScript server code, `--target node` is Krate's
 equivalent of Next's `.next/standalone`: a directory you copy to the server and
-start with `node`. Use `--target docker` when you use Go API routes or Go
-components, or want the image built for you.
+start with `node`. Use `--target docker` when you use Go or Rust API routes or want the image built for you.
+
+## Without Node
+
+`krate start` can run the site's JavaScript in its own process, on Krate's engine Opon.
+The machine then needs the `krate` binary and the output of the build, and no Node, Bun or
+Deno, nor `node_modules`:
+
+```typescript
+// krate.config.ts
+export default defineConfig({
+  ssr: { apiRuntime: "opon", middlewareRuntime: "opon", ssrRuntime: "opon" },
+});
+```
+
+The build tells you about code that needs Node. With `export const runtime = "nodejs"` in
+such a file, `krate start` starts Node for it, which then has to be there, with
+`node_modules`. [API routes](/docs/features/api-routes/#running-routes-inside-the-server-opon)
+says what the engine has, how it differs from Node, and what its limits are. The process
+uses more memory than the server alone, as each engine has a heap of its own; set
+`KRATE_JS_ENGINES` and `KRATE_JS_MEMORY_MB` in a small container.
+
+This is about `krate start`, `krate serve` and `krate dev`. The portable server of
+`krate deploy` (`server.mjs`, for hosts without the binary) is a Node program and stays one,
+whatever these settings say.
 
 ## The standalone server directory
 
@@ -253,38 +277,20 @@ repository root).
 
 | Process | Started when | Count |
 |---|---|---|
-| Go host (HTTP server, static files, routing, embedded QuickJS API routes and middleware) | always | 1 |
-| Node SSR renderer | a page or region renders at request time with JS | 1, or `ssr.rendererWorkers` (node cluster) |
-| Node API/action sidecar | an API route is Node-only (imports a native addon or a built-in, uses a global such as `Buffer` the embedded runtime lacks, or exports `runtime = "nodejs"`), `ssr.apiRuntime` is `node`/`bun`/`deno`, the project has server actions, or it has an [instrumentation](#instrumentation) file | 1 process; with `ssr.nodeWorkers` above 1 (default `1`), a supervisor and that many workers |
-| Go API sidecar | the project has Go API routes | 1, over a Unix socket |
+| the server (HTTP, static files, routing), with the engines of code set to `"opon"` | always | 1 |
+| Node (or Bun, Deno), for pages rendered per request, API routes, middleware and actions | something is built for it: the settings `ssr.ssrRuntime`, `ssr.apiRuntime` and `ssr.middlewareRuntime` leave it to Node, or a file exports `runtime = "nodejs"` | 1, or the largest of `ssr.rendererWorkers`, `ssr.nodeWorkers` and `ssr.apiWorkers` (node cluster) |
+| Go API sidecar | the project has Go API routes | 1, over a Unix socket or loopback TCP |
+| Rust API host | the project has Rust API routes | 1, over a Unix socket or loopback TCP |
 
-Only the host listens on a public port. The sidecars listen on `127.0.0.1` on
-ports derived from it (`port + 1` for the API sidecar, `port + 10` for the
-renderer; `ssr.rendererPort` pins the renderer). When that port is taken, or
-lies in the OS ephemeral port range (where outgoing connections could take it
-before the sidecar binds), a free port below that range is used instead, so two
-instances on one machine do not collide. `krate dev` skips the derived ports and always
-takes a free port below that range. Sidecars are restarted with a growing
-delay if they crash, and they exit with the host.
+Only the host listens on a public port. The JavaScript sidecar binds to
+`127.0.0.1:0` and reports the port the OS assigned. The supervisor restarts
+a crashed sidecar with an increasing delay.
 
 ### Memory
 
-The Node processes are sized to stay flat under load:
-
-- The API sidecar is one process unless `ssr.nodeWorkers` asks for more. Each
-  worker would hold its own copy of the routes, their packages and their
-  connection pools.
-- In a production build, the page server bundles and the Node API route
-  bundles import the app modules they share from chunks
-  (`.krate/server-bundles/_chunks/`, `.krate/api-node/_chunks/`), so each
-  process loads a shared module once and every page or route sees the same
-  instance of it (one database pool, one module-level cache), as in Next.js.
-  `krate dev` keeps self-contained bundles so a rebuild touches one file.
-- The in-memory render and data caches are bounded by memory as well as by
-  entries: `ssr.cacheMemory` (64 MB per process by default).
-- In a container with a memory limit, each Node process starts with a V8 heap
-  limit derived from it (`ssr.nodeHeapLimit`), so garbage is collected before
-  the container is killed. Without a limit V8's default stands.
+Each Node worker has its own modules, caches and connection pools. Account
+for these copies when increasing the worker count. The Rust server limits
+its ISR page cache to 64 MiB by default. Change `ssr.cacheMemory` to adjust it.
 
 The node target is a single Node process: pages, API routes, actions and
 middleware all run in it, with no cluster. Run several instances (a systemd
@@ -382,7 +388,7 @@ is not set; `krate migrate nextjs` folds `=== "nodejs"` to `true` and `=== "edge
 ## Signals, shutdown and health
 
 - **Shutdown.** `SIGTERM` and `SIGINT` (and `SIGHUP` on `krate start`) stop accepting connections, let in-flight
-  requests finish for `server.shutdownTimeout` seconds (default 15), then exit
+  requests finish for `server.shutdownTimeout` seconds (10 by default for `krate start`, 15 for `server.mjs`), then exit
   `0` (`krate start` also stops its sidecars first). The npm `krate` launcher
   forwards these signals to the native binary. A second signal exits
   immediately. This holds for `krate start` and for `server.mjs`.
@@ -437,7 +443,7 @@ ExecStart=/usr/bin/node dist/.krate/server/server.mjs
 Environment=NODE_ENV=production PORT=3000 HOST=127.0.0.1
 EnvironmentFile=/etc/myapp.env
 Restart=on-failure
-# server.shutdownTimeout (15 s) plus a margin: systemd sends SIGTERM first.
+# server.shutdownTimeout (10 s for krate start) plus a margin: systemd sends SIGTERM first.
 TimeoutStopSec=25
 
 [Install]

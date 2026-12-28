@@ -34,11 +34,13 @@ export default defineConfig({
 
 - **`llms.txt`** - a Markdown index: the site title and description, then a
   bullet per page grouped by section (page title, URL, and description).
-- **`llms-full.txt`** - the same header followed by every page's raw content.
+- **`llms-full.txt`** - the same header followed by every page's Markdown.
 
 `baseUrl`, `title`, and `description` fall back to `site.url`, `site.name`, and
 `site.description` (or the deprecated `seo.*` aliases, and the docs plugin's
-options) when omitted. Set `full: false` to skip `llms-full.txt`. Draft pages are excluded.
+options) when omitted. Set `full: false` to skip `llms-full.txt`. Drafts and pages behind
+`auth.protect` are left out. Each docs page is also available as Markdown on its
+own, see [Markdown pages](/docs/guides/customizing-docs/#markdown-pages).
 
 ## Krate's own docs
 

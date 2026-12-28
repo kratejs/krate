@@ -1,0 +1,149 @@
+{
+ "crates/krate-frontend/tests/fixtures/graph/walk/entries/broken_import.ts": [
+  {
+   "edges": [
+    [
+     "../src/broken",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/broken.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/entries/broken_import.ts"
+  },
+  {
+   "error": "parse",
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/broken.ts"
+  }
+ ],
+ "crates/krate-frontend/tests/fixtures/graph/walk/entries/main.tsx": [
+  {
+   "edges": [
+    [
+     "../src/a",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+    ],
+    [
+     "../src/side.css",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/side.css"
+    ],
+    [
+     "../src/data.txt?raw",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/data.txt"
+    ],
+    [
+     "../src/data.json",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/data.json"
+    ],
+    [
+     "@lib/helper",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/lib/helper.ts"
+    ],
+    [
+     "./missing",
+     ""
+    ],
+    [
+     "not-installed-pkg",
+     ""
+    ],
+    [
+     "../src/reexported",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/reexported.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/entries/main.tsx"
+  },
+  {
+   "edges": [
+    [
+     "./b",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/b.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+  },
+  {
+   "edges": [
+    [
+     "./a",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+    ],
+    [
+     "./c.js",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/c.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/b.ts"
+  },
+  {
+   "edges": null,
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/c.ts"
+  },
+  {
+   "leaf": true,
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/side.css"
+  },
+  {
+   "leaf": true,
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/data.json"
+  },
+  {
+   "edges": [
+    [
+     "../c",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/c.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/lib/helper.ts"
+  },
+  {
+   "edges": [
+    [
+     "./a",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/reexported.ts"
+  }
+ ],
+ "crates/krate-frontend/tests/fixtures/graph/walk/entries/second.ts": [
+  {
+   "edges": [
+    [
+     "../src/b",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/b.ts"
+    ],
+    [
+     "../src/a",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/entries/second.ts"
+  },
+  {
+   "edges": [
+    [
+     "./a",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+    ],
+    [
+     "./c.js",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/c.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/b.ts"
+  },
+  {
+   "edges": [
+    [
+     "./b",
+     "crates/krate-frontend/tests/fixtures/graph/walk/src/b.ts"
+    ]
+   ],
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/a.ts"
+  },
+  {
+   "edges": null,
+   "path": "crates/krate-frontend/tests/fixtures/graph/walk/src/c.ts"
+  }
+ ]
+}

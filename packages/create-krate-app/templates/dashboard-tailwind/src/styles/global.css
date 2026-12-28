@@ -1,0 +1,39 @@
+@import "tailwindcss";
+/* The app's own classes. Utilities win over them. */
+@import "./app.css" layer(components);
+
+/* Utilities for the colours of @krate/components: bg-primary, text-muted,
+   border-line, bg-surface. They follow the theme. */
+@theme inline {
+  --color-primary: var(--krate-primary);
+  --color-ink: var(--krate-text);
+  --color-muted: var(--krate-text-muted);
+  --color-line: var(--krate-border);
+  --color-surface: var(--krate-surface);
+  --color-card: var(--krate-card-bg);
+}
+
+/* dark: follows the theme toggle. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* One accent colour changes every component; see
+   https://krate.js.org/docs/guides/theming/ for the other variables. */
+:root {
+  --krate-primary: #4f46e5;
+  --chart: #4f46e5;
+}
+
+:root[data-theme="dark"] {
+  --krate-primary-text: #a5b4fc;
+  --krate-focus-ring: #818cf8;
+  --chart: #818cf8;
+}
+
+@layer base {
+  body {
+    background: var(--krate-bg);
+    color: var(--krate-text);
+    font-family: var(--krate-font);
+    -webkit-font-smoothing: antialiased;
+  }
+}

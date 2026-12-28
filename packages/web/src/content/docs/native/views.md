@@ -88,6 +88,11 @@ split("horizontal", pane("main"), split("vertical", pane(a), pane(b), 0.6), 0.5)
 - `setLayout` must name **every** view of the window exactly once, with ratios in
   [0, 1) (zero is one half) and at most 16 nested splits. It fails with
   `bad_args` otherwise and changes nothing. The pages do not reload.
+- `addView`, `view.remove()` and `setLayout` answer when the app's pages in the window
+  have their new size: `innerWidth` is right as soon as the call returns. The same
+  holds when a new view shows up in `views()`, and for the `added` and `removed` events.
+  A page that hangs is waited for no longer than a second. Remote pages and hidden
+  windows are not waited for.
 - `addView` and `view.remove()` edit the layout for you: adding replaces the pane
   of `beside` by a split of it and the new view; removing replaces the removed
   pane's split by its sibling.
@@ -116,8 +121,7 @@ split("horizontal", pane("main"), split("vertical", pane(a), pane(b), 0.6), 0.5)
   [release](#memory).
 
 The layout arithmetic (tree to rectangles, divider hit-testing, drag to ratio,
-minimum sizes) is plain Go in `platform/caps/layout.go` with unit tests that run on
-every OS; the Windows implementation uses it directly to place its controllers,
+minimum sizes) is shared code with unit tests that run on every OS; the Windows implementation uses it directly to place its controllers,
 and the Linux and macOS ones use it to edit the tree and validate layouts while
 GTK's `GtkPaned` and AppKit's `NSSplitView` draw the dividers. A split with a fixed
 pane is a `GtkBox` on Linux and a plain view with Auto Layout constraints on macOS.

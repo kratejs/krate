@@ -72,3 +72,21 @@
 }
 
 .krate-alert-dialog-content { display: flex; flex-direction: column; gap: 8px; }
+
+/* confirm() */
+.krate-alert-dialog-content::backdrop {
+  background: transparent;
+}
+.krate-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.krate-alert-dialog-action[data-destructive] {
+  background: var(--krate-danger, #dc2626);
+  color: #fff;
+}
+.krate-alert-dialog-action[data-destructive]:hover {
+  background: var(--krate-danger-hover, #b91c1c);
+}

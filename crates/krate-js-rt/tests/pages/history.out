@@ -1,0 +1,9 @@
+manual
+2 /one?x=1#part {"n":2}
+asked {"n":2}
+pop {"n":1} /one?x=1 {"n":1}
+hash #part 
+pop {"n":0} /page.html {"n":0}
+pop {"n":1} /one?x=1 {"n":1}
+2 /two null
+pop {"n":0} /page.html {"n":0}

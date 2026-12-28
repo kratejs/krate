@@ -1,0 +1,348 @@
+package annotator
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/csssignals"
+	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
+)
+
+// Temporary dump of the CSS signal analysis for the Rust port (copied in by
+// crates/krate-css/scripts/regen-signals.sh and removed again).
+
+func zzSignalFiles(root string, filter bool) []string {
+	var files []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "node_modules", ".krate", "dist", ".git":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch filepath.Ext(p) {
+		case ".tsx", ".jsx":
+		default:
+			return nil
+		}
+		if filter {
+			src, err := os.ReadFile(p)
+			if err != nil || !strings.Contains(string(src), "createCSS") {
+				return nil
+			}
+		}
+		files = append(files, p)
+		return nil
+	})
+	return files
+}
+
+func zzStrs(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+func zzScope(s *csssignals.Scope, token string) map[string]any {
+	r := s.Role
+	var derived [][]any
+	for _, opt := range s.Options {
+		derived = append(derived, []any{opt, s.RadioClass(opt), s.CheckboxClass(opt), s.TriggerClass(opt),
+			s.TriggerAltClass(opt), s.PanelWrapperClass(opt, false), s.PanelWrapperClass(opt, true),
+			s.ControlName(token, opt), s.ControlID(token, opt), s.PanelID(token, opt), s.IsDisabled(opt)})
+	}
+	var vars any
+	if s.Vars != nil {
+		vars = s.Vars
+	}
+	tree := map[string]string{}
+	for k, v := range s.Tree {
+		tree[k] = v
+	}
+	return map[string]any{
+		"kind": int(s.Kind), "var": s.Var, "setter": s.Setter, "initial": s.Initial,
+		"options": zzStrs(s.Options), "ns": s.NS, "index": s.Index, "class": s.Class,
+		"role": map[string]any{"name": r.Name, "container": r.Container, "trigger": r.Trigger, "item": r.Item,
+			"panel": r.Panel, "control": r.Control, "orientation": r.Orientation, "haspopup": r.Haspopup,
+			"modal": r.Modal, "anchored": r.Anchored, "syncSelected": r.SyncSelected,
+			"syncExpanded": r.SyncExpanded, "needsRuntime": r.NeedsRuntime()},
+		"label": s.Label, "formName": s.FormName, "disabled": zzStrs(s.Disabled), "anchor": s.Anchor,
+		"transition": s.Transition, "sentinel": s.Sentinel, "numMin": s.NumMin, "numMax": s.NumMax,
+		"numStep": s.NumStep, "levels": s.Levels, "tree": tree, "root": s.Root, "vars": vars,
+		"liveText": s.LiveText, "isChoiceLike": s.IsChoiceLike(), "scopeClass": s.ScopeClass(),
+		"toggle": []string{s.CheckboxClass(""), s.TriggerClass(""), s.TriggerAltClass("")},
+		"derived": derived,
+	}
+}
+
+func zzTerms(c *csssignals.Condition) []any {
+	terms := []any{}
+	for _, t := range c.Terms {
+		var term []string
+		for _, at := range t {
+			neg := "0"
+			if at.Negated {
+				neg = "1"
+			}
+			term = append(term, at.Scope.Var+"|"+at.Option+"|"+neg)
+		}
+		terms = append(terms, term)
+	}
+	return terms
+}
+
+func zzCond(c *csssignals.Condition) map[string]any {
+	var scopes []string
+	for _, s := range c.Scopes {
+		scopes = append(scopes, s.Var)
+	}
+	owner := ""
+	if o := c.OwningScope(); o != nil {
+		owner = o.Var
+	}
+	return map[string]any{"class": c.Class, "exprIdx": c.ExprIdx, "scopes": zzStrs(scopes),
+		"terms": zzTerms(c), "owner": owner, "panelRole": c.PanelRole(), "stackNode": c.StackNode()}
+}
+
+func zzConds(cs []*csssignals.Condition) []any {
+	out := []any{}
+	for _, c := range cs {
+		out = append(out, zzCond(c))
+	}
+	return out
+}
+
+// zzWalk mirrors a builder walk of the returned JSX: every element is
+// matched as a trigger and a panel, and every expression child as text.
+func zzWalk(a *csssignals.Analyzer, e ast.Expr, out *[]any) {
+	switch x := e.(type) {
+	case *ast.JSXElement:
+		if x == nil || x.Opening == nil {
+			return
+		}
+		rec := map[string]any{"el": x.Opening.Name}
+		if c, ok := a.ParsePanel(x); ok {
+			rec["parsed"] = zzTerms(c)
+		}
+		if t, ok := a.MatchTrigger(x); ok {
+			rec["trigger"] = []any{t.Scope.Var, t.Option, t.StackAction}
+		}
+		if p, ok := a.MatchPanel(x); ok {
+			rec["panel"] = p.Cond.Class
+		}
+		*out = append(*out, rec)
+		zzWalkChildren(a, x.Children, out)
+	case *ast.JSXFragment:
+		zzWalkChildren(a, x.Children, out)
+	case *ast.ConditionalExpr:
+		zzWalk(a, x.Consequent, out)
+		zzWalk(a, x.Alternate, out)
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case "&&", "||", "??":
+			zzWalk(a, x.Left, out)
+			zzWalk(a, x.Right, out)
+		}
+	case *ast.CallExpr:
+		for _, arg := range x.Args {
+			if fn, ok := arg.(*ast.ArrowFn); ok && len(fn.Body) == 1 {
+				if ret, ok := fn.Body[0].(*ast.ReturnStmt); ok && ret.Value != nil {
+					zzWalk(a, ret.Value, out)
+				}
+			}
+		}
+	case *ast.TypeAssertion:
+		zzWalk(a, x.Expr, out)
+	}
+}
+
+func zzWalkChildren(a *csssignals.Analyzer, children []ast.JSXChild, out *[]any) {
+	for _, c := range children {
+		switch ch := c.(type) {
+		case *ast.JSXElementChild:
+			zzWalk(a, ch.Element, out)
+		case *ast.JSXFragmentChild:
+			zzWalk(a, ch.Fragment, out)
+		case *ast.JSXExprContainer:
+			rec := map[string]any{"text": nil}
+			if s, ok := a.MatchText(ch.Expression); ok {
+				rec["text"] = s.Var
+			}
+			*out = append(*out, rec)
+			zzWalk(a, ch.Expression, out)
+		}
+	}
+}
+
+type zzPartsSpec struct {
+	Options []string `json:"options"`
+	Initial string   `json:"initial"`
+	NS      string   `json:"ns"`
+}
+
+func zzAnalyzeFile(t *testing.T, base, abs string, parts map[string]zzPartsSpec, out map[string]any) string {
+	rel, _ := filepath.Rel(base, abs)
+	rel = filepath.ToSlash(rel)
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, errs := tsstrip.Parse(abs, string(data), tsstrip.Options{})
+	if len(errs) > 0 || prog == nil {
+		out[rel] = map[string]any{"parseError": true}
+		return rel
+	}
+	classes := map[string]bool{}
+	for _, stmt := range prog.Body {
+		switch s := stmt.(type) {
+		case *ast.ClassDecl:
+			classes[s.Name] = true
+		case *ast.ExportStmt:
+			if c, ok := s.Declaration.(*ast.ClassDecl); ok {
+				classes[c.Name] = true
+			}
+		}
+	}
+	fns := map[string]*ast.FnDecl{}
+	collectFunctionsWithSource(prog.Body, fns, nil, nil, "", "")
+	collectMemberComponents(prog.Body, fns)
+	var keys []string
+	for k, fn := range fns {
+		if classes[fn.Name] {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out[rel] = map[string]any{"components": zzStrs(keys)}
+
+	seq := map[string]int{}
+	indexFn := func(component, variable string) int {
+		k := component + "\x00" + variable
+		if n, ok := seq[k]; ok {
+			return n*n*1999 + n
+		}
+		n := len(seq)
+		seq[k] = n
+		return n*n*1999 + n
+	}
+	for _, key := range keys {
+		fn := fns[key]
+		spec, hasSpec := parts[rel+"#"+key]
+		var a *csssignals.Analyzer
+		if hasSpec && spec.Options != nil {
+			a = csssignals.AnalyzePartsIn(spec.NS, fn.Name, fn.Body, indexFn, spec.Options, spec.Initial)
+		} else {
+			a = csssignals.AnalyzeIn(spec.NS, fn.Name, fn.Body, indexFn)
+		}
+		rec := map[string]any{"fnName": fn.Name, "haveAny": a.HaveAny(), "ok": a.OK(),
+			"errors": zzStrs(a.Errors()), "needsAria": a.NeedsARIA()}
+		if !a.HaveAny() {
+			out[rel+"#"+key] = rec
+			continue
+		}
+		token := csssignals.SanitizeToken(key)
+		var scopes []any
+		for _, s := range a.Scopes() {
+			scopes = append(scopes, zzScope(s, token))
+		}
+		rec["scopes"] = scopes
+		rec["conditions"] = zzConds(a.Conditions())
+		if a.OK() {
+			var ret *ast.ReturnStmt
+			for _, stmt := range fn.Body {
+				if r, ok := stmt.(*ast.ReturnStmt); ok {
+					ret = r
+					break
+				}
+			}
+			walk := []any{}
+			if ret != nil {
+				zzWalk(a, ret.Value, &walk)
+			}
+			rec["walk"] = walk
+			conds := append([]*csssignals.Condition(nil), a.Conditions()...)
+			rec["conditionsAfterWalk"] = zzConds(conds)
+			sorted := append([]*csssignals.Scope(nil), a.Scopes()...)
+			sort.Slice(sorted, func(i, j int) bool { return sorted[i].Index < sorted[j].Index })
+			sort.SliceStable(conds, func(i, j int) bool {
+				if x, y := conds[i].OwningScope().Index, conds[j].OwningScope().Index; x != y {
+					return x < y
+				}
+				return conds[i].ExprIdx < conds[j].ExprIdx
+			})
+			rec["css"] = map[string]any{
+				"modern": csssignals.StylesheetMode(sorted, conds, csssignals.StyleModern),
+				"legacy": csssignals.StylesheetMode(sorted, conds, csssignals.StyleLegacy),
+				"hybrid": csssignals.StylesheetMode(sorted, conds, csssignals.StyleHybrid),
+				"reveal": csssignals.RevealCSS(sorted, conds),
+				"noHas":  csssignals.NoHasFallback(sorted, conds),
+				"live":   csssignals.UsesLiveText(sorted),
+			}
+		}
+		out[rel+"#"+key] = rec
+	}
+	return rel
+}
+
+func TestZZSignalsDump(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_SIGNALS_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_SIGNALS_OUT not set")
+	}
+	base := os.Getenv("KRATE_ZZ_SIGNALS_BASE")
+	parts := map[string]zzPartsSpec{}
+	if p := os.Getenv("KRATE_ZZ_SIGNALS_PARTS"); p != "" {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &parts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := map[string]any{}
+	var files []string
+	for _, r := range filepath.SplitList(os.Getenv("KRATE_ZZ_SIGNALS_FIXTURES")) {
+		for _, f := range zzSignalFiles(r, false) {
+			files = append(files, zzAnalyzeFile(t, base, f, parts, out))
+		}
+	}
+	for _, r := range filepath.SplitList(os.Getenv("KRATE_ZZ_SIGNALS_ROOTS")) {
+		for _, f := range zzSignalFiles(r, os.Getenv("KRATE_ZZ_SIGNALS_ALL") == "") {
+			files = append(files, zzAnalyzeFile(t, base, f, parts, out))
+		}
+	}
+	sort.Strings(files)
+	units := map[string]any{}
+	var san [][]string
+	for _, s := range []string{"", "a", "Foo Bar", "--x--", "Ünïcödé", "İstanbul", "K", "tab_1", "x.y/z", "ﬁ", "ǅ", "ΣΑΣ", "-", "0"} {
+		san = append(san, []string{s, csssignals.SanitizeToken(s)})
+	}
+	units["sanitize"] = san
+	var modes [][]string
+	for _, s := range []string{"", "modern", " LEGACY ", "Hybrid", "bogus"} {
+		m := csssignals.ParseStyleMode(s)
+		modes = append(modes, []string{s, m.String(), map[bool]string{true: "1", false: "0"}[m.NeedsShim()]})
+	}
+	units["modes"] = modes
+	out["#files"] = zzStrs(files)
+	out["#units"] = units
+	data, err := json.MarshalIndent(out, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

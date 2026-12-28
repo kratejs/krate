@@ -1,36 +1,35 @@
 #!/usr/bin/env node
 /**
- * Prints the size of every generated platform package binary (krate and
- * krate-shell) as a Markdown table, and appends it to the GitHub step summary
- * when GITHUB_STEP_SUMMARY is set.
+ * Writes what the release page and the summary say of a platform package:
+ * the size of each program and of the package npm downloads, and how long the
+ * build took.
  *
- *   node scripts/report-platform-sizes.mjs
+ *   node scripts/report-platform-sizes.mjs <package> <seconds> <file.json>
  */
-import { appendFileSync, existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { platforms } from './platform-package.mjs';
+import { gzipSync } from 'node:zlib';
+import { platforms, programs } from './platform-package.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const mib = (n) => (n / (1024 * 1024)).toFixed(1);
-
-const lines = ['### Platform package binaries', '', '| package | krate (MiB) | krate-shell (MiB) | total (MiB) |', '|---|---|---|---|'];
-let found = 0;
-for (const t of platforms) {
-  const bin = join(root, 'dist-platform', t.pkg, 'bin');
-  const sizes = ['krate', 'krate-shell'].map((n) => {
-    const f = join(bin, n + t.ext);
-    return existsSync(f) ? statSync(f).size : null;
-  });
-  if (sizes.every((s) => s === null)) continue;
-  found++;
-  const total = sizes.reduce((a, s) => a + (s ?? 0), 0);
-  lines.push(`| @krate/${t.pkg} | ${sizes[0] === null ? '-' : mib(sizes[0])} | ${sizes[1] === null ? '-' : mib(sizes[1])} | ${mib(total)} |`);
+const [pkg, seconds, out] = process.argv.slice(2);
+const target = platforms.find((t) => t.pkg === pkg);
+if (!target || !out) {
+  console.error('usage: node scripts/report-platform-sizes.mjs <package> <seconds> <file.json>');
+  process.exit(2);
 }
-if (found === 0) {
-  console.error('report-platform-sizes: no dist-platform/ packages; run scripts/build-platform-packages.mjs first');
+const files = programs.map((name) => [name, join(root, 'dist-platform', pkg, 'bin', name + target.ext)]);
+const missing = files.find(([, file]) => !existsSync(file));
+if (missing) {
+  console.error(`report-platform-sizes: ${missing[1]} does not exist`);
   process.exit(1);
 }
-const text = lines.join('\n') + '\n';
-console.log(text);
-if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + '\n');
+const report = {
+  seconds: Number(seconds),
+  programs: Object.fromEntries(files.map(([name, file]) => [name, statSync(file).size])),
+  // npm packs with gzip too, one stream for the whole package.
+  packed: gzipSync(Buffer.concat(files.map(([, file]) => readFileSync(file)))).length,
+};
+writeFileSync(out, JSON.stringify(report));
+console.log(`${pkg}: ${JSON.stringify(report)}`);

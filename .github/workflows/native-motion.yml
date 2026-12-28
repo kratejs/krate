@@ -1,0 +1,49 @@
+name: Native GTK motion and Orca checks
+
+on:
+  push:
+    branches: [qa/native-motion-linux, 'qa/native-almost-*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  speech:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    name: Check keyboard navigation and speech with both motion preferences
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: platform-linux-x64
+          package: core-linux-x64
+
+      - name: Install the desktop reader
+        run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y orca libglib2.0-bin'
+
+      - name: Check default motion at both zoom levels
+        id: standard
+        timeout-minutes: 12
+        env:
+          KRATE_KEYBOARD_GTK_MOTION: default
+        run: bash scripts/native-orca.sh candidate/core-linux-x64 evidence/default
+
+      - name: Check reduced motion at both zoom levels
+        if: ${{ !cancelled() && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 12
+        env:
+          KRATE_KEYBOARD_GTK_MOTION: reduced
+        run: bash scripts/native-orca.sh candidate/core-linux-x64 evidence/reduced
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pilot-motion-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

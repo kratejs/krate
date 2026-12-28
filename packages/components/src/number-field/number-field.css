@@ -1,0 +1,60 @@
+.krate-number-field {
+  display: inline-flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  max-width: 100%;
+  border: 1px solid var(--krate-border, #e5e5e5);
+  border-radius: 6px;
+  background: var(--krate-surface, #f5f5f5);
+}
+.krate-number-field:has(.krate-number-input:focus) {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: 2px;
+}
+.krate-number-field:has(.krate-number-input[aria-invalid='true']) {
+  border-color: var(--krate-danger, #ef4444);
+}
+.krate-number-field[data-disabled] {
+  opacity: 0.5;
+}
+.krate-number-input {
+  flex: 1;
+  width: 9ch;
+  min-width: 0;
+  padding: 8px 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+  font: inherit;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  appearance: textfield;
+}
+.krate-number-input::-webkit-inner-spin-button,
+.krate-number-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.krate-number-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.krate-number-step:hover {
+  background: var(--krate-surface-hover, #e5e5e5);
+}
+.krate-number-step:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}

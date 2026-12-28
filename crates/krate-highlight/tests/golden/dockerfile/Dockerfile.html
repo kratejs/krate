@@ -1,0 +1,6 @@
+<span class="k">FROM</span><span class="w"> </span><span class="s">node:22-alpine</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="s">build</span><span class="err">
+</span><span class="k">WORKDIR</span><span class="w"> </span><span class="s">/app</span><span class="w"></span><span class="k"></span><span class="w"></span><span class="s"></span><span class="err">
+</span><span class="k">COPY</span> package.json pnpm-lock.yaml ./<span class="err">
+</span><span class="k">RUN</span> corepack <span class="nb">enable</span> <span class="o">&amp;&amp;</span> pnpm install --frozen-lockfile<span class="err">
+</span><span class="k">ENV</span> <span class="nv">NODE_ENV</span><span class="o">=</span>production
+<span class="k">CMD</span> <span class="p">[</span><span class="s2">&#34;node&#34;</span><span class="p">,</span> <span class="s2">&#34;server.js&#34;</span><span class="p">]</span>

@@ -2,7 +2,7 @@ import { createEffect, onCleanup, krateGetOwner, krateSetOwner } from './signal.
 import { krateWithOwner, krateUnmount } from './effects.js';
 import { krateSanitizeAttr } from './slots.js';
 import { krateOn, krateControl, krateSetControl } from './events.js';
-import { krateAttachRef, krateRefsLeave, type KrateRef } from './refs.js';
+import { krateAttachRef, krateRefsBatch, krateRefsLeave, type KrateRef } from './refs.js';
 import { withBase } from './base-path.js';
 
 export {
@@ -50,6 +50,11 @@ export function krateTrackNode(node: Node, dispose: () => void): void {
 
 function trackOwner(value: unknown, owner: unknown): void {
   const unmount = (): void => krateUnmount(owner);
+  if (isAdoptable(value)) {
+    // A region, list or portal: the nodes it mounts or adopts carry the unmount.
+    (value.u || (value.u = [])).push(owner);
+    return;
+  }
   if (typeof DocumentFragment !== 'undefined' && value instanceof DocumentFragment) {
     // Fragment children are moved out on insertion; track each of them.
     for (let i = 0; i < value.childNodes.length; i++) trackEffect(value.childNodes[i], unmount);
@@ -66,6 +71,58 @@ function trackOwner(value: unknown, owner: unknown): void {
 // Registers the unmounts of the components a vnode is the root of.
 function trackVNodeOwners(v: KrateVNode, el: Node): void {
   if (v.u) for (const o of v.u) trackEffect(el, () => krateUnmount(o));
+}
+
+/**
+ * Ties component `owner` to what `value` renders: when any node of it is
+ * disposed (removed by a binding), the component unmounts. `value` is a node,
+ * a virtual node, an adoptable (region, list, portal) or an array of those;
+ * an adoptable also mounts or adopts its content with `owner` current, so
+ * components it creates are owner's children. h() does this for the value a
+ * component returns. Returns value.
+ */
+export function krateOwn<T>(value: T, owner: unknown): T {
+  trackOwner(value, owner);
+  return value;
+}
+
+// Mounts an adoptable under the component that returned it. The first node
+// it renders (a region's or list's start marker, a portal's anchor) stays
+// while the content changes, so it carries the component's unmount.
+function mountAdoptable(a: KrateAdoptable, parent: Node): Node {
+  const u = a.u;
+  if (!u) return a.mount(parent);
+  const n = withOwner(u[0], () => a.mount(parent));
+  trackFirst(n.nodeType === 11 ? n.firstChild : n, u);
+  return n;
+}
+
+function adoptAdoptable(a: KrateAdoptable, c: AdoptCursor): void {
+  const u = a.u;
+  if (!u) {
+    a.adopt(c);
+    return;
+  }
+  const before = c.next ? c.next.previousSibling : c.parent.lastChild;
+  withOwner(u[0], () => a.adopt(c));
+  const first = before ? before.nextSibling : c.parent.firstChild;
+  trackFirst(first !== c.next ? first : null, u);
+}
+
+function trackFirst(n: Node | null, owners: unknown[]): void {
+  if (!n) return;
+  for (const o of owners) trackEffect(n, () => krateUnmount(o));
+}
+
+/**
+ * Binds `value` to the nodes between the sibling markers `start` and `end`
+ * (both kept): matching nodes are adopted, the rest is rebuilt, and nodes left
+ * over are disposed and removed. Re-rendering a region over its own nodes.
+ */
+export function adoptRange(value: unknown, start: Node, end: Node): void {
+  const c: AdoptCursor = { parent: end.parentNode as Node, next: start.nextSibling, end };
+  adoptValue(value, c);
+  removeRest(c, end);
 }
 
 /**
@@ -318,6 +375,10 @@ export function krateApplyStyle(el: Element, style: Record<string, unknown>): vo
  * accessor is not shadowed by the early own property.
  */
 export function krateCustomProp(el: Element, key: string, value: unknown): boolean {
+  if (/^on[a-z]/i.test(key)) {
+    krateOn(el, key, value as Parameters<typeof krateOn>[2]);
+    return true;
+  }
   if (el.localName.indexOf('-') < 1 || key.includes('-')) return false;
   const complex = (typeof value === 'object' && value !== null) || typeof value === 'function';
   if (!complex && !(key in el)) return false;
@@ -334,7 +395,7 @@ export function krateCustomProp(el: Element, key: string, value: unknown): boole
 }
 
 function setAttr(el: Element, key: string, value: unknown): void {
-  if (el.localName.indexOf('-') > 0 && key !== 'class' && key !== 'className' && key !== 'style' && key !== 'ref' && key !== 'key' && key !== 'children' && !key.startsWith('on')) {
+  if (el.localName.indexOf('-') > 0 && key !== 'class' && key !== 'className' && key !== 'style' && key !== 'ref' && key !== 'key' && key !== 'children') {
     if (krateCustomProp(el, key, value)) return;
   }
   if (key === 'class' || key === 'className') {
@@ -354,15 +415,16 @@ function setAttr(el: Element, key: string, value: unknown): void {
     } else if (value == null || value === false) {
       el.removeAttribute('style');
     }
-  } else if (key.startsWith('on') && typeof value === 'function') {
+  } else if (/^on[a-z]/i.test(key)) {
     krateOn(el, key, value as Parameters<typeof krateOn>[2]);
   } else if (key === 'value' || key === 'checked' || key === 'selected' || key === 'defaultValue' || key === 'defaultChecked') {
     // Form-control state is a DOM property, not an attribute: setting the
     // attribute after user interaction has no effect.
     krateSetControl(el, key, value);
   } else if (key === 'ref') {
-    // Attached now (the node is about to be inserted), detached when the node
-    // is disposed or the rendering effect re-runs. Moving a list row does not
+    // Attached now (the node's children exist and it is about to be
+    // inserted) or at the end of a krateRefsBatch, detached when the node is
+    // disposed or the rendering effect re-runs. Moving a list row does not
     // dispose it, so its refs stay attached.
     const release = krateAttachRef(el, value as KrateRef, undefined, 'now');
     trackEffect(el, release);
@@ -397,17 +459,37 @@ function linkHref(href: unknown): unknown {
   return href;
 }
 
-function applyProps(el: Element, props: Record<string, unknown>): void {
+/** Sets a link's URL; the client router, once it is there, marks it when it is active. */
+function setLinkHref(el: Element, href: unknown): void {
+  setAttr(el, 'href', href);
+  (globalThis as { [k: symbol]: { mark?: (el: Element) => void } | undefined })[Symbol.for('krate.router')]?.mark?.(el);
+}
+
+// Props applied once the element's children are in place: its ref (React
+// attaches refs in the commit) and a select's value (it needs the options).
+function isLate(el: Element, key: string): boolean {
+  return key === 'ref' || ((key === 'value' || key === 'defaultValue') && el.localName === 'select');
+}
+
+/** Applies props; `late` false skips the late ones (isLate), true applies only those. */
+function applyProps(el: Element, props: Record<string, unknown>, late?: boolean, adopting?: boolean): void {
   for (const key in props) {
-    const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
+    if (late !== undefined && isLate(el, key) !== late) continue;
+    const link = key === 'href' && isLinkProps(props);
+    const value = link ? linkHref(props[key]) : props[key];
+    const set = link && 'data-krate-link' in props ? (v: unknown) => setLinkHref(el, v) : (v: unknown) => setAttr(el, key, v);
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
-    } else if (typeof value === 'function' && !key.startsWith('on') && key !== 'ref') {
-      trackEffect(el, createEffect(() => setAttr(el, key, (value as () => unknown)())));
+    } else if (typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref') {
+      trackEffect(el, createEffect(() => set((value as () => unknown)())));
     } else {
-      setAttr(el, key, value);
+      set(value);
     }
   }
+  // An adopted element keeps the server's markup, as React's hydration
+  // does: the browser serializes parsed HTML differently from the source
+  // string, so comparing them would rebuild identical content.
+  if (late || adopting) return;
   const html = props.dangerouslySetInnerHTML as { __html?: unknown } | undefined;
   if (html && typeof html === 'object' && html.__html != null) {
     const next = String(html.__html);
@@ -429,19 +511,18 @@ export function krateSpread(el: Element, get: () => Record<string, unknown> | nu
     createEffect(() => {
       const props = get() || {};
       const next = new Set<string>();
+      const prev = spreadKeys.get(el);
+      if (prev) {
+        for (const key of prev) {
+          if (!Object.prototype.propertyIsEnumerable.call(props, key)) setAttr(el, key, undefined);
+        }
+      }
       for (const key of Object.keys(props)) {
         if (key === 'children' || key === 'key' || key === 'dangerouslySetInnerHTML') continue;
         next.add(key);
         const isLink = key === 'href' && (isLinkProps(props) || (el.hasAttribute('data-krate-link') && !('data-krate-no-base' in props)));
-        setAttr(el, key, isLink ? linkHref(props[key]) : props[key]);
-      }
-      const prev = spreadKeys.get(el);
-      if (prev) {
-        for (const key of prev) {
-          if (next.has(key)) continue;
-          if (key.startsWith('on')) krateOn(el, key, null);
-          else setAttr(el, key, undefined);
-        }
+        if (isLink) setLinkHref(el, linkHref(props[key]));
+        else setAttr(el, key, props[key]);
       }
       spreadKeys.set(el, next);
     })
@@ -481,14 +562,21 @@ function withOwner<T>(owner: unknown, fn: () => T): T {
 /** A value that knows how to mount itself or adopt server-rendered DOM. */
 export interface KrateAdoptable {
   __ka: 1;
-  mount(): Node;
+  mount(parent?: Node): Node;
   adopt(cursor: AdoptCursor): void;
+  /** Components that returned this value (innermost first), see krateOwn. */
+  u?: unknown[];
 }
 
-/** Position inside a parent while adopting: `next` is the next unclaimed node. */
+/**
+ * Position inside a parent while adopting: `next` is the next unclaimed node.
+ * `end`, when set, bounds the adoption: nodes from it on are never claimed
+ * (a region delimited by comment markers).
+ */
 export interface AdoptCursor {
   parent: Node;
   next: Node | null;
+  end?: Node | null;
 }
 
 let vnodeDepth = 0;
@@ -562,10 +650,11 @@ function adoptSvgChild(parent: Node, child: Node): Node {
 
 function buildElement(tag: string, props: Record<string, unknown> | null, children: unknown[]): Element {
   const el = createTagElement(tag);
-  if (props) applyProps(el, props);
+  if (props) applyProps(el, props, false);
   if (!props || !props.dangerouslySetInnerHTML) {
     for (const child of children) appendChild(el, child);
   }
+  if (props) applyProps(el, props, true);
   return el;
 }
 
@@ -584,11 +673,11 @@ function textOf(v: unknown): string {
 }
 
 /** Append any renderable value (node, text, array, reactive function) to parent. */
-export function appendChild(parent: Node, child: unknown): void {
+export function appendChild(parent: Node, child: unknown, context: Node = parent): void {
   if (child == null || child === false || child === true) return;
 
   if (Array.isArray(child)) {
-    for (const c of child) appendChild(parent, c);
+    for (const c of child) appendChild(parent, c, context);
     return;
   }
 
@@ -598,12 +687,12 @@ export function appendChild(parent: Node, child: unknown): void {
   }
 
   if (isVNode(child)) {
-    parent.appendChild(adoptSvgChild(parent, materialize(child)));
+    parent.appendChild(adoptSvgChild(context, materialize(child)));
     return;
   }
 
   if (isAdoptable(child)) {
-    parent.appendChild(child.mount());
+    parent.appendChild(mountAdoptable(child, context));
     return;
   }
 
@@ -705,19 +794,36 @@ function createRegion(parent: Node, fn: () => unknown, before: Node | null): voi
 // effects to the existing nodes. A node that does not match is replaced by a
 // freshly built one, so a mismatch degrades to a local client render.
 
+// Markup a build plugin added to the server render sits between
+// <!--krate:plugin--> and <!--/krate:plugin-->: it is not part of the
+// rendered tree, so adoption passes over it and never removes it.
+const PLUGIN_START = 'krate:plugin';
+const PLUGIN_END = '/krate:plugin';
+
+/** The node after the plugin range that starts at `start`. */
+function afterPluginRange(start: Node, end: Node | null): Node | null {
+  let n = start.nextSibling;
+  while (n && n !== end && !(n.nodeType === 8 && n.nodeValue === PLUGIN_END)) n = n.nextSibling;
+  return n && n !== end ? n.nextSibling : n;
+}
+
 function skipComments(c: AdoptCursor): void {
-  while (c.next && c.next.nodeType === 8) c.next = c.next.nextSibling;
+  while (c.next && c.next !== c.end && c.next.nodeType === 8) {
+    c.next = c.next.nodeValue === PLUGIN_START ? afterPluginRange(c.next, c.end ?? null) : c.next.nextSibling;
+  }
 }
 
 /** Insert a node at the cursor (before the next unclaimed node). */
 export function insertAt(c: AdoptCursor, node: Node): void {
-  c.parent.insertBefore(node, c.next);
+  const before = c.next && c.next.parentNode === c.parent ? c.next : null;
+  if (before !== c.next) c.next = null;
+  c.parent.insertBefore(node, before);
 }
 
 function claimText(c: AdoptCursor, s: string): Text {
   skipComments(c);
   const n = c.next;
-  if (s !== '' && n && n.nodeType === 3) {
+  if (s !== '' && n && n !== c.end && n.nodeType === 3) {
     const t = n as Text;
     if (t.data.length > s.length && t.data.startsWith(s)) t.splitText(s.length);
     else if (t.data !== s) t.data = s;
@@ -733,6 +839,10 @@ function claimText(c: AdoptCursor, s: string): Text {
 export function removeRest(c: AdoptCursor, end: Node | null): void {
   let n = c.next;
   while (n && n !== end) {
+    if (n.nodeType === 8 && n.nodeValue === PLUGIN_START) {
+      n = afterPluginRange(n, end);
+      continue;
+    }
     const next = n.nextSibling;
     disposeNode(n);
     c.parent.removeChild(n);
@@ -744,17 +854,25 @@ export function removeRest(c: AdoptCursor, end: Node | null): void {
 function adoptElement(v: KrateVNode, c: AdoptCursor): void {
   skipComments(c);
   const n = c.next;
-  if (n && n.nodeType === 1 && (n as Element).localName.toLowerCase() === v.tag.toLowerCase()) {
+  if (n && n !== c.end && n.nodeType === 1 && (n as Element).localName.toLowerCase() === v.tag.toLowerCase()) {
     c.next = n.nextSibling;
     const el = n as Element;
+    for (let i = el.attributes.length - 1; i >= 0; i--) {
+      const name = el.attributes[i].name;
+      if (/^on[a-z]/i.test(name)) el.removeAttribute(name);
+    }
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
-      if (v.props) applyProps(el, v.props);
-      if (!v.props || !v.props.dangerouslySetInnerHTML) {
+      if (v.props) applyProps(el, v.props, false, true);
+      // With scripting enabled the parser leaves noscript content as raw text,
+      // and the text of a textarea is the default value the props just set.
+      const ownText = v.tag === 'noscript' || (v.tag === 'textarea' && v.children.length === 0);
+      if (!ownText && (!v.props || !v.props.dangerouslySetInnerHTML)) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);
         removeRest(inner, null);
       }
+      if (v.props) applyProps(el, v.props, true);
     });
     return;
   }
@@ -800,7 +918,7 @@ export function adoptValue(v: unknown, c: AdoptCursor): void {
     return;
   }
   if (isAdoptable(v)) {
-    v.adopt(c);
+    adoptAdoptable(v, c);
     return;
   }
   if (v instanceof Node) {
@@ -821,7 +939,8 @@ export function h(
     // component call gets an effect owner, so its React effects run
     // children-before-parents and are cleaned up when its nodes are disposed.
     const p = props || {};
-    if (children.length > 0 || !('children' in p)) p.children = children;
+    // Absent when there are none, as in React: `props.children || fallback`.
+    if (children.length > 0) p.children = children;
     const { value, owner } = krateWithOwner(() => tag(p));
     trackOwner(value, owner);
     return value;
@@ -848,7 +967,9 @@ export function mount(fn: () => Node, container: string | HTMLElement): void {
   createEffect(() => {
     if (!mounted) {
       mounted = true;
-      el.appendChild(fn());
+      // A compiled component element (an adoptable) mounts like a child;
+      // its refs attach once it is in the document, before onMount runs.
+      krateRefsBatch(() => appendChild(el, fn()));
     }
   });
 }

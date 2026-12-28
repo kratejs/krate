@@ -1,0 +1,144 @@
+name: CI
+
+# Pull requests run a fast set; pushes to dev and main, the nightly schedule
+# and manual runs are full runs. Each Krate Native job runs
+# .github/scripts/ci-scope.mjs as its first step to decide whether a pull
+# request reaches it (it path-filters them). What a pull request skips, and
+# where it runs instead:
+#   - packaging, install, update and signing smoke tests on every OS, the
+#     Flatpak and snap builds, the docs site as a native app: full runs.
+#   - the Wayland GUI pass, the native size and memory budgets, the memory
+#     reports, the native plugin tests on macOS and Windows: full runs.
+#   - the repeated GUI pass (a flake check): nightly and manual runs.
+#   - the two arm64 native runners run a thin smoke set on pull requests and
+#     everything on full runs.
+#   - the Go tests run in shards (.github/scripts/go-test-shards.mjs), so test
+#     results are not reused across runs; compiled packages still come from
+#     the shared build cache saved by shard 0. Full runs pass -count=1.
+#
+# Go test shard counts: Linux race 3 (go-test), Windows 2 and macOS 1
+# (go-matrix). They are sized for the GitHub Free plan's 20 concurrent jobs, 5
+# of them macOS: more shards queue behind each other and make a run slower.
+# Raise them in those two matrices (shard indexes and the shards value) once
+# the concurrency limit is raised.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - dev
+  schedule:
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+# A new commit cancels the run in progress (and any queued one) of a pull
+# request or of dev, so a burst of merges into dev runs CI once, on the
+# latest commit, which holds them all. Pushes to main, the nightly run and
+# manual runs are never cancelled. A release of a dev commit whose run was
+# cancelled gets a fresh full run from scripts/release-ci-gate.mjs.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) && 'latest' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev') }}
+
+permissions:
+  contents: read
+
+jobs:
+
+  lint:
+    name: Lint and checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/compiler/go.mod
+          cache-dependency-path: packages/*/go.sum
+          cache: true
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint (oxlint)
+        run: pnpm run lint
+
+      - name: Sync framework docs
+        run: node scripts/sync-krate-docs.mjs
+
+      - name: Go build
+        run: go build ./...
+        working-directory: packages/compiler
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Go vet
+        run: go vet ./...
+        working-directory: packages/compiler
+
+      - name: Go vet (native)
+        run: go vet ./...
+        working-directory: packages/native
+
+      # Build the linter with the project's Go toolchain (from go.mod) so its
+      # analysis Go version matches the targeted version. A prebuilt binary is
+      # built with an older Go and refuses to load the config.
+      - name: golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          "$(go env GOPATH)/bin/golangci-lint" run --timeout=5m
+        working-directory: packages/compiler
+
+      - name: golangci-lint (native)
+        run: '"$(go env GOPATH)/bin/golangci-lint" run --timeout=5m'
+        working-directory: packages/native
+
+      - name: Check embedded docs are in sync
+        run: node scripts/sync-krate-docs.mjs --check
+
+      - name: Check compatibility matrix
+        run: pnpm run check:matrix
+
+      - name: Check benchmarks page is in sync
+        run: node scripts/sync-benchmarks.mjs --check
+
+      - name: Check roadmap and v1 gates
+        run: pnpm run check:roadmap
+
+      - name: Check package versions
+        run: pnpm run check:version
+
+      - name: Check release readiness
+        run: pnpm run check:release
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l packages/compiler packages/native)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt found unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: TypeScript type-check
+        run: pnpm run typecheck
+
+      - name: JS unit tests (Vitest)
+        run: pnpm run test:js
+
+  # The Go tests on Linux, with the race detector, split into shards by the

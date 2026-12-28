@@ -1,4 +1,4 @@
-import { SidebarNav, TOCNav, Breadcrumbs, PrevNext, SocialLinks } from "./chrome";
+import { SidebarNav, TOCNav, Breadcrumbs, CopyPage, PrevNext, SocialLinks } from "./chrome";
 import { DocsSearch } from "./search";
 import { createSignal, createEffect, onMount, onCleanup } from "@krate/runtime";
 import { initialTheme } from "./colormode";
@@ -94,6 +94,8 @@ interface BaseDocsLayoutProps {
   tocHidden?: boolean;
   tocLabel?: string;
   editUrl?: string;
+  /** URL of the page's Markdown file. */
+  markdownUrl?: string;
   tags?: string[];
   categories?: string[];
   tagLinks?: TaxonomyLink[];
@@ -107,6 +109,7 @@ interface BaseDocsLayoutProps {
   colorMode?: { default?: "light" | "dark" | "system"; prePaint?: boolean; storageKey?: string };
   options?: {
     themeStorageKey?: string;
+    copyPage?: boolean;
     feedback?: { repo: string; discussions?: boolean; label?: string };
   };
 }
@@ -160,7 +163,11 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const heroTitle = props.hero && props.hero.title ? props.hero.title : pageTitle;
   const heroTagline = props.hero && props.hero.tagline;
   const heroActions = props.hero && props.hero.actions && props.hero.actions.length > 0 ? props.hero.actions : null;
-  const [theme, setTheme] = createSignal("light");
+  const [theme, setTheme] = createSignal(
+    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark"
+      ? "dark"
+      : "light"
+  );
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
 
   var themeBtnRef: HTMLElement | null = null;
@@ -322,7 +329,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           <div class="navbar-social-links">
             <SocialLinks links={props.socialLinks} />
           </div>
-          <button class="theme-toggle" id="theme-toggle" ref={themeBtnRef} aria-label="Toggle light mode" type="button" onClick={toggleTheme}>
+          <button class="theme-toggle" ref={themeBtnRef} aria-label="Toggle light mode" type="button" onClick={toggleTheme}>
             <Icon name="tabler:sun" width="16" height="16" />
             <Icon name="tabler:moon" width="16" height="16" />
           </button>
@@ -411,7 +418,10 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
 
       <div class="docs-body">
         <main class="docs-main" id="main">
-          <Breadcrumbs items={props.breadcrumbs} />
+          <div class="docs-page-head">
+            <Breadcrumbs items={props.breadcrumbs} />
+            {props.markdownUrl && themeOptions.copyPage !== false && !isHero && <CopyPage url={props.markdownUrl} />}
+          </div>
           {props.titleHTML && (
             <div class="docs-content docs-title" data-pagefind-body dangerouslySetInnerHTML={{ __html: props.titleHTML }} />
           )}

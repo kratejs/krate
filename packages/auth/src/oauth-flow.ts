@@ -64,7 +64,7 @@ function checkCookieOptions(provider: OAuthConfig, base: CookieSpec): CookieOpti
 export async function startOAuth(ctx: RequestContext, provider: OAuthConfig, direct?: { callbackUrl?: string; params?: Record<string, string> }): Promise<Response> {
   const body = direct ? { callbackUrl: direct.callbackUrl } : await parseBody(ctx.request);
   if (!direct) await assertCsrf(ctx, (body as Record<string, string>).csrfToken);
-  limit(ctx, "oauth-start");
+  await limit(ctx, "oauth-start");
   if (!provider.clientId) throw new AuthError("Configuration", `missing client id for ${provider.id} (set AUTH_${provider.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_ID)`, 500);
   const resolved = await discover(provider);
   const { config, cookies } = ctx;
@@ -243,7 +243,7 @@ export async function finishOAuth(ctx: RequestContext, provider: OAuthConfig): P
     if (!nonce) return errorRedirect(ctx, "OAuthCallback", clear);
   }
 
-  limit(ctx, "oauth-callback");
+  await limit(ctx, "oauth-callback");
   let resolved: OAuthConfig;
   let tokens: OAuthTokens;
   let profile: Record<string, any>;

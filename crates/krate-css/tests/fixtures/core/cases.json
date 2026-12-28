@@ -1,0 +1,2578 @@
+[
+ {
+  "name": "string-braces",
+  "input": ".a{content:\"{;}\";color:red}.b{content:'}'}"
+ },
+ {
+  "name": "string-escaped-quote",
+  "input": ".a{content:\"a\\\"b;}\";margin:0px}"
+ },
+ {
+  "name": "string-newline-unterminated",
+  "input": ".a{content:\"abc\n;color:red}"
+ },
+ {
+  "name": "url-unquoted",
+  "input": ".a{background:url(img/a.png) no-repeat}"
+ },
+ {
+  "name": "url-double",
+  "input": ".a{background:url(\"img/b c.png\")}"
+ },
+ {
+  "name": "url-single",
+  "input": ".a{background:url('img/c.png')}"
+ },
+ {
+  "name": "url-spaces",
+  "input": ".a{background:url(  img/d.png  )}"
+ },
+ {
+  "name": "url-data",
+  "input": ".a{background:url(data:image/svg+xml;charset=utf8,%3Csvg%3E%3C/svg%3E)}"
+ },
+ {
+  "name": "url-data-quoted",
+  "input": ".a{background:url(\"data:image/png;base64,iVBORw0KGgo=\")}"
+ },
+ {
+  "name": "url-uppercase",
+  "input": ".a{background:URL(Img/E.PNG)}"
+ },
+ {
+  "name": "url-in-ident",
+  "input": ".a{background:myurl(x.png);mask:-webkit-url(y.png)}"
+ },
+ {
+  "name": "url-nested-parens",
+  "input": ".a{background:url(a(b).png)}"
+ },
+ {
+  "name": "url-escape",
+  "input": ".a{background:url(a\\).png)}"
+ },
+ {
+  "name": "url-keep",
+  "input": ".a{background:url(keep.png),url(#frag),url(http://x.test/a.png)}"
+ },
+ {
+  "name": "url-svg-space",
+  "input": ".a{background:url(icons/x.svg)}"
+ },
+ {
+  "name": "url-unterminated",
+  "input": ".a{background:url(a.png"
+ },
+ {
+  "name": "url-quote-unterminated",
+  "input": ".a{background:url(\"a.png)}"
+ },
+ {
+  "name": "url-in-comment",
+  "input": "/* url(no.png) */.a{b:url(yes.png)}"
+ },
+ {
+  "name": "url-in-string",
+  "input": ".a{content:\"url(no.png)\";b:url(yes.png)}"
+ },
+ {
+  "name": "url-import-skipped",
+  "input": "@import url(skip.css);.a{b:url(yes.png)}"
+ },
+ {
+  "name": "url-empty",
+  "input": ".a{b:url();c:url(\"\")}"
+ },
+ {
+  "name": "url-trailing-backslash",
+  "input": ".a{b:url(\\"
+ },
+ {
+  "name": "license-comment",
+  "input": "/*! keep me */.a{color:red}/* drop me */.b{color:blue}"
+ },
+ {
+  "name": "license-unterminated",
+  "input": "/*! never closed .a{color:red}"
+ },
+ {
+  "name": "comment-unterminated",
+  "input": ".a{color:red}/* open"
+ },
+ {
+  "name": "comment-apostrophe",
+  "input": "/* doesn't */.a{color:red}"
+ },
+ {
+  "name": "comment-between",
+  "input": ".a{margin:1px/**/2px;padding:0/**/0}"
+ },
+ {
+  "name": "comment-in-selector",
+  "input": ".a/* x */.b,.c /* y */ > .d{top:0px}"
+ },
+ {
+  "name": "comment-before-decl",
+  "input": ".a{/* lead */color:red;/* mid */color:blue;/* tail */}"
+ },
+ {
+  "name": "comment-dedupe-carry",
+  "input": ".a {\n  /* first */\n  color: red;\n  /* second */\n  color: blue;\n}\n"
+ },
+ {
+  "name": "nesting-amp",
+  "input": ".a{color:red;&:hover{color:blue}& .b{top:0px}}"
+ },
+ {
+  "name": "nesting-deep",
+  "input": ".a{.b{.c{margin:0px 0px}}}"
+ },
+ {
+  "name": "nesting-decl-after",
+  "input": ".a{&:hover{color:red}color:blue;color:green}"
+ },
+ {
+  "name": "media-basic",
+  "input": "@media (min-width: 640px) { .a { color: red } }"
+ },
+ {
+  "name": "media-and-or",
+  "input": "@media screen and (min-width : 1px) , print and (orientation:landscape){.a{b:c}}"
+ },
+ {
+  "name": "media-range",
+  "input": "@media (400px <= width <= 700px){.a{b:c}}"
+ },
+ {
+  "name": "media-empty",
+  "input": "@media print{}.a{b:c}"
+ },
+ {
+  "name": "supports-not",
+  "input": "@supports not (display : grid) { .a { float : left } }"
+ },
+ {
+  "name": "supports-selector",
+  "input": "@supports selector(:has(a > b)){.a{b:c}}"
+ },
+ {
+  "name": "supports-empty",
+  "input": "@supports (display:grid){.a{}}"
+ },
+ {
+  "name": "layer-statement",
+  "input": "@layer reset , base , components ;"
+ },
+ {
+  "name": "layer-block",
+  "input": "@layer base{html{color:black}}@layer{.anon{x:y}}"
+ },
+ {
+  "name": "layer-empty",
+  "input": "@layer a{}@layer b{.x{}}"
+ },
+ {
+  "name": "container-named",
+  "input": "@container sidebar (min-width : 400px) and (max-width: 800px){.a{b:c}}"
+ },
+ {
+  "name": "container-style",
+  "input": "@container style(--responsive: true){.a{b:c}}"
+ },
+ {
+  "name": "font-face",
+  "input": "@font-face{font-family:\"My Font\";src:url(a.woff2) format(\"woff2\"),url(a.woff) format(\"woff\");font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153}"
+ },
+ {
+  "name": "font-face-empty",
+  "input": "@font-face{}.a{b:c}"
+ },
+ {
+  "name": "keyframes-basic",
+  "input": "@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}"
+ },
+ {
+  "name": "keyframes-percent",
+  "input": "@keyframes k{0%,50%{opacity:0.50}100%{opacity:1.0}}"
+ },
+ {
+  "name": "keyframes-important",
+  "input": "@keyframes k{from{opacity:0!important;opacity:1}}"
+ },
+ {
+  "name": "keyframes-webkit",
+  "input": "@-webkit-keyframes pulse{0%{opacity:0}}"
+ },
+ {
+  "name": "keyframes-empty",
+  "input": "@keyframes k{}.a{b:c}"
+ },
+ {
+  "name": "property-rule",
+  "input": "@property --x{syntax:\"<length>\";inherits:false;initial-value:0px}"
+ },
+ {
+  "name": "property-rule-color",
+  "input": "@property --c{syntax:\"<color>\";inherits:true;initial-value:#ffffff}"
+ },
+ {
+  "name": "page-rule",
+  "input": "@page :first{margin:0px}@page{}"
+ },
+ {
+  "name": "scope-rule",
+  "input": "@scope (.card) to (.content){img{border:0px solid}}"
+ },
+ {
+  "name": "starting-style",
+  "input": "@starting-style{.a{opacity:0}}@starting-style{}"
+ },
+ {
+  "name": "charset-and-imports",
+  "input": "@charset \"utf-8\";@import \"a.css\";.a{b:c}"
+ },
+ {
+  "name": "import-media-layer",
+  "input": "@import url(\"theme.css\") layer(theme) supports(display:grid) screen and (min-width:1px);.a{b:c}"
+ },
+ {
+  "name": "import-late",
+  "input": ".a{b:c}@import \"late.css\";@charset \"x\";"
+ },
+ {
+  "name": "import-after-layer",
+  "input": "@layer a,b;@import \"x.css\";.a{b:c}"
+ },
+ {
+  "name": "import-uppercase",
+  "input": "@IMPORT \"up.css\";.a{b:c}"
+ },
+ {
+  "name": "import-unterminated",
+  "input": "@import \"x.css\""
+ },
+ {
+  "name": "import-block",
+  "input": "@import \"x.css\" {"
+ },
+ {
+  "name": "namespace",
+  "input": "@namespace svg url(http://www.w3.org/2000/svg);svg|a{b:c}"
+ },
+ {
+  "name": "document-rule",
+  "input": "@document url-prefix(){.a{}}"
+ },
+ {
+  "name": "counter-style",
+  "input": "@counter-style thumbs{system:cyclic;symbols:\"x\";suffix:\" \"}"
+ },
+ {
+  "name": "font-feature-values",
+  "input": "@font-feature-values Font One{@styleset{nice-style:12}}"
+ },
+ {
+  "name": "viewport",
+  "input": "@-ms-viewport{width:device-width}"
+ },
+ {
+  "name": "unknown-at",
+  "input": "@foo bar baz;@bar{x:y}"
+ },
+ {
+  "name": "important-spaces",
+  "input": ".a{color:red ! important;top:1px!IMPORTANT}"
+ },
+ {
+  "name": "important-dup",
+  "input": ".a{color:red!important;color:blue}"
+ },
+ {
+  "name": "important-later",
+  "input": ".a{color:red;color:blue!important}"
+ },
+ {
+  "name": "important-both",
+  "input": ".a{color:red!important;color:blue!important}"
+ },
+ {
+  "name": "custom-untouched",
+  "input": ".a{--x: 0.50px ;--y:rgb(255,255,255);--z:#ffffff;--w: calc( 1px + 0px )}"
+ },
+ {
+  "name": "custom-case",
+  "input": ".a{--X:1;--x:2;--X:3}"
+ },
+ {
+  "name": "custom-empty",
+  "input": ".a{--e:;--f: ;}"
+ },
+ {
+  "name": "custom-json",
+  "input": ".a{--data:{\"a\":1};color:red}"
+ },
+ {
+  "name": "calc-fold-add",
+  "input": ".a{width:calc(0px + 10px);height:calc(10px + 0px)}"
+ },
+ {
+  "name": "calc-fold-sub",
+  "input": ".a{width:calc(10px - 0px);margin:calc(0px - 5px);top:calc(0 - -5px);left:calc(0 - +5px)}"
+ },
+ {
+  "name": "calc-fold-mul",
+  "input": ".a{width:calc(2 * 1);height:calc(1 * 3em);top:calc(0 * 3em);left:calc(3em * 0)}"
+ },
+ {
+  "name": "calc-fold-div",
+  "input": ".a{width:calc(10px / 1);height:calc(10px / 2)}"
+ },
+ {
+  "name": "calc-nested",
+  "input": ".a{width:calc(100% - calc(0px + 1rem))}"
+ },
+ {
+  "name": "calc-upper",
+  "input": ".a{width:CALC(1px * 1)}"
+ },
+ {
+  "name": "calc-var",
+  "input": ".a{width:calc(var(--a) * 1)}"
+ },
+ {
+  "name": "calc-exp",
+  "input": ".a{width:calc(1e2px * 1);height:calc(1e999 * 1px);top:calc(.5 * 1)}"
+ },
+ {
+  "name": "calc-unbalanced",
+  "input": ".a{width:calc(1px * 1}"
+ },
+ {
+  "name": "min-max-clamp",
+  "input": ".a{width:min(0px, 10px);height:max(0.5rem , 1vw);font-size:clamp( 1rem , 2.5vw , 2rem )}"
+ },
+ {
+  "name": "zero-units",
+  "input": ".a{margin:0px 0em 0rem 0.0px;padding:0% 0vh;top:-0px;left:+0px;gap:0fr}"
+ },
+ {
+  "name": "zero-time-angle",
+  "input": ".a{transition:0s;rotate:0deg;animation-delay:0ms}"
+ },
+ {
+  "name": "zero-in-function",
+  "input": ".a{transform:translate(0px,0px);box-shadow:0px 0px 0px 0px red}"
+ },
+ {
+  "name": "zero-flex",
+  "input": ".a{flex:0 0 0px;-webkit-flex:1 0px;flex-basis:0px}"
+ },
+ {
+  "name": "leading-zero",
+  "input": ".a{opacity:0.5;margin:-0.25em +0.75em;line-height:00.5}"
+ },
+ {
+  "name": "number-exp",
+  "input": ".a{width:1e3px;height:1E-2em;top:0e0px}"
+ },
+ {
+  "name": "colors-hex",
+  "input": ".a{color:#FFFFFF;background:#aabbccdd;border-color:#abcdef;outline-color:#1122334}"
+ },
+ {
+  "name": "colors-hex-word",
+  "input": ".a{color:#ffffffx;background:#aabbcc-1}"
+ },
+ {
+  "name": "colors-rgb",
+  "input": ".a{color:rgb(255,0,0);background:rgb( 0 , 128 , 255 );border-color:rgb(300,0,0)}"
+ },
+ {
+  "name": "colors-rgba",
+  "input": ".a{color:rgba(0,0,0,1);background:rgba(1,2,3,1.0);border-color:rgba(1,2,3,0.5);outline-color:rgba(1,2,3,1.00)}"
+ },
+ {
+  "name": "colors-rgb-space",
+  "input": ".a{color:rgb(255 255 255);background:rgb(0 0 0 / 1);border-color:rgb(0 0 0 / 0.5);fill:rgb(1 2 3 / 1.0)}"
+ },
+ {
+  "name": "colors-named-fold",
+  "input": ".a{color:red;color:rebeccapurple;background-color:blue;background-color:transparent}"
+ },
+ {
+  "name": "colors-in-selector",
+  "input": ".text-\\[\\#ffffff\\]{color:#ffffff}#ffeedd{color:#ffeedd}"
+ },
+ {
+  "name": "dedupe-fallback",
+  "input": ".a{display:-webkit-box;display:flex;width:100%;width:-moz-available;width:stretch}"
+ },
+ {
+  "name": "dedupe-kinds",
+  "input": ".a{width:10px;width:2em;height:10px;height:auto;margin:0;margin:5px}"
+ },
+ {
+  "name": "dedupe-family",
+  "input": ".a{margin:0;margin-top:1px;margin:2px;padding-left:1px;padding:2px;padding-left:3px}"
+ },
+ {
+  "name": "dedupe-all",
+  "input": ".a{color:red;all:unset;color:blue}"
+ },
+ {
+  "name": "dedupe-vendor",
+  "input": ".a{-webkit-transform:none;transform:none;-webkit-transform:scale(2)}"
+ },
+ {
+  "name": "dedupe-keyword-new",
+  "input": ".a{display:block;display:contents;position:relative;position:sticky}"
+ },
+ {
+  "name": "dedupe-case",
+  "input": ".a{COLOR:red;color:blue}"
+ },
+ {
+  "name": "dedupe-strings",
+  "input": ".a{content:\"a\";content:\"b\";quotes:\"x\" \"y\";quotes:none}"
+ },
+ {
+  "name": "dedupe-in-media",
+  "input": "@media screen{.a{color:red;color:blue}}"
+ },
+ {
+  "name": "dedupe-at-in-leaf",
+  "input": ".a{color:red;@apply x;color:blue}"
+ },
+ {
+  "name": "dedupe-no-colon",
+  "input": ".a{color;color:red;color:blue}"
+ },
+ {
+  "name": "dedupe-trailing",
+  "input": ".a{color:red;color:blue;;;}"
+ },
+ {
+  "name": "dedupe-pretty",
+  "input": ".a {\n  color: red;\n  margin: 0px;\n  color: blue;\n}\n\n.b { top: 1px; top: 2px }\n"
+ },
+ {
+  "name": "value-commas",
+  "input": ".a{font-family: \"A B\" , Arial , sans-serif;transition: opacity .2s , transform .3s ease-in-out}"
+ },
+ {
+  "name": "value-parens",
+  "input": ".a{grid-template-columns: repeat( 2 , minmax( 0 , 1fr ) )}"
+ },
+ {
+  "name": "value-slash",
+  "input": ".a{font: 12px / 1.5 serif;grid-area: 1 / 2 / 3}"
+ },
+ {
+  "name": "value-escape",
+  "input": ".a{content:\"\\201C\";font-family:\\\"x\\\"}"
+ },
+ {
+  "name": "sel-combinators",
+  "input": "ul  >  li  +  li  ~  p   a{b:c}"
+ },
+ {
+  "name": "sel-is-where-not",
+  "input": ":is( .a , .b ) :where( .c > .d ) :not( .e , .f ){b:c}"
+ },
+ {
+  "name": "sel-has",
+  "input": "a:has( > img , + p ){b:c}"
+ },
+ {
+  "name": "sel-vendor-any",
+  "input": ":-webkit-any( .a , .b ) , :-moz-any(.c,.d){b:c}"
+ },
+ {
+  "name": "sel-nth",
+  "input": "li:nth-child( 2n + 1 of .x ) , li:nth-last-of-type(-n+3){b:c}"
+ },
+ {
+  "name": "sel-attr-quotes",
+  "input": "a[href=\"x > y , z\"] , a[title='it's'] , [data-a=b i]{b:c}"
+ },
+ {
+  "name": "sel-attr-brackets",
+  "input": "a[data-x=\"]\"] > b{c:d}"
+ },
+ {
+  "name": "sel-escaped",
+  "input": ".sm\\:p-4 , .w-1\\/2 , .\\31 23 , .a\\ b{c:d}"
+ },
+ {
+  "name": "sel-escaped-brace",
+  "input": ".a\\{b\\}{c:d}"
+ },
+ {
+  "name": "sel-pseudo-elements",
+  "input": "a::before , a::after , ::selection{content:\"\"}"
+ },
+ {
+  "name": "sel-universal",
+  "input": "* , *::before , *::after{box-sizing:border-box}"
+ },
+ {
+  "name": "sel-unicode",
+  "input": ".caf\u00e9 , .\u65e5\u672c{c:d}"
+ },
+ {
+  "name": "sel-upper-funcs",
+  "input": ":IS(.a , .b) > :NOT( .c ){d:e}"
+ },
+ {
+  "name": "mod-basic",
+  "input": ".button{color:red}.button:hover{color:blue}.button-primary{color:green}"
+ },
+ {
+  "name": "mod-global-fn",
+  "input": ":global(.app) .local{a:b}:global(.x , .y){c:d}"
+ },
+ {
+  "name": "mod-global-bare",
+  "input": ":global .a .b{c:d}.e :global .f{g:h}"
+ },
+ {
+  "name": "mod-local",
+  "input": ":local(.a) :global(.b){c:d}:local .e{f:g}"
+ },
+ {
+  "name": "mod-global-comma",
+  "input": ":global .a, .b{c:d}"
+ },
+ {
+  "name": "mod-global-unclosed",
+  "input": ":global(.a .b{c:d}"
+ },
+ {
+  "name": "mod-composes-local",
+  "input": ".base{color:red}.btn{composes:base;padding:0}"
+ },
+ {
+  "name": "mod-composes-multi",
+  "input": ".a{x:1}.b{y:2}.c{composes:a b;z:3}"
+ },
+ {
+  "name": "mod-composes-global",
+  "input": ".c{composes:foo bar from global}"
+ },
+ {
+  "name": "mod-composes-file",
+  "input": ".c{composes:base from \"./shared.module.css\";color:red}.d{composes:btn from './shared.module.css'}"
+ },
+ {
+  "name": "mod-composes-missing-file",
+  "input": ".c{composes:x from \"./missing.module.css\"}.d{composes:x from \"./missing.module.css\"}"
+ },
+ {
+  "name": "mod-composes-undefined",
+  "input": ".c{composes:nope}"
+ },
+ {
+  "name": "mod-composes-unknown-class",
+  "input": ".c{composes:nope from \"./shared.module.css\"}"
+ },
+ {
+  "name": "mod-composes-not-single",
+  "input": ".a .b{composes:c}.c{}"
+ },
+ {
+  "name": "mod-composes-empty",
+  "input": ".a{composes:from x}"
+ },
+ {
+  "name": "mod-composes-chain",
+  "input": ".a{x:1}.b{composes:a}.c{composes:b}"
+ },
+ {
+  "name": "mod-composes-other",
+  "input": ".c{composes:q from \"./other.module.css\"}"
+ },
+ {
+  "name": "mod-keyframes",
+  "input": "@keyframes fade{from{opacity:0}}.a{animation:fade 1s ease-in;animation-name:fade}"
+ },
+ {
+  "name": "mod-keyframes-global",
+  "input": "@keyframes :global(spin){to{rotate:1turn}}.a{animation:spin 1s}"
+ },
+ {
+  "name": "mod-keyframes-local",
+  "input": "@keyframes :local(pop){to{scale:2}}.a{animation-name:pop,none}"
+ },
+ {
+  "name": "mod-keyframes-quoted",
+  "input": "@keyframes \"q\"{to{x:y}}.a{animation:q 2s}"
+ },
+ {
+  "name": "mod-keyframes-vendor",
+  "input": "@-webkit-keyframes w{to{x:y}}.a{-webkit-animation:w 1s infinite}"
+ },
+ {
+  "name": "mod-animation-keywords",
+  "input": "@keyframes ease{to{x:y}}.a{animation:ease 1s ease;animation-name:ease}"
+ },
+ {
+  "name": "mod-animation-global",
+  "input": "@keyframes g{to{x:y}}.a{animation::global(g) 1s,g 2s}"
+ },
+ {
+  "name": "mod-animation-substring",
+  "input": "@keyframes fade{to{x:y}}.a{animation:fade-in 1s,fade 2s}"
+ },
+ {
+  "name": "mod-nested-media",
+  "input": "@media (min-width:1px){.a{color:red}@supports (x:y){.b{c:d}}}"
+ },
+ {
+  "name": "mod-nested-rule",
+  "input": ".a{color:red;&:hover{color:blue}.b &{x:y}}"
+ },
+ {
+  "name": "mod-font-face",
+  "input": "@font-face{font-family:x;src:url(.a.woff)}.a{b:c}"
+ },
+ {
+  "name": "mod-escaped-class",
+  "input": ".a\\:b{c:d}.e\\.f{g:h}"
+ },
+ {
+  "name": "mod-dashed-names",
+  "input": ".my-class{a:b}.other_name{c:d}.-lead{e:f}._x{g:h}"
+ },
+ {
+  "name": "mod-camel-collision",
+  "input": ".fooBar{a:b}.foo-bar{c:d}"
+ },
+ {
+  "name": "mod-string-dot",
+  "input": ".a[data-x=\".b\"]{content:\".c\"}"
+ },
+ {
+  "name": "mod-comment-dot",
+  "input": "/* .x */.a{b:c}"
+ },
+ {
+  "name": "mod-leading-comment-media",
+  "input": "/**\n * Header\n */\n\n@media (min-width: 768px) {\n  .info { display: grid; }\n}\n"
+ },
+ {
+  "name": "mod-id-and-tag",
+  "input": "#id .a,div.b{c:d}"
+ },
+ {
+  "name": "mod-number-dot",
+  "input": ".a{width:.5em;margin:1.5px}"
+ },
+ {
+  "name": "mod-unclosed",
+  "input": ".a{color:red"
+ },
+ {
+  "name": "mod-stray-close",
+  "input": "}.a{b:c}}"
+ },
+ {
+  "name": "mod-keyframes-comment-at",
+  "input": "/* @x */@keyframes k{to{a:b}}.a{animation:k 1s}"
+ },
+ {
+  "name": "mod-composes-cycle",
+  "input": ".a{composes:b}.b{composes:a}"
+ },
+ {
+  "name": "mod-global-upper",
+  "input": ":GLOBAL(.a) .b{c:d}"
+ },
+ {
+  "name": "parts-basic",
+  "input": ".lead{}\n/*krate:css-part /a.css*/\n.a{}\n/*krate:css-part /b.css*/\n  \n/*krate:css-part /c.css*/\n.c{}"
+ },
+ {
+  "name": "parts-truncated",
+  "input": ".x{}/*krate:css-part /never-closed"
+ },
+ {
+  "name": "parts-empty-key",
+  "input": "/*krate:css-part */\n.a{}"
+ },
+ {
+  "name": "parts-odd-key",
+  "input": "/*krate:css-part /odd*_/name.css*/\n.x{}"
+ },
+ {
+  "name": "compat-both",
+  "input": ".a{x:y}@supports selector(:has(*)){/*krate:modern*/.m{a:\"}\"}}@supports not selector(:has(*)){/*krate:legacy*/.l{b:c}}.z{}"
+ },
+ {
+  "name": "compat-unclosed",
+  "input": "@supports selector(:has(*)){/*krate:modern*/.m{a:b}"
+ },
+ {
+  "name": "compat-author",
+  "input": "@supports selector(:has(*)){.mine{a:b}}"
+ },
+ {
+  "name": "props-fallback",
+  "input": "@layer theme, base, components, utilities;\n@property --tw-shadow{syntax:\"*\";inherits:false;initial-value:0 0 #0000}@property --tw-blur{syntax:\"*\";inherits:false}.x{y:z}"
+ },
+ {
+  "name": "props-fallback-none",
+  "input": "@layer properties, theme, base, components, utilities;.x{y:z}"
+ },
+ {
+  "name": "props-fallback-nolayer",
+  "input": "@property --tw-a{initial-value: 1px ;}@property --tw-a{initial-value:2px}"
+ },
+ {
+  "name": "source-paths",
+  "input": "@source \"../src\";@source not './legacy';@source \"/abs/dir\";@import \"tailwindcss\" source(\"./app\");@import 'tailwindcss/theme' layer(t) source('../x');"
+ },
+ {
+  "name": "unterminated-block",
+  "input": ".a{color:red;.b{top:0px"
+ },
+ {
+  "name": "unterminated-string",
+  "input": ".a{content:\"open}"
+ },
+ {
+  "name": "stray-close",
+  "input": "}.a{color:red}}}"
+ },
+ {
+  "name": "only-close",
+  "input": "}"
+ },
+ {
+  "name": "only-open",
+  "input": "{"
+ },
+ {
+  "name": "empty",
+  "input": ""
+ },
+ {
+  "name": "whitespace-only",
+  "input": " \n\t\r\n "
+ },
+ {
+  "name": "bare-token",
+  "input": "{0}"
+ },
+ {
+  "name": "nul-bytes",
+  "input": ".a{content:\"x\u0000y\";color:#ffffff}\u0000.b{c:d}"
+ },
+ {
+  "name": "nul-in-selector",
+  "input": ".a\u0000b{c:d}"
+ },
+ {
+  "name": "nul-marker-lookalike",
+  "input": ".a{content:\"\u0000lit0\u0000\"}"
+ },
+ {
+  "name": "crlf",
+  "input": ".a {\r\n  color: red;\r\n  margin: 0px;\r\n}\r\n@media print {\r\n  .b { color: blue }\r\n}\r\n"
+ },
+ {
+  "name": "crlf-import",
+  "input": "@import \"x.css\";\r\n.a{b:c}\r\n@import \"y.css\";\r\n"
+ },
+ {
+  "name": "form-feed",
+  "input": ".a\f{\fcolor:\fred}"
+ },
+ {
+  "name": "vertical-tab",
+  "input": ".a{color:\u000bred;margin:0px\u000b}"
+ },
+ {
+  "name": "nbsp",
+  "input": ".a{color:\u00a0red\u00a0;margin:0px}\u00a0"
+ },
+ {
+  "name": "unicode-content",
+  "input": ".a{content:\"\u2192 \u00e9 \ud83d\ude00\";font-family:\"\u5fae\u8f6f\u96c5\u9ed1\"}"
+ },
+ {
+  "name": "backslash-end",
+  "input": ".a{b:c}\\"
+ },
+ {
+  "name": "deep-parens",
+  "input": ".a{b:f(g(h(i(j(k)))))}"
+ },
+ {
+  "name": "unbalanced-parens",
+  "input": ".a{b:f(g;c:d}.e{f:g}"
+ },
+ {
+  "name": "semicolon-in-parens",
+  "input": ".a{b:f(x;y);c:d}"
+ },
+ {
+  "name": "brace-in-parens",
+  "input": ".a{b:f({)}"
+ },
+ {
+  "name": "many-semicolons",
+  "input": ";;;.a{;;b:c;;};;"
+ },
+ {
+  "name": "selector-only",
+  "input": ".a"
+ },
+ {
+  "name": "decl-only",
+  "input": "color:red;margin:0px"
+ },
+ {
+  "name": "tab-indent",
+  "input": ".a\t{\tcolor\t:\tred\t}"
+ },
+ {
+  "name": "long-hex-run",
+  "input": ".a{color:#aabbccddee}"
+ },
+ {
+  "name": "rgb-percent",
+  "input": ".a{color:rgb(100%,0%,0%)}"
+ },
+ {
+  "name": "hsl-dedupe",
+  "input": ".a{color:hsl(0,100%,50%);color:hsl(120,100%,50%)}"
+ },
+ {
+  "name": "dim-units",
+  "input": ".a{width:10px;width:10vw;width:10cqi;width:10Q}"
+ },
+ {
+  "name": "prefixed-values",
+  "input": ".a{background:-webkit-linear-gradient(red,blue);background:linear-gradient(red,blue)}"
+ },
+ {
+  "name": "invalid-utf8-selector",
+  "hex": "2e61ff7b636f6c6f723a7265647d2e62c37b633a647d"
+ },
+ {
+  "name": "invalid-utf8-value",
+  "hex": "2e617b636f6e74656e743a22feff223b666f6e742d66616d696c793a78e2823b6d617267696e3a3070787d"
+ },
+ {
+  "name": "invalid-utf8-url",
+  "hex": "2e617b6261636b67726f756e643a75726c28ff2e706e67297d"
+ },
+ {
+  "name": "invalid-utf8-module",
+  "hex": "2e636cff6173737b613a627d406b65796672616d6573206bff7b746f7b783a797d7d"
+ },
+ {
+  "name": "invalid-utf8-import",
+  "hex": "40696d706f72742022ff2e637373223b2e617b623a637d"
+ },
+ {
+  "name": "invalid-utf8-trim",
+  "hex": "c2a02e617b623a637dc2"
+ },
+ {
+  "name": "imp-nested",
+  "input": "@import \"nested/a.css\";.entry{x:y}"
+ },
+ {
+  "name": "imp-cycle",
+  "input": "@import \"cycle/one.css\";.entry{x:y}"
+ },
+ {
+  "name": "imp-layer",
+  "input": "@import \"plain.css\" layer;@import \"plain.css\" layer(named);.e{}"
+ },
+ {
+  "name": "imp-supports-media",
+  "input": "@import \"plain.css\" supports(display:grid) screen;@import url(plain.css) supports(not (display:grid));@import \"plain.css\" (min-width:1px);"
+ },
+ {
+  "name": "imp-conditional-external",
+  "input": "@import \"has-external.css\" screen;.e{}"
+ },
+ {
+  "name": "imp-conditional-external-prelude",
+  "input": "@import \"has-external-media.css\" print;.e{}"
+ },
+ {
+  "name": "imp-external",
+  "input": "@import \"https://fonts.test/x.css\";@import url(//cdn.test/y.css) print;@import \"data:text/css,a{}\";.e{}"
+ },
+ {
+  "name": "imp-missing",
+  "input": ".a{}\n@import \"nope.css\";"
+ },
+ {
+  "name": "imp-root-relative",
+  "input": "@import \"/abs-root.css\";"
+ },
+ {
+  "name": "imp-outside",
+  "input": "@import \"../outside/secret.css\";.ok{}"
+ },
+ {
+  "name": "imp-allowed-root",
+  "input": "@import \"../allowed/extra.css\";.ok{}"
+ },
+ {
+  "name": "imp-package",
+  "input": "@import \"pkg/theme.css\";@import \"~pkg/theme.css\";@import \"pkg/../plain.css\";"
+ },
+ {
+  "name": "imp-via-package",
+  "input": "@import \"ext/secret.css\";@import \"ext/../outside/secret.css\";.e{}"
+ },
+ {
+  "name": "imp-tailwind",
+  "input": "@import \"tailwindcss\";@import \"tailwindcss/utilities\" layer(u);.e{}"
+ },
+ {
+  "name": "imp-null",
+  "input": "@import \"a\\0b.css\";@import \"x\u0000y.css\";"
+ },
+ {
+  "name": "imp-unsupported",
+  "input": "@import foo;@import ;.e{}"
+ },
+ {
+  "name": "imp-charset-nested",
+  "input": "@import \"with-charset.css\";.e{}"
+ },
+ {
+  "name": "imp-urls",
+  "input": "@import \"urls/u.css\";.e{background:url(entry.png)}"
+ },
+ {
+  "name": "imp-in-block",
+  "input": "@media print{@import \"plain.css\";}.e{}"
+ },
+ {
+  "name": "imp-comment",
+  "input": "@import /* c */ \"plain.css\" /* d */;"
+ },
+ {
+  "name": "imp-dir",
+  "input": "@import \"nested\";@import \"pkg/dirpkg\";"
+ },
+ {
+  "name": "imp-upper-url",
+  "input": "@import URL( \"plain.css\" );"
+ },
+ {
+  "name": "imp-missing-in-nested",
+  "input": "@import \"nested/broken.css\";"
+ },
+ {
+  "name": "imp-late-and-charset",
+  "input": ".a{}@import \"plain.css\";@charset \"utf-8\";@import \"https://x.test/a.css\";"
+ },
+ {
+  "name": "mix-000",
+  "input": "&*/tailwindcssU+0025-00FF.5"
+ },
+ {
+  "name": "mix-001",
+  "input": "url(@keyframesredcolor\u00a01e3,\u0000>;]]1px * 1:local( + &0\\@source@supports selector(:has(*)){/*krate:modern*/\tcolorcalc(rgba(0,0,0,1)\u00a0@import/*!%fadergba(0,0,0,1)"
+ },
+ {
+  "name": "mix-002",
+  "input": "::@supports selector(:has(*)){/*krate:modern*/color&x.png--xfrom1px * 1{(.g)url( - 0px[data-x=&\"&min(*fade/*krate:css-part /*!/*krate:css-part .a"
+ },
+ {
+  "name": "mix-003",
+  "input": "\nurl('@media--x"
+ },
+ {
+  "name": "mix-004",
+  "input": " + composes/*-webkit-\n@font-face %calc('\".avar(--y)@media0min(0px@keyframes1px * 1/*\u00a01e3.5\u00a0)}@import)calc("
+ },
+ {
+  "name": "mix-005",
+  "input": "@supports1px * 1\u00e9*/\u0000\n#AABBCC0.50em\t@charset\"@source"
+ },
+ {
+  "name": "mix-006",
+  "input": "/*/*!0/*U+0025-00FF(.g)x.png0px@keyframes--x\" + *x.png/*!@supports\u00e9\u0000:(.g)min(/*krate:css-part var(--y) (.g)/*krate:css-part @property0*/@source,"
+ },
+ {
+  "name": "mix-007",
+  "input": "1e3/*>'x.png]%min(1px * 1\n\u00e9+--x,.5 - 0pxrgba(0,0,0,1):\nrgba(0,0,0,1)0px~}color >((+@supports selector(:has(*)){/*krate:modern*/\t@font-face.5animation/*"
+ },
+ {
+  "name": "mix-008",
+  "input": "url(\"\n\u00e9'~ @charset\t >-webkit-(color/*!0.50em@keyframes>"
+ },
+ {
+  "name": "mix-009",
+  "input": "U+0025-00FF:\n\t!important\n&0.50em@font-facemax(0.50emrgb(1,2,3)max(colorx.png\"+@import + \\+(.g)[data-x=url({var(--y)'{"
+ },
+ {
+  "name": "mix-010",
+  "input": " @keyframes):global"
+ },
+ {
+  "name": "mix-011",
+  "input": "@keyframes\u00a0--x"
+ },
+ {
+  "name": "mix-012",
+  "input": "\u00e9%red"
+ },
+ {
+  "name": "mix-013",
+  "input": "#AABBCC@source,{-webkit-0px@charset{@font-face/*!var(--y)@media.a"
+ },
+ {
+  "name": "mix-014",
+  "input": "\u00a0\\0px0.50em#ffffff0.50emmax(*/from@layer}fade:local;%red@keyframes"
+ },
+ {
+  "name": "mix-015",
+  "input": "#ffffff@property - 0px@supports/*!@source@media:local/*+,source(@supports selector(:has(*)){/*krate:modern*/\u0000:@keyframes@media\"@property@import1e3@media:%red@keyframes-webkit- - 0px-webkit-+"
+ },
+ {
+  "name": "mix-016",
+  "input": "1e3 +  }*"
+ },
+ {
+  "name": "mix-017",
+  "input": "@supportsfrom(\t + @font-face.5:localcomposes(.g)/*!(.g)}0min(@supports@supports\u00001px * 10px*/tailwindcss0pxsource("
+ },
+ {
+  "name": "mix-018",
+  "input": "}rgba(0,0,0,1)\tcomposes@property.5@source@source{~!importantx.png\t;[data-x=:global@import/*!&/*1px * 1@import--x*-webkit- + \n:global&"
+ },
+ {
+  "name": "mix-019",
+  "input": "@media + --x + x.png.5\r\ncolor--x\t\\&~\\[data-x=#AABBCC1e3\t:local-webkit-%!important"
+ },
+ {
+  "name": "mix-020",
+  "input": "colorcalc(@source:localcolor@charset\"from@source@supports-webkit-/*krate:css-part calc(\r\n{("
+ },
+ {
+  "name": "mix-021",
+  "input": "]@layer&@property{.a\r\n!important"
+ },
+ {
+  "name": "mix-022",
+  "input": ";"
+ },
+ {
+  "name": "mix-023",
+  "input": ",\n:-webkit-@supports selector(:has(*)){/*krate:modern*/url(rgb(1,2,3)url([data-x=\\\n@keyframes(.g)\u00a0 0\nvar(--y)!important -webkit-0px@source~max(\u00e9(.g)/*(.g)max(;@importcomposes1e3\u00a0*/"
+ },
+ {
+  "name": "mix-024",
+  "input": "0.50em/*krate:css-part \\;:global:@source+url(~x.png.a:global\r\n"
+ },
+ {
+  "name": "mix-025",
+  "input": "tailwindcss[data-x=)%source(tailwindcss/*!)+.a/*krate:css-part :global'var(--y)%(#ffffff\"\" - 0pxx.png:global\n}#ffffff0px\u00a0>:source("
+ },
+ {
+  "name": "mix-026",
+  "input": "*/%tailwindcss,1px * 1url((.g)@layercolorcalc(var(--y)\r\n}min('\\ - 0px[data-x=@charset\t>tailwindcssrgba(0,0,0,1)@supports"
+ },
+ {
+  "name": "mix-027",
+  "input": "calc(,\u0000colorfadevar(--y)[data-x=\r\ntailwindcss@import@layer@importcomposes!important@property* /*krate:css-part \nrgba(0,0,0,1)1e3}0'--x@property\tmax(\u0000rgb(1,2,3)"
+ },
+ {
+  "name": "mix-028",
+  "input": "rgb(1,2,3)}from\t + var(--y)#ffffff}-webkit-color:;"
+ },
+ {
+  "name": "mix-029",
+  "input": "@import/*!url(,source(}red@media#AABBCC@layer!important@sourcecomposes.a*/var(--y) - 0px:local#fffffffrom0px\r\n\n%[data-x=>\"-webkit-*"
+ },
+ {
+  "name": "mix-030",
+  "input": "\u00a0@charset(.g)/*!0pxcolorcalc(min( - 0px%@property1px * 1tailwindcss/*/*krate:css-part @supports selector(:has(*)){/*krate:modern*/@charset*/"
+ },
+ {
+  "name": "mix-031",
+  "input": "color&1px * 10px@keyframesrgba(0,0,0,1)from/*!.5 + */-webkit-\u0000@supports selector(:has(*)){/*krate:modern*/fade\u00e9&calc(.5var(--y)--x&1px * 1"
+ },
+ {
+  "name": "mix-032",
+  "input": ",*/@propertycolor 0.50em!important#AABBCC - 0pxcomposes@supports~U+0025-00FF\tcomposes0.50em:*x.png[data-x=tailwindcss 1e3rgba(0,0,0,1)\"*}fadeU+0025-00FF0from1px * 11px * 1fade@property@supports selector(:has(*)){/*krate:modern*/source(/*!"
+ },
+ {
+  "name": "mix-033",
+  "input": "\u00a0~\n\\redmin(animation--x0@keyframes--x~rgb(1,2,3)*/ {#AABBCC(.g){+[data-x=:/*!%>1px * 1%animation@layervar(--y)"
+ },
+ {
+  "name": "mix-034",
+  "input": "!important)0%@charset;@property/*krate:css-part */\n:localfrom~(}U+0025-00FFanimation}"
+ },
+ {
+  "name": "mix-035",
+  "input": ";;@supportsmax(\u0000~/*\n%]@font-face.a@source\\"
+ },
+ {
+  "name": "mix-036",
+  "input": "@import\t@keyframes)/*krate:css-part @charsetfade"
+ },
+ {
+  "name": "mix-037",
+  "input": "@layersource(calc(.5>@layer\t.a:rgba(0,0,0,1)from1px * 1x.png@keyframesurl( \u0000color/*!1px * 1x.png\t.5@supports selector(:has(*)){/*krate:modern*/x.png\\-webkit-@supports selector(:has(*)){/*krate:modern*/\t\ntailwindcss;"
+ },
+ {
+  "name": "mix-038",
+  "input": "@property\");)"
+ },
+ {
+  "name": "mix-039",
+  "input": "U+0025-00FFx.png{url(;1px * 1composes0*/var(--y)animationmax(url(:.5max(@supports@import@layer\tfade@supports selector(:has(*)){/*krate:modern*/--x--x0\t~@charset\"source(!important\r\n(min(U+0025-00FF'#fffffffromanimation"
+ },
+ {
+  "name": "mix-040",
+  "input": "+fade){calc(rgba(0,0,0,1)colorred1e3*\u00001px * 1 +  + \u0000!important\"redcalc(*\"var(--y)fade(from/*tailwindcss@property0"
+ },
+ {
+  "name": "mix-041",
+  "input": "0px@property!importantfrom]@property\u00e9#AABBCC\"\n0.50em*/@propertycomposesmax(-webkit-(),{#AABBCC%0-webkit-\"@charset/*!source("
+ },
+ {
+  "name": "mix-042",
+  "input": "1e3\tfromvar(--y)\\1px * 1/*}redanimation\u0000;\"-webkit-%%calc(min(calc(&composes@charset--x>rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-043",
+  "input": "\\1px * 10.50emcolor\nfrom@font-face\\fade/*krate:css-part + + ~U+0025-00FF*(tailwindcss#ffffff:local;max() + .a\t@supports"
+ },
+ {
+  "name": "mix-044",
+  "input": "tailwindcss\"@charset0.50em--xcolor*\t)red0px.50.50em&*tailwindcss.a*/\tsource(/*!'.a(.g)fade\u00e91px * 1\u00a0var(--y)#AABBCCfrom"
+ },
+ {
+  "name": "mix-045",
+  "input": "@font-face,#ffffff@keyframes/*url(\\/*!#AABBCC%max( from\u00e9#AABBCC@keyframes\r\n\u00e9"
+ },
+ {
+  "name": "mix-046",
+  "input": "@layerfade/*krate:css-part \r\n/*!"
+ },
+ {
+  "name": "mix-047",
+  "input": "@supports selector(:has(*)){/*krate:modern*/url(@property&-webkit-;-webkit-min((colorredcalc(&[data-x=;\n/*krate:css-part :globalx.png'@supportsurl(:/*krate:css-part redx.pngcolorvar(--y) + @property:local*//*krate:css-part @source0.50emurl(-webkit-:global"
+ },
+ {
+  "name": "mix-048",
+  "input": "(\r\n@keyframes@keyframes@import--x[data-x=.a\r\n:global{}@charset;"
+ },
+ {
+  "name": "mix-049",
+  "input": "*max(/*!%:@keyframes"
+ },
+ {
+  "name": "mix-050",
+  "input": "''}\u00a0!important-webkit-\u00e9x.pngurl(1px * 1color{}composes@property]1e3\u00a0 + calc(&animation0px"
+ },
+ {
+  "name": "mix-051",
+  "input": "\u00a0tailwindcssU+0025-00FF,@charset)\u00a0{#ffffffmin(0.50em:global@supports0composes"
+ },
+ {
+  "name": "mix-052",
+  "input": "\\rgba(0,0,0,1)*/"
+ },
+ {
+  "name": "mix-053",
+  "input": "#ffffffsource(.5from\u00e9}@charset!importantsource(@supports selector(:has(*)){/*krate:modern*/rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-054",
+  "input": "-webkit-1px * 1' - 0pxcomposes#AABBCC-webkit-/*!@layer%animation@sourcecalc(*/>x.png%,fade + )\u00e9 - 0pxcalc('#AABBCC@import\u00a0U+0025-00FF1e3)+rgb(1,2,3)source(@property].acalc(@charset"
+ },
+ {
+  "name": "mix-055",
+  "input": "\tmax(*/@supports selector(:has(*)){/*krate:modern*/ - 0px:local[data-x=from@property0px[data-x=tailwindcss#ffffff*/@mediax.png&@supports@source\u00a0%from"
+ },
+ {
+  "name": "mix-056",
+  "input": "0calc(0(tailwindcss{{rgb(1,2,3)fade\u00a0{@font-facergba(0,0,0,1)1e3;"
+ },
+ {
+  "name": "mix-057",
+  "input": "tailwindcsscolor>0px@supports.50px(.g)-webkit-{@supportsmin(\u00a0max(/*krate:css-part @font-face\u00e9)%*/from@keyframes\u0000"
+ },
+ {
+  "name": "mix-058",
+  "input": ".aurl(\n/*!#AABBCC1e3"
+ },
+ {
+  "name": "mix-059",
+  "input": "*/:\u00e90min(\tcalc(--xrgba(0,0,0,1)@charset+url(*fade0"
+ },
+ {
+  "name": "mix-060",
+  "input": "/*krate:css-part :global@keyframes(.g)0px+%/*}U+0025-00FF\u00e90pxtailwindcss;@media@import\ncomposes!important\u0000#ffffff\\"
+ },
+ {
+  "name": "mix-061",
+  "input": "\u00e9#AABBCC]#AABBCCcomposes0pxcomposes' - 0px"
+ },
+ {
+  "name": "mix-062",
+  "input": "@charset{fromred[data-x=#AABBCC-webkit-tailwindcss ,@layer#AABBCC@source:globaltailwindcss0px@layer@property#ffffffU+0025-00FF;"
+ },
+ {
+  "name": "mix-063",
+  "input": "&redanimation;min("
+ },
+ {
+  "name": "mix-064",
+  "input": "&var(--y);&red@property + ]source(\\ - 0px*/]@charset*/"
+ },
+ {
+  "name": "mix-065",
+  "input": "rgb(1,2,3)calc('@supports selector(:has(*)){/*krate:modern*/rgba(0,0,0,1)max(U+0025-00FF"
+ },
+ {
+  "name": "mix-066",
+  "input": " "
+ },
+ {
+  "name": "mix-067",
+  "input": "\t(.g):local-webkit-\u00a0x.png\r\n(@mediacomposes&&from@property%#AABBCC"
+ },
+ {
+  "name": "mix-068",
+  "input": " + tailwindcss:-webkit-@supports0tailwindcss@font-facesource(/*krate:css-part &:globalvar(--y)@supports selector(:has(*)){/*krate:modern*/1px * 11px * 1var(--y)#AABBCC0.50em"
+ },
+ {
+  "name": "mix-069",
+  "input": "/*krate:css-part max((%composes-webkit-\u00e9:global{from&\u00a0.a@charsetmax(};:global@supports0\\0px%0.50emrgba(0,0,0,1)(.acolor - 0px[data-x=@supportsrgb(1,2,3)\u0000#ffffff.a@charsetred/*!"
+ },
+ {
+  "name": "mix-070",
+  "input": "0"
+ },
+ {
+  "name": "mix-071",
+  "input": "@charset@charset"
+ },
+ {
+  "name": "mix-072",
+  "input": "*/)source(!important}url(tailwindcss:local(--x&red.a1px * 1,/*krate:css-part -webkit-!important]0.50emanimation:composes@importU+0025-00FF1px * 1"
+ },
+ {
+  "name": "mix-073",
+  "input": "--x]]:global\u00e9.50.50em&:global"
+ },
+ {
+  "name": "mix-074",
+  "input": "{;@property\\:local-webkit-@property&,0.50em;@source#ffffff:global\u0000*/rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-075",
+  "input": "\u0000 - 0px%\u00e9@import/*animationsource(--x\u0000var(--y))0pxfadecolor.ared~(.g)@media@mediaU+0025-00FFcomposes-webkit-(.g)[data-x=tailwindcss@import/*@media:localcomposes/*krate:css-part U+0025-00FF.asource(!important("
+ },
+ {
+  "name": "mix-076",
+  "input": ">1px * 1fade\u00e9--x\u00a0+red{')#ffffff*/ + tailwindcss@charset[data-x=/*krate:css-part calc(x.png:'~{rgb(1,2,3)~\\0*.5(.g)max([data-x=/*!composes"
+ },
+ {
+  "name": "mix-077",
+  "input": ">]--xU+0025-00FF@layer~@supports&1e3}:global-webkit-&\u0000"
+ },
+ {
+  "name": "mix-078",
+  "input": ".5 - 0px0\\>red&redvar(--y)/*krate:css-part #AABBCC#AABBCC\t:local@keyframes-webkit-\n][data-x=calc(.5@import:local0.50em@layer%@propertyx.png/*krate:css-part /*krate:css-part min(}x.png;@keyframes[data-x=1e3.5"
+ },
+ {
+  "name": "mix-079",
+  "input": "+\\>calc(@keyframes{tailwindcss&]@font-face@source:global{ - 0pxU+0025-00FF&"
+ },
+ {
+  "name": "mix-080",
+  "input": "--x%\u00e9@keyframesurl(]composes:\"0:localred.a@property1px * 1:global\r\n:{U+0025-00FF\r\n@supports0.50em"
+ },
+ {
+  "name": "mix-081",
+  "input": "(.g)\t+\"var(--y):"
+ },
+ {
+  "name": "mix-082",
+  "input": ";@import!important#ffffff)red@supportsmax(url(\\\"0@keyframesred0px\" + .a\n>\n#ffffff\u0000'\t + 0.50em@charsetU+0025-00FF/*!calc(-webkit-fadecomposesmax(-webkit-U+0025-00FF0>"
+ },
+ {
+  "name": "mix-083",
+  "input": "1px * 1composes@layer - 0px@supports \ncalc(@supports selector(:has(*)){/*krate:modern*/--xU+0025-00FF/*!:global\u00e9* - 0px:local"
+ },
+ {
+  "name": "mix-084",
+  "input": "}.acolor@media\\#AABBCC - 0px@keyframes~0.50em/*!\u00a0\u0000\r\n0px'min(-webkit-@supports - 0pxurl(/*krate:css-part calc(>@charset:/*!\u00a0("
+ },
+ {
+  "name": "mix-085",
+  "input": ">.5;\u0000from'@font-face1px * 1rgba(0,0,0,1)#AABBCC-webkit-@keyframes~))"
+ },
+ {
+  "name": "mix-086",
+  "input": "@media"
+ },
+ {
+  "name": "mix-087",
+  "input": "-webkit-~~ + *}\trgb(1,2,3).5"
+ },
+ {
+  "name": "mix-088",
+  "input": "\"fadevar(--y)#ffffff!importantcalc(--x:@import + /*krate:css-part rgba(0,0,0,1)(.g)x.png0px 0,}fade\u00e9url(.5@supports selector(:has(*)){/*krate:modern*/@supports'*/source(.5/*krate:css-part \")!important>\u00a0fromred(.g)"
+ },
+ {
+  "name": "mix-089",
+  "input": "1px * 1tailwindcss}%[data-x=min(*/@sourcemin(%.5tailwindcss>composes@supports@propertyanimation\t0.50emanimation\\"
+ },
+ {
+  "name": "mix-090",
+  "input": "@source*@media'calc(redx.png.a/*!(\u0000\u00e901e3(\t.a(\u00e9tailwindcssred#ffffffurl(#ffffff@layer + +1px * 1x.pngtailwindcss"
+ },
+ {
+  "name": "mix-091",
+  "input": "/*!"
+ },
+ {
+  "name": "mix-092",
+  "input": "x.png0pxfade\u00e9@font-face\u0000\tmin(#AABBCC#AABBCC@keyframes@layer\n0.50em!important@import--x@supports selector(:has(*)){/*krate:modern*/ animation@keyframes(.g)0.50emanimation',/*\r\n@font-face\r\n\t\":local(.g)]min(**/"
+ },
+ {
+  "name": "mix-093",
+  "input": "tailwindcss\u0000red\"tailwindcss/*!max(%"
+ },
+ {
+  "name": "mix-094",
+  "input": "fade@charset0calc(/*@import.5var(--y)&]from().a+min(@charset]:@supportsmin(0"
+ },
+ {
+  "name": "mix-095",
+  "input": "tailwindcss.5@mediargba(0,0,0,1)from)\u0000#fffffftailwindcss:>1px * 1@keyframes@font-face + "
+ },
+ {
+  "name": "mix-096",
+  "input": ":local@supports selector(:has(*)){/*krate:modern*/@font-facetailwindcss.5@supports selector(:has(*)){/*krate:modern*//*fade.acalc(@source@keyframes*composes/*!@source\u00e9@charsetcalc(/*+.5'\u00a00.50em0px@media1e3@keyframes/* /*!composes&"
+ },
+ {
+  "name": "mix-097",
+  "input": "#AABBCCx.png:@supports selector(:has(*)){/*krate:modern*/{@font-face"
+ },
+ {
+  "name": "mix-098",
+  "input": "animation0.50emurl(%@charset1e30.acalc(@supports*/@layer@property\trgba(0,0,0,1) + @layer--xcalc(.a0px*source(tailwindcss\n@charset(0px*#ffffff&#AABBCC@source@font-face.5*/@importsource(rgb(1,2,3)"
+ },
+ {
+  "name": "mix-099",
+  "input": "-webkit-:@keyframes[data-x=x.png--x[data-x=composes0 + '\tmin(\u0000\u0000from--x\t0.50emcalc(~\\0.50emred/*krate:css-part tailwindcss)--x@charsetvar(--y)composes/*.5 - 0px"
+ },
+ {
+  "name": "mix-100",
+  "input": "[data-x=[data-x=fadetailwindcss:local@charsetcolorurl(x.png(#AABBCC\\)rgb(1,2,3)-webkit-@supports selector(:has(*)){/*krate:modern*/--x\\ + colorsource(.5(/*! - 0pxfade@property#AABBCC@charset"
+ },
+ {
+  "name": "mix-101",
+  "input": "animationcalc(:global:global@layer0@property1e3--xx.png/*!colorredrgba(0,0,0,1)0px;@source\u00a0x.png0.50em)1e3\r\n("
+ },
+ {
+  "name": "mix-102",
+  "input": "'url(~+*:localrgba(0,0,0,1)\u00a0@mediax.png.a"
+ },
+ {
+  "name": "mix-103",
+  "input": "#AABBCC*/ + [data-x=:localvar(--y)@keyframes"
+ },
+ {
+  "name": "mix-104",
+  "input": "(.g)+ + 0"
+ },
+ {
+  "name": "mix-105",
+  "input": "%, - 0px;#AABBCC~;\n:calc( \r\n}#AABBCC--x~"
+ },
+ {
+  "name": "mix-106",
+  "input": "0.50emrgb(1,2,3) + U+0025-00FF - 0pxcolor[data-x=--xvar(--y)\r\nurl(/*!0/*!@importrgba(0,0,0,1)[data-x=(animation1e3:global~#AABBCC@import - 0px~composes[data-x="
+ },
+ {
+  "name": "mix-107",
+  "input": "1e3\nfrom\r\n&(.g))/*!@font-face1e3var(--y)from'.argba(0,0,0,1)U+0025-00FFsource(animation)"
+ },
+ {
+  "name": "mix-108",
+  "input": "var(--y)(.g)\r\ncolor*/animation.a*url(*(.g)@keyframes\\"
+ },
+ {
+  "name": "mix-109",
+  "input": "source(]~from(.g)from}url(/*!source(@supports@propertycomposes&\n \n(\t.5x.png@property"
+ },
+ {
+  "name": "mix-110",
+  "input": "x.png(.g)@import&@supports1px * 1/*)var(--y) - 0px/*}%;/*@importcomposes)!important - 0px]x.png 1px * 1 + @layer,}U+0025-00FF)(.g)fade\t"
+ },
+ {
+  "name": "mix-111",
+  "input": "@supports selector(:has(*)){/*krate:modern*//*krate:css-part /*!+\"color@layer\"/*'var(--y)+composes0px.5U+0025-00FF@charset(.g)source(+rgba(0,0,0,1)#ffffff,]-webkit-tailwindcss@layer(\\ - 0px@supports#AABBCC@layer@keyframesrgba(0,0,0,1))"
+ },
+ {
+  "name": "mix-112",
+  "input": "1px * 1from.a@charset\n0px\r\n--x\n'(.g)\nred.argb(1,2,3),-webkit-#AABBCC\n@source:localU+0025-00FF/*!@charset@charset\u00e9>max("
+ },
+ {
+  "name": "mix-113",
+  "input": "@keyframes%composes@layercalc(0.50em1px * 1source((:~#AABBCC1px * 11px * 1@supports%var(--y)fade1px * 1max(calc(animation@charset:local; - 0pxcomposes;!importantU+0025-00FF@import{\u0000*@source0-webkit-,[data-x="
+ },
+ {
+  "name": "mix-114",
+  "input": "}+(.g)\t"
+ },
+ {
+  "name": "mix-115",
+  "input": ",@font-face.5 + ;~\n#ffffff)!important"
+ },
+ {
+  "name": "mix-116",
+  "input": "/*!@import@charset.a/*'from]fade/* #ffffff&\r\n]calc("
+ },
+ {
+  "name": "mix-117",
+  "input": "\u00e9"
+ },
+ {
+  "name": "mix-118",
+  "input": ">}\u0000@supports!important1e3x.pngcalc('(>'rgba(0,0,0,1)--xredrgb(1,2,3)frommin(rgba(0,0,0,1)/*[data-x=\"\\0U+0025-00FF@charset( - 0px1e31px * 1#AABBCC/*red"
+ },
+ {
+  "name": "mix-119",
+  "input": "var(--y)(.g)--x +  0rgba(0,0,0,1)\u00e9tailwindcss - 0px& .a"
+ },
+ {
+  "name": "mix-120",
+  "input": " - 0px0px.a0.50emred@property"
+ },
+ {
+  "name": "mix-121",
+  "input": "\r\n:localurl(#ffffff + ~:local:local\u00e9red*/>{\u00a0@import\u00e9\" min(0px(.g)0U+0025-00FF\n]@font-face{!important1e3&*animation @source-webkit-"
+ },
+ {
+  "name": "mix-122",
+  "input": "1px * 1\n + #ffffff~0px\r\n.a/*krate:css-part 1e31e3%\"(@mediacolor{[data-x=\\]:color:local\""
+ },
+ {
+  "name": "mix-123",
+  "input": "0.50em)\u0000.a+@font-face:global!important\tcomposestailwindcssmax(#ffffffcalc(--x&(.g)\u00a0var(--y)!important0/*krate:css-part @property\\"
+ },
+ {
+  "name": "mix-124",
+  "input": "calc(\u00a0{"
+ },
+ {
+  "name": "mix-125",
+  "input": "color\u0000+]tailwindcss@keyframesfromsource(tailwindcss1px * 1max(fromcomposes{,~--x@mediaanimation/*"
+ },
+ {
+  "name": "mix-126",
+  "input": "calc("
+ },
+ {
+  "name": "mix-127",
+  "input": "\n[data-x=/*\t\t@property*#AABBCCrgba(0,0,0,1)@import0@importcolorsource(1px * 1!important#ffffff - 0px'rgba(0,0,0,1)animation}x.pngfrom\u0000@mediacalc(red - 0px.5url(1e3@property"
+ },
+ {
+  "name": "mix-128",
+  "input": "0.50em1e31px * 1~-webkit-:global*source(@supports0px:global@media@charset\r\n\nrgba(0,0,0,1){ - 0px@import*U+0025-00FF01px * 1fademin(01e3#ffffff@keyframes*/@import@supports@keyframes@layer-webkit-/*"
+ },
+ {
+  "name": "mix-129",
+  "input": "0x.pngfrom - 0pxcomposes\ntailwindcss@property~@layer)"
+ },
+ {
+  "name": "mix-130",
+  "input": "\"tailwindcssanimation + \t(.g)--x"
+ },
+ {
+  "name": "mix-131",
+  "input": ";from\u00a0url(:localfade-webkit-"
+ },
+ {
+  "name": "mix-132",
+  "input": " + #AABBCC#AABBCC@layer,:local(.a@propertyrgb(1,2,3);}01px * 1\u0000@keyframes+rgb(1,2,3)&source(/*rgb(1,2,3)~)redmin(@media\u0000source(1px * 1*@keyframesfade1e3@charset*var(--y)\r\n"
+ },
+ {
+  "name": "mix-133",
+  "input": "from[data-x=-webkit-calc(from@import"
+ },
+ {
+  "name": "mix-134",
+  "input": "@source(.g)@propertyrgb(1,2,3)\t#ffffff:globalmax(@layer!important@font-face"
+ },
+ {
+  "name": "mix-135",
+  "input": ";[data-x=;@supports/*!from/*-webkit-@charset@font-facergb(1,2,3)\n:local#ffffff@charset@supports selector(:has(*)){/*krate:modern*/[data-x="
+ },
+ {
+  "name": "mix-136",
+  "input": "\\@source0.50em - 0px\u00e9,;-webkit-!important--xcomposes[data-x= - 0px!important-webkit-0.50em"
+ },
+ {
+  "name": "mix-137",
+  "input": "[data-x=fadergb(1,2,3)[data-x=@import--x}\u00e9@source&]@charset\"}calc(@media\"calc('*:global\u00a0{%min(composesrgb(1,2,3).a*animation\u00a0:global"
+ },
+ {
+  "name": "mix-138",
+  "input": "{\n + \u00e9composes&,min(~max(\u00a0[data-x="
+ },
+ {
+  "name": "mix-139",
+  "input": "(.g)min(%)]min(\u00a0\"'(.g)--x@source#AABBCC rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-140",
+  "input": "!important}fade>max( - 0pxsource(:.5@supports selector(:has(*)){/*krate:modern*/var(--y):globalvar(--y)rgba(0,0,0,1){url(!important\u00e90\n@font-face(url(@font-face\\@supports selector(:has(*)){/*krate:modern*/;-webkit-"
+ },
+ {
+  "name": "mix-141",
+  "input": "\n\u00e9\u00e9\u0000\":/*krate:css-part \ncolorrgb(1,2,3)1px * 1tailwindcss--x.5;][data-x=U+0025-00FF*/rgba(0,0,0,1)1px * 1@propertyred/*krate:css-part color[data-x=min(@source.5}/*!@supports selector(:has(*)){/*krate:modern*/:global.a.5\r\n1px * 1--x"
+ },
+ {
+  "name": "mix-142",
+  "input": "[data-x=\r\nanimation>{: + +@supports]source(color\u0000@layer\u00e9(#ffffff'max(!importantU+0025-00FFvar(--y)~\t@import--xcalc(@property0pxred;]calc(rgb(1,2,3)0px:global,var(--y)"
+ },
+ {
+  "name": "mix-143",
+  "input": "url(>@supports selector(:has(*)){/*krate:modern*/@import0.50em\t\"animation/*krate:css-part min(var(--y)+1e3+:local/*min(@keyframes{('0(:global)"
+ },
+ {
+  "name": "mix-144",
+  "input": "+@supports0"
+ },
+ {
+  "name": "mix-145",
+  "input": "%0.50em\u00e9\u00a0"
+ },
+ {
+  "name": "mix-146",
+  "input": "calc("
+ },
+ {
+  "name": "mix-147",
+  "input": "\u00e9\"--x.aU+0025-00FF01px * 1@supportssource(/*!@font-facefade;0.50em@charset:local.a@font-face;0 composes\u0000\": fadecolor\u00e9 + @layer[data-x=1px * 1@import@source%"
+ },
+ {
+  "name": "mix-148",
+  "input": ":globalfade)rgb(1,2,3)--xred :globalrgba(0,0,0,1)/*krate:css-part  - 0px{!important/*from/*krate:css-part .5.5fade &\n@supportscomposes:global+@property0.50em >:localmax(!important#AABBCC/*!url("
+ },
+ {
+  "name": "mix-149",
+  "input": "%@importmax(@media/*!0px\"\u00a0.5@charset*@media@font-face"
+ },
+ {
+  "name": "mix-150",
+  "input": "1e3'/*krate:css-part >:local0.50em.a\u00e9#ffffff,)*\t/*{tailwindcss@supports\u00e9fade0px@keyframes.5{"
+ },
+ {
+  "name": "mix-151",
+  "input": "min([data-x=-webkit-#AABBCC@font-face--xrgb(1,2,3)'[data-x=(redfromcolor-webkit-tailwindcss\u00e9@charset-webkit-tailwindcss#AABBCCcalc(x.pngrgb(1,2,3)\u00a0fade-webkit-min(@charset"
+ },
+ {
+  "name": "mix-152",
+  "input": "fade@font-face*/calc(,/*!\":local@propertyvar(--y)0{from::@layermax(1px * 1composes *min(0pxred@charsetcalc({:global0px'composesanimation'\\--x@mediargba(0,0,0,1):"
+ },
+ {
+  "name": "mix-153",
+  "input": "(color-webkit-max(@keyframes/*!@font-face@source"
+ },
+ {
+  "name": "mix-154",
+  "input": "\"\t@media--x]}>@property\r\n*//*krate:css-part \t1px * 1,0px].acolor"
+ },
+ {
+  "name": "mix-155",
+  "input": ".ax.png@font-face"
+ },
+ {
+  "name": "mix-156",
+  "input": "}fade(0.50em@importcalc((rgba(0,0,0,1)(.g)& (.g)url([data-x={min(max(min(@layercolorvar(--y)x.png@keyframesrgb(1,2,3)'\t&@source - 0pxmin(>@media"
+ },
+ {
+  "name": "mix-157",
+  "input": "U+0025-00FF%+*@importcalc(animation:color\t@supports#AABBCC#ffffff@font-face {@supportstailwindcss0px#AABBCC(.g):global0\n~@media@layer@media0.50em>@supports selector(:has(*)){/*krate:modern*/"
+ },
+ {
+  "name": "mix-158",
+  "input": "tailwindcss#ffffff]{.5>animation#AABBCC\n.a\u00000.50em"
+ },
+ {
+  "name": "mix-159",
+  "input": "url(@property"
+ },
+ {
+  "name": "mix-160",
+  "input": ".a}/*&~(--x@import]\u00a0\\:globalfrom--x*:local&(+\u0000calc(:localtailwindcsssource(!important(rgb(1,2,3)&redanimation"
+ },
+ {
+  "name": "mix-161",
+  "input": "color&[data-x=~@supports@property /*1e3[data-x=@media#AABBCC@media#ffffffmin(animation\u0000rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-162",
+  "input": "#ffffff0px#AABBCC:globalcomposes\\{"
+ },
+ {
+  "name": "mix-163",
+  "input": "colorsource(--xU+0025-00FF,source(@supports\u00e9~+0.50em@property/*krate:css-part rgba(0,0,0,1)}.5\u0000--x@font-face>&calc(tailwindcssvar(--y)animation"
+ },
+ {
+  "name": "mix-164",
+  "input": "tailwindcss@source@supports\n!important!important\n"
+ },
+ {
+  "name": "mix-165",
+  "input": " + source(@keyframesx.png\\tailwindcssrgb(1,2,3)redfrom - 0px@property@importcalc(fadeU+0025-00FF#ffffffcolorcalc("
+ },
+ {
+  "name": "mix-166",
+  "input": "rgba(0,0,0,1)\u0000\t\"*:rgb(1,2,3)calc(\u00a0@import*@supports selector(:has(*)){/*krate:modern*/source( x.png\t*animation@charset@layerrgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-167",
+  "input": "tailwindcsstailwindcss@property\u0000,@import!important,\n] x.pngrgba(0,0,0,1).a@supports"
+ },
+ {
+  "name": "mix-168",
+  "input": "-webkit-fade\t&\u00e9,%@property#AABBCC@supportscalc(\"@charsetrgba(0,0,0,1):global\u00a0from*"
+ },
+ {
+  "name": "mix-169",
+  "input": "@supports selector(:has(*)){/*krate:modern*/\"\") \t:*/01e3 + redfade@import:global(.g)animation;color~calc(*/animation@supports selector(:has(*)){/*krate:modern*/@layer@keyframes\u0000from;*%rgba(0,0,0,1)}"
+ },
+ {
+  "name": "mix-170",
+  "input": "1px * 1source(var(--y);:global"
+ },
+ {
+  "name": "mix-171",
+  "input": "\t@charsetcalc(*composes@keyframes&"
+ },
+ {
+  "name": "mix-172",
+  "input": "\u00e9:local;fromx.png\"%).5@importtailwindcss:localfade%1px * 1@charset]*>@propertyfromU+0025-00FFred@font-face"
+ },
+ {
+  "name": "mix-173",
+  "input": "%@import]"
+ },
+ {
+  "name": "mix-174",
+  "input": "/*@supports1px * 1@layer!important@import 1px * 1.afromrgb(1,2,3)0.50emanimationmax(@font-face]\u0000--x@import@keyframes@keyframesvar(--y)composes+0"
+ },
+ {
+  "name": "mix-175",
+  "input": "@charset@charset0px%fade@layerrgb(1,2,3)~%x.png,@import0@font-face@charset@propertyanimation[data-x="
+ },
+ {
+  "name": "mix-176",
+  "input": "var(--y)%/**[data-x=x.png*:0.50emmin(@font-face\u00a0 - 0px0pxcolor/*!\u0000\\~;.a&animation}"
+ },
+ {
+  "name": "mix-177",
+  "input": " .a + rgba(0,0,0,1)&*:global@import]@charsetmax(\\&#AABBCC':\\0/*!'(.g)[data-x=(:global + --x)0@keyframes ~>\u00e9[data-x="
+ },
+ {
+  "name": "mix-178",
+  "input": "):localtailwindcss*/{@supports selector(:has(*)){/*krate:modern*/x.png/*!@supports[data-x=color>)rgba(0,0,0,1)}@charsetred+:local&@font-face@media/*!-webkit-"
+ },
+ {
+  "name": "mix-179",
+  "input": "~"
+ },
+ {
+  "name": "mix-180",
+  "input": "[data-x= - 0px#ffffff\u00a0*/1px * 1@charsetrgb(1,2,3)-webkit-tailwindcss:global@importtailwindcss/*!min("
+ },
+ {
+  "name": "mix-181",
+  "input": "fade:local\u00a0,@media}{*0px\t--x#AABBCC@layer"
+ },
+ {
+  "name": "mix-182",
+  "input": " animation:globalurl(url(*/fadex.png@keyframes@import-webkit-[data-x=~"
+ },
+ {
+  "name": "mix-183",
+  "input": "#AABBCC@font-face/*from~@layer)color0pxanimationfade~tailwindcss%max(\u00e9\u00e9{'!important0.50emredtailwindcss0.50emcalc(@charsetmin(--x0.50em % - 0px-webkit-@import"
+ },
+ {
+  "name": "mix-184",
+  "input": "0.50emvar(--y)animation:global> .aurl((.g)\\@font-face~"
+ },
+ {
+  "name": "mix-185",
+  "input": ".a\\\n%:local][data-x=(.g)~;min(@font-face\t&\"url(@font-facefrom&\u00e9#ffffffvar(--y).a>var(--y)+@font-face~animationfadecolor0px+'-webkit-@supports"
+ },
+ {
+  "name": "mix-186",
+  "input": "@supports selector(:has(*)){/*krate:modern*/~/*!:global!important\"red@font-facetailwindcss@keyframescalc(max(#ffffff@supportsred@font-face@layer:global0;min(composes> %tailwindcssU+0025-00FF(.g)/*red@media"
+ },
+ {
+  "name": "mix-187",
+  "input": "var(--y)rgba(0,0,0,1)#ffffffmin(red"
+ },
+ {
+  "name": "mix-188",
+  "input": "@source - 0px'"
+ },
+ {
+  "name": "mix-189",
+  "input": "U+0025-00FFrgb(1,2,3)\u00e9'\\url(-webkit-min(!importanturl(fade/*!'@charsettailwindcss>-webkit-#AABBCC)0.50em"
+ },
+ {
+  "name": "mix-190",
+  "input": "/*krate:css-part @charset{@layer + \u00e9\n - 0px@keyframes-webkit-*from.50/*!*/fadecalc("
+ },
+ {
+  "name": "mix-191",
+  "input": "0.50em)@layer0@layer&"
+ },
+ {
+  "name": "mix-192",
+  "input": "colorx.png @source@propertyrgb(1,2,3).a0px{:global!importantmin(0.50em0.50em:local:#ffffffanimation + \u0000.a--xfrom]@layer>*/@propertyred#ffffff,"
+ },
+ {
+  "name": "mix-193",
+  "input": "0red@media+url(\">*@charset0>1px * 1#AABBCCred@keyframesfadetailwindcss\r\n!importantfade +  "
+ },
+ {
+  "name": "mix-194",
+  "input": "\n - 0px\\@property0"
+ },
+ {
+  "name": "mix-195",
+  "input": ":global/*(}source(@import\u0000 \\/*krate:css-part \r\n*/(]color + @property1e3}calc(min(0@keyframes@media\""
+ },
+ {
+  "name": "mix-196",
+  "input": "*source(!important-webkit- + ] + @supports selector(:has(*)){/*krate:modern*/>@supports selector(:has(*)){/*krate:modern*/#AABBCC--x:local@import\u0000tailwindcss@import\t&0.50em.a.5/*!,&@source{%red\n@source/*krate:css-part (.g)"
+ },
+ {
+  "name": "mix-197",
+  "input": "/*!/*krate:css-part 1px * 1.5@property"
+ },
+ {
+  "name": "mix-198",
+  "input": "( + .5source(/*krate:css-part min(rgb(1,2,3)\\fade:local]+from"
+ },
+ {
+  "name": "mix-199",
+  "input": "\u00e9\r\n}source(0px + \u0000@layer,redanimation*@supports"
+ },
+ {
+  "name": "mix-200",
+  "input": "--x!important#ffffffsource(0px@media--xred @sourcemax( + red(.g)@font-face'{redcalc(@supports selector(:has(*)){/*krate:modern*/@media0>#ffffff%\"~(.g)redsource(@mediaanimation1px * 1 &]--xrgb(1,2,3)0"
+ },
+ {
+  "name": "mix-201",
+  "input": " x.png%\u0000"
+ },
+ {
+  "name": "mix-202",
+  "input": "@charset+1e3@keyframes - 0px0px:local@supports selector(:has(*)){/*krate:modern*/rgb(1,2,3)*~\u00e9@import@keyframes!important[data-x=(}source(:/*!composes/*krate:css-part /**calc(/*[data-x=1e3"
+ },
+ {
+  "name": "mix-203",
+  "input": "max(redrgb(1,2,3)@media - 0pxurl(@supports selector(:has(*)){/*krate:modern*/animationredurl(]url(>@keyframes url(\u00000px\u00a0animationmax( color0px@font-facevar(--y)@supports'&from@layer@source.5url(@supports selector(:has(*)){/*krate:modern*/\u0000*color"
+ },
+ {
+  "name": "mix-204",
+  "input": "(.g) - 0px@layercolor[data-x=;.a+calc(\u0000/*var(--y)1e3@layer%> - 0px\nred - 0px@media@font-facevar(--y)\" red}1px * 1#AABBCC]-webkit-\n\"animationrgb(1,2,3){@sourceanimation"
+ },
+ {
+  "name": "mix-205",
+  "input": "@charsetanimation@charset0px*\u00a0@property*/"
+ },
+ {
+  "name": "mix-206",
+  "input": "x.png~>color\u00e9rgba(0,0,0,1)\\calc(source(\ttailwindcss0pxU+0025-00FFanimation0.50emred@supports selector(:has(*)){/*krate:modern*/+::global.argba(0,0,0,1);;(.g)@layer}/*!#ffffff"
+ },
+ {
+  "name": "mix-207",
+  "input": "-webkit-0.50em[data-x=@keyframesfrom::local:global@font-facevar(--y) - 0pxredmin()+composes(0px--xU+0025-00FF>+:local)0px@layer}calc(U+0025-00FF&var(--y)x.png/*@keyframes"
+ },
+ {
+  "name": "mix-208",
+  "input": "/*!tailwindcss>1px * 1/*!rgba(0,0,0,1)@media(,animation@supports selector(:has(*)){/*krate:modern*/'@supports{ + +\u00a0\u00a0/*krate:css-part @charset\"*/@property@source\\ + max(!important"
+ },
+ {
+  "name": "mix-209",
+  "input": "*/~*/1px * 1/*&/*!0@font-face"
+ },
+ {
+  "name": "mix-210",
+  "input": "\"x.png/*"
+ },
+ {
+  "name": "mix-211",
+  "input": "*/{:\u0000\u0000x.pngfrom\t&#ffffff + :local/*-webkit-: \u0000].a]\u0000*0.50em(#ffffff*0{@supports selector(:has(*)){/*krate:modern*/%/* - 0px(.g)animationred;,"
+ },
+ {
+  "name": "mix-212",
+  "input": "}redsource(url(~ + @property\u00e90.50em@media&x.pngrgba(0,0,0,1).acolorcalc(@supportsx.png\n%\n+"
+ },
+ {
+  "name": "mix-213",
+  "input": "*\turl(color]%\u0000:globalsource(]/*@property1px * 1@charsetvar(--y)*[data-x=url(max(*@keyframes@font-face*/\t + 00composes0.50emrgb(1,2,3)"
+ },
+ {
+  "name": "mix-214",
+  "input": "\n@media\\U+0025-00FFx.pngcalc((.g)/*'red"
+ },
+ {
+  "name": "mix-215",
+  "input": "+1e3{@charset@keyframesredanimation + @property}1e3animation}x.pngmin(\tU+0025-00FF,@charset@media>):globalrgb(1,2,3)}1px * 1"
+ },
+ {
+  "name": "mix-216",
+  "input": "color\u0000"
+ },
+ {
+  "name": "mix-217",
+  "input": "@keyframes&!important@supports@import@keyframes;:max(@charset)\n{red/*fadex.png~@keyframes#AABBCC:global{1e3rgba(0,0,0,1)#ffffff\u00e9 + *.5"
+ },
+ {
+  "name": "mix-218",
+  "input": ";]@supports selector(:has(*)){/*krate:modern*/--x#AABBCC\\\u0000animationanimation@supports\u0000colorcomposes@media' - 0px\r\n + > + rgb(1,2,3)@source.afromcomposescolormax(@media\u0000/*(.g)1e3-webkit-\trgb(1,2,3):global#ffffffcolor/*"
+ },
+ {
+  "name": "mix-219",
+  "input": "#AABBCC+;\\/*!*>1px * 1!important"
+ },
+ {
+  "name": "mix-220",
+  "input": "0composescalc(#fffffffrom}#ffffff\u0000@source+\u0000"
+ },
+ {
+  "name": "mix-221",
+  "input": "1e3@supportsmin(@property@media-webkit-0.50em~color%.5rgb(1,2,3)(@keyframes@font-face:localx.png@supports selector(:has(*)){/*krate:modern*/1px * 1var(--y)\\*/"
+ },
+ {
+  "name": "mix-222",
+  "input": "--x/*krate:css-part  + \nanimation0px*rgb(1,2,3)\n1e3] + &U+0025-00FF/*!important:global#ffffffcalc(#ffffff\t\u00a0 - 0px@propertyurl((\u0000/*krate:css-part ~max((@layeranimation'% \r\n - 0px-webkit-"
+ },
+ {
+  "name": "mix-223",
+  "input": "%' fromrgb(1,2,3)%@source,rgba(0,0,0,1)url(*}/*krate:css-part :globalrgb(1,2,3),source(&x.png>\"composes@charset~\t{](}x.png:local!important0.5!important@sourcered\r\nrgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-224",
+  "input": "@importfademax(@source)/*!U+0025-00FF\u0000;"
+ },
+ {
+  "name": "mix-225",
+  "input": "/*krate:css-part @font-face\t0.50em{}\"!important - 0pxanimation/*!/*/*(.g)\u00a0@importcolor.acolor>\t*'redmin('*>\\0(\\+"
+ },
+ {
+  "name": "mix-226",
+  "input": ")\r\n\">tailwindcss@layer@font-face!important(.g)var(--y)0{var(--y)max(:local/*@charset+]@keyframesfrommin(\u00a0]@mediacolor\r\n0.50em.5*0.50em-webkit-"
+ },
+ {
+  "name": "mix-227",
+  "input": "x.pngcalc(min(--xfade.a>max(\\0px("
+ },
+ {
+  "name": "mix-228",
+  "input": "x.png\r\n+min( - 0pxrgba(0,0,0,1)@media]@importx.png%+.5.a0x.png--x\u00e9)@source\\@layer1e3red@font-face0.50em[data-x=#AABBCC;\u0000\t\u0000 - 0px@keyframesvar(--y) animation"
+ },
+ {
+  "name": "mix-229",
+  "input": "0.50em/*krate:css-part \r\n/*!\r\n"
+ },
+ {
+  "name": "mix-230",
+  "input": ":local;colorcalc(:fade\""
+ },
+ {
+  "name": "mix-231",
+  "input": "0px:global1e3x.png;-webkit-min(1e3animation.50composes@source-webkit-.5tailwindcss(.g)x.png"
+ },
+ {
+  "name": "mix-232",
+  "input": "'\r\ncalc(\\.5@layer +  @keyframes\\x.png;-webkit-@supports selector(:has(*)){/*krate:modern*/,x.png&:*tailwindcss1px * 1*//*krate:css-part rgba(0,0,0,1),]"
+ },
+ {
+  "name": "mix-233",
+  "input": "animation1px * 1@keyframes\"x.pngfrom1px * 1"
+ },
+ {
+  "name": "mix-234",
+  "input": "x.png(@charset(@supportsrgba(0,0,0,1):global"
+ },
+ {
+  "name": "mix-235",
+  "input": "+\\fromcomposes\u00a0animationcolor\u00a0@media"
+ },
+ {
+  "name": "mix-236",
+  "input": "*/*!\r\ntailwindcss:local\\0.50em@charset0.50em@supports selector(:has(*)){/*krate:modern*//*U+0025-00FF+\u0000var(--y)*)calc(+:local0composes'colormax(--x0.50em(.g)@supports selector(:has(*)){/*krate:modern*/]@charset@propertyanimation\u00e9\"#AABBCCfade"
+ },
+ {
+  "name": "mix-237",
+  "input": "%:localsource((@supports - 0pxmax(--xmin(&+0.aU+0025-00FF\t}&calc(\"@source,url(~U+0025-00FF@property0fade@source(.g),}"
+ },
+ {
+  "name": "mix-238",
+  "input": "/*!rgb(1,2,3)from/*![data-x= + 0pxsource(:1e3composes1e3"
+ },
+ {
+  "name": "mix-239",
+  "input": "@import@supports selector(:has(*)){/*krate:modern*/\\ - 0px.5"
+ },
+ {
+  "name": "mix-240",
+  "input": "animation@importtailwindcssfrom\t"
+ },
+ {
+  "name": "mix-241",
+  "input": "@mediamax(*/.5max(@source]url(--xtailwindcss]}\u00a0-webkit-\r\n0[data-x=*@supports selector(:has(*)){/*krate:modern*/-webkit-@supportscomposes{:localfrom-webkit-\"1e3min((.g)min("
+ },
+ {
+  "name": "mix-242",
+  "input": "*source(from@keyframesmin(@layer\nfrom:global1e3>rgb(1,2,3)animation+]*/red'var(--y)"
+ },
+ {
+  "name": "mix-243",
+  "input": "rgb(1,2,3)fade/*:local"
+ },
+ {
+  "name": "mix-244",
+  "input": "@property[data-x=@media)/*krate:css-part @supports selector(:has(*)){/*krate:modern*/%:local@layer/*krate:css-part \" - 0px,*"
+ },
+ {
+  "name": "mix-245",
+  "input": "-webkit-1e3@supports selector(:has(*)){/*krate:modern*/"
+ },
+ {
+  "name": "mix-246",
+  "input": "rgb(1,2,3)'+\u00e9\"\u00e9@property,,(.g)#ffffff1px * 1*\n*/rgb(1,2,3)max(*\u00e90.50em"
+ },
+ {
+  "name": "mix-247",
+  "input": "composes,--x@media,@font-face1px * 1source(@mediacolor\u00e9\u00e9!important(@supports selector(:has(*)){/*krate:modern*/+#ffffff0px'animation~+\u00a00max( \u0000#AABBCCcalc(@sourcergb(1,2,3),@keyframes@media/*!@keyframes"
+ },
+ {
+  "name": "mix-248",
+  "input": "from~source()@layer--x0.50em\r\nsource(/*%\u0000#ffffff:local/*var(--y)(min()\\1e3\tmax(fade\u0000min(:global%U+0025-00FF(>"
+ },
+ {
+  "name": "mix-249",
+  "input": "\t*/@keyframes\u00e9fade'~:globalcomposes&.acalc(\u00e9max(fade"
+ },
+ {
+  "name": "mix-250",
+  "input": "}{@supports selector(:has(*)){/*krate:modern*/@font-facevar(--y)url(rgb(1,2,3)-webkit-('--x(0@supports selector(:has(*)){/*krate:modern*/#ffffffx.png@sourcesource(max(:local#ffffff)1px * 1@property@sourceurl(]\" - 0px@import@layer"
+ },
+ {
+  "name": "mix-251",
+  "input": "fadesource(*x.png0!important0.50emmin({composes-webkit-+/*!-webkit-animation,#AABBCC/*\\fade1px * 1+@source!important@property[data-x=@keyframesmax("
+ },
+ {
+  "name": "mix-252",
+  "input": "',;(tailwindcsscomposesrgb(1,2,3)color\u00e9+>;&composes@charset#AABBCC:local/*U+0025-00FF+,color\u00a0;{var(--y) +  - 0px.a\u00e9)\r\n~ + @font-face[data-x=var(--y):global@supports selector(:has(*)){/*krate:modern*/"
+ },
+ {
+  "name": "mix-253",
+  "input": "min(!important>color-webkit-\t!importanttailwindcss:globalrgb(1,2,3)rgb(1,2,3)]from"
+ },
+ {
+  "name": "mix-254",
+  "input": "--x@layerfade\u00a0\"0url(\u0000).a:\r\nanimation#ffffffrgba(0,0,0,1)+.avar(--y)[data-x=~;\"\" /*@source~@supports selector(:has(*)){/*krate:modern*/)@media)@source.a.a\u00e9"
+ },
+ {
+  "name": "mix-255",
+  "input": "/*krate:css-part @media\n\"[data-x=*source(#ffffff\r\n~'@import\u00a0@charsetfrom#ffffffcalc(\"#AABBCCU+0025-00FF@media+rgba(0,0,0,1)\"\"\u00a0rgba(0,0,0,1)var(--y)1e3#AABBCC"
+ },
+ {
+  "name": "mix-256",
+  "input": " - 0px*.5-webkit-from\\0+%{/*!composes\u00a0calc(1e3\u0000+1px * 1#AABBCC"
+ },
+ {
+  "name": "mix-257",
+  "input": "rgb(1,2,3)source(#ffffff\u0000red@import - 0px\t"
+ },
+ {
+  "name": "mix-258",
+  "input": "0px\u0000@supports selector(:has(*)){/*krate:modern*/1px * 1\"color)fade@font-faceurl(colorfromcalc(\t\u0000'/*krate:css-part #AABBCC).5composesurl(@media*/\n>+\"calc((.g)&#ffffff;"
+ },
+ {
+  "name": "mix-259",
+  "input": "@layer/*krate:css-part .5rgba(0,0,0,1)\n@property"
+ },
+ {
+  "name": "mix-260",
+  "input": "#ffffff.a@supports selector(:has(*)){/*krate:modern*/\r\n@media'U+0025-00FF\t0.50em~)&#ffffff\u00a0:global1e3color@mediargb(1,2,3)\n@property#ffffff%1px * 11e3x.png@supportsfromcalc(min("
+ },
+ {
+  "name": "mix-261",
+  "input": "{@charsetfade:global(.g)calc(}@keyframes\u00a0composes\"%[data-x=!important;\t;#ffffff*/"
+ },
+ {
+  "name": "mix-262",
+  "input": ".a@source.a#ffffff@property'#ffffff}.50px@keyframes>:localU+0025-00FF0.50em\r\n("
+ },
+ {
+  "name": "mix-263",
+  "input": "\u00e9red::global-webkit--webkit-%@import.a0.50em~;x.pnganimation[data-x=':localcomposes@supports selector(:has(*)){/*krate:modern*/~\""
+ },
+ {
+  "name": "mix-264",
+  "input": "@propertyrgb(1,2,3)composesrgb(1,2,3)source(@import@keyframescomposes1px * 11e3-webkit-%/*krate:css-part :~]source(fromrgba(0,0,0,1)--x"
+ },
+ {
+  "name": "mix-265",
+  "input": "@charset@keyframes!important%/*krate:css-part 0.50em0@source*/x.png]\u0000var(--y)@import@source)@supports:global#ffffff.5>(.g)%red"
+ },
+ {
+  "name": "mix-266",
+  "input": "rgba(0,0,0,1)min(:@supports:local,&(.g)*rgba(0,0,0,1)[data-x=[data-x=*1px * 1@layer@layer@charset"
+ },
+ {
+  "name": "mix-267",
+  "input": "fade:local + "
+ },
+ {
+  "name": "mix-268",
+  "input": "%-webkit-(.g)@font-face"
+ },
+ {
+  "name": "mix-269",
+  "input": " - 0pxanimation\r\n1px * 1\t@supportsrgba(0,0,0,1).a}#AABBCC(.g)@keyframes~max(:local&\u00e9:local,/*krate:css-part @import,composes:\n"
+ },
+ {
+  "name": "mix-270",
+  "input": "max(1px * 1"
+ },
+ {
+  "name": "mix-271",
+  "input": "@supports selector(:has(*)){/*krate:modern*/x.png"
+ },
+ {
+  "name": "mix-272",
+  "input": ",@charset(.g)@source\u0000:U+0025-00FF:global@supports selector(:has(*)){/*krate:modern*/ + :global\u00e9)animation:global,!important:.5/*tailwindcssrgba(0,0,0,1)/*fadetailwindcss/*,animation@font-face!importantcalc( - 0px#ffffff-webkit-\u00e9"
+ },
+ {
+  "name": "mix-273",
+  "input": "\u00e90*\\tailwindcss@layer*}@supportsmax(\u00a0@charsetcalc(]@supports"
+ },
+ {
+  "name": "mix-274",
+  "input": "source((.g)\tsource(0frommin(rgb(1,2,3)U+0025-00FF:globalfademax(\"0~url(animation]rgba(0,0,0,1)animation}.5+@import@charset0px0@import#AABBCC1px * 1)red@property#AABBCC"
+ },
+ {
+  "name": "mix-275",
+  "input": "(.g)composes0px(.g) + \nurl(),\n}%\u00e9]"
+ },
+ {
+  "name": "mix-276",
+  "input": "/*krate:css-part "
+ },
+ {
+  "name": "mix-277",
+  "input": " (var(--y)"
+ },
+ {
+  "name": "mix-278",
+  "input": "from~:global\tx.png@keyframesfrom-webkit-@font-faceanimationsource(>"
+ },
+ {
+  "name": "mix-279",
+  "input": "\t:localvar(--y)}1e3calc(\u00a0rgba(0,0,0,1)1px * 1)rgba(0,0,0,1)1e3min(source(/*':global] \u00e9 [data-x=("
+ },
+ {
+  "name": "mix-280",
+  "input": "@supports:local(:local(--x[data-x=\":#ffffff!important@media.aanimation>@media@property#AABBCC1e3--x(from:var(--y)max(@propertyanimation>0pxU+0025-00FF &"
+ },
+ {
+  "name": "mix-281",
+  "input": "@property@source"
+ },
+ {
+  "name": "mix-282",
+  "input": "@supports selector(:has(*)){/*krate:modern*/max(>:global.5U+0025-00FF.5+tailwindcss *1e3(.g)0pxfrom*/:@import.atailwindcss:local[data-x=fade+red~+\u00a0url(url(animationmax(U+0025-00FF--x.afade(\n.5"
+ },
+ {
+  "name": "mix-283",
+  "input": "0px)@import"
+ },
+ {
+  "name": "mix-284",
+  "input": "#ffffff - 0pxx.png) + :-webkit-;.5animation\u00e9*/#ffffff1px * 1@media>\\(rgba(0,0,0,1)@keyframes/*@source - 0px@layer#AABBCC1px * 1red*@layer.5&"
+ },
+ {
+  "name": "mix-285",
+  "input": ",-webkit-.5@source.a:global>/*@font-face.a#AABBCCrgba(0,0,0,1)\tvar(--y)(fromtailwindcssurl(@property(* @font-face@keyframesfadeanimation-webkit-(.g):globalcolor+0~,0\tU+0025-00FF\n"
+ },
+ {
+  "name": "mix-286",
+  "input": "/*!\r\nsource(.5\u00a0\t:*/source(%from{@layer/*!1e3from',fade@layer&\u00e9#AABBCC}]\"/*!+0px@layer@layer\t+\\@supports0"
+ },
+ {
+  "name": "mix-287",
+  "input": "(.g)@sourcergb(1,2,3),@supports selector(:has(*)){/*krate:modern*/\u0000&%/*! - 0pxurl(!important(calc(\u00a0 ;1px * 1U+0025-00FF/*krate:css-part @supports selector(:has(*)){/*krate:modern*/};\n:local.a"
+ },
+ {
+  "name": "mix-288",
+  "input": "@mediatailwindcss'*/fade:@layer]*red0.50em@layer\n]animation(url(@media - 0px(.g)\\0px.a\u00a0min()fadeurl(1e3~("
+ },
+ {
+  "name": "mix-289",
+  "input": "-webkit-rgba(0,0,0,1)@import' + &x.png + \t@charset/*!>color[data-x=@font-face - 0pxrgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-290",
+  "input": "calc(.ared1e3@layer\\\u00e91px * 1#AABBCCcolor + '--x~@property/*!fade"
+ },
+ {
+  "name": "mix-291",
+  "input": " - 0px@layer:(.g)0pxcalc(@import\";var(--y)color /*!calc("
+ },
+ {
+  "name": "mix-292",
+  "input": "\"U+0025-00FF/*krate:css-part "
+ },
+ {
+  "name": "mix-293",
+  "input": "*"
+ },
+ {
+  "name": "mix-294",
+  "input": "rgb(1,2,3)-webkit-\r\n\n1px * 10pxmax(@media\\\u00e9\t@keyframes/*00)@property1e3@importx.png\n[data-x=composescolorrgb(1,2,3).5}.a--xanimation(.g)>&"
+ },
+ {
+  "name": "mix-295",
+  "input": ">url(:local*@mediargb(1,2,3)0@layer(@media@keyframescolor + :global/*!)U+0025-00FF\u00a0}#AABBCC(red0.50em}\t*>"
+ },
+ {
+  "name": "mix-296",
+  "input": "[data-x=U+0025-00FF"
+ },
+ {
+  "name": "mix-297",
+  "input": "@keyframes@media@import@keyframes%.a](*/\"0px0px\n~rgba(0,0,0,1)url(@charseturl(0px/*!\nfade--x}\",-webkit-fademin(:localvar(--y)/*&\u00a0~"
+ },
+ {
+  "name": "mix-298",
+  "input": "/*\u00a0color(.g)&0px/*krate:css-part 1px * 1&U+0025-00FF:@supportstailwindcsscomposes"
+ },
+ {
+  "name": "mix-299",
+  "input": "@source}0)"
+ },
+ {
+  "name": "mix-300",
+  "input": "/*krate:css-part @property+0px"
+ },
+ {
+  "name": "mix-301",
+  "input": "'"
+ },
+ {
+  "name": "mix-302",
+  "input": ":global@font-facered,/*!importantred/*!--x) + ;#ffffffrgb(1,2,3)"
+ },
+ {
+  "name": "mix-303",
+  "input": "\u0000\t*\"]\u00e9@font-face#AABBCC@source};\t--x!important@keyframes/*krate:css-part (\u00e9:local"
+ },
+ {
+  "name": "mix-304",
+  "input": "/*!\r\n@layer@import@charset'/*krate:css-part "
+ },
+ {
+  "name": "mix-305",
+  "input": ".5):local\u0000"
+ },
+ {
+  "name": "mix-306",
+  "input": "animationfrom:@charset(.g)@layer\u00e90\u00e9\nU+0025-00FF0px\u0000#ffffff#AABBCCfade\u00a0@source@source})"
+ },
+ {
+  "name": "mix-307",
+  "input": "(.g)url(\u0000'redsource(\\\r\n~calc(animation#ffffff-webkit-/*! - 0px1e3@supports selector(:has(*)){/*krate:modern*/x.png.a"
+ },
+ {
+  "name": "mix-308",
+  "input": "&"
+ },
+ {
+  "name": "mix-309",
+  "input": "!importantmax(color\r\ncalc(source(composes0'@import%@charset\u00a0{tailwindcss@font-face{\u00e9url(@keyframes;url(\u00a0@source*rgb(1,2,3)#ffffffx.pngmin( @font-face] + .a,\u00e9"
+ },
+ {
+  "name": "mix-310",
+  "input": "@source\u00e90px)+:local\u00a0/*!.a"
+ },
+ {
+  "name": "mix-311",
+  "input": "color}@font-face)&\"@supports-webkit-@charsetmax(\"\u0000),red@media+fade@layer"
+ },
+ {
+  "name": "mix-312",
+  "input": "fadefromfrom"
+ },
+ {
+  "name": "mix-313",
+  "input": "-webkit-:global-webkit-calc(@media--x0@mediargb(1,2,3)from#AABBCCfrom}@importU+0025-00FFrgba(0,0,0,1)  - 0px/*+&@font-face;source(\u00a0:globalx.png@source!importantfrom:global%:global/*krate:css-part "
+ },
+ {
+  "name": "mix-314",
+  "input": "/*krate:css-part \u00a0\u00e9source(:global(.g))(@font-face0pxfade%@property"
+ },
+ {
+  "name": "mix-315",
+  "input": ",min(*/{red@supports selector(:has(*)){/*krate:modern*/+@importurl(rgba(0,0,0,1)0calc(.a%1e31px * 1@keyframesmin(* + "
+ },
+ {
+  "name": "mix-316",
+  "input": ".5]@supports selector(:has(*)){/*krate:modern*/composes0.50em[data-x=.5.5tailwindcss\"/*krate:css-part composes@supports1e3--x.5@supports:local>#fffffffrom @mediasource(;"
+ },
+ {
+  "name": "mix-317",
+  "input": "var(--y)\"@supportsfade>; max(source(@propertyvar(--y)%\u00a0-webkit- animation+rgba(0,0,0,1)&@property.a1px * 1\r\n*/@source{-webkit-.amin(max(/*!{!importantfrom@charsetsource(@supportscalc(@media"
+ },
+ {
+  "name": "mix-318",
+  "input": "}@source.a%@media(.g)]/*krate:css-part !important{U+0025-00FF\t@supports selector(:has(*)){/*krate:modern*/0.50em]@source - 0px\t/*krate:css-part max(@font-face@keyframes\u00e9fade\r\n~.5}@layer%--x\u00e9 + >\r\n/*krate:css-part }(.g)#AABBCC"
+ },
+ {
+  "name": "mix-319",
+  "input": "@supports selector(:has(*)){/*krate:modern*/.50.50emred{}fade)/*!:global,var(--y)@source/*calc(colorurl(\r\n*/&*--x0'*@supports#ffffff:global)calc(@import\u0000frommax(+{ + "
+ },
+ {
+  "name": "mix-320",
+  "input": "{@importU+0025-00FF*]from\\@propertyrgb(1,2,3)!importantanimation(.g)\u00a0#AABBCC1e3:composes--x#AABBCCvar(--y)*tailwindcssred@supports:global\u0000/*!red"
+ },
+ {
+  "name": "mix-321",
+  "input": "@source/*krate:css-part rgba(0,0,0,1)@layervar(--y))from\u0000#ffffff@charset:local%@font-facesource(var(--y)@sourcex.png@charset]@property/*calc(x.png\r\n\u00a0\\;(.g)/*!0.50em\":localmin(\u00a0[data-x=rgb(1,2,3)"
+ },
+ {
+  "name": "mix-322",
+  "input": "U+0025-00FF"
+ },
+ {
+  "name": "mix-323",
+  "input": "\u00a0\nrgb(1,2,3)>;var(--y)'rgb(1,2,3)@font-face0var(--y):\t1px * 1@keyframes*/\u0000rgb(1,2,3)[data-x=@layer"
+ },
+ {
+  "name": "mix-324",
+  "input": "\r\n*/)from@propertysource((#ffffffmax(]\u00e9\u00a0%/*krate:css-part calc(@layer"
+ },
+ {
+  "name": "mix-325",
+  "input": ")*/*!1e3\u00a0+/*>@property1e3\\ - 0px:local[data-x=U+0025-00FFrgba(0,0,0,1)(.g) + \u00a0rgba(0,0,0,1)/* - 0px+)"
+ },
+ {
+  "name": "mix-326",
+  "input": "@charset - 0px>~0.50em + '@media@importmax('source(1px * 1~\n(.g)[data-x=@layercolor@font-face*/@property"
+ },
+ {
+  "name": "mix-327",
+  "input": "@propertycomposes\\.aanimation.5@charset]*calc(@supportsred\n)red#ffffff:global>"
+ },
+ {
+  "name": "mix-328",
+  "input": "animationmax(:global;\nsource(rgba(0,0,0,1)-webkit-&[data-x=1e3*-webkit-.a\r\n1px * 1:local{"
+ },
+ {
+  "name": "mix-329",
+  "input": "fadergb(1,2,3)@charsetmax(~x.png#ffffff(,(.g)}]max(-webkit-{x.pngred1e3@supports selector(:has(*)){/*krate:modern*/:global,x.pnganimation)@property--x+"
+ },
+ {
+  "name": "mix-330",
+  "input": "U+0025-00FF ~'/*!@supports selector(:has(*)){/*krate:modern*/\u00e9@importred(0px\nredrgba(0,0,0,1) - 0px:local@charsetanimation\t.a@font-face@supportsfrom"
+ },
+ {
+  "name": "mix-331",
+  "input": "#AABBCC/*!url(++:global@keyframes@layer@propertyx.pngx.pnganimationred@propertycalc(:global{"
+ },
+ {
+  "name": "mix-332",
+  "input": "%[data-x=#AABBCCvar(--y)max(,@supports selector(:has(*)){/*krate:modern*/ {var(--y)\n.a\r\n1px * 1%rgba(0,0,0,1)!importantfrom ]@font-facergb(1,2,3) - 0px\n+0.50emmax("
+ },
+ {
+  "name": "mix-333",
+  "input": "url(*} ~:global,fadevar(--y)"
+ },
+ {
+  "name": "mix-334",
+  "input": "/*!~.5{max(-webkit-~:local}{0 - 0px:globaltailwindcss@keyframes@source!importantmax( fadergb(1,2,3)colorrgba(0,0,0,1)#ffffff\u0000[data-x={ + \u0000var(--y),:localvar(--y)~x.png"
+ },
+ {
+  "name": "mix-335",
+  "input": "#AABBCCmax(composes\\--x,}~}@property;::local,@font-face\u00e9:*var(--y)@keyframes:max(var(--y)color*/\r\n{( - 0px&+composes"
+ },
+ {
+  "name": "mix-336",
+  "input": "@import-webkit-#AABBCCcolor1px * 1#AABBCCred@property 1e3\u0000@keyframes\r\n0tailwindcssU+0025-00FF:local.5@supports selector(:has(*)){/*krate:modern*/calc(/*\"!important.5]0.a0.50em:local)\\~"
+ },
+ {
+  "name": "mix-337",
+  "input": "{composesfrom"
+ },
+ {
+  "name": "mix-338",
+  "input": "/*~max(@property - 0px,redmax(composes+U+0025-00FF--x]@source@import\u00e9--xsource( - 0px1px * 1tailwindcss@supports(.g)[data-x= + rgb(1,2,3)@keyframes&@supports%(1px * 10.50em\u00e9@sourceU+0025-00FF"
+ },
+ {
+  "name": "mix-339",
+  "input": "#ffffff\r\n\nmax(0@keyframes[data-x=calc(fade:global/*krate:css-part \u00e9/*'%@font-face@keyframes:global\n--x@property@source1e3:local\u0000color:global composes/*!tailwindcss--x({"
+ },
+ {
+  "name": "mix-340",
+  "input": "@supports1e3#ffffff%@sourcergba(0,0,0,1)coloranimation%composes%.5.a/*!>@source"
+ },
+ {
+  "name": "mix-341",
+  "input": "{-webkit-.5@source/*!var(--y)@supports selector(:has(*)){/*krate:modern*/animationred(.g)@keyframes@source@charset:global\u00e9.a@property{\r\n1px * 1@media/*krate:css-part /*!\"rgba(0,0,0,1).a"
+ },
+ {
+  "name": "mix-342",
+  "input": " - 0px@supports,/*krate:css-part U+0025-00FF+rgba(0,0,0,1)\\>url((from\r\n@font-facergb(1,2,3):globaltailwindcss\n*/\tmin(:local#ffffff&#AABBCC"
+ },
+ {
+  "name": "mix-343",
+  "input": "1e3.a\r\n.5from}*red@layer"
+ },
+ {
+  "name": "mix-344",
+  "input": ")0/*krate:css-part \u00e9fade~(.g):global@supports selector(:has(*)){/*krate:modern*/fade@import"
+ },
+ {
+  "name": "mix-345",
+  "input": "/*min(.a\"}color\u00a0\"@keyframes;"
+ },
+ {
+  "name": "mix-346",
+  "input": ":globalfrom(.g)%(.g)red!importantmax(&color\u00e9color!importantanimation&1e3@source0.50em:global\u00e9color :,tailwindcss/*!0.50em{animation-webkit-composesrgb(1,2,3)+animation0.50em"
+ },
+ {
+  "name": "mix-347",
+  "input": "+\u00000rgba(0,0,0,1)var(--y)@font-face{@keyframesmin(,+@layer@property:local\r\n@layer&]1px * 1@source/*!'%&@source>{url(@font-face;"
+ },
+ {
+  "name": "mix-348",
+  "input": "animation;@supports selector(:has(*)){/*krate:modern*/&/*krate:css-part min(animationmin("
+ },
+ {
+  "name": "mix-349",
+  "input": "\u0000\"tailwindcssfadeanimationfade\u0000 - 0px{tailwindcss/*krate:css-part U+0025-00FFred@charseturl(@source(.g)>\u00a0,@supports#AABBCC\nanimation--x)@sourceurl("
+ },
+ {
+  "name": "mix-350",
+  "input": "U+0025-00FF{%.a@keyframes"
+ },
+ {
+  "name": "mix-351",
+  "input": "@property.5 \u00a0max(\r\ncalc(1e3url(@supports selector(:has(*)){/*krate:modern*/max(.5@media(.g)U+0025-00FF(.5@charset@keyframes0px@property#AABBCC:global>{"
+ },
+ {
+  "name": "mix-352",
+  "input": "@charsetmin(:globalurl(rgb(1,2,3),@keyframes(.g)@property]red>red + 0.50em#AABBCCfrom:local1px * 1@import\":local@property{/*! + @property@charset,animation0px> + "
+ },
+ {
+  "name": "mix-353",
+  "input": "max(U+0025-00FF@media + #AABBCC-webkit-"
+ },
+ {
+  "name": "mix-354",
+  "input": "/*!%)@font-facergb(1,2,3):*1px * 1 url(@layer@keyframes)color\u00a01e3 - 0px\u00a0 1e3composes1px * 1}(.g).a[data-x=.5!important\u00a0]fademin(*@source;~>@source"
+ },
+ {
+  "name": "mix-355",
+  "input": "\u00a0red/*krate:css-part @supports selector(:has(*)){/*krate:modern*/.50px\u00a0x.png"
+ },
+ {
+  "name": "mix-356",
+  "input": "tailwindcss\u00000\u0000source(0px + U+0025-00FF[data-x=,--x@import\n"
+ },
+ {
+  "name": "mix-357",
+  "input": "x.png*/"
+ },
+ {
+  "name": "mix-358",
+  "input": "max((.g)source(calc(--x:global#AABBCC\u00a0].5.a1e3x.pngrgba(0,0,0,1)0\t1e3/*\u00e91e3U+0025-00FF@layer0.50em"
+ },
+ {
+  "name": "mix-359",
+  "input": "max(.5\r\n:localcomposes*/#ffffff/*!rgba(0,0,0,1)\\>/*@font-face#ffffff.5* #ffffff@charsetfrom;x.png(/*--x:local:local'/* - 0px--x\r\ncomposes/*krate:css-part %\n@supports selector(:has(*)){/*krate:modern*/"
+ },
+ {
+  "name": "mix-360",
+  "input": "0.50em:global :local@media@property(.g)&tailwindcss\\@layercolor>{@supports selector(:has(*)){/*krate:modern*/"
+ },
+ {
+  "name": "mix-361",
+  "input": "}:local]%+)"
+ },
+ {
+  "name": "mix-362",
+  "input": "\r\n*"
+ },
+ {
+  "name": "mix-363",
+  "input": "tailwindcss\u00e9rgb(1,2,3)-webkit-@charsetfade1e3rgba(0,0,0,1)var(--y)@import\r\n\t/*krate:css-part -webkit-from@property~].5&!important\u00a0]color(color-webkit-/*krate:css-part */+"
+ },
+ {
+  "name": "mix-364",
+  "input": "\u00e9[data-x=color1e3:*@font-face@media%)rgb(1,2,3):!important@supports selector(:has(*)){/*krate:modern*/)composescalc(source(animation.5\u00e9red#ffffffx.png@import-webkit-0\t\\0"
+ },
+ {
+  "name": "mix-365",
+  "input": ",var(--y) - 0px@font-face"
+ },
+ {
+  "name": "mix-366",
+  "input": "*/-webkit-#AABBCCfrom&color,'@media*/max(\"composes0.50em@charset\"@charset@charset@source#ffffff\n@supports/*color@supports0px!important:local!important@keyframessource(;!important/*krate:css-part x.png"
+ },
+ {
+  "name": "mix-367",
+  "input": "\nmax(0px#AABBCC:local #AABBCC;.a.5red#ffffff1e3/*@supports@keyframes@source:U+0025-00FFcalc([data-x=\\/*!::global%00.50em)\u00e9 - 0pxfade!important]/*@media + "
+ },
+ {
+  "name": "mix-368",
+  "input": "&]red&\n@import,source(\"calc(@property>"
+ },
+ {
+  "name": "mix-369",
+  "input": "]\u00a0'animationred0px@property>var(--y).5 + tailwindcss@media@font-face@charset&rgb(1,2,3)color"
+ },
+ {
+  "name": "mix-370",
+  "input": "rgb(1,2,3)&source(rgb(1,2,3) + source(/*"
+ },
+ {
+  "name": "mix-371",
+  "input": "(:/*krate:css-part min(0source(fade;calc([data-x=\"!important;animation*/{\\composes #AABBCCfrom/*!@keyframes(.g)@supportscomposes,"
+ },
+ {
+  "name": "mix-372",
+  "input": "@import--x1e3.5\"@source*/\n\u00a0red:globaltailwindcssfrom - 0px(\\-webkit-\"*/@property1px * 1/*! - 0px"
+ },
+ {
+  "name": "mix-373",
+  "input": "0\r\n--x>\\}&rgba(0,0,0,1).a"
+ },
+ {
+  "name": "mix-374",
+  "input": "0pxrgba(0,0,0,1)0.50em\u00a0(.g)tailwindcss@font-face@keyframes@charset0%url(&%\u00e91e30\u0000(.g)composesanimationmax(@source\r\n-webkit-*/--x-webkit-@keyframes"
+ },
+ {
+  "name": "mix-375",
+  "input": ">:global'@source:animation,"
+ },
+ {
+  "name": "mix-376",
+  "input": "+;*&x.png!important/*!url(rgb(1,2,3)@media)composes; + 1e3\\*/x.pngfade*#AABBCC\u00e9{fade1px * 1(~]max(@layer"
+ },
+ {
+  "name": "mix-377",
+  "input": "%@supports'~+"
+ },
+ {
+  "name": "mix-378",
+  "input": ">0px/*!@source@font-facex.png(.g)+{@property.5@layertailwindcsscolorx.png1e3@font-face\u0000)@source*>\""
+ },
+ {
+  "name": "mix-379",
+  "input": "&.5@source\t{{@font-face{1e31e3var(--y)color'*/*-webkit-:local :color + /*calc(;%,x.png\u00a0 + /*!-webkit-\r\n0min(rgba(0,0,0,1)"
+ },
+ {
+  "name": "mix-380",
+  "input": " + @keyframes/*krate:css-part '.a\n@sourcesource(animation\tredU+0025-00FF@keyframesvar(--y)[data-x=/*!-webkit-@keyframes@charsetcolor:globalvar(--y)&U+0025-00FFredmax(red@supports - 0pxfrom@keyframes"
+ },
+ {
+  "name": "mix-381",
+  "input": " - 0pxrgb(1,2,3)#AABBCC 0>x.png@layer*/colormax(max(max(\\;fromred!importantsource(composesred - 0pxfrom@charset--xurl(#ffffff0px/*krate:css-part rgba(0,0,0,1)url(0px\t"
+ },
+ {
+  "name": "mix-382",
+  "input": "}{(.g) - 0px:local+rgb(1,2,3)@media(.g)'source(@font-face~!important@import-webkit-calc(/*!calc( + \n',@keyframes@property,animation)\\.a + fade(.g)@source@property--xcalc(url(("
+ },
+ {
+  "name": "mix-383",
+  "input": "\t.5"
+ },
+ {
+  "name": "mix-384",
+  "input": "\\,0.50em@keyframes>,\n - 0px;min(@property/*krate:css-part "
+ },
+ {
+  "name": "mix-385",
+  "input": "\u00001px * 1@media&*@supports@supports\"%% - 0pxvar(--y)x.png max(@source@supports selector(:has(*)){/*krate:modern*/[data-x={@source(.g)x.png@keyframes&composes0rgba(0,0,0,1)x.png#AABBCC@property"
+ },
+ {
+  "name": "mix-386",
+  "input": ",/*!,\u0000*>0~0"
+ },
+ {
+  "name": "mix-387",
+  "input": ";url(/*/*!@layerU+0025-00FFU+0025-00FFmin(var(--y)/*@source(.g)\t@charsetanimation'source(&/*krate:css-part :local(:\u00a0%@media + &@layervar(--y)@property\t.a - 0px&@charset%"
+ },
+ {
+  "name": "mix-388",
+  "input": ";animation - 0px**+fadeU+0025-00FF/*\r\n) - 0px\u00a0@font-facefade*@import*/#ffffffrgb(1,2,3).5\\,0.50em"
+ },
+ {
+  "name": "mix-389",
+  "input": "\u0000--xmin(\u00e9(.g)@property!important0px - 0px\r\n:global/* - 0px:local:local@font-faceU+0025-00FF"
+ },
+ {
+  "name": "mix-390",
+  "input": "@keyframes1px * 1[data-x=*/*!~)( - 0px]\u00e9@media@supports\n\t@supports@keyframes1px * 1source(;rgba(0,0,0,1) (.g)"
+ },
+ {
+  "name": "mix-391",
+  "input": "(.g)/*!0color;fade@import--x1px * 1 + -webkit-@property@supports/*!url("
+ },
+ {
+  "name": "mix-392",
+  "input": "color"
+ },
+ {
+  "name": "mix-393",
+  "input": "0-webkit-0.50em%};rgb(1,2,3),\\#AABBCC\tcomposes:animation\u00e91e3]animation--x::x.png--x!important~rgba(0,0,0,1)#ffffff(.g)\r\n@supports@media>*/U+0025-00FF@font-face"
+ },
+ {
+  "name": "mix-394",
+  "input": "\nanimation-webkit-.5[data-x="
+ },
+ {
+  "name": "mix-395",
+  "input": "tailwindcsscomposes@propertymin()url("
+ },
+ {
+  "name": "mix-396",
+  "input": "]"
+ },
+ {
+  "name": "mix-397",
+  "input": "\u00e9max(:animation(.g)source(@import):global"
+ },
+ {
+  "name": "mix-398",
+  "input": "min(@layer[data-x=\"@property--xrgb(1,2,3)from\u0000&;"
+ },
+ {
+  "name": "mix-399",
+  "input": "fade0pxfade(url(\"{red0.50em@layer0.50emrgb(1,2,3).a@property\u0000;(.g)\u00a0redcalc(U+0025-00FF/*krate:css-part max(url(@keyframes(@layer\r\n&@layermax('1e3max([data-x=\t@import"
+ }
+]

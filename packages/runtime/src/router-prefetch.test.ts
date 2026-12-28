@@ -30,6 +30,9 @@ function start(): void {
   initRouter();
 }
 
+/** For what has to happen, however busy the machine is. */
+const LONG = { timeout: 30_000 };
+
 async function flush(): Promise<void> {
   await new Promise((r) => setTimeout(r, 80));
 }
@@ -80,8 +83,7 @@ describe('viewport prefetch', () => {
     start();
     expect(observed.map((e) => e.getAttribute('href'))).toEqual(['/p1']);
     showAll();
-    await flush();
-    expect(fetched).toEqual(['/p1']);
+    await vi.waitFor(() => expect(fetched).toEqual(['/p1']), LONG);
   });
 
   it('never observes a link with prefetch disabled', () => {
@@ -137,10 +139,9 @@ describe('viewport prefetch', () => {
     mount(link(3, 'data-prefetch'));
     start();
     document.querySelector('a[href="/p3"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 400));
-    const hints = [...document.querySelectorAll('link[rel="prefetch"]')].map((l) => new URL((l as HTMLLinkElement).href).pathname);
-    expect(hints).toContain('/chunks/island_b.js');
-    expect(hints).not.toContain('/chunks/island_a.js');
+    const hints = () => [...document.querySelectorAll('link[rel="prefetch"]')].map((l) => new URL((l as HTMLLinkElement).href).pathname);
+    await vi.waitFor(() => expect(hints()).toContain('/chunks/island_b.js'), LONG);
+    expect(hints()).not.toContain('/chunks/island_a.js');
     vi.restoreAllMocks();
   });
 
@@ -148,8 +149,7 @@ describe('viewport prefetch', () => {
     mount(link(2, 'data-prefetch'));
     start();
     document.querySelector('a[href="/p2"]')!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 400));
-    expect(fetched).toEqual(['/p2']);
+    await vi.waitFor(() => expect(fetched).toEqual(['/p2']), LONG);
   });
 
   it('prefetches right away on touchstart and pointerdown', async () => {

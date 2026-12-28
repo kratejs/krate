@@ -1,64 +1,14 @@
 import './select.css';
 import { createSignal, onMount, onCleanup } from '@krate/runtime';
 import { useId } from 'react';
+import type { NativeButtonProps } from '../native';
+import type { SelectOption } from './native-select';
 
-export interface SelectOption {
-  value: string;
-  label?: string;
-  disabled?: boolean;
-}
+export { NativeSelect } from './native-select';
+export type { NativeSelectProps, SelectOption } from './native-select';
 
-// Native select -------------------------------------------------------------
-
-export interface NativeSelectProps {
-  name?: string;
-  label?: string;
-  placeholder?: string;
-  options?: SelectOption[];
-  defaultValue?: string;
-  disabled?: boolean;
-  id?: string;
-  required?: boolean;
-  class?: string;
-  /** Alias of `class`. */
-  className?: string;
-}
-
-/**
- * Native `<select>`. Zero JS, full keyboard/SR support, submits with a form,
- * and works with data-driven options of any size.
- */
-export function NativeSelect(props: NativeSelectProps) {
-  return (
-    <select
-      class={"krate-native-select" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-      id={props.id}
-      required={props.required}
-      name={props.name}
-      aria-label={props.label}
-      multiple={false}
-      value={props.defaultValue}
-      disabled={props.disabled}
-    >
-      {props.placeholder ? (
-        <option value="" disabled hidden selected={!props.defaultValue}>
-          {props.placeholder}
-        </option>
-      ) : null}
-      {(props.options || []).map(function (o) {
-        return (
-          <option value={o.value} disabled={o.disabled}>
-            {o.label || o.value}
-          </option>
-        );
-      })}
-    </select>
-  );
-}
-
-// Searchable select ---------------------------------------------------------
-
-export interface SelectProps {
+/** Other attributes and events (and `ref`) go on the button that opens the list. */
+export interface SelectProps extends Omit<NativeButtonProps, 'onChange' | 'onInput' | 'value'> {
   options?: SelectOption[];
   placeholder?: string;
   name?: string;
@@ -67,9 +17,8 @@ export interface SelectProps {
   disabled?: boolean;
   /** Base for the ids that link the button to its list (chosen automatically when omitted). */
   id?: string;
-  class?: string;
-  /** Alias of `class`. */
-  className?: string;
+  /** Runs with the value of the option the user picks. */
+  onValueChange?: (value: string) => void;
 }
 
 /**
@@ -84,9 +33,15 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   // Unique per instance and the same in the static HTML and after hydration,
   // unless the author passes an `id`.
+  const { options: optionList, placeholder, name, label, defaultValue, disabled, id, onValueChange, form, onKeyDown, class: cls, className, ...rest } = props;
   const generatedId = useId();
-  const uid = props.id || 'krate-select-' + generatedId;
-  const options = props.options || [];
+  const uid = id || 'krate-select-' + generatedId;
+  const options = optionList || [];
+  function value(): string {
+    const own = picked();
+    return own === null ? defaultValue || '' : own;
+  }
+
   function labelOf(v: string): string {
     for (var i = 0; i < options.length; i++) {
       if (options[i].value === v) return options[i].label || options[i].value;
@@ -95,8 +50,9 @@ export function Select(props: SelectProps) {
   }
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal('');
-  const [value, setValue] = createSignal(props.defaultValue || '');
-  const [text, setText] = createSignal(labelOf(props.defaultValue || ''));
+  // Null until the user acts: a signal that starts from a prop would start
+  // again whenever a prop changes.
+  const [picked, setPicked] = createSignal<string | null>(null);
   const [active, setActive] = createSignal(-1);
   let root: HTMLElement | null = null;
 
@@ -148,7 +104,7 @@ export function Select(props: SelectProps) {
   }
 
   function openList() {
-    if (props.disabled) return;
+    if (disabled) return;
     setQuery('');
     var list = options;
     var selected = -1;
@@ -169,9 +125,19 @@ export function Select(props: SelectProps) {
 
   function choose(o: SelectOption) {
     if (o.disabled) return;
-    setValue(o.value);
-    setText(o.label || o.value);
+    const before = value();
+    setPicked(o.value);
     closeList(true);
+    if (o.value === before) return;
+    if (onValueChange) onValueChange(o.value);
+    // A form's own change and input listeners see the choice, as they do for
+    // a native select.
+    var field = root && (root.querySelector('input[type="hidden"]') as HTMLInputElement | null);
+    if (field) {
+      field.value = o.value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
   }
 
   onMount(function () {
@@ -186,7 +152,9 @@ export function Select(props: SelectProps) {
     });
   });
 
-  function onTriggerKeyDown(e: KeyboardEvent) {
+  function onTriggerKeyDown(e: any) {
+    if (onKeyDown) onKeyDown(e);
+    if (e.defaultPrevented) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open()) openList();
@@ -231,21 +199,23 @@ export function Select(props: SelectProps) {
   }
 
   return (
-    <div class={"krate-select" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")} ref={function (el: Element) { root = el as HTMLElement; }} onBlur={onFocusOut}>
-      <input type="hidden" name={props.name} value={value()} />
+    <div class={"krate-select" + (cls ? " " + cls : "") + (className ? " " + className : "")} ref={function (el: Element) { root = el as HTMLElement; }} onBlur={onFocusOut}>
+      <input type="hidden" name={name} form={form} disabled={disabled} value={value()} />
       <button
+        aria-label={label}
+        {...rest}
+        id={id}
         class="krate-select-trigger"
         type="button"
         role="combobox"
         aria-haspopup="listbox"
         aria-expanded={open() ? 'true' : 'false'}
         aria-controls={open() ? uid + '-list' : undefined}
-        aria-label={props.label}
-        disabled={props.disabled}
+        disabled={disabled}
         onClick={function () { if (open()) { closeList(false); } else { openList(); } }}
         onKeyDown={onTriggerKeyDown}
       >
-        <span class="krate-select-value">{text() || props.placeholder || 'Select...'}</span>
+        <span class="krate-select-value">{labelOf(value()) || placeholder || 'Select...'}</span>
         <span class="krate-select-icon" aria-hidden="true">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="m6 9 6 6 6-6" />
@@ -273,7 +243,7 @@ export function Select(props: SelectProps) {
               onKeyDown={onFilterKeyDown}
             />
           </div>
-          <div class="krate-select-viewport" role="listbox" id={uid + '-list'} aria-label={props.label}>
+          <div class="krate-select-viewport" role="listbox" id={uid + '-list'} aria-label={label}>
             {options.filter(function (o) { return matches(o, query()); }).map(function (o, i) {
               return (
                 <div

@@ -1,50 +1,61 @@
-# @krate/app
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/app
 
-Client runtime and host bindings for Krate desktop apps. UI code (TSX in the
-system webview) imports host functions; the compiler rewrites those imports into
-calls into this package. See `packages/native/PROTOCOL.md` for the wire format.
-Part of [Krate Native](https://krate.js.org/docs/native/), which is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its APIs may change in minor releases.
+What the UI of a Krate desktop app uses to talk to the system and to your host code.
+
+[![npm](https://img.shields.io/npm/v/@krate/app?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/app) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Krate Native](https://krate.js.org/docs/native/) · [Data and system](https://krate.js.org/docs/native/sdk/) · [Windows and dialogs](https://krate.js.org/docs/native/sdk-ui/) · [Testing](https://krate.js.org/docs/native/testing/)
+
+## Install
 
 ```sh
+krate native init my-app     # a new desktop app has it already
 npm install @krate/app
 ```
 
-- `@krate/app`: `call`, `stream`, `hostSignal.signal(name)` (also `signal`), `getClient`,
-  `setClient`, `createClient`, `KrateError`, `isKrateError`, `app`.
-- `@krate/app/client`: `createClient({ fetch?, origin?, windowId?, createSignal? })`,
-  the transport used by generated stubs.
-- `@krate/app/host`: `hostSignal(initial)` for host-side TS code.
-- `@krate/app/testing`: `mockHost(moduleId, impl)`, `resetHostMocks()`,
-  `createFakeHost(registry)` (an in-memory fetch speaking the protocol).
-- `@krate/app/driver` (Node only): `launch()` starts the real app under
-  `krate native test` and drives its pages, host calls and native events; see
-  docs/native/testing.
+## Example
 
-## Signals
+```tsx
+import { useState } from "react";
+import { openFile } from "@krate/app/dialog";
+import { readText } from "@krate/app/fs";
 
-`signal(name)` returns a callable getter (`Count()`) with `.subscribe(fn)`. The
-value is `undefined` until the first frame arrives. To make reads reactive,
-pass the runtime's factory once at startup:
-
-```ts
-import { createSignal } from "@krate/runtime";
-import { createClient, setClient } from "@krate/app";
-setClient(createClient({ createSignal }));
+export default function Home() {
+  const [text, setText] = useState("");
+  async function open() {
+    const [file] = await openFile();
+    if (file) setText(await readText(file));
+  }
+  return (
+    <main>
+      <button onClick={open}>Open a file</button>
+      <pre>{text}</pre>
+    </main>
+  );
+}
 ```
 
-`@krate/runtime` is not imported by this package, so there is no dependency
-cycle and no hard dependency.
+Your own host functions are imported like any module, and the compiler turns the import into a call.
+The app's `permissions` list says which calls work. One without its permission fails with a
+`KrateError` of code `permission_denied`.
 
-## Codec notes
+## What is in it
 
-The wire format, including the escape rule for all four tags (`$b`, `$d`, `$m`,
-`$s`), is specified in `packages/native/PROTOCOL.md`; `src/wire.ts` implements
-it. The golden vectors in `packages/native/wire/testdata` are shared with the Go
-codec and run by `test/shared-vectors.test.ts`. A Go `map` arrives as a plain
-object, not a `Map`; a `Map` or `Set` argument is accepted by Go as an object
-(string keys) / array. Calls with binary arguments are never deduplicated.
+| Import | For |
+|---|---|
+| `@krate/app` | `call`, `stream`, `signal`, `createClient`, `setClient`, `KrateError`, `isKrateError` |
+| `/os`, `/fs`, `/db`, `/kv` | Folders and secrets, files, SQLite, key-value storage |
+| `/window`, `/dialog`, `/menu`, `/tray`, `/clipboard`, `/shortcut`, `/notify` | The desktop |
+| `/chrome` | Title bars, backdrops, dock and jump lists |
+| `/page`, `/downloads`, `/cookies` | Printing, PDF, find and zoom, downloads, cookies |
+| `/badge`, `/screen`, `/power`, `/login`, `/theme`, `/crash` | Badges, displays, power, start at login, theme, crash reports |
+| `/media`, `/port`, `/worker`, `/offscreen`, `/automation`, `/extension`, `/remote` | Camera and microphone, workers, hidden windows, remote pages |
+| `/updater` | Updates |
+| `/permission` | What the app may do |
+| `/testing`, `/driver` | Fake hosts for unit tests, and driving the real app |
 
-## SDK modules
+<details>
+<summary><b>What each module has</b></summary>
 
 These wrap the Go SDK (`packages/native/sdk`). Each call is a host id
 `krate/<area>.<name>`; `packages/native/sdk/ids.go` lists every id with its
@@ -65,7 +76,7 @@ permission rejects with `KrateError` code `permission_denied` and
   on the app icon, displays, power and idle state, launch at login, the system theme and
   crash reports; see [OS integration](https://krate.js.org/docs/native/system/).
 
-## Desktop SDK (UI half)
+### The desktop
 
 `@krate/app/updater` (`check`, `download`, `apply`, `relaunch`, `update`) needs the
 `updater` permission and `native.updater` in the config.
@@ -107,3 +118,39 @@ permission model. See [Camera, microphone and location](https://krate.js.org/doc
 [Workers, ports, offscreen and automation](https://krate.js.org/docs/native/processes/) and
 [Remote content](https://krate.js.org/docs/native/remote/).
 
+</details>
+
+<details>
+<summary><b>Signals from the host</b></summary>
+
+`signal(name)` returns a callable getter (`Count()`) with `.subscribe(fn)`. The
+value is `undefined` until the first frame arrives. To make reads reactive,
+pass the runtime's factory once at startup:
+
+```ts
+import { createSignal } from "@krate/runtime";
+import { createClient, setClient } from "@krate/app";
+setClient(createClient({ createSignal }));
+```
+
+`@krate/runtime` is not imported by this package, so there is no dependency
+cycle and no hard dependency.
+
+</details>
+
+<details>
+<summary><b>The wire format (contributors)</b></summary>
+
+The wire format, including the escape rule for all four tags (`$b`, `$d`, `$m`,
+`$s`), is specified in `packages/native/PROTOCOL.md`; `src/wire.ts` implements
+it. The golden vectors in `packages/native/wire/testdata` are shared with the Go
+codec and run by `test/shared-vectors.test.ts`. A Go `map` arrives as a plain
+object, not a `Map`; a `Map` or `Set` argument is accepted by Go as an object
+(string keys) / array. Calls with binary arguments are never deduplicated.
+
+</details>
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

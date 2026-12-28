@@ -1,0 +1,16 @@
+{
+  // JSONC
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "~lib": ["./src/lib/index.ts"],
+      "~libdir": ["./src/lib"],
+      "@multi/*": ["./missing/*", "./src/lib/*"],
+      "@deep/x/*": ["./src/comp/*"],
+      "plain": ["./src/shadow-plain.ts"],
+      "@none/*": ["./nothing/*"],
+      "*": ["./src/star/*"]
+    }
+  }
+}

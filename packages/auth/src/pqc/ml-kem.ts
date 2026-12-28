@@ -1,5 +1,7 @@
 import { ml_kem1024, ml_kem768 } from "@noble/post-quantum/ml-kem.js";
+import { b64urlEncode } from "../bytes.js";
 import type { CryptoProvider, Kem, KemAlg } from "../crypto/types.js";
+import { accelerated, replyBytes } from "./native.js";
 import { expectLength, randomSeed, seedCache } from "./util.js";
 
 const LEVELS = {
@@ -22,18 +24,28 @@ function make(alg: keyof typeof LEVELS): Kem {
     },
     encapsulate(publicKey) {
       expectLength("public key", publicKey, publicKeyLength!);
-      const { cipherText, sharedSecret } = kem.encapsulate(publicKey);
-      return { sharedSecret, ciphertext: cipherText };
+      return accelerated(
+        () => ({ op: "encapsulate", alg, publicKey: b64urlEncode(publicKey) }),
+        (r) => ({ sharedSecret: replyBytes(r.sharedSecret, 32), ciphertext: replyBytes(r.ciphertext, ciphertextLength!) }),
+        () => {
+          const { cipherText, sharedSecret } = kem.encapsulate(publicKey);
+          return { sharedSecret, ciphertext: cipherText };
+        },
+      );
     },
     decapsulate(privateKey, ciphertext) {
       expectLength("seed", privateKey, seedLength!);
       expectLength("ciphertext", ciphertext, ciphertextLength!);
-      return kem.decapsulate(ciphertext, expanded(privateKey, () => kem.keygen(privateKey).secretKey));
+      return accelerated(
+        () => ({ op: "decapsulate", alg, privateKey: b64urlEncode(privateKey), ciphertext: b64urlEncode(ciphertext) }),
+        (r) => replyBytes(r.sharedSecret, 32),
+        () => kem.decapsulate(ciphertext, expanded(privateKey, () => kem.keygen(privateKey).secretKey)),
+      );
     },
   };
 }
 
-/** Pure-JS ML-KEM-768 and ML-KEM-1024 (FIPS 203). */
+/** ML-KEM-768 and ML-KEM-1024 (FIPS 203) in pure JS. Native under the Krate server. */
 export function mlKem(): CryptoProvider {
   const cache = new Map<KemAlg, Kem>();
   return {

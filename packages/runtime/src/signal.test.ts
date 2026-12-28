@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createSignal,
   createEffect,
+  krateDerived,
+  krateRenderDeps,
   createMemo,
   onCleanup,
   disposeAll,
@@ -97,5 +99,32 @@ describe('route scopes and onMount', () => {
     expect(log).toEqual(['page']);
     disposeAll();
     expect(log).toEqual(['page', 'layout']);
+  });
+});
+
+describe('compiled render dependencies', () => {
+  beforeEach(() => disposeAll());
+
+  it('subscribes a derived reader after setup without re-running its initializer', () => {
+    let runs = 0;
+    const deps = krateRenderDeps(() => [late()]);
+    const value = krateDerived(() => ++runs, deps);
+    expect(value()).toBe(1);
+    const [late, setLate] = createSignal(0);
+    deps.ready();
+    deps.ready();
+    expect(value()).toBe(1);
+    setLate(1);
+    expect(value()).toBe(2);
+  });
+
+  it('does not subscribe a reader disposed before the final hook', () => {
+    let reads = 0;
+    const deps = krateRenderDeps(() => [++reads]);
+    const stop = createEffect(() => { deps(); });
+    stop();
+    deps.ready();
+    expect(reads).toBe(0);
+    expect(deps()).toEqual([1]);
   });
 });

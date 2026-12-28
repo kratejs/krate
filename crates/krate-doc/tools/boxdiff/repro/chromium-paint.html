@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background: white; color: #ad0024; display: grid;
+         grid-template-columns: repeat(3, 128px); gap: 16px; padding: 16px }
+  @media (prefers-color-scheme: dark) { body { background: #191b22; color: #ffa500 } }
+  div { height: 64px; box-sizing: border-box; background: #1765da }
+  .corner { background: linear-gradient(to top left, red 50%, blue 50%) }
+  .steps { background: repeating-linear-gradient(to right, red 0 8px, blue 8px 16px) }
+  .blend { background: linear-gradient(#d63589, #d63589), #1765da; background-blend-mode: difference }
+  .border { border: 6px double #ee6633 }
+  .shadow { filter: drop-shadow(8px 6px) }
+  .mask { mask-image: linear-gradient(to right, white 50%, black 50%); mask-mode: luminance }
+</style>
+<div class="corner"></div><div class="steps"></div><div class="blend"></div>
+<div class="border"></div><div class="shadow"></div><div class="mask"></div>

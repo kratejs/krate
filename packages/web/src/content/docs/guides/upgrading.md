@@ -8,11 +8,14 @@ description: Keep Krate, @krate/runtime, and @krate/components in sync and upgra
 
 Krate ships as several packages that must stay on the same minor:
 
-- `@krate/core` - the CLI + Go compiler
+- `@krate/core` - the CLI and Rust compiler
 - `@krate/runtime` - signals, DOM, router, server renderer
 - `@krate/components` - the built-in component library
 
 ## Upgrading a project
+
+For the Rust prerelease, use the [0.7 instructions](#from-06-to-07).
+The following command installs the stable channel.
 
 ```sh
 npm install @krate/core@latest @krate/runtime@latest @krate/components@latest
@@ -27,6 +30,41 @@ Then rebuild and check:
 krate build
 krate check
 ```
+
+## From 0.6 to 0.7
+
+The 0.7 alpha uses Rust for the compiler, server and desktop shell. Install
+matching prereleases of the packages your project uses. For example,
+
+```sh
+npm install @krate/core@alpha @krate/runtime@alpha @krate/components@alpha
+npx krate clean --cache
+npx krate typecheck
+npx krate build
+npx krate check --no-build
+```
+
+- Check dynamic routes that transform a path parameter or look it up in a
+  collection. URLs outside `generateStaticParams` may need request-time
+  rendering. Review warnings before deploying to a static host.
+- Move Node built-ins out of browser modules (`KR8009`). Use `krate build --table`
+  to compare page sizes with the previous build.
+- Replace `.server.go` and `.runtime.go` components with [TSX components](/docs/features/go-components/).
+  Remove `go.componentDirs`. Keep Go API routes and their helper imports.
+- Move compiler plugins with `runtime: "go"` to [JavaScript or TypeScript](/docs/guides/creating-plugins/).
+- Config files, plugins, checks and `generateStaticParams` run on Opon.
+  Node is the default for server JavaScript. If you used the old embedded
+  engine, set `ssr.apiRuntime`, `ssr.middlewareRuntime` and `ssr.ssrRuntime`
+  to `"opon"` where needed. The old spelling `"quickjs"` still works.
+  Test dependencies that use Node APIs. Mark a file with
+  `export const runtime = "nodejs"` when it needs Node.
+- For desktop apps, keep Go host code. Move [native plugins](/docs/native/plugins/)
+  into the app. Add `"rootDirs": [".", ".krate/native/types"]` to
+  `compilerOptions` for Go and Rust imports. The embedded TypeScript host
+  also accepts `native.host.runtime: "opon"`.
+
+Preview with `npx krate start` and test dynamic pages, API routes and actions
+before deploying. Keep the previous lockfile and build for rollback.
 
 ## From 0.4 to 0.5
 
@@ -46,7 +84,7 @@ In order, with the one that bites first at the top:
 | 8 | `bin/krate` is gone from `@krate/core` | `krate: command not found`, or a script runs `node_modules/@krate/core/bin/krate` | Use `krate`, `npx krate` or `node_modules/.bin/krate` |
 | 9 | Server hardening | Middleware runs on more URLs; proxy headers read differently | [See below](#server-behaviour-changes) |
 | 10 | `basePath` is added by `<Link>`, `navigate()` and redirects | Links under a base path get the prefix twice | [Drop the hand-written prefix](#links-add-the-base-path) |
-| 11 | `ssr.apiRuntime` is validated | A config error naming the value | Use `"quickjs"`, `"node"`, `"bun"`, `"deno"` or `"scriptc"`, or remove the key |
+| 11 | `ssr.apiRuntime` is validated | A config error naming the value | Use `"opon"`, `"node"`, `"bun"`, `"deno"` or `"scriptc"`, or remove the key |
 | 12 | Pages under an async `_layout.tsx` render per request | The build lists a static page as server-rendered | [See below](#other-behaviour-changes) |
 | 13 | Inline server actions need `KRATE_ACTION_SECRET` on a deployed server | The deploy warns | Set it in the deployment's environment |
 | 14 | Redirects, `trailingSlash` and `headers` rules follow Next.js | A redirect status, query string or header differs | [See below](#redirects-and-headers) |
@@ -349,7 +387,7 @@ the old behaviour.
 - Deployed servers read the key that seals inline server-action arguments only
   from `KRATE_ACTION_SECRET`. It is never written into a deploy bundle. Set it
   in the deployment's environment when inline actions capture values.
-- A QuickJS API route that times out answers `504` (it was `500`) and
+- An API route that times out answers `504` (it was `500`) and
   `request.signal` is aborted.
 
 ### Redirects and headers
@@ -383,7 +421,7 @@ Check these if they touch your setup:
   shell plus `.env` files, with the shell winning, on every runtime. Code that
   relied on a shell variable being absent will see it.
 - **Build-time folding.** Expression folding (the JS-engine fallback and
-  `getCollection()` chains) runs in a QuickJS VM with only the ECMAScript
+  `getCollection()` chains) runs in an engine with only the ECMAScript
   built-ins, `structuredClone` and `console`: no `fetch`, `crypto`, timers,
   `process` or `require`. An expression that uses `localeCompare`,
   `toLocale*String`, `Date.prototype.toString` or `globalThis` stays a run-time
@@ -394,7 +432,7 @@ Check these if they touch your setup:
 - **API routes on the Node sidecar.** With `ssr.apiRuntime` unset, a route that
   uses a global the embedded runtime lacks (`Buffer`, `__dirname`,
   `process.cwd()`, ...) is served by the Node sidecar. The build prints which
-  routes moved. With `ssr.apiRuntime: "quickjs"` the same use is a `KR7160` error.
+  routes moved. With an embedded `ssr.apiRuntime` the same use is a `KR7160` error.
   The API sidecar is one process by default; set `ssr.nodeWorkers` to cluster.
 - **Tailwind turns on** when a project stylesheet has `@import "tailwindcss"`
   and `tailwind.enabled` is not set. `tailwind: { enabled: false }` keeps it off.
@@ -503,10 +541,10 @@ Plain `<a href="/x">` and `<img src="/x">` are not rewritten. They now give a
 
 ## Prereleases
 
-Prereleases are published under a dist-tag (e.g. `beta`):
+Prereleases are published under a dist-tag such as `alpha`:
 
 ```sh
-npm install @krate/core@beta
+npm install @krate/core@alpha
 ```
 
 Pin exact versions in production. Prereleases may change config or output
@@ -529,9 +567,9 @@ When upgrading across a minor:
 
 | Package | Requirement |
 |---------|-------------|
-| Node (npm wrapper, `generateStaticParams`, SSR and API sidecars; not needed for the config file) | 20+ |
+| Node (npm wrapper and default JS sidecar) | 20+ |
 | Bun or Deno (optional sidecar runtimes) | current |
-| Go (to build the compiler from source) | see `packages/compiler/go.mod` |
+| Rust (building the compiler from source) | 1.98 or later |
 | Browsers | see [Browser Support](/docs/core-concepts/browser-support/) |
 
 ## Rolling back

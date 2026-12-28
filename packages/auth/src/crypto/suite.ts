@@ -130,3 +130,10 @@ export function createCryptoSuite(providers: CryptoProvider[] = []): CryptoSuite
     providerFor: (kind, alg) => resolve(kind, alg)?.provider,
   };
 }
+
+const STANDARD_PROVIDERS = ["noble", "node", "webcrypto"];
+
+/** False when an app's own provider serves SHA-256 or A256GCM: it may hold keys or policy nothing else has. */
+export function standardCrypto(suite: CryptoSuite): boolean {
+  return [suite.providerFor("hash", "SHA-256"), suite.providerFor("aead", "A256GCM")].every((name) => name !== undefined && STANDARD_PROVIDERS.includes(name));
+}

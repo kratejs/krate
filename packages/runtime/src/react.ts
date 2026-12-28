@@ -20,7 +20,7 @@
 import { h, krateTrackNode, type Component as FnComponent } from './dom.js';
 import type { KratePortalNode } from './portal.js';
 import { getOwner, handleError, type Owner } from './boundary.js';
-import { createSignal, createReducer, isSignalGetter } from './signal.js';
+import { createSignal, createReducer, isSignalGetter, krateHosted } from './signal.js';
 import { __krate_useId } from './use-id.js';
 import { createEffectDeps, createEffectEvent, type EffectPhase } from './effects.js';
 import { krateSetRef, type KrateRef } from './refs.js';
@@ -149,6 +149,7 @@ function suspendedPlaceholder(thenable: Thenable<unknown>, attempt: () => Node):
   const marker = document.createComment('krate:suspended') as SuspendedMarker;
   const state: SuspendedState = { boundary: null };
   marker[SUSPENDED] = state;
+  attempt = krateHosted(attempt);
   const settle = (): void => {
     let next: Node;
     try {

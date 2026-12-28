@@ -1,0 +1,18 @@
+{
+  "title": "A database with Drizzle",
+  "dependencies": { "@libsql/client": "^0.18.0", "drizzle-orm": "^0.45.0" },
+  "devDependencies": { "drizzle-kit": "^0.31.0" },
+  "refuseBuilds": ["esbuild"],
+  "scripts": {
+    "db:push": "drizzle-kit push",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:studio": "drizzle-kit studio"
+  },
+  "gitignore": ["# Local database", "local.db*"],
+  "env": [{ "name": "DATABASE_URL", "comment": "A local SQLite file, or a libsql:// URL with DATABASE_AUTH_TOKEN.", "value": "file:local.db" }],
+  "next": [
+    "Create the tables of src/db/schema with `npm run db:push`.",
+    "For production, write migrations with `npm run db:generate` and run them with `npm run db:migrate`."
+  ]
+}

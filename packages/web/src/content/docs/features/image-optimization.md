@@ -7,8 +7,8 @@ order: 3
 # Image Optimization
 
 `<Image>` is a compile-time image pipeline: it generates a responsive,
-WebP-first `<picture>` for every image referenced in your pages, using a
-pure-Go encoder with no native dependencies. There is no runtime image server,
+`<picture>` for local raster images. Krate uses libwebp for WebP and ravif
+for AVIF. There is no runtime image server,
 no network requests to an optimizer, and nothing to configure per request.
 
 ## How it works
@@ -77,8 +77,7 @@ instead of shipping a broken image:
   (export a WebP at the width you show it) before it goes into `public/`.
 - A WebP variant is written only when it is smaller than the fallback of the same
   width at every width of the image. Flat graphics and screenshots (few colours,
-  sharp edges) compress better as a paletted PNG than as lossy WebP from the
-  pure-Go encoder, and a browser takes the first `<source>` it can decode: for such
+  sharp edges) compress better as a paletted PNG than as lossy WebP from libwebp, and a browser takes the first `<source>` it can decode: for such
   an image the `<picture>` has the original-codec source only.
 - `KR8804` (warning) - no `alt`. Write `alt=""` for decorative images.
 

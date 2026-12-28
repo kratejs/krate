@@ -213,6 +213,10 @@ for one role in a directory (`404.tsx` and `not-found.tsx`, `error.tsx` and
 `500.tsx` keep working as the global fallback and are still written to
 `dist/404.html` and `dist/500.html`.
 
+A route group can have its own: `(app)/error.tsx` answers for the pages in
+`(app)`, `(marketing)/error.tsx` for those in `(marketing)`, and a page outside
+both gets the next one above it.
+
 ```tsx
 // src/pages/blog/not-found.tsx
 export default function BlogNotFound() {
@@ -330,7 +334,7 @@ The response is never cached: ISR does not store it, it carries
 (`<Link>`, `router.push`) to a URL that answers 403 or 401 swaps the page in
 place like a 404 does: layout state is kept and back and forward work.
 
-Everything above holds in the Go server (`krate start`, `krate dev`) and in the
+Everything above holds in the Rust server (`krate start`, `krate dev`) and in the
 portable handler (`krate deploy --target node|vercel|netlify|cloudflare`).
 
 Two limits follow from how Krate renders:
@@ -433,6 +437,14 @@ navigation the link matching the current path gets `aria-current="page"`.
 Programmatic navigation, events and error handling are documented in the
 [runtime API reference](/docs/reference/runtime-api/#spa-router).
 
+## Pages in `.ts` files
+
+A page that takes its component from another module is a `.tsx` file, also when
+it has no markup of its own: `export { default } from "../screens/Home"`. In a
+`.ts` file that line is not built, and the build warns with the file's name;
+`import Home from "../screens/Home"; export default Home` builds there, but its
+HTML is empty until the page's script has run, which is a warning too.
+
 ## Prerendered endpoints
 
 A `.ts` or `.js` file under `src/pages` whose name ends in a data extension
@@ -473,3 +485,4 @@ live in `src/api`.
 | `src/pages/name.json.ts` | Prerendered endpoint: `GET` runs at build time and writes `name.json` |
 | `src/api/*.ts` | JS API routes |
 | `src/api/*.go` | Go API routes |
+| `src/api/*.rs` | [Rust API routes](/docs/features/rust-api-routes/) |

@@ -1,0 +1,156 @@
+name: Native GPUI preview
+on:
+  push:
+    branches: [dev, qa/almost-gpui, 'integration/native-almost-*', 'qa/native-almost-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    name: Source build and GPUI preview
+    if: github.repository == 'kratejs/krate' && !github.event.deleted && !startsWith(github.ref_name, 'qa/native-almost-')
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_NET_RETRY: "10"
+      RUST_BACKTRACE: "1"
+      PYTHONUTF8: "1"
+      WITHOUT_GPUI: script,sqlite,typescript,webview
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: ./.github/actions/rust-cache
+        with:
+          key: native-gpui
+      - name: Check Windows x64 feature selection
+        run: |
+          mkdir -p evidence
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee evidence/build.txt
+          test "$RUNNER_ARCH" = X64
+          bash scripts/ci-fetch.sh cargo fetch --locked --target x86_64-pc-windows-msvc
+          cargo tree --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI" > evidence/without-gpui.txt
+          if grep -E 'gpui(_renderer_d3d11)? v' evidence/without-gpui.txt; then exit 1; fi
+          cargo tree --locked -p krate-native-shell > evidence/gpui.txt
+          grep -E 'gpui_renderer_d3d11 v' evidence/gpui.txt
+      - name: Build the control and the default x64 shell with GPUI available
+        id: shells
+        run: |
+          cargo build --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI"
+          cp target/debug/krate-shell-native.exe target/debug/without-gpui.exe
+          cargo build --locked -p krate-native-shell
+          sha256sum target/debug/*.exe | tee evidence/bin.sha256
+      - name: Test selection, WebView defaults and GPUI image format
+        run: |
+          cargo test --locked -p krate-native-shell
+          cargo test --locked -p krate-native-shell --no-default-features --features "$WITHOUT_GPUI"
+          cargo test --locked -p krate-config --lib the_renderer_and_its_window
+          cargo test --locked -p krate-native-proto --test it the_renderer_of_a_run
+          cargo test --locked -p krate-soft --features gpui --lib win32::
+      - name: Build the CLI and app SDK
+        id: sdk
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
+        run: |
+          cargo build --locked -p krate-cli --no-default-features
+          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
+          pnpm --filter @krate/app... --filter @krate/core... --filter @krate/runtime... build
+          bash scripts/ci-fetch.sh python -m pip install pillow==12.2.0 playwright==1.58.0
+          bash scripts/ci-fetch.sh python -m playwright install chromium --only-shell
+      - name: Compare extracted note packages, focus, UI Automation and desktop frames
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python -B -u crates/krate-native-shell/tests/gpui.py 2>&1 | tee evidence/note.log
+      - name: Exercise real GPUI window input, resize, clipboard and shutdown
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
+        env:
+          KRATE_NATIVE_GUI: "1"
+          KRATE_RENDERER_TRACE: "1"
+          KRATE_PRESENT_TRACE: "1"
+        run: |
+          cargo test --locked -p krate-soft --features gpui --test it -- gpui 2>&1 | tee evidence/gpui-loop.txt
+          grep -F 'presented window=gpui' evidence/gpui-loop.txt
+          grep -F 'ok: IME reconversion' evidence/gpui-loop.txt
+          grep -F 'ok: windows, input' evidence/gpui-loop.txt
+      - name: Drive the GPUI shell through Windows input
+        if: ${{ !cancelled() && steps.shells.outcome == 'success' }}
+        env:
+          KRATE_NATIVE_WINDOW: gpui
+          KRATE_RENDERER_TRACE: "1"
+        run: |
+          node crates/krate-native-shell/tests/windows-input.mjs target/debug/krate-shell-native.exe evidence/windows-input.txt
+          grep -Fq '22 ok, 0 failed by the shell, 0 by the test itself' evidence/windows-input.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-gpui-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+  candidate:
+    name: Verified Windows x64 package and GPUI preview
+    if: github.repository == 'kratejs/krate' && !github.event.deleted && startsWith(github.ref_name, 'qa/native-almost-')
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      KRATE_GPUI_BIN: candidate/core-win32-x64/bin
+      KRATE_GPUI_PACKAGES: release-src/packages
+      KRATE_GPUI_EVIDENCE: evidence/gpui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        id: verified
+        with:
+          artifact: platform-windows
+          package: core-win32-x64
+      - name: Install the Chromium reference and desktop capture tools
+        run: |
+          bash scripts/ci-fetch.sh python -m pip install pillow==12.2.0 playwright==1.58.0
+          bash scripts/ci-fetch.sh python -m playwright install chromium --only-shell
+      - name: Compare both note packages with the verified CLI, shell and SDK
+        timeout-minutes: 12
+        run: |
+          test "$RUNNER_ARCH" = X64
+          test -n "$CANDIDATE_SHA"
+          KRATE_GPUI_SHA="$CANDIDATE_SHA" python -B -u crates/krate-native-shell/tests/gpui.py 2>&1 | tee evidence/note.log
+      - name: Drive the verified GPUI shell through Windows input
+        if: ${{ !cancelled() && steps.verified.outcome == 'success' }}
+        env:
+          KRATE_NATIVE_WINDOW: gpui
+          KRATE_RENDERER_TRACE: "1"
+        run: |
+          node crates/krate-native-shell/tests/windows-input.mjs "$KRATE_GPUI_BIN/krate-shell-native.exe" evidence/windows-input.txt
+          grep -Fq '22 ok, 0 failed by the shell, 0 by the test itself' evidence/windows-input.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-gpui-candidate-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

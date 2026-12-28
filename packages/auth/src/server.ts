@@ -1,6 +1,7 @@
 import { AuthError, createContext, type RequestContext, type ResolvedConfig } from "./config.js";
 import { ResponseCookies } from "./cookies.js";
 import { startEmail } from "./email-flow.js";
+import { CLIENT_IP_HEADER, SESSION_HEADER } from "./host.js";
 import { startOAuth } from "./oauth-flow.js";
 import { pagePath } from "./redirect.js";
 import { readSession } from "./session.js";
@@ -44,7 +45,7 @@ function clearSessionMemo(scope: object): void {
   sessionMemo.delete(scope);
 }
 
-const FORWARDED = ["cookie", "host", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "user-agent", "cf-connecting-ip"];
+const FORWARDED = ["cookie", "host", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "user-agent", "cf-connecting-ip", SESSION_HEADER, CLIENT_IP_HEADER];
 
 // A GET Request for the current scope. Only identity headers are copied: accept
 // and content-type would make the flow answer with JSON instead of a redirect.

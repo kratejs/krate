@@ -150,6 +150,62 @@ const [count] = createSignal(0);
   emitted); a reactive test becomes part of the hydration bundle and toggles the
   element's visibility as the signal changes.
 
+## Signals from other modules
+
+An expression in markup follows its signals wherever they come from: a store
+in another module, a helper that makes signals, a package. The compiler does
+not look for signals. It treats an expression as live unless it can show that
+nothing in it can change:
+
+```tsx
+// store.ts
+export const [screen, setScreen] = shared('app.screen', () => createSignal('loading'));
+export const session = createSession(); // { user, signOut }, from anywhere
+export const greeting = () => `Hello ${session.user()}`;
+
+// App.tsx
+<main class={screen()}>
+  {screen() === 'loading' ? <Spinner /> : <h1>{greeting()}</h1>}
+</main>
+```
+
+- Constants, plain data, and functions whose code, followed through imports,
+  reads nothing else are fixed. They are written into the HTML once and add no
+  update code.
+- Calls of anything the compiler cannot see through, properties of what such a
+  call gave, and class instances are live.
+- `const { user } = getSession()` in a component keeps what the call made (an
+  object with functions, an instance, a function). When the call gives plain
+  data, it runs again when a signal it read changes.
+- A value the build can compute is in the HTML from the start. That includes
+  signals kept on `globalThis`, as `shared` above does it.
+
+A plain variable that is written without a signal (`let count = 0; count += 1`)
+does not update the page.
+
+An exported array or object that is written with its contents
+(`export const items = [first]`) counts as fixed data. When another module puts
+something into it that reads a signal, the build warns with `KR8301` and the
+line: make that part where `items` is made, or keep `items` in a signal.
+
+## The order of an update
+
+Changes are collected and applied together. What contains other parts of the
+page updates before them: a list before its rows, a condition before what it
+shows, a component before its children. So a row that leaves the list, or a
+branch that is no longer shown, does not run again with the new state:
+
+```tsx
+{rows().map((row, i) => (
+  <li key={row.id}>{row.name}{i > 0 ? `, after ${rows()[i - 1].name}` : null}</li>
+))}
+{user() ? <Profile name={user().name} /> : null}
+```
+
+Rows that stay run once, with their new item and index. Effects and memos made
+inside an effect follow the same rule. Effects that do not contain each other
+run in the order in which their signals changed.
+
 ## Passing signals as props
 
 A prop whose value reads a signal stays live in the child. The compiler passes

@@ -1,8 +1,10 @@
-# @krate/react-oracle
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> React oracle
 
-Private workspace package (never published). It holds the real React 19
-(`react`, `react-dom`, `react-reconciler`) and zod 4 that the compiler's Go
-tests use as a reference. Nothing here ships to users.
+The real React 19 and zod 4 that tests compare Krate with. Private, never published.
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Version matrix](https://krate.js.org/docs/guides/version-matrix/)
 
 ## What uses it
 
@@ -32,6 +34,3 @@ Imports each `.mjs` fixture in the directory, renders its default export with
 Run `pnpm install` at the repo root so `node_modules` exists here, then run
 the Go tests from `packages/compiler`. When the dependencies are missing the
 tests skip; `KRATE_REQUIRE_E2E=1` turns that skip into a failure (CI sets it).
-
-See [Version matrix](https://krate.js.org/docs/guides/version-matrix/) for how
-the React reference fits the supported versions.

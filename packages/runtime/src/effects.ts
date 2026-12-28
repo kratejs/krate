@@ -22,6 +22,7 @@
 import {
   createEffect,
   krateGetOwner,
+  krateHost,
   krateSetOwner,
   krateOnAfterFlush,
   krateOnBeforeFlush,
@@ -40,6 +41,7 @@ import {
   krateScopeOfId,
   krateSetMountGate,
 } from './signal.js';
+import type { Context } from './context.js';
 
 /** Effect phase: React's useEffect, useLayoutEffect and useInsertionEffect. */
 export type EffectPhase = 'passive' | 'layout' | 'insertion';
@@ -49,6 +51,8 @@ type Cleanup = (() => void) | null;
 interface Owner {
   id: string | null;
   parent: Owner | null;
+  /** The effect whose code placed the component (see EffectState.host). */
+  host: unknown;
   children: Owner[];
   hooks: HookEffect[];
   disposed: boolean;
@@ -64,6 +68,8 @@ interface Owner {
   scope: string | null;
   /** onMount callbacks waiting for the component to be shown. */
   mounts?: Array<() => void>;
+  /** Values provided to the component and its descendants (krateProvide). */
+  provided?: Map<unknown, unknown>;
 }
 
 /**
@@ -121,7 +127,7 @@ function newOwner(id: string | null, parent: Owner | null): Owner {
   // Components inherit the route scope of their parent component; top-level
   // hydrated components take the scope their hydration code runs in.
   const scope = parent && parent.parent !== null ? parent.scope : parent ? krateCurrentScope() : null;
-  const owner: Owner = { id, parent, children: [], hooks: [], disposed: false, shown: true, conds: [], slot: null, record: null, scope };
+  const owner: Owner = { id, parent, host: krateHost(), children: [], hooks: [], disposed: false, shown: true, conds: [], slot: null, record: null, scope };
   if (parent) krateTagOwner(owner, scope);
   return owner;
 }
@@ -202,6 +208,46 @@ export function krateOwner(
     }
   }
   krateSetOwner(owner);
+}
+
+/**
+ * Provides `value` under `key` to a component instance (default: the current
+ * one) and its descendants, as React context is provided to a subtree: no
+ * element is added. Without a current component the value is global.
+ */
+export function krateProvide(key: unknown, value: unknown, owner?: unknown): void {
+  const o = ownerOf(owner === undefined ? krateGetOwner() : owner);
+  (o.provided || (o.provided = new Map())).set(key, value);
+}
+
+/**
+ * The value provided under `key` nearest to a component instance (default:
+ * the current one), searching it and then its ancestors; undefined when none.
+ */
+export function krateLookup<T = unknown>(key: unknown, owner?: unknown): T | undefined {
+  for (let o: Owner | null = ownerOf(owner === undefined ? krateGetOwner() : owner); o; o = o.parent) {
+    if (o.provided && o.provided.has(key)) return o.provided.get(key) as T;
+  }
+  return undefined;
+}
+
+/**
+ * Provides ctx to the current component instance's descendants (see
+ * krateWithOwner), with `get` read on every use. Unlike `<Ctx.Provider>` it
+ * adds no element and does not depend on render order: a component created
+ * later under the instance (a re-rendered branch, a list row) still sees it.
+ */
+export function krateProvideContext<T>(ctx: Context<T>, get: () => T): void {
+  krateProvide(ctx, get);
+}
+
+/**
+ * A getter of ctx's value for the current component instance: the value
+ * nearest provided to it or an ancestor (krateProvideContext), else the
+ * innermost `<Ctx.Provider>` rendering now, else the default.
+ */
+export function krateContextGetter<T>(ctx: Context<T>): () => T {
+  return krateLookup<() => T>(ctx) || ctx.useContextLive();
 }
 
 /** Runs fn as the body of a new child component of the current owner. */
@@ -396,6 +442,22 @@ export function krateCondActivity(id: string, branch: string): void {
   scheduleCommit();
 }
 
+/**
+ * Marks an owner's content hidden or shown, for content a boundary keeps out
+ * of the document (a Suspense boundary's first content while it shows its
+ * fallback). Hidden, its effects and onMount callbacks wait; shown, they run
+ * in the next commit.
+ */
+export function krateSetOwnerShown(owner: unknown, shown: boolean): void {
+  const o = owner as Owner;
+  if (!o || o.shown === shown) return;
+  o.shown = shown;
+  if (shown && isActive(o)) {
+    showTree(o);
+    scheduleCommit();
+  }
+}
+
 function hideTree(owner: Owner, passive: Array<() => void>): void {
   for (const hook of owner.hooks) {
     dirty.delete(hook);
@@ -520,12 +582,16 @@ export function createEffectDeps(
 function runSetup(hook: HookEffect, at: number): void {
   if (hook.owner.disposed) return;
   let ret: unknown;
+  const idle = !kratePendingFlush();
   try {
     // The setup sees the state of the commit it belongs to.
     ret = krateReadAt(at, () => untrack(hook.fn));
   } catch (err) {
     reportHookError(err, hook.owner);
     return;
+  } finally {
+    // A layout setup that updated state makes the next commit a nested one.
+    if (hook.phase !== 'passive' && idle && kratePendingFlush()) updater = hook.owner;
   }
   hook.cleanup = typeof ret === 'function' ? (ret as () => void) : null;
   hook.mounted = true;
@@ -535,17 +601,48 @@ function runSetup(hook: HookEffect, at: number): void {
 
 // Error boundaries (boundary.ts) receive errors thrown by effect setups and
 // cleanups, as React's do. Without a handler the error is rethrown.
-let hookErrorHandler: ((err: unknown, ownerId: string | null) => boolean) | null = null;
+let hookErrorHandler: ((err: unknown, ownerId: string | null, owner: unknown) => boolean) | null = null;
 
-/** Installs the handler for errors thrown by hook effects (internal). */
-export function krateOnHookError(fn: ((err: unknown, ownerId: string | null) => boolean) | null): void {
+/**
+ * Installs the handler for errors thrown by hook effects (internal). It gets
+ * the nearest hydrated component id and the component instance itself.
+ */
+export function krateOnHookError(fn: ((err: unknown, ownerId: string | null, owner: unknown) => boolean) | null): void {
   hookErrorHandler = fn;
 }
 
 function reportHookError(err: unknown, owner: Owner): void {
   let id: string | null = null;
   for (let o: Owner | null = owner; o && id === null; o = o.parent) id = o.id;
-  if (!(hookErrorHandler && hookErrorHandler(err, id))) throw err;
+  if (!(hookErrorHandler && hookErrorHandler(err, id, owner))) throw err;
+}
+
+// React's limit on commits caused by updates made in the previous commit's
+// layout phase (NESTED_UPDATE_LIMIT).
+const NESTED_UPDATE_LIMIT = 50;
+let nestedUpdates = 0;
+// Component whose layout setup updated state in the last commit.
+let updater: Owner | null = null;
+
+/**
+ * Counts a commit as nested when the last one's layout setups updated state.
+ * Past the limit the update loop stops: the updating component's effects do
+ * not run again and "Maximum update depth exceeded" goes to its nearest error
+ * boundary (or is thrown), as React throws it from the setState call.
+ */
+function checkNested(): void {
+  const by = updater;
+  updater = null;
+  nestedUpdates = by ? nestedUpdates + 1 : 0;
+  if (!by || nestedUpdates <= NESTED_UPDATE_LIMIT) return;
+  nestedUpdates = 0;
+  for (const h of Array.from(dirty)) {
+    if (h.owner === by) {
+      dirty.delete(h);
+      h.dirty = false;
+    }
+  }
+  reportHookError(new Error('Maximum update depth exceeded. React limits the number of nested updates to prevent infinite loops.'), by);
 }
 
 function runGuarded(fn: () => void, owner: Owner): void {
@@ -635,6 +732,7 @@ function runLayoutHooks(): void {
 
 function commit(): void {
   commitQueued = false;
+  checkNested();
   // runAfterFlush recorded the React state this commit rendered.
   const at = krateEpoch();
   const sync = krateTakeSyncLane();

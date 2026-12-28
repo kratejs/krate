@@ -1,10 +1,10 @@
-# @krate/ts-plugin
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/ts-plugin
 
-TypeScript language service plugin for [Krate](https://krate.js.org). Krate's
-component tier decorators (`@server`, `@static`, `@runtime`, `@client`, `@host`,
-`@renderer`) are compile-time syntax that only the Krate compiler understands.
-This plugin removes the errors TypeScript would otherwise show for them in your
-editor. It does not change types or any other diagnostics.
+Stops editors from marking `@server` and the other tier decorators as errors.
+
+[![npm](https://img.shields.io/npm/v/@krate/ts-plugin?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/ts-plugin) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[TypeScript setup](https://krate.js.org/docs/guides/typescript-setup/) · [Component tiers](https://krate.js.org/docs/core-concepts/component-tiers/)
 
 ## Install
 
@@ -12,11 +12,11 @@ editor. It does not change types or any other diagnostics.
 npm install -D @krate/ts-plugin
 ```
 
-Scaffolded projects already include it.
+New projects have it already.
 
-## Usage
+## Set it up
 
-Add it to `tsconfig.json`:
+In `tsconfig.json`:
 
 ```json
 {
@@ -26,28 +26,26 @@ Add it to `tsconfig.json`:
 }
 ```
 
-Language service plugins only run in editors, and only with the workspace
-TypeScript version. In VS Code, run **TypeScript: Select TypeScript Version**
-and choose the workspace version.
+And for VS Code, in `.vscode/settings.json`:
 
-On the command line, `tsc` ignores language service plugins. Use
-`krate typecheck` instead, which generates route types and runs `tsc --noEmit`
-without the tier-decorator errors.
+```json
+{
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "js/ts.tsdk.promptToUseWorkspaceVersion": true,
+  "js/ts.tsserver.pluginPaths": ["."]
+}
+```
 
-## How it works
+On the command line, use `krate typecheck` instead of `tsc`, which ignores editor plugins.
 
-`src/plugin.ts` wraps the language service and filters the syntactic and
-semantic diagnostics TypeScript reports for a tier decorator line (codes 1206,
-1212, 1213, 1214, and the "cannot find name" error for the decorator name). The
-rules are kept in step with the compiler's `internal/typecheck` package, and
-`isTierDiagnostic` is exported for tests.
+## When the errors stay
 
-## Docs
+- **A monorepo:** `pluginPaths` is relative to the folder you open. Name the app: `["./apps/web"]`.
+- **An older VS Code, or an editor built on one:** the settings are called `typescript.tsdk`,
+  `typescript.enablePromptUseWorkspaceTsdk` and `typescript.tsserver.pluginPaths`.
+- **The native TypeScript server, or TypeScript 7:** it does not load editor plugins.
 
-- [TypeScript setup](https://krate.js.org/docs/guides/typescript-setup/)
-- [Component tiers](https://krate.js.org/docs/core-concepts/component-tiers/)
-- [CLI reference](https://krate.js.org/docs/cli/) for `krate typecheck`
+---
 
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

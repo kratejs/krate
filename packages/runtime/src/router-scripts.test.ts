@@ -132,7 +132,7 @@ describe('script preloading', () => {
   it('preloads the page scripts before the swap and drops the links once they ran', async () => {
     holdPreloads = true;
     const nav = krateRouter.push('/a');
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(preloads).toHaveLength(2), { timeout: 30_000 });
     // Classic scripts are preloaded as scripts, without crossorigin (the way
     // loadScript requests them), while the old page is still shown.
     expect(preloads.map((p) => [p.rel, p.as, p.path, p.crossorigin, p.shown])).toEqual([
@@ -151,7 +151,7 @@ describe('script preloading', () => {
   it('modulepreloads module scripts and the document modulepreload links without blocking swap on island hints', async () => {
     holdPreloads = true;
     const nav = krateRouter.push('/m');
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(preloads).toHaveLength(2), { timeout: 30_000 });
     expect(preloads.map((p) => [p.rel, p.path, p.crossorigin])).toEqual([
       ['modulepreload', '/m/index.gggggg.js', null],
       ['modulepreload', '/chunks/island_x.hhhhhh.js', null],
@@ -167,7 +167,7 @@ describe('script preloading', () => {
   it('a superseded navigation removes its preload links', async () => {
     holdPreloads = true;
     const first = krateRouter.push('/a');
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(preloads).toHaveLength(2), { timeout: 30_000 });
     expect(preloads).toHaveLength(2);
     holdPreloads = false;
     await krateRouter.push('/b');

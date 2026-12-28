@@ -183,7 +183,6 @@ export function mountCanvas(els: CanvasElements, getProps: () => CanvasProps): (
       const onPointerMissed = props.onPointerMissed;
       const onCreated = props.onCreated;
       const eventPrefix = props.eventPrefix;
-      const children = props.children;
       runtime.untrack(() => {
         if (disposed || !(rect.width > 0 && rect.height > 0)) return;
         if (!root) root = createRoot(els.canvas);
@@ -211,7 +210,9 @@ export function mountCanvas(els: CanvasElements, getProps: () => CanvasProps): (
           if (disposed || rendered) return;
           rendered = true;
           try {
-            r.render(children);
+            // Read in the scene's scope: compiled children that build their
+            // elements when read (a getter) build scene elements there.
+            r.render(() => getProps().children);
           } catch (err) {
             reportError(err);
           }

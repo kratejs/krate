@@ -1,0 +1,13 @@
+name: Icons that came from the network
+description: Names the icons this job fetched because .github/icons has none of them.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        [ -d .krate/icon-cache ] || exit 0
+        cd .krate/icon-cache
+        find . -name '*.svg' | sed 's#^\./##' | while read -r icon; do
+          [ -f "../../.github/icons/$icon" ] || echo "::warning::$icon was fetched from the network, add it to .github/icons"
+        done

@@ -3,7 +3,7 @@ import { SiteHeader, SiteFooter, ThemeToggle, ThemePrePaint } from "@krate/base-
 import { DocsSearch } from "@krate/base-docs-theme/search";
 
 const site = {
-  brand: { text: "krate", href: "/", logoUrl: "/logo.svg" },
+  brand: { text: "Krate", href: "/", logoUrl: "/logo.svg" },
   nav: [
     { label: "Why Krate", href: "/why/" },
     { label: "Docs", href: "/docs/" },
@@ -35,7 +35,7 @@ const site = {
       links: [
         { label: "Routing", href: "/docs/core-concepts/routing/" },
         { label: "Styling", href: "/docs/core-concepts/styling/" },
-        { label: "Go components", href: "/docs/features/go-components/" },
+        { label: "Server components", href: "/docs/features/server-components/" },
         { label: "API routes", href: "/docs/features/api-routes/" },
       ],
     },

@@ -1,0 +1,72 @@
+name: Rust cache
+
+# Only pushes to dev fill the shared cache of compiled crates. When Rust CI has
+# nothing to run on a push, because the pull request passed with the same files,
+# this compiles what changed, so that the next pull request does not have to.
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+
+concurrency:
+  group: rust-cache
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# The same as in rust-ci.yml: a crate is found again by its flags.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  scope:
+    name: Whether Rust CI does it
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      reused: ${{ steps.scope.outputs.reused }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: scope
+        run: node scripts/ci-scope.mjs rust-ci >> "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  fill:
+    name: Compile (${{ matrix.os }})
+    needs: scope
+    if: needs.scope.outputs.reused == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, windows-latest, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.100.1
+
+      - uses: ./.github/actions/rust-cache
+        with:
+          bucket: ${{ secrets.CI_CACHE_BUCKET }}
+          endpoint: ${{ secrets.CI_CACHE_ENDPOINT }}
+          key-id: ${{ secrets.CI_CACHE_WRITE_KEY_ID }}
+          secret: ${{ secrets.CI_CACHE_WRITE_SECRET }}
+          write: "true"
+
+      - name: Compile the workspace
+        run: cargo build --workspace

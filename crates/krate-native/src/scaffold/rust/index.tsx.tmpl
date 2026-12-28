@@ -1,0 +1,24 @@
+import { createSignal } from '@krate/runtime';
+import { greet } from '../lib/greet.host';
+import { add as addTask, list, COUNT } from '../lib/tasks.rs';
+
+export default function Home() {
+  const [message, setMessage] = createSignal('');
+  const [tasks, setTasks] = createSignal<{ id: number; title: string }[]>([]);
+
+  async function add() {
+    await addTask('Task ' + ((COUNT() ?? 0) + 1));
+    setTasks(await list());
+  }
+
+  return (
+    <main>
+      <h1>{{title}}</h1>
+      <button onClick={async () => setMessage(await greet('world'))}>Greet</button>
+      <p>{message()}</p>
+      <button onClick={add}>Add task</button>
+      <p>Tasks: {COUNT()}</p>
+      <ul>{tasks().map((t) => <li key={t.id}>{t.title}</li>)}</ul>
+    </main>
+  );
+}

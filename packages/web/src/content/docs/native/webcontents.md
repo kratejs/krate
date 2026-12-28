@@ -112,8 +112,7 @@ painted.
 
 Downloads started by the page (a link with the `download` attribute, a blob
 URL, a navigation to a response with `Content-Disposition: attachment`) are
-handled by the SDK once the `downloads` area is linked into the app. By
-default each one asks where to save with the native save dialog, starting in
+handled by the shell. By default each one asks where to save with the native save dialog, starting in
 the user's Downloads folder with the suggested file name.
 
 ```ts
@@ -139,16 +138,16 @@ the engine's default.
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Engine | `download-started` and the `WebKitDownload` signals | `WKDownload` (macOS 11.3) | `DownloadStarting` (`ICoreWebView2_4`) |
-| Pages of the app origin | fetched by the shell (see below) | fetched by the shell | the engine downloads them (untested) |
+| Pages of the app origin | fetched by the shell (see below) | fetched by the shell | the engine downloads them |
 
 **The app origin.** WebKit cannot download a page of a custom URL scheme (the
 scheme handler lives in the UI process, the download engine in another), so on
 Linux and macOS a download of a URL on `krate://app` is fetched by the shell
 from your handler directly, through the same code path as any request from that
 view, and reports the same events. Two consequences: the file URL is requested
-once more than the page made it, and the file name comes from the link's
-`download` attribute (looked up in the DOM), then `Content-Disposition`, then
-the last path segment. A link that is not in the DOM when the click happens
+once more than the page made it, and the file name comes from
+`Content-Disposition`, then the link's `download` attribute (looked up in the
+DOM), then the last path segment, which is the order of browsers. A link that is not in the DOM when the click happens
 loses its `download` name. Blob URLs and `https:` downloads use the engine.
 
 ## Cookies and site data
@@ -209,8 +208,6 @@ Linux runs real tests for each control: a PDF that starts with `%PDF` and has
 the asked page size, a PNG of the view's size, find counts for case rules and
 stepping, a zoom round trip and the Ctrl keys, downloads that complete to disk
 (an attachment, a blob, a `download` link), are declined or cancelled, and a
-cookie round trip. `TestNativeE2EPageGUI` runs the same flow from a page
-(`examples/native-page`) through the shell. The macOS and Windows packages
-carry the same GUI tests (`gui_page_test.go`), which CI runs on `macos-latest`
-and `windows-latest`. The print dialog is opened only on request
-(`KRATE_NATIVE_PRINT_DIALOG=1`) because a test cannot close a system dialog.
+cookie round trip. An end-to-end test runs the same flow from a page
+(`examples/native-page`) through the shell. CI runs the scenarios on macOS and
+Windows too. No test opens the print dialog, because it cannot close it.

@@ -1,0 +1,651 @@
+{
+ "meta": {
+  "date": "2026-12-21",
+  "krate": "0.6.0 (rust)",
+  "migratedWith": "0.5.0-rc.20",
+  "runs": 3
+ },
+ "server": {
+  "name": "Northern Virginia",
+  "place": "39.04,-77.49"
+ },
+ "cities": [
+  {
+   "id": "new-york",
+   "name": "New York",
+   "place": "40.71,-74.01"
+  },
+  {
+   "id": "london",
+   "name": "London",
+   "place": "51.51,-0.13"
+  },
+  {
+   "id": "sao-paulo",
+   "name": "Sao Paulo",
+   "place": "-23.55,-46.63"
+  },
+  {
+   "id": "tokyo",
+   "name": "Tokyo",
+   "place": "35.68,139.69"
+  },
+  {
+   "id": "lagos",
+   "name": "Lagos",
+   "place": "6.52,3.38"
+  },
+  {
+   "id": "sydney",
+   "name": "Sydney",
+   "place": "-33.87,151.21"
+  },
+  {
+   "id": "mumbai",
+   "name": "Mumbai",
+   "place": "19.08,72.88"
+  }
+ ],
+ "sites": [
+  {
+   "id": "tailwind-blog",
+   "name": "Tailwind Starter Blog",
+   "kind": "A blog",
+   "repo": "timlrx/tailwind-nextjs-starter-blog",
+   "commit": "b45bef66",
+   "changes": 12,
+   "next": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 800,
+      "lcpMs": 800,
+      "fullyLoadedMs": 2952,
+      "blockingMs": 467
+     },
+     "new-york": {
+      "fcpMs": 604,
+      "lcpMs": 604,
+      "fullyLoadedMs": 2535,
+      "blockingMs": 474
+     },
+     "london": {
+      "fcpMs": 676,
+      "lcpMs": 676,
+      "fullyLoadedMs": 2761,
+      "blockingMs": 513
+     },
+     "sao-paulo": {
+      "fcpMs": 744,
+      "lcpMs": 744,
+      "fullyLoadedMs": 2872,
+      "blockingMs": 508
+     },
+     "tokyo": {
+      "fcpMs": 824,
+      "lcpMs": 824,
+      "fullyLoadedMs": 3054,
+      "blockingMs": 603
+     },
+     "lagos": {
+      "fcpMs": 860,
+      "lcpMs": 860,
+      "fullyLoadedMs": 3113,
+      "blockingMs": 520
+     },
+     "sydney": {
+      "fcpMs": 908,
+      "lcpMs": 908,
+      "fullyLoadedMs": 3100,
+      "blockingMs": 466
+     },
+     "mumbai": {
+      "fcpMs": 924,
+      "lcpMs": 924,
+      "fullyLoadedMs": 3188,
+      "blockingMs": 503
+     }
+    },
+    "bytes": {
+     "total": 372375,
+     "js": 232911
+    }
+   },
+   "krate": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 596,
+      "lcpMs": 596,
+      "fullyLoadedMs": 1642,
+      "blockingMs": 99
+     },
+     "new-york": {
+      "fcpMs": 408,
+      "lcpMs": 408,
+      "fullyLoadedMs": 1212,
+      "blockingMs": 127
+     },
+     "london": {
+      "fcpMs": 456,
+      "lcpMs": 456,
+      "fullyLoadedMs": 1460,
+      "blockingMs": 118
+     },
+     "sao-paulo": {
+      "fcpMs": 516,
+      "lcpMs": 516,
+      "fullyLoadedMs": 1532,
+      "blockingMs": 95
+     },
+     "tokyo": {
+      "fcpMs": 620,
+      "lcpMs": 620,
+      "fullyLoadedMs": 1699,
+      "blockingMs": 207
+     },
+     "lagos": {
+      "fcpMs": 644,
+      "lcpMs": 644,
+      "fullyLoadedMs": 1752,
+      "blockingMs": 168
+     },
+     "sydney": {
+      "fcpMs": 704,
+      "lcpMs": 704,
+      "fullyLoadedMs": 1845,
+      "blockingMs": 134
+     },
+     "mumbai": {
+      "fcpMs": 748,
+      "lcpMs": 748,
+      "fullyLoadedMs": 1898,
+      "blockingMs": 123
+     }
+    },
+    "bytes": {
+     "total": 206865,
+     "js": 152946
+    }
+   }
+  },
+  {
+   "id": "learn-dashboard",
+   "name": "Next.js Learn Dashboard",
+   "kind": "A business dashboard",
+   "repo": "vercel/next-learn",
+   "commit": "bb255844",
+   "changes": 7,
+   "next": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 612,
+      "lcpMs": 1732,
+      "fullyLoadedMs": 2622,
+      "blockingMs": 173
+     },
+     "new-york": {
+      "fcpMs": 364,
+      "lcpMs": 1428,
+      "fullyLoadedMs": 1936,
+      "blockingMs": 191
+     },
+     "london": {
+      "fcpMs": 460,
+      "lcpMs": 1576,
+      "fullyLoadedMs": 2278,
+      "blockingMs": 171
+     },
+     "sao-paulo": {
+      "fcpMs": 536,
+      "lcpMs": 1640,
+      "fullyLoadedMs": 2496,
+      "blockingMs": 204
+     },
+     "tokyo": {
+      "fcpMs": 616,
+      "lcpMs": 1732,
+      "fullyLoadedMs": 2625,
+      "blockingMs": 192
+     },
+     "lagos": {
+      "fcpMs": 656,
+      "lcpMs": 2012,
+      "fullyLoadedMs": 2741,
+      "blockingMs": 209
+     },
+     "sydney": {
+      "fcpMs": 712,
+      "lcpMs": 2044,
+      "fullyLoadedMs": 2827,
+      "blockingMs": 188
+     },
+     "mumbai": {
+      "fcpMs": 736,
+      "lcpMs": 2032,
+      "fullyLoadedMs": 2916,
+      "blockingMs": 199
+     }
+    },
+    "bytes": {
+     "total": 286629,
+     "js": 145141
+    }
+   },
+   "krate": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 508,
+      "lcpMs": 1712,
+      "fullyLoadedMs": 1694,
+      "blockingMs": 0
+     },
+     "new-york": {
+      "fcpMs": 260,
+      "lcpMs": 1428,
+      "fullyLoadedMs": 1414,
+      "blockingMs": 0
+     },
+     "london": {
+      "fcpMs": 356,
+      "lcpMs": 1564,
+      "fullyLoadedMs": 1548,
+      "blockingMs": 0
+     },
+     "sao-paulo": {
+      "fcpMs": 432,
+      "lcpMs": 1636,
+      "fullyLoadedMs": 1620,
+      "blockingMs": 0
+     },
+     "tokyo": {
+      "fcpMs": 512,
+      "lcpMs": 1716,
+      "fullyLoadedMs": 1700,
+      "blockingMs": 0
+     },
+     "lagos": {
+      "fcpMs": 568,
+      "lcpMs": 1780,
+      "fullyLoadedMs": 1759,
+      "blockingMs": 0
+     },
+     "sydney": {
+      "fcpMs": 596,
+      "lcpMs": 1848,
+      "fullyLoadedMs": 1833,
+      "blockingMs": 0
+     },
+     "mumbai": {
+      "fcpMs": 644,
+      "lcpMs": 1936,
+      "fullyLoadedMs": 1920,
+      "blockingMs": 0
+     }
+    },
+    "bytes": {
+     "total": 268734,
+     "js": 69528
+    }
+   }
+  },
+  {
+   "id": "saas-starter",
+   "name": "Next.js SaaS Starter",
+   "kind": "A software product site",
+   "repo": "nextjs/saas-starter",
+   "commit": "6e33e58b",
+   "changes": 3,
+   "next": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 784,
+      "lcpMs": 784,
+      "fullyLoadedMs": 2836,
+      "blockingMs": 266
+     },
+     "new-york": {
+      "fcpMs": 520,
+      "lcpMs": 520,
+      "fullyLoadedMs": 2051,
+      "blockingMs": 255
+     },
+     "london": {
+      "fcpMs": 616,
+      "lcpMs": 616,
+      "fullyLoadedMs": 2345,
+      "blockingMs": 281
+     },
+     "sao-paulo": {
+      "fcpMs": 688,
+      "lcpMs": 688,
+      "fullyLoadedMs": 2478,
+      "blockingMs": 257
+     },
+     "tokyo": {
+      "fcpMs": 764,
+      "lcpMs": 764,
+      "fullyLoadedMs": 2734,
+      "blockingMs": 259
+     },
+     "lagos": {
+      "fcpMs": 840,
+      "lcpMs": 840,
+      "fullyLoadedMs": 3010,
+      "blockingMs": 251
+     },
+     "sydney": {
+      "fcpMs": 868,
+      "lcpMs": 868,
+      "fullyLoadedMs": 3000,
+      "blockingMs": 257
+     },
+     "mumbai": {
+      "fcpMs": 896,
+      "lcpMs": 896,
+      "fullyLoadedMs": 3123,
+      "blockingMs": 284
+     }
+    },
+    "bytes": {
+     "total": 265718,
+     "js": 201918
+    }
+   },
+   "krate": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 712,
+      "lcpMs": 712,
+      "fullyLoadedMs": 1246,
+      "blockingMs": 14
+     },
+     "new-york": {
+      "fcpMs": 480,
+      "lcpMs": 480,
+      "fullyLoadedMs": 844,
+      "blockingMs": 20
+     },
+     "london": {
+      "fcpMs": 564,
+      "lcpMs": 564,
+      "fullyLoadedMs": 998,
+      "blockingMs": 0
+     },
+     "sao-paulo": {
+      "fcpMs": 616,
+      "lcpMs": 616,
+      "fullyLoadedMs": 1129,
+      "blockingMs": 16
+     },
+     "tokyo": {
+      "fcpMs": 688,
+      "lcpMs": 688,
+      "fullyLoadedMs": 1233,
+      "blockingMs": 9
+     },
+     "lagos": {
+      "fcpMs": 736,
+      "lcpMs": 736,
+      "fullyLoadedMs": 1291,
+      "blockingMs": 7
+     },
+     "sydney": {
+      "fcpMs": 772,
+      "lcpMs": 772,
+      "fullyLoadedMs": 1358,
+      "blockingMs": 12
+     },
+     "mumbai": {
+      "fcpMs": 824,
+      "lcpMs": 824,
+      "fullyLoadedMs": 1474,
+      "blockingMs": 37
+     }
+    },
+    "bytes": {
+     "total": 125527,
+     "js": 86021
+    }
+   }
+  },
+  {
+   "id": "next-starter",
+   "name": "Next Starter",
+   "kind": "A company landing page",
+   "repo": "Skolaczk/next-starter",
+   "commit": "a4d25f24",
+   "changes": 6,
+   "next": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 688,
+      "lcpMs": 688,
+      "fullyLoadedMs": 2117,
+      "blockingMs": 312
+     },
+     "new-york": {
+      "fcpMs": 448,
+      "lcpMs": 448,
+      "fullyLoadedMs": 1846,
+      "blockingMs": 270
+     },
+     "london": {
+      "fcpMs": 544,
+      "lcpMs": 544,
+      "fullyLoadedMs": 1971,
+      "blockingMs": 239
+     },
+     "sao-paulo": {
+      "fcpMs": 620,
+      "lcpMs": 620,
+      "fullyLoadedMs": 2038,
+      "blockingMs": 228
+     },
+     "tokyo": {
+      "fcpMs": 676,
+      "lcpMs": 676,
+      "fullyLoadedMs": 2110,
+      "blockingMs": 240
+     },
+     "lagos": {
+      "fcpMs": 736,
+      "lcpMs": 736,
+      "fullyLoadedMs": 2163,
+      "blockingMs": 250
+     },
+     "sydney": {
+      "fcpMs": 784,
+      "lcpMs": 784,
+      "fullyLoadedMs": 2199,
+      "blockingMs": 247
+     },
+     "mumbai": {
+      "fcpMs": 828,
+      "lcpMs": 828,
+      "fullyLoadedMs": 2255,
+      "blockingMs": 292
+     }
+    },
+    "bytes": {
+     "total": 364871,
+     "js": 175473
+    }
+   },
+   "krate": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 508,
+      "lcpMs": 508,
+      "fullyLoadedMs": 2022,
+      "blockingMs": 27
+     },
+     "new-york": {
+      "fcpMs": 244,
+      "lcpMs": 244,
+      "fullyLoadedMs": 1459,
+      "blockingMs": 25
+     },
+     "london": {
+      "fcpMs": 352,
+      "lcpMs": 352,
+      "fullyLoadedMs": 1655,
+      "blockingMs": 35
+     },
+     "sao-paulo": {
+      "fcpMs": 428,
+      "lcpMs": 428,
+      "fullyLoadedMs": 1774,
+      "blockingMs": 33
+     },
+     "tokyo": {
+      "fcpMs": 512,
+      "lcpMs": 512,
+      "fullyLoadedMs": 1942,
+      "blockingMs": 33
+     },
+     "lagos": {
+      "fcpMs": 564,
+      "lcpMs": 564,
+      "fullyLoadedMs": 2133,
+      "blockingMs": 37
+     },
+     "sydney": {
+      "fcpMs": 588,
+      "lcpMs": 588,
+      "fullyLoadedMs": 2287,
+      "blockingMs": 27
+     },
+     "mumbai": {
+      "fcpMs": 632,
+      "lcpMs": 632,
+      "fullyLoadedMs": 2406,
+      "blockingMs": 43
+     }
+    },
+    "bytes": {
+     "total": 263380,
+     "js": 77788
+    }
+   }
+  },
+  {
+   "id": "virtual-event",
+   "name": "Virtual Event Starter Kit",
+   "kind": "A conference site",
+   "repo": "vercel/virtual-event-starter-kit",
+   "commit": "52db0ef6",
+   "changes": 16,
+   "next": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 664,
+      "lcpMs": 3300,
+      "fullyLoadedMs": 3524,
+      "blockingMs": 383
+     },
+     "new-york": {
+      "fcpMs": 388,
+      "lcpMs": 3004,
+      "fullyLoadedMs": 3062,
+      "blockingMs": 341
+     },
+     "london": {
+      "fcpMs": 524,
+      "lcpMs": 3136,
+      "fullyLoadedMs": 3288,
+      "blockingMs": 340
+     },
+     "sao-paulo": {
+      "fcpMs": 584,
+      "lcpMs": 3156,
+      "fullyLoadedMs": 3333,
+      "blockingMs": 307
+     },
+     "tokyo": {
+      "fcpMs": 648,
+      "lcpMs": 3300,
+      "fullyLoadedMs": 3517,
+      "blockingMs": 387
+     },
+     "lagos": {
+      "fcpMs": 720,
+      "lcpMs": 3420,
+      "fullyLoadedMs": 3671,
+      "blockingMs": 444
+     },
+     "sydney": {
+      "fcpMs": 776,
+      "lcpMs": 3344,
+      "fullyLoadedMs": 3597,
+      "blockingMs": 338
+     },
+     "mumbai": {
+      "fcpMs": 808,
+      "lcpMs": 3344,
+      "fullyLoadedMs": 3627,
+      "blockingMs": 302
+     }
+    },
+    "bytes": {
+     "total": 473763,
+     "js": 415843
+    }
+   },
+   "krate": {
+    "times": {
+     "lighthouse-mobile": {
+      "fcpMs": 2252,
+      "lcpMs": 2252,
+      "fullyLoadedMs": 2549,
+      "blockingMs": 0
+     },
+     "new-york": {
+      "fcpMs": 1828,
+      "lcpMs": 1828,
+      "fullyLoadedMs": 1979,
+      "blockingMs": 0
+     },
+     "london": {
+      "fcpMs": 1992,
+      "lcpMs": 1992,
+      "fullyLoadedMs": 2196,
+      "blockingMs": 0
+     },
+     "sao-paulo": {
+      "fcpMs": 2080,
+      "lcpMs": 2080,
+      "fullyLoadedMs": 2330,
+      "blockingMs": 0
+     },
+     "tokyo": {
+      "fcpMs": 2280,
+      "lcpMs": 2280,
+      "fullyLoadedMs": 2560,
+      "blockingMs": 0
+     },
+     "lagos": {
+      "fcpMs": 2372,
+      "lcpMs": 2372,
+      "fullyLoadedMs": 2675,
+      "blockingMs": 0
+     },
+     "sydney": {
+      "fcpMs": 2448,
+      "lcpMs": 2448,
+      "fullyLoadedMs": 2822,
+      "blockingMs": 0
+     },
+     "mumbai": {
+      "fcpMs": 2592,
+      "lcpMs": 2592,
+      "fullyLoadedMs": 2953,
+      "blockingMs": 0
+     }
+    },
+    "bytes": {
+     "total": 283378,
+     "js": 228394
+    }
+   }
+  }
+ ]
+}

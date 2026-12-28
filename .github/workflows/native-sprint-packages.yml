@@ -1,0 +1,91 @@
+name: Native release package rehearsal
+
+on:
+  push:
+    branches: [qa/native-sprint-3, 'qa/native-almost-*']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    name: Audit the seven release platform packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify the release run and the seven transfer archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p package-audit
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" | tee package-audit/runner.log
+          python .github/actions/native-candidate/unpack.py outputs audit GITHUB_ENV
+          python .github/actions/native-candidate/unpack.py fetch audit --output platform-tarballs --evidence package-audit
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: release-source
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Build the packages used by the shell selection fixture
+        working-directory: release-source
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          node scripts/set-version.mjs "$CANDIDATE_VERSION"
+          bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
+          pnpm --filter @krate/runtime --filter @krate/app build
+
+      - name: Set up binary inspection tools
+        run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y llvm'
+
+      - name: Pack and verify every platform
+        env:
+          KRATE_AUDIT_SOURCE: release-source
+          KRATE_AUDIT_SOURCE_COMMIT: ${{ env.CANDIDATE_SHA }}
+        run: |
+          set -o pipefail
+          status=0
+          node scripts/native-sprint-package-audit.mjs platform-tarballs package-audit "$CANDIDATE_VERSION" 2>&1 | tee package-audit/audit.log || status=$?
+          if [ -f package-audit/summary.md ]; then cat package-audit/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          exit "$status"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-sprint-package-report
+          path: |
+            package-audit/*.json
+            package-audit/*.log
+            package-audit/*.md
+            package-audit/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: native-sprint-package-audit
+          path: package-audit/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

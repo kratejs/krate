@@ -544,7 +544,7 @@ function phasesHTML(b: BuildRecord): string {
 
 // logs
 
-const SERVER_SRC = new Set(['krate', 'ssr', 'go', 'server', 'middleware']);
+const SERVER_SRC = new Set(['krate', 'ssr', 'go', 'rust', 'server', 'middleware']);
 
 export function mergedLogs(app: KrateDev): LogLine[] {
   const local = app.localLogs;

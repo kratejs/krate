@@ -1,0 +1,10 @@
+{
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsChoice": { "options": ["one", "two", "three"], "initial": "" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsChoiceInitial": { "options": ["one", "two"], "initial": "four", "ns": "L1" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsGroup": { "options": ["q1", "q2"], "initial": "" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsExplicit": { "options": ["a", "x"], "initial": "b" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsFlags": { "options": ["m", "n"], "initial": "" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsTwoScopes": { "options": ["x", "y"], "initial": "y" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#PartsEmpty": { "options": [], "initial": "" },
+  "crates/krate-css/tests/fixtures/signals/parts.tsx#Namespaced": { "ns": "lay" }
+}

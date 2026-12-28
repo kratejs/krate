@@ -49,6 +49,15 @@
   background: rgba(255, 255, 255, 0.1);
   border-color: var(--krate-text-muted, #737373);
 }
+.krate-link-button-outline {
+  background: transparent;
+  color: var(--krate-text, #0a0a0a);
+  border: 1px solid var(--krate-border, #e5e5e5);
+}
+.krate-link-button-outline:hover {
+  background: var(--krate-surface-hover, #e5e5e5);
+  border-color: var(--krate-border-strong, #d4d4d4);
+}
 .krate-link-button-ghost {
   background: transparent;
   color: var(--krate-text, #0a0a0a);

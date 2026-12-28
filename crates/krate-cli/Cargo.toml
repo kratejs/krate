@@ -1,0 +1,41 @@
+[package]
+name = "krate-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "krate-rs"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = ["avif", "pagefind"]
+# AVIF image variants (see krate-build).
+avif = ["krate-build/avif"]
+# The Pagefind docs search index (see krate-build).
+pagefind = ["krate-build/pagefind"]
+
+[dependencies]
+krate-build.workspace = true
+krate-bundler.workspace = true
+krate-config.workspace = true
+krate-dev.workspace = true
+krate-diag.workspace = true
+krate-native.workspace = true
+krate-serve.workspace = true
+krate-tools.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+portable-pty = "0.9"
+tempfile = "3"
+serde_json.workspace = true

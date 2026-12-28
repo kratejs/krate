@@ -1,0 +1,109 @@
+name: Platform package
+description: >-
+  Builds one platform package: the compiler and the four shells of Krate
+  Native. Uploads it as a tarball, so executable bits survive, and beside it
+  what the release page says of it (sizes, how long it took). Nothing is cached:
+  the crates of a release took 5 GB of the 10 that a repository has, and CI on
+  the commit takes longer than the build.
+
+inputs:
+  package:
+    description: A package of scripts/platform-package.mjs, core-linux-x64
+    required: true
+  version:
+    required: true
+  suffix:
+    description: Added to the artifact's name
+    default: ""
+  setup:
+    description: false when an earlier step of the job set the machine up
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Find the Rust target
+      id: target
+      shell: bash
+      run: |
+        rust=$(node --input-type=module -e "import { platforms } from './scripts/platform-package.mjs'; console.log(platforms.find((t) => t.pkg === process.argv[1]).rust)" "$PACKAGE")
+        echo "rust=$rust" >> "$GITHUB_OUTPUT"
+      env:
+        PACKAGE: ${{ inputs.package }}
+
+    - name: Install the musl toolchain
+      if: contains(inputs.package, 'musl')
+      shell: bash
+      run: bash scripts/ci-fetch.sh sh -c 'sudo apt-get update && sudo apt-get install -y musl-tools'
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@1.100.1
+      with:
+        targets: ${{ steps.target.outputs.rust }}
+
+    - name: Set up Node
+      if: inputs.setup == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Enable pnpm
+      if: inputs.setup == 'true'
+      uses: pnpm/action-setup@v4
+      with:
+        version: 11.9.0
+        run_install: false
+
+    # set-version.mjs rewrites the workspace versions, so the lockfile no
+    # longer matches by design.
+    - name: Set the version and build the JS packages
+      if: inputs.setup == 'true'
+      shell: bash
+      run: |
+        node scripts/set-version.mjs "$VERSION"
+        bash scripts/ci-fetch.sh pnpm install --no-frozen-lockfile
+        pnpm -r --filter "!@krate/web" --filter "!@krate/benchmark" build
+        pnpm sync:docs
+      env:
+        VERSION: ${{ inputs.version }}
+        npm_config_frozen_lockfile: "false"
+
+    # Each program is checked for what it needs of a machine
+    # (scripts/platform-links.mjs): no Visual C++ runtime, no late glibc.
+    - name: Build ${{ inputs.package }}
+      shell: bash
+      run: |
+        SECONDS=0
+        node scripts/build-platform-packages.mjs "$PACKAGE"
+        took=$SECONDS
+        mkdir -p "out/$PACKAGE"
+        tar -C dist-platform -czf "out/$PACKAGE/$PACKAGE.tgz" "$PACKAGE"
+        node scripts/report-platform-sizes.mjs "$PACKAGE" "$took" "out/$PACKAGE.json"
+      env:
+        PACKAGE: ${{ inputs.package }}
+
+    # Apple silicon runs signed code only: the linker signs ad hoc, and the
+    # strip after it must not have broken that.
+    - name: Check the signatures
+      if: inputs.package == 'core-darwin-arm64'
+      shell: bash
+      run: for f in dist-platform/core-darwin-arm64/bin/*; do codesign --verify --strict "$f"; done
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: data-${{ inputs.package }}${{ inputs.suffix }}
+        path: out/${{ inputs.package }}.json
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
+
+    # Last: scripts/release-macos.mjs takes this artifact as the sign that the
+    # package is done.
+    - uses: actions/upload-artifact@v4
+      with:
+        name: platform-${{ inputs.package }}${{ inputs.suffix }}
+        path: out/${{ inputs.package }}/*.tgz
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
+        overwrite: true

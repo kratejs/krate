@@ -1,0 +1,532 @@
+[
+ {
+  "name": "full",
+  "entries": [
+   {
+    "diag": {
+     "file": "src/a.tsx",
+     "line": 3,
+     "col": 5,
+     "message": "unexpected token",
+     "hint": "close the tag",
+     "source": "  \u003cdiv\u003ex\u003c/span\u003e"
+    }
+   }
+  ],
+  "formatted": "src/a.tsx:3:5: unexpected token\n  \u003cdiv\u003ex\u003c/span\u003e\n    ^\n  hint: close the tag",
+  "errors": [
+   "src/a.tsx:3:5: unexpected token"
+  ],
+  "json": [
+   "{\"file\":\"src/a.tsx\",\"line\":3,\"col\":5,\"message\":\"unexpected token\",\"hint\":\"close the tag\",\"source\":\"  \\u003cdiv\\u003ex\\u003c/span\\u003e\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "no_file",
+  "entries": [
+   {
+    "diag": {
+     "line": 3,
+     "col": 5,
+     "message": "msg",
+     "source": "abc"
+    }
+   }
+  ],
+  "formatted": "3:5: msg\nabc\n    ^",
+  "errors": [
+   "3:5: msg"
+  ],
+  "json": [
+   "{\"line\":3,\"col\":5,\"message\":\"msg\",\"source\":\"abc\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "no_source",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 3,
+     "col": 5,
+     "message": "msg",
+     "hint": "hint here"
+    }
+   }
+  ],
+  "formatted": "a.tsx:3:5: msg\n  hint: hint here",
+  "errors": [
+   "a.tsx:3:5: msg"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":3,\"col\":5,\"message\":\"msg\",\"hint\":\"hint here\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "no_hint",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 3,
+     "col": 5,
+     "message": "msg",
+     "source": "abc def"
+    }
+   }
+  ],
+  "formatted": "a.tsx:3:5: msg\nabc def\n    ^",
+  "errors": [
+   "a.tsx:3:5: msg"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":3,\"col\":5,\"message\":\"msg\",\"source\":\"abc def\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "zero_pos",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "message": "msg",
+     "source": "abc"
+    }
+   }
+  ],
+  "formatted": "a.tsx:0:0: msg\nabc\n^",
+  "errors": [
+   "a.tsx:0:0: msg"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"message\":\"msg\",\"source\":\"abc\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "bare",
+  "entries": [
+   {
+    "diag": {
+     "message": "just a message"
+    }
+   }
+  ],
+  "formatted": "0:0: just a message",
+  "errors": [
+   "0:0: just a message"
+  ],
+  "json": [
+   "{\"message\":\"just a message\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "tabs",
+  "entries": [
+   {
+    "diag": {
+     "file": "t.tsx",
+     "line": 1,
+     "col": 4,
+     "message": "tab line",
+     "source": "\t\tfoo(\tbar)"
+    }
+   }
+  ],
+  "formatted": "t.tsx:1:4: tab line\n\t\tfoo(\tbar)\n\t\t ^",
+  "errors": [
+   "t.tsx:1:4: tab line"
+  ],
+  "json": [
+   "{\"file\":\"t.tsx\",\"line\":1,\"col\":4,\"message\":\"tab line\",\"source\":\"\\t\\tfoo(\\tbar)\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "tabs_past_end",
+  "entries": [
+   {
+    "diag": {
+     "file": "t.tsx",
+     "line": 1,
+     "col": 9,
+     "message": "past end",
+     "source": "\tab"
+    }
+   }
+  ],
+  "formatted": "t.tsx:1:9: past end\n\tab\n\t       ^",
+  "errors": [
+   "t.tsx:1:9: past end"
+  ],
+  "json": [
+   "{\"file\":\"t.tsx\",\"line\":1,\"col\":9,\"message\":\"past end\",\"source\":\"\\tab\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "unicode_bmp",
+  "entries": [
+   {
+    "diag": {
+     "file": "u.tsx",
+     "line": 1,
+     "col": 6,
+     "message": "bmp",
+     "source": "café 中文 x"
+    }
+   }
+  ],
+  "formatted": "u.tsx:1:6: bmp\ncafé 中文 x\n     ^",
+  "errors": [
+   "u.tsx:1:6: bmp"
+  ],
+  "json": [
+   "{\"file\":\"u.tsx\",\"line\":1,\"col\":6,\"message\":\"bmp\",\"source\":\"café 中文 x\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "astral",
+  "entries": [
+   {
+    "diag": {
+     "file": "u.tsx",
+     "line": 1,
+     "col": 5,
+     "message": "astral",
+     "source": "a😀b c"
+    }
+   }
+  ],
+  "formatted": "u.tsx:1:5: astral\na😀b c\n   ^",
+  "errors": [
+   "u.tsx:1:5: astral"
+  ],
+  "json": [
+   "{\"file\":\"u.tsx\",\"line\":1,\"col\":5,\"message\":\"astral\",\"source\":\"a😀b c\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "astral_mid",
+  "entries": [
+   {
+    "diag": {
+     "file": "u.tsx",
+     "line": 1,
+     "col": 3,
+     "message": "astral mid-pair",
+     "source": "a😀b c"
+    }
+   }
+  ],
+  "formatted": "u.tsx:1:3: astral mid-pair\na😀b c\n  ^",
+  "errors": [
+   "u.tsx:1:3: astral mid-pair"
+  ],
+  "json": [
+   "{\"file\":\"u.tsx\",\"line\":1,\"col\":3,\"message\":\"astral mid-pair\",\"source\":\"a😀b c\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "col_negative",
+  "entries": [
+   {
+    "diag": {
+     "file": "u.tsx",
+     "line": 1,
+     "col": -2,
+     "message": "neg col",
+     "source": "abc"
+    }
+   }
+  ],
+  "formatted": "u.tsx:1:-2: neg col\nabc\n^",
+  "errors": [
+   "u.tsx:1:-2: neg col"
+  ],
+  "json": [
+   "{\"file\":\"u.tsx\",\"line\":1,\"col\":-2,\"message\":\"neg col\",\"source\":\"abc\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "html_chars_json",
+  "entries": [
+   {
+    "diag": {
+     "file": "a\u003cb\u003e\u0026.tsx",
+     "line": 1,
+     "col": 1,
+     "message": "a \u003c b \u0026\u0026 c \u003e d \u2028 \u2029 \"q\" \\",
+     "hint": "use \u003cT\u003e",
+     "source": "x\u003c/script\u003e"
+    }
+   }
+  ],
+  "formatted": "a\u003cb\u003e\u0026.tsx:1:1: a \u003c b \u0026\u0026 c \u003e d \u2028 \u2029 \"q\" \\\nx\u003c/script\u003e\n^\n  hint: use \u003cT\u003e",
+  "errors": [
+   "a\u003cb\u003e\u0026.tsx:1:1: a \u003c b \u0026\u0026 c \u003e d \u2028 \u2029 \"q\" \\"
+  ],
+  "json": [
+   "{\"file\":\"a\\u003cb\\u003e\\u0026.tsx\",\"line\":1,\"col\":1,\"message\":\"a \\u003c b \\u0026\\u0026 c \\u003e d \\u2028 \\u2029 \\\"q\\\" \\\\\",\"hint\":\"use \\u003cT\\u003e\",\"source\":\"x\\u003c/script\\u003e\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "with_code",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 4,
+     "col": 2,
+     "message": "no deps",
+     "hint": "add []",
+     "source": "useEffect(f)",
+     "code": "KR2001"
+    }
+   }
+  ],
+  "formatted": "a.tsx:4:2: [KR2001] no deps\nuseEffect(f)\n ^\n  hint: add []",
+  "errors": [
+   "a.tsx:4:2: [KR2001] no deps"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":4,\"col\":2,\"message\":\"no deps\",\"hint\":\"add []\",\"source\":\"useEffect(f)\",\"code\":\"KR2001\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "code_only",
+  "entries": [
+   {
+    "diag": {
+     "message": "m",
+     "code": "KR9999"
+    }
+   }
+  ],
+  "formatted": "0:0: [KR9999] m",
+  "errors": [
+   "0:0: [KR9999] m"
+  ],
+  "json": [
+   "{\"message\":\"m\",\"code\":\"KR9999\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "warning",
+  "entries": [
+   {
+    "diag": {
+     "file": "w.tsx",
+     "line": 2,
+     "col": 3,
+     "message": "careful",
+     "source": "  \u003cb/\u003e",
+     "severity": "warning",
+     "code": "KR2001"
+    }
+   }
+  ],
+  "formatted": "w.tsx:2:3: [KR2001] careful\n  \u003cb/\u003e\n  ^",
+  "errors": [
+   "w.tsx:2:3: [KR2001] careful"
+  ],
+  "json": [
+   "{\"file\":\"w.tsx\",\"line\":2,\"col\":3,\"message\":\"careful\",\"source\":\"  \\u003cb/\\u003e\",\"severity\":\"warning\",\"code\":\"KR2001\"}"
+  ],
+  "warning": [
+   true
+  ]
+ },
+ {
+  "name": "env_fields",
+  "entries": [
+   {
+    "diag": {
+     "file": "e.ts",
+     "line": 1,
+     "col": 1,
+     "message": "env"
+    }
+   }
+  ],
+  "formatted": "e.ts:1:1: env",
+  "errors": [
+   "e.ts:1:1: env"
+  ],
+  "json": [
+   "{\"file\":\"e.ts\",\"line\":1,\"col\":1,\"message\":\"env\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "multi",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 1,
+     "col": 1,
+     "message": "first",
+     "hint": "h1",
+     "source": "one"
+    }
+   },
+   {
+    "diag": {
+     "file": "b.tsx",
+     "line": 2,
+     "col": 2,
+     "message": "second",
+     "source": "two"
+    }
+   },
+   {
+    "plain": "plain error text"
+   },
+   {
+    "diag": {
+     "line": 3,
+     "col": 3,
+     "message": "third",
+     "hint": "h3"
+    }
+   }
+  ],
+  "formatted": "a.tsx:1:1: first\none\n^\n  hint: h1\nb.tsx:2:2: second\ntwo\n ^\nplain error text\n3:3: third\n  hint: h3",
+  "errors": [
+   "a.tsx:1:1: first",
+   "b.tsx:2:2: second",
+   "plain error text",
+   "3:3: third"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":1,\"col\":1,\"message\":\"first\",\"hint\":\"h1\",\"source\":\"one\"}",
+   "{\"file\":\"b.tsx\",\"line\":2,\"col\":2,\"message\":\"second\",\"source\":\"two\"}",
+   "{\"line\":3,\"col\":3,\"message\":\"third\",\"hint\":\"h3\"}"
+  ],
+  "warning": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "plain_only",
+  "entries": [
+   {
+    "plain": "boom"
+   }
+  ],
+  "formatted": "boom",
+  "errors": [
+   "boom"
+  ],
+  "json": null,
+  "warning": null
+ },
+ {
+  "name": "plain_first",
+  "entries": [
+   {
+    "plain": "boom"
+   },
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 1,
+     "col": 1,
+     "message": "m",
+     "source": "x"
+    }
+   }
+  ],
+  "formatted": "boom\na.tsx:1:1: m\nx\n^",
+  "errors": [
+   "boom",
+   "a.tsx:1:1: m"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":1,\"col\":1,\"message\":\"m\",\"source\":\"x\"}"
+  ],
+  "warning": [
+   false
+  ]
+ },
+ {
+  "name": "empty",
+  "entries": null,
+  "formatted": "",
+  "errors": null,
+  "json": null,
+  "warning": null
+ },
+ {
+  "name": "multiline_msg",
+  "entries": [
+   {
+    "diag": {
+     "file": "a.tsx",
+     "line": 1,
+     "col": 2,
+     "message": "line1\nline2",
+     "hint": "h\nh2",
+     "source": "src"
+    }
+   }
+  ],
+  "formatted": "a.tsx:1:2: line1\nline2\nsrc\n ^\n  hint: h\nh2",
+  "errors": [
+   "a.tsx:1:2: line1\nline2"
+  ],
+  "json": [
+   "{\"file\":\"a.tsx\",\"line\":1,\"col\":2,\"message\":\"line1\\nline2\",\"hint\":\"h\\nh2\",\"source\":\"src\"}"
+  ],
+  "warning": [
+   false
+  ]
+ }
+]

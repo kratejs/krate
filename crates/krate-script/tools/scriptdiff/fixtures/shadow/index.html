@@ -1,0 +1,72 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>shadow</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif }
+  x-card { display: block; margin: 8px; width: 320px }
+  x-card::part(title) { color: rgb(200, 0, 0); padding-left: 6px }
+  x-card h3 { margin: 0 }
+  p { margin: 4px 0 }
+</style></head>
+<body>
+<x-card id="one" tone="warm"><h3 slot="title">First card</h3><p>Body text that is slotted.</p><p slot="none">not shown</p></x-card>
+<x-card id="two"></x-card>
+<x-tabs id="tabs"><button slot="tab">Alpha</button><button slot="tab">Beta</button><div>alpha panel</div><div>beta panel</div></x-tabs>
+<div id="declared"><template shadowrootmode="open"><style>:host { display: block; border: 2px solid; width: 200px } span { display: inline-block; height: 30px }</style><span>declared</span> <slot></slot></template><b>light</b></div>
+<x-count id="count" start="3"></x-count>
+<p id="log">log</p>
+<script>
+  const log = [];
+  const say = (s) => { log.push(s); document.getElementById('log').textContent = log.join(' | '); };
+  customElements.define('x-card', class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: 'open' }).innerHTML = `
+        <style>
+          :host { border: 1px solid black; padding: 4px }
+          :host([tone=warm]) { background: rgb(255, 240, 220); padding: 10px }
+          header { display: flex; justify-content: space-between; min-height: 24px }
+          ::slotted(h3) { font-size: 20px }
+          ::slotted(p) { margin-left: 12px }
+          footer { font-size: 12px }
+        </style>
+        <header part="title"><slot name="title">Untitled</slot><span>x</span></header>
+        <slot><em>empty card</em></slot>
+        <footer>footer</footer>`;
+    }
+  });
+  customElements.define('x-tabs', class extends HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({ mode: 'open' });
+      root.innerHTML = `<style>nav { display: flex; gap: 4px } ::slotted(button) { padding: 4px 10px } ::slotted(div[hidden]) { display: none }</style>
+        <nav><slot name="tab"></slot></nav><section><slot></slot></section>`;
+      root.addEventListener('click', (e) => {
+        const tabs = [...this.querySelectorAll('[slot=tab]')];
+        const i = tabs.indexOf(e.target);
+        if (i >= 0) this.show(i);
+        say(`root ${e.target.textContent} ${e.composedPath().length}`);
+      });
+    }
+    connectedCallback() { this.show(0); }
+    show(i) { [...this.querySelectorAll('div')].forEach((d, n) => (d.hidden = n !== i)); }
+  });
+  customElements.define('x-count', class extends HTMLElement {
+    static observedAttributes = ['start'];
+    constructor() {
+      super();
+      this.value = 0;
+      this.root = this.attachShadow({ mode: 'closed' });
+      this.root.innerHTML = '<style>button { width: 90px; height: 28px } button:hover { width: 120px }</style><button>+</button> <output></output>';
+      this.root.querySelector('button').addEventListener('click', () => {
+        this.value++;
+        this.draw();
+        this.dispatchEvent(new CustomEvent('counted', { bubbles: true, composed: true, detail: this.value }));
+      });
+    }
+    attributeChangedCallback(name, old, value) { this.value = Number(value); this.draw(); }
+    draw() { this.root.querySelector('output').textContent = String(this.value); }
+  });
+  document.addEventListener('counted', (e) => say(`counted ${e.detail} ${e.target.localName}`));
+  document.addEventListener('click', (e) => say(`doc ${e.target.localName} ${e.composedPath()[0].localName}`));
+</script>
+</body></html>

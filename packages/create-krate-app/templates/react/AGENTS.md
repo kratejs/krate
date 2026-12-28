@@ -3,7 +3,7 @@
 Guidance for AI agents and human contributors working in this Krate app.
 
 __PROJECT_DISPLAY_NAME__ is a [Krate](https://github.com/kratejs/krate) app - a
-Go-native, static-first web framework with signal-based reactivity. Pages are
+Rust-based, static-first web framework with signal-based reactivity. Pages are
 TSX/JSX that compile to static HTML at build time by default, and a route can
 opt into SSR, streaming, API routes or server actions. Interactivity is hydrated
 by a tiny signal-based runtime (`@krate/runtime`) rather than shipping React.
@@ -15,10 +15,11 @@ npm install      # install deps (@krate/core CLI + @krate/runtime + @krate/compo
 npm run dev      # dev server with hot reload (native file watching, no polling)
 npm run build    # production build into dist/
 npm run serve    # build and serve the production output
+npm run check    # build, then the accessibility, SEO and size checks
 npm run typecheck # krate typecheck (krate types, then tsc --noEmit)
 ```
 
-The `krate` CLI is the Go binary from `@krate/core`; `npm run dev` starts a
+The `krate` CLI is the Rust binary from `@krate/core`; `npm run dev` starts a
 native fs watcher and rebuilds on change.
 
 ## Project layout
@@ -109,10 +110,8 @@ Krate docs.
 - `dist/` is build output - never edit, and the dev watcher ignores it plus
   `.krate`, `node_modules`, `.git`, and `_`-prefixed internal files.
 - Don't run `krate build`/`dev` from inside `dist/`.
-- The compiler runs as a Go binary; runtime/type errors surface as compile
-  errors on `dev`/`build`. If TypeScript typechecking is needed beyond what the
-  CLI reports, `npm run typecheck` (`krate typecheck`, which is `krate types` then `tsc --noEmit`) uses the project
-  tsconfig; `src/krate-env.d.ts` is generated, not committed.
+- For TypeScript diagnostics, run `npm run typecheck` (`krate typecheck`, which is `krate types` then `tsc --noEmit`) with the project
+  tsconfig. `src/krate-env.d.ts` is generated, not committed.
 
 ## Docs
 

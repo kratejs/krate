@@ -1,0 +1,16 @@
+name: Icons without the network
+description: >-
+  Points KRATE_ICON_CACHE_DIR at a copy of .github/icons, so the sites a job
+  builds read their icons from disk. Pair it with icons-check at the end.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        for set in .github/icons/*/; do
+          name=$(basename "$set")
+          mkdir -p ".krate/icon-cache/$name"
+          cp "$set"*.svg ".krate/icon-cache/$name/"
+        done
+        echo "KRATE_ICON_CACHE_DIR=${{ github.workspace }}/.krate/icon-cache" >> "$GITHUB_ENV"

@@ -50,6 +50,17 @@ console.log(`krate native init template -> ${version}`);
 writeFileSync(join(root, krateVersionsFile), renderKrateVersions(root));
 console.log('krate migrate version table ->', version);
 
+const cargoTomlPath = join(root, 'Cargo.toml');
+const cargoToml = readFileSync(cargoTomlPath, 'utf-8');
+const nextCargoToml = cargoToml.replace(
+  /(\[workspace\.package\][\s\S]*?\nversion\s*=\s*")[^"]+(")/,
+  `$1${version}$2`,
+);
+if (nextCargoToml !== cargoToml) {
+  writeFileSync(cargoTomlPath, nextCargoToml);
+  console.log(`Cargo.toml workspace -> ${version}`);
+}
+
 // packages/web is intentionally not bumped here. Its @krate pins are managed
 // manually so the docs site can track a published release independently of the
 // workspace version being prepared.

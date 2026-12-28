@@ -56,9 +56,25 @@ export interface OwnerHooks {
   cleanup(owner: unknown, fn: () => void): void;
   /** Routes an error thrown by owner's code; true when handled. */
   error(owner: unknown, err: unknown): boolean;
+  /**
+   * Routes an error thrown by code of a component instance (krateGetOwner) that
+   * ran outside any owner; true when handled.
+   */
+  route?(instance: unknown, err: unknown): boolean;
+}
+
+// Routes an effect or ref error: to its owner, else through its component instance.
+export function routeOwnerError(effect: Pick<EffectState, 'owner' | 'boundaryOwner'>, err: unknown): boolean {
+  if (!ownerHooks) return false;
+  if (effect.boundaryOwner) return ownerHooks.error(effect.boundaryOwner, err);
+  return effect.owner != null && !!ownerHooks.route && ownerHooks.route(effect.owner, err);
 }
 
 let ownerHooks: OwnerHooks | null = null;
+
+export function currentBoundaryOwner(): unknown {
+  return ownerHooks ? ownerHooks.current() : null;
+}
 
 /** Installs (or with null removes) the owner integration hooks. */
 export function setOwnerHooks(hooks: OwnerHooks | null): void {
@@ -132,17 +148,33 @@ export function krateTagOwner(owner: unknown, scope: string | null): void {
 // fanning out) produce one pass instead of N synchronous effect runs.
 const pending: Array<EffectState> = [];
 
+/** The subscribers of a source. */
+interface Subs extends Set<EffectState> {
+  /** Set for a memo or derived value: brings it up to date. */
+  pull?: () => void;
+}
+
+// Moves when a memo or derived value may be out of date (see settleSources).
+let clock = 0;
+
 interface EffectState {
   fn: () => void;
+  /**
+   * The effect or memo whose code created this one. What it creates is
+   * what it drops when it runs again, so in a flush it runs first (settleHosts).
+   */
+  host: EffectState | null;
+  /** The clock when settleSources last looked at the sources. */
+  checked: number;
   cleanups: Array<() => void>;
   disposed: boolean;
   /** Subscriber Sets this effect is registered in, so dispose() can remove it. */
-  sources: Set<Set<EffectState>>;
+  sources: Set<Subs>;
   /** True while this effect's fn is executing (guards re-entrant writes). */
   running: boolean;
   /** Set when a write dirtied this effect while it was already running. */
   rerun: boolean;
-  /** Set while the effect is in the pending flush queue. */
+  /** Set while the effect waits to run, or a memo's value is out of date. */
   queued: boolean;
   /** Component owner current when the effect was created (see krateOwnerScope). */
   owner: unknown;
@@ -165,9 +197,38 @@ interface EffectState {
   scope: string | null;
 }
 
+// The effect or memo whose code is running. Unlike the context stack it
+// stays through untrack: a region renders its content untracked.
+let host: EffectState | null = null;
+
+/**
+ * Ties fn to the effect whose code is running now, for a call in a later task
+ * (a lazy component that has loaded): what fn creates still runs after that
+ * effect, and not at all once the effect has dropped it (internal).
+ */
+export function krateHosted<A extends unknown[], T>(fn: (...args: A) => T): (...args: A) => T {
+  const at = host;
+  return (...args) => {
+    const prev = host;
+    host = at;
+    try {
+      return fn(...args);
+    } finally {
+      host = prev;
+    }
+  };
+}
+
+/** The running effect, for a component owner to keep (internal). */
+export function krateHost(): unknown {
+  return host;
+}
+
 function newEffectState(fn: () => void): EffectState {
   const scope = krateCurrentScope();
-  const effect: EffectState = { fn, cleanups: [], disposed: false, sources: new Set(), running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
+  // Code that runs later under a component owner belongs where it was placed.
+  const at = host || ((currentOwner as { host?: EffectState } | null)?.host ?? null);
+  const effect: EffectState = { fn, host: at, checked: -1, cleanups: [], disposed: false, sources: new Set(), running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
   if (currentOwner !== null) {
     krateTagOwner(currentOwner, scope);
     let set = ownerEffects.get(currentOwner);
@@ -475,16 +536,19 @@ function runCleanups(list: Array<() => void>): void {
   if (failed) throw first;
 }
 
+/** Takes the effect out of the subscribers of everything it read. */
+function unsubscribe(effect: EffectState): void {
+  for (const set of effect.sources) set.delete(effect);
+  effect.sources.clear();
+}
+
 function disposeEffect(effect: EffectState): void {
   if (!effect.disposed) {
     effect.disposed = true;
+    effect.queued = false;
     if (effect.owner !== null) ownerEffects.get(effect.owner)?.delete(effect);
-    // Detach from every signal subscriber Set so a long-lived signal never
-    // retains a disposed effect (and its closure graph).
-    for (const set of effect.sources) {
-      set.delete(effect);
-    }
-    effect.sources.clear();
+    // A long-lived signal must not retain a disposed effect and its closures.
+    unsubscribe(effect);
     runCleanups(effect.cleanups);
   }
 }
@@ -677,6 +741,10 @@ export type CSSVars<T extends string | number> = Record<string, Partial<Record<T
 export interface CSSPrimitiveOptions<T extends string | number> extends CSSARIAOptions {
   vars?: CSSVars<T>;
   options?: readonly T[];
+  /** Submits the chosen option under this name in the surrounding form. */
+  name?: string;
+  /** Options that cannot be chosen. */
+  disabled?: readonly T[];
 }
 
 /**
@@ -836,12 +904,34 @@ export interface CSSStackActions<K extends string> {
 export function createCSSStack<K extends string>(
   _nodes: readonly K[],
   _options?: CSSARIAOptions,
-): [{ top: () => K; peek: () => K }, CSSStackActions<K>] {
+): [CSSStackHandle<K>, CSSStackActions<K>] {
   const top = (): K => _nodes[0];
   return [
-    { top, peek: top },
+    {
+      top,
+      peek: top,
+      trigger: (node: K) => ({ 'data-krate-scope': 'trigger', value: node }),
+      panel: (node: K) => ({ 'data-krate-scope': 'panel', value: node }),
+      close: () => ({ 'data-krate-scope': 'close' }),
+      current: top,
+    },
     { push: (_node: K): void => {}, pop: (): void => {}, clear: (): void => {} },
   ];
+}
+
+/**
+ * The node reader of a `createCSSStack`, with spread helpers the compiler
+ * expands like a scope handle's: `trigger(node)` pushes `node`, `panel(node)`
+ * shows while `node` is on top, `close()` returns to the root and
+ * `current()` is the top node as live text.
+ */
+export interface CSSStackHandle<K extends string> {
+  top: () => K;
+  peek: () => K;
+  trigger: (node: K) => Record<string, unknown>;
+  panel: (node: K) => Record<string, unknown>;
+  close: () => Record<string, unknown>;
+  current: () => K;
 }
 
 export function createSignal<T>(
@@ -866,7 +956,7 @@ export function createSignal<T>(
     }
   }
 
-  const subs = new Set<EffectState>();
+  const subs: Subs = new Set();
 
   // React state: the committed value and its per-commit history.
   const react = !!options?.react;
@@ -901,11 +991,7 @@ export function createSignal<T>(
   };
 
   const read = (): T => {
-    const current = context[context.length - 1];
-    if (current && !current.disposed) {
-      subs.add(current);
-      current.sources.add(subs);
-    }
+    track(subs);
     if (react) {
       if (snapshotEpoch !== null) return valueAt(snapshotEpoch);
       if (renderDepth === 0) return committed;
@@ -952,11 +1038,34 @@ export function createSignal<T>(
   return [read, write];
 }
 
+/** Subscribes the running effect to a source. */
+function track(subs: Subs): void {
+  const current = context[context.length - 1];
+  if (current && !current.disposed) {
+    subs.add(current);
+    current.sources.add(subs);
+  }
+}
+
+/**
+ * Brings the memos and derived values `node` read last time up to date, in
+ * the order it read them, until one has changed and so queued it. The ones
+ * after that it may not read again.
+ */
+function settleSources(node: EffectState): void {
+  if (node.checked === clock) return;
+  node.checked = clock;
+  for (const source of node.sources) {
+    if (node.queued) return;
+    if (source.pull) source.pull();
+  }
+}
+
 // notifySubs schedules every subscriber of a changed source. Derived-value
 // observers are marked stale synchronously (and forward the notification to
 // their own subscribers), so anything that re-runs in the flush reads a
 // recomputed value.
-function notifySubs(subs: Set<EffectState>, reactWrite = false): void {
+function notifySubs(subs: Subs, reactWrite = false): void {
   const list = Array.from(subs);
   for (const effect of list) {
     if (effect.disposed) {
@@ -986,6 +1095,36 @@ function notifySubs(subs: Set<EffectState>, reactWrite = false): void {
 const derivedGetters = new WeakSet<object>();
 
 /**
+ * During setup a derived value or effect can request the component's render
+ * dependencies before its last hook has run. Track those readers now and
+ * subscribe them once all the getters exist, without rerunning user code.
+ */
+export function krateRenderDeps(read: () => unknown[]) {
+  let pending: Set<EffectState> | null = new Set();
+  const deps = (): unknown[] => {
+    if (!pending) return read();
+    const observer = currentEffect();
+    if (observer && !observer.disposed) pending.add(observer);
+    return [];
+  };
+  deps.ready = (): void => {
+    const readers = pending;
+    pending = null;
+    if (!readers) return;
+    for (const observer of readers) {
+      if (observer.disposed) continue;
+      context.push(observer);
+      try {
+        read();
+      } finally {
+        context.pop();
+      }
+    }
+  };
+  return deps;
+}
+
+/**
  * A lazily evaluated derived value: the compile target of a React render-body
  * value (`const total = rows.reduce(...)`). The getter recomputes on read when
  * a signal (or another derived value) it read last time has changed since, so
@@ -996,54 +1135,58 @@ const derivedGetters = new WeakSet<object>();
  */
 export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T {
   let value: T;
-  let stale = true;
-  const subs = new Set<EffectState>();
+  const subs: Subs = new Set();
+  // Queued while its value is out of date; it is never in the pending queue.
   const node = newEffectState(() => {});
+  node.queued = true;
   node.mark = (reactWrite: boolean) => {
-    if (!stale) {
-      stale = true;
+    if (!node.queued) {
+      node.queued = true;
+      clock++;
       notifySubs(subs, reactWrite);
     }
   };
+  subs.pull = () => settleSources(node);
   allEffects.add(node);
 
   const read = (): T => {
-    const current = context[context.length - 1];
-    if (current && !current.disposed) {
-      subs.add(current);
-      current.sources.add(subs);
+    // The reader subscribes last: what is settled here is not news to it. It
+    // does so when a memo fails too, to run again once that has recovered.
+    try {
+      settleSources(node);
+    } finally {
+      track(subs);
     }
     // Outside render (an event handler, an effect setup) React state reads
     // see a committed snapshot. When that snapshot can differ from the latest
     // values, compute from it without touching the cache, which always holds
     // the latest render value.
     if (
-      (renderDepth === 0 || snapshotEpoch !== null) &&
-      (changedCells.size > 0 || (snapshotEpoch !== null && historyCells.size > 0))
+      node.disposed ||
+      ((renderDepth === 0 || snapshotEpoch !== null) &&
+        (changedCells.size > 0 || (snapshotEpoch !== null && historyCells.size > 0)))
     ) {
       return untrack(fn);
     }
-    if (stale && !node.disposed) {
-      for (const set of node.sources) {
-        set.delete(node);
-      }
-      node.sources.clear();
+    if (node.queued) {
+      unsubscribe(node);
       // Cleared before computing so a source written during the computation
       // marks it stale again instead of being lost.
-      stale = false;
+      node.queued = false;
+      const prev = host;
+      host = node;
       context.push(node);
       try {
         // Extra sources (a render literal's state and props) only subscribe.
         if (triggers) triggers();
         value = fn();
       } catch (err) {
-        stale = true;
+        node.queued = true;
         throw err;
       } finally {
         context.pop();
+        host = prev;
       }
-    } else if (node.disposed) {
-      return untrack(fn);
     }
     return value;
   };
@@ -1115,9 +1258,13 @@ let flushDepth = 0;
 
 function flushEffects(): void {
   flushDepth++;
+  // A flush made inside an effect is not that effect's work.
+  const prev = host;
+  host = null;
   try {
     flushEffectsInner();
   } finally {
+    host = prev;
     flushDepth--;
   }
 }
@@ -1139,6 +1286,38 @@ function flushEffectsInner(): void {
       console.error(err);
     }
   };
+  // Runs what `effect` lives in and is waiting to run, outermost first. A list,
+  // a condition or a component that drops the effect does so here, before the
+  // effect reads what is gone; one that keeps it has given it its new item and
+  // index. The queue does not order them: an outer effect that ran for another
+  // signal is behind the inner ones, and a memo between them delays it.
+  const settleHosts = (effect: EffectState): void => {
+    const outer = effect.host;
+    if (!outer) return;
+    settleHosts(outer);
+    try {
+      if (!outer.queued) settleSources(outer);
+      if (outer.mark && outer.queued) outer.fn();
+    } catch {
+      // The memo that failed is in the queue itself and reports it.
+    }
+    if (!outer.mark) run(outer);
+  };
+  const run = (effect: EffectState): void => {
+    // An effect that writes what it reads runs once more, no further.
+    for (let again = false; effect.queued; again = true) {
+      settleHosts(effect);
+      if (!effect.queued) return;
+      effect.queued = effect.rerun = false;
+      try {
+        runEffect(effect);
+      } catch (err) {
+        fail(err);
+      }
+      if (again) return;
+      if (effect.rerun && !effect.disposed) effect.queued = true;
+    }
+  };
   for (const hook of beforeFlushHooks) {
     hook();
   }
@@ -1151,26 +1330,9 @@ function flushEffectsInner(): void {
   for (; pending.length > 0 && pass < MAX_UPDATE_PASSES; pass++) {
     const effects = pending.splice(0);
     lastPassEffects = effects;
-    for (const effect of effects) {
-      if (effect.disposed) {
-        continue;
-      }
-      effect.queued = false;
-      effect.rerun = false;
-      try {
-        runEffect(effect);
-      } catch (err) {
-        fail(err);
-      }
-      if (effect.rerun && !effect.disposed) {
-        effect.rerun = false;
-        try {
-          runEffect(effect);
-        } catch (err) {
-          fail(err);
-        }
-      }
-    }
+    // Memos brought up to date here read the latest React state, as the
+    // effects do.
+    krateRenderPhase(() => effects.forEach(run));
   }
   if (pending.length > 0) {
     try {
@@ -1247,7 +1409,7 @@ function abortUpdateLoop(): void {
   );
   // The nearest error boundary of a looping effect handles it, as React does.
   for (const effect of culprits) {
-    if (effect.boundaryOwner && ownerHooks && ownerHooks.error(effect.boundaryOwner, err)) return;
+    if (routeOwnerError(effect, err)) return;
   }
   throw err;
 }
@@ -1308,7 +1470,9 @@ function runEffect(effect: EffectState): void {
   effect.running = true;
   let pushed = false;
   const prevOwner = currentOwner;
+  const prevHost = host;
   currentOwner = effect.owner;
+  host = effect;
   renderDepth++;
   // A tracked run is render work: it sees the latest values even when it is
   // started from inside an effect setup or cleanup.
@@ -1319,10 +1483,7 @@ function runEffect(effect: EffectState): void {
     runCleanups(effect.cleanups);
     // Re-track from scratch so a dependency the last run did not read stops
     // re-running the effect.
-    for (const set of effect.sources) {
-      set.delete(effect);
-    }
-    effect.sources.clear();
+    unsubscribe(effect);
     context.push(effect);
     pushed = true;
     // Support Solid-style `return () => {...}` cleanup functions. Many
@@ -1337,13 +1498,12 @@ function runEffect(effect: EffectState): void {
   } catch (err) {
     // An owned effect reports to its owner (error boundaries); unowned
     // effects keep the previous behavior and throw.
-    if (!(effect.boundaryOwner && ownerHooks && ownerHooks.error(effect.boundaryOwner, err))) {
-      throw err;
-    }
+    if (!routeOwnerError(effect, err)) throw err;
   } finally {
     snapshotEpoch = prevEpoch;
     renderDepth--;
     currentOwner = prevOwner;
+    host = prevHost;
     if (pushed) context.pop();
     effect.running = false;
   }
@@ -1370,6 +1530,9 @@ export function createEffect(fn: () => void): () => void {
   else if (owner && owner.root) addOwnerCleanup(owner, dispose);
   return dispose;
 }
+
+/** createEffect, by the name earlier runtimes ordered conditions by (internal). */
+export const krateBranchEffect = createEffect;
 
 export function onCleanup(fn: () => void): void {
   const current = currentEffect();
@@ -1421,6 +1584,8 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
   const dispose = (): void => {
     if (root.dead) return;
     root.dead = true;
+    // Made under a component, it is listed with that owner's effects.
+    if (root.owner !== null) ownerEffects.get(root.owner)?.delete(root);
     const cleanups = root.cleanups.splice(0);
     for (const cleanup of cleanups) {
       try {
@@ -1430,6 +1595,7 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
       }
     }
   };
+  // A root never runs, so it is nobody's host.
   context.push(root);
   try {
     return fn(dispose);
@@ -1442,7 +1608,7 @@ export function onMount(fn: () => void): void {
   // The route scope is captured now: by the time the queue flushes, the
   // hydration code of a kept layout has left its scope, and the cleanups the
   // callback registers must still survive navigations that keep the layout.
-  mountQueue.push({ fn, owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null, scope: krateCurrentScope(), component: currentOwner });
+  mountQueue.push({ fn: krateHosted(fn), owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null, scope: krateCurrentScope(), component: currentOwner });
   if (!mountScheduled) {
     mountScheduled = true;
     queueMicrotask(flushMounts);
@@ -1452,6 +1618,11 @@ export function onMount(fn: () => void): void {
 // Decides when the onMount callbacks of a hydrated component run. effects.ts
 // installs one that holds them while the component sits in hidden content.
 let mountGate: ((component: unknown, run: () => void) => void) | null = null;
+
+/** The installed onMount gate, for one that wraps it (internal, error.tsx boundaries). */
+export function krateMountGate(): ((component: unknown, run: () => void) => void) | null {
+  return mountGate;
+}
 
 /** Installs (or with null removes) the onMount gate (internal, used by effects.ts). */
 export function krateSetMountGate(gate: ((component: unknown, run: () => void) => void) | null): void {
@@ -1465,11 +1636,14 @@ function flushMounts(): void {
     const run = (): void => {
       if (!owner) {
         const prev = routeScope;
+        const prevComp = currentOwner;
         routeScope = scope;
+        currentOwner = component;
         try {
           fn();
         } finally {
           routeScope = prev;
+          currentOwner = prevComp;
         }
         return;
       }
@@ -1501,38 +1675,47 @@ function flushMounts(): void {
 // is disposed (prevents leaks). A value-equality check suppresses propagation
 // when the recomputed value is unchanged, avoiding thundering re-renders.
 export function createMemo<T>(fn: () => T): () => T {
-  const [get, set] = createSignal<T>(undefined as T);
-  let stale = true;
+  let value: T;
+  const subs: Subs = new Set();
 
-  // The node tracks fn's sources and only marks the memo stale; the value is
-  // recomputed on read, so a read right after a write is current.
+  // The node tracks fn's sources and only marks the memo out of date (queued);
+  // the value is recomputed on read, so a read right after a write is current.
   const node = newEffectState(() => {});
+  node.queued = true;
   allEffects.add(node);
-  const recompute = (): void => {
+  const pull = (): void => {
+    // Memos it reads may have changed without it knowing yet.
+    if (!node.queued) settleSources(node);
+    if (!node.queued) return;
     runCleanups(node.cleanups);
-    for (const source of node.sources) source.delete(node);
-    node.sources.clear();
-    stale = false;
+    unsubscribe(node);
+    node.queued = false;
+    const prev = host;
+    host = node;
     context.push(node);
     let next: T;
     try {
       next = fn();
     } catch (err) {
-      stale = true;
+      node.queued = true;
       throw err;
     } finally {
       context.pop();
+      host = prev;
     }
-    set(next);
+    if (!Object.is(next, value)) {
+      value = next;
+      notifySubs(subs);
+    }
   };
+  subs.pull = node.fn = pull;
   // Settles the memo in the next flush even when nothing reads it, so
   // subscribers of an unread memo still hear about a changed value.
-  const checker = newEffectState(() => {
-    if (stale && !node.disposed) recompute();
-  });
+  const checker = newEffectState(pull);
   allEffects.add(checker);
   node.mark = () => {
-    stale = true;
+    if (!node.queued) clock++;
+    node.queued = true;
     if (!checker.queued && !checker.disposed) {
       checker.queued = true;
       pending.push(checker);
@@ -1542,8 +1725,9 @@ export function createMemo<T>(fn: () => T): () => T {
   runEffect(checker);
 
   const read = (): T => {
-    if (stale && !node.disposed) recompute();
-    return get();
+    pull();
+    track(subs);
+    return value;
   };
 
   // Registered on the parent context so the memo is disposed when the parent

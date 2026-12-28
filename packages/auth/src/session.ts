@@ -1,6 +1,7 @@
 import { AuthError, type RequestContext } from "./config.js";
 import { ResponseCookies, parseCookies, readChunked } from "./cookies.js";
-import type { TokenClaims } from "./crypto.js";
+import { inValidityPeriod, keyId, type TokenClaims } from "./crypto.js";
+import { SESSION_HEADER, krateHost } from "./host.js";
 import type { Account, AdapterUser, Session, User } from "./types.js";
 
 export interface SessionState {
@@ -27,6 +28,21 @@ function buildSession(ctx: RequestContext, expires: Date, base: { id: string; na
   return { user, expires: expires.toISOString(), ...base.extra };
 }
 
+// The claims of this very cookie when the Krate server already decrypted it.
+// The host checks the header's MAC and that it was made for this cookie name
+// and value; the key id ties it to a secret this instance accepts. Null means
+// "decode the cookie", never "no session".
+async function verifiedByHost(ctx: RequestContext, raw: string): Promise<TokenClaims | null> {
+  if (!ctx.config.nativeTokens) return null;
+  const header = ctx.request.headers.get(SESSION_HEADER);
+  const host = header ? krateHost() : undefined;
+  if (!header || !host?.openSession) return null;
+  const opened = host.openSession(header, ctx.cookies.sessionToken.name, raw);
+  if (!opened || !inValidityPeriod(opened.claims)) return null;
+  for (const secret of ctx.secrets) if ((await keyId(ctx.config.crypto, secret)) === opened.kid) return opened.claims;
+  return null;
+}
+
 export async function readSession(ctx: RequestContext, jar?: ResponseCookies, trigger?: { update: unknown }): Promise<SessionState> {
   const { config, cookies } = ctx;
   const jarIn = requestCookies(ctx.request);
@@ -36,7 +52,7 @@ export async function readSession(ctx: RequestContext, jar?: ResponseCookies, tr
   if (config.strategy === "jwt") {
     let token: TokenClaims | null;
     try {
-      token = await config.decode({ token: raw, secret: ctx.secrets, salt: cookies.sessionToken.name });
+      token = (await verifiedByHost(ctx, raw)) ?? (await config.decode({ token: raw, secret: ctx.secrets, salt: cookies.sessionToken.name }));
     } catch (err) {
       config.logger.warn("JWTSessionError", err);
       token = null;

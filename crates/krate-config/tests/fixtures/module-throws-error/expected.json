@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m config $ROOT/krate.config.ts: evaluating config: TypeError: missing SITE_URL\n    at check (<eval>:22:22)\n    at krate.config.ts (<eval>:27:10)\n    at __init (<eval>:6:58)\n    at <anonymous> (<eval>:54:62)\n\n"
+}

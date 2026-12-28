@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: basePath must be a path starting with / (e.g. \"/docs\"), got \"docs\"\n"
+}

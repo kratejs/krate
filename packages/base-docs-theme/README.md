@@ -1,21 +1,19 @@
-# @krate/base-docs-theme
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/base-docs-theme
 
-The default docs theme for [Krate](https://github.com/kratejs/krate)'s `docs`
-plugin. It renders the stock docs shell as one composable layout: navbar,
-sidebar, table of contents, breadcrumbs, prev/next links, social links, a
-search dialog, a light/dark toggle and optional "Was this helpful?" feedback.
-It is what `create-krate-docs` scaffolds and what krate.js.org uses.
+The default theme for docs sites: the one krate.js.org uses.
+
+[![npm](https://img.shields.io/npm/v/@krate/base-docs-theme?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/base-docs-theme) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) · [Search](https://krate.js.org/docs/features/search/) · [Theming](https://krate.js.org/docs/guides/theming/)
 
 ## Install
 
-```bash
+```sh
+npm create krate-docs@latest my-docs     # a new docs site has it already
 npm install @krate/base-docs-theme
 ```
 
-It needs `@krate/core` (for `docs()`) and `@krate/runtime` in the app. The
-package ships TypeScript/TSX sources and CSS; Krate compiles them with your app.
-
-## Use
+## Example
 
 ```ts
 // krate.config.ts
@@ -35,17 +33,18 @@ export default defineConfig({
 });
 ```
 
-### Theme options
+You get a navbar, sidebar, table of contents, breadcrumbs, previous and next links, search, a light and
+dark mode, and optional "Was this helpful?" feedback.
 
-`baseDocsTheme(options)`:
+## Options
 
 | Option            | Description |
 | ----------------- | ----------- |
 | `themeStorageKey` | `localStorage` key for the light/dark choice (default `theme`). |
+| `copyPage`        | The "Copy page" button, which copies the page as Markdown (default `true`). |
 | `feedback`        | `{ repo, discussions?, label? }`. Thumbs up/down open a prefilled GitHub issue (or a discussion when `discussions` is true) on `owner/repo`. |
 
-Search behavior (engine, hotkey, placeholder, result count) is configured on
-`docs({ search })`, not on the theme.
+Search is set up in `docs({ search })`, not here.
 
 ## Exports
 
@@ -57,6 +56,9 @@ Search behavior (engine, hotkey, placeholder, result count) is configured on
 | `@krate/base-docs-theme/shell`        | Site chrome for pages outside the docs: `defineSite`, `SiteHeader`, `SiteNav`, `SiteFooter`, `HomeLayout`, `ThemeToggle`, `ThemePrePaint`. |
 | `@krate/base-docs-theme/search`       | `DocsSearch`, the search dialog, for pages that are not docs pages. |
 | `@krate/base-docs-theme/theme.css`    | The theme stylesheet. |
+
+<details>
+<summary><b>Using the header and theme switch on other pages</b></summary>
 
 The shell pieces let a landing page share the docs look:
 
@@ -74,13 +76,9 @@ imports; the header keeps its `site-navbar*` and `site-nav` class names.
 `ThemeToggle` switches it. Both take `storageKey` and `defaultTheme`
 (`"light"`, `"dark"` or `"system"`).
 
-## Docs
+</details>
 
-- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/)
-- [Search](https://krate.js.org/docs/features/search/)
-- [Theming](https://krate.js.org/docs/guides/theming/)
-- [Creating plugins](https://krate.js.org/docs/guides/creating-plugins/)
+---
 
-## License
-
-Apache-2.0
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

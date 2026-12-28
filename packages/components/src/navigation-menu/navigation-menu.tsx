@@ -68,9 +68,9 @@ export interface NavigationMenuLinkProps {
 /** @deprecated Use `NavigationMenu.Link` instead. */
 export function NavigationMenuLink(props: NavigationMenuLinkProps) {
   return (
-    <a class={"krate-navigation-menu-link" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")} href={props.href}>
+    <Link prefetch={false} class={"krate-navigation-menu-link" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")} href={props.href as string}>
       {props.children}
-    </a>
+    </Link>
   );
 }
 

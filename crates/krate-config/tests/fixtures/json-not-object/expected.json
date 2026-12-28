@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m parsing config $ROOT/krate.config.json: json: cannot unmarshal array into Go value of type map[string]interface {}\n"
+}

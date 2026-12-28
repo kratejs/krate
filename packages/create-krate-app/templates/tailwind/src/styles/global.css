@@ -1,0 +1,272 @@
+@import "tailwindcss";
+
+/* The theme. Each variable makes utilities: --color-accent gives bg-accent,
+   text-accent and border-accent, --radius-card gives rounded-card, and
+   --container-page gives max-w-page. */
+@theme {
+  --color-bg: #0a0a0a;
+  --color-bg-soft: #111111;
+  --color-card: #171717;
+  --color-border: #262626;
+  --color-text: #e5e5e5;
+  --color-muted: #a3a3a3;
+  --color-accent: #00add8;
+  --color-accent-strong: #007a99;
+  --color-accent-strong-hover: #006b87;
+  --color-accent-soft: rgba(0, 173, 216, 0.12);
+  --radius-card: 10px;
+  --container-page: 1080px;
+}
+
+/* Elements without a class, on top of Tailwind's reset. */
+@layer base {
+  body {
+    background: var(--color-bg);
+    color: var(--color-text);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+
+  h2 {
+    font-size: 1.5rem;
+  }
+
+  h3 {
+    font-size: 1.17rem;
+  }
+
+  a {
+    color: var(--color-accent);
+  }
+
+  a:hover {
+    text-decoration: underline;
+  }
+
+  code {
+    font-size: 0.9em;
+    background: var(--color-bg-soft);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 0.1em 0.35em;
+  }
+}
+
+/* The starter's own classes. Utilities win over them, so they can be replaced
+   one at a time. */
+@layer components {
+  /* Layout shell */
+
+  .site-shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .site-navbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    max-width: var(--container-page);
+    width: 100%;
+    margin: 0 auto;
+    padding: 1rem 1.5rem;
+  }
+
+  .site-navbar-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--color-text);
+    font-weight: 700;
+    font-size: 1.05rem;
+  }
+
+  .site-navbar-brand:hover {
+    text-decoration: none;
+  }
+
+  .site-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--color-accent-strong);
+    color: #fff;
+    font-weight: 800;
+  }
+
+  .site-nav {
+    display: flex;
+    gap: 1.25rem;
+  }
+
+  .site-nav a {
+    color: var(--color-muted);
+    font-size: 0.95rem;
+  }
+
+  .site-nav a:hover {
+    color: var(--color-text);
+  }
+
+  .site-footer {
+    margin-top: auto;
+    border-top: 1px solid var(--color-border);
+    padding: 1.5rem;
+    color: var(--color-muted);
+    font-size: 0.85rem;
+  }
+
+  .site-footer-inner {
+    max-width: var(--container-page);
+    margin: 0 auto;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Hero */
+
+  .hero {
+    max-width: var(--container-page);
+    margin: 0 auto;
+    padding: 4rem 1.5rem 2rem;
+    text-align: center;
+  }
+
+  .hero-badge {
+    display: inline-block;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--color-accent);
+    background: var(--color-accent-soft);
+    border: 1px solid rgba(0, 173, 216, 0.3);
+    border-radius: 999px;
+    padding: 0.3rem 0.9rem;
+    margin-bottom: 1.25rem;
+  }
+
+  .hero-title {
+    font-size: clamp(2rem, 5vw, 3.25rem);
+    line-height: 1.1;
+    margin: 0 0 1rem;
+  }
+
+  .hero-subtitle {
+    max-width: 640px;
+    margin: 0 auto 2rem;
+    color: var(--color-muted);
+    font-size: 1.1rem;
+  }
+
+  .hero-actions {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: center;
+    margin-bottom: 2.5rem;
+  }
+
+  /* Buttons */
+
+  .btn {
+    display: inline-block;
+    font-weight: 600;
+    font-size: 0.95rem;
+    border-radius: 8px;
+    padding: 0.6rem 1.25rem;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+
+  .btn-primary {
+    background: var(--color-accent-strong);
+    color: #fff;
+  }
+
+  .btn-primary:hover {
+    background: var(--color-accent-strong-hover);
+    text-decoration: none;
+  }
+
+  .btn-secondary {
+    background: transparent;
+    border-color: var(--color-border);
+    color: var(--color-text);
+  }
+
+  .btn-secondary:hover {
+    background: var(--color-bg-soft);
+    text-decoration: none;
+  }
+
+  /* Demo card */
+
+  .demo {
+    max-width: var(--container-page);
+    margin: 0 auto;
+    padding: 2rem 1.5rem 4rem;
+  }
+
+  .demo-card {
+    background: var(--color-card);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-card);
+    padding: 2rem;
+    max-width: 420px;
+    margin: 0 auto;
+    text-align: center;
+  }
+
+  .demo-count {
+    font-size: 3rem;
+    font-weight: 800;
+    margin: 0.5rem 0 1.25rem;
+  }
+
+  .demo-controls {
+    display: flex;
+    gap: 0.5rem;
+    justify-content: center;
+  }
+
+  .demo-controls .btn {
+    min-width: 44px;
+  }
+
+  /* 404 */
+
+  .not-found {
+    max-width: var(--container-page);
+    margin: 0 auto;
+    padding: 5rem 1.5rem;
+    text-align: center;
+  }
+
+  .not-found-code {
+    font-size: 5rem;
+    font-weight: 800;
+    color: var(--color-accent);
+  }
+
+  .not-found h1 {
+    margin: 0.5rem 0;
+  }
+
+  .not-found p {
+    color: var(--color-muted);
+    margin: 0 0 1.5rem;
+  }
+}

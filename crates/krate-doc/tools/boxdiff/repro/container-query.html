@@ -1,0 +1,22 @@
+<!doctype html><html><head><style>
+body{margin:0}
+.cq{container-type:inline-size;width:300px}
+.cq p{margin:0;height:10px;width:50px;background:red}
+@container (min-width:200px){.cq p{width:150px;background:green}}
+/* a named container, and one the query does not match */
+.card{container:card / inline-size;width:500px}
+.narrow{container:card / inline-size;width:150px}
+.title{height:10px;width:40px}
+@container card (width >= 400px){.title{width:320px;height:14px}}
+/* a nested container sized by the outer rule */
+.outer{container-type:inline-size;width:600px}
+.inner{container-type:inline-size;width:100px}
+@container (min-width:500px){.inner{width:260px}}
+.leaf{height:6px;width:10px}
+@container (min-width:250px){.leaf{width:90px}}
+</style></head><body>
+<div class=cq><p id=p></p></div>
+<div class=card><div class=title id=t1></div></div>
+<div class=narrow><div class=title id=t2></div></div>
+<div class=outer><div class=inner id=inner><div class=leaf id=leaf></div></div></div>
+</body></html>

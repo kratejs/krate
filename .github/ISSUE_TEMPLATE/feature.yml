@@ -1,0 +1,22 @@
+name: Feature request
+description: Something Krate should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The problem, not the solution. What do you do today instead?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could look
+      description: The code or command you would like to write.
+      render: tsx
+  - type: input
+    id: elsewhere
+    attributes:
+      label: Does another framework have it?
+      placeholder: Next.js has this as ...

@@ -1,0 +1,21 @@
+.krate-virtual-list {
+  position: relative;
+  overflow-y: auto;
+  /* The list keeps the rows in place itself. */
+  overflow-anchor: none;
+  contain: layout paint style;
+  color: var(--krate-text, #0a0a0a);
+}
+.krate-virtual-list:focus-visible {
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
+  outline-offset: 2px;
+}
+.krate-virtual-rows {
+  position: relative;
+  width: 100%;
+}
+.krate-virtual-row {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+}

@@ -1,0 +1,31 @@
+<span class="p">{</span>
+  <span class="nt">&#34;name&#34;</span><span class="p">:</span> <span class="s2">&#34;@krate/web&#34;</span><span class="p">,</span>
+  <span class="nt">&#34;version&#34;</span><span class="p">:</span> <span class="s2">&#34;0.0.1&#34;</span><span class="p">,</span>
+  <span class="nt">&#34;private&#34;</span><span class="p">:</span> <span class="kc">true</span><span class="p">,</span>
+  <span class="nt">&#34;description&#34;</span><span class="p">:</span> <span class="s2">&#34;The official Krate documentation website.&#34;</span><span class="p">,</span>
+  <span class="nt">&#34;license&#34;</span><span class="p">:</span> <span class="s2">&#34;Apache-2.0&#34;</span><span class="p">,</span>
+  <span class="nt">&#34;type&#34;</span><span class="p">:</span> <span class="s2">&#34;module&#34;</span><span class="p">,</span>
+  <span class="nt">&#34;scripts&#34;</span><span class="p">:</span> <span class="p">{</span>
+    <span class="nt">&#34;dev&#34;</span><span class="p">:</span> <span class="s2">&#34;krate dev&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;build&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/build-playground.mjs &amp;&amp; node scripts/build-compiled-demo.mjs &amp;&amp; node scripts/build-demo-sources.mjs &amp;&amp; krate build &amp;&amp; node scripts/check-output.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;build:playground&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/build-playground.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;test:playground&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/playground-smoke.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;test:playground:e2e&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/playground-e2e.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;build:demos&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/build-compiled-demo.mjs &amp;&amp; node scripts/build-demo-sources.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;test:demos:e2e&#34;</span><span class="p">:</span> <span class="s2">&#34;node scripts/demos-e2e.mjs&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;serve&#34;</span><span class="p">:</span> <span class="s2">&#34;krate serve&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;preview&#34;</span><span class="p">:</span> <span class="s2">&#34;krate serve&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;typecheck&#34;</span><span class="p">:</span> <span class="s2">&#34;node ../../node_modules/typescript7/bin/tsc --noEmit&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;test:docs&#34;</span><span class="p">:</span> <span class="s2">&#34;krate build&#34;</span>
+  <span class="p">}</span><span class="p">,</span>
+  <span class="nt">&#34;devDependencies&#34;</span><span class="p">:</span> <span class="p">{</span>
+    <span class="nt">&#34;@krate/base-docs-theme&#34;</span><span class="p">:</span> <span class="s2">&#34;workspace:*&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;@krate/components&#34;</span><span class="p">:</span> <span class="s2">&#34;0.5.0-rc.21&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;@krate/core&#34;</span><span class="p">:</span> <span class="s2">&#34;0.5.0-rc.21&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;@krate/runtime&#34;</span><span class="p">:</span> <span class="s2">&#34;0.5.0-rc.21&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;@krate/three&#34;</span><span class="p">:</span> <span class="s2">&#34;0.5.0-rc.21&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;@types/three&#34;</span><span class="p">:</span> <span class="s2">&#34;^0.187.0&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;three&#34;</span><span class="p">:</span> <span class="s2">&#34;^0.187.0&#34;</span><span class="p">,</span>
+    <span class="nt">&#34;typescript&#34;</span><span class="p">:</span> <span class="s2">&#34;^5.5.0&#34;</span>
+  <span class="p">}</span>
+<span class="p">}</span>

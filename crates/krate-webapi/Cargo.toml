@@ -1,0 +1,17 @@
+[package]
+name = "krate-webapi"
+description = "The Web APIs of Krate's JavaScript hosts: scripts and their Rust side"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+getrandom = { version = "0.4", features = ["sys_rng"] }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+url = "2"

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type Client } from "../src/client.js";
 import { hostSignal } from "../src/host.js";
-import { KrateError } from "../src/errors.js";
+import { KrateError, isKrateError } from "../src/errors.js";
 import { createFakeHost } from "./fakeserver.js";
 import { deferred, flushAll, tick } from "./helpers.js";
 
@@ -190,5 +190,19 @@ describe("signals", () => {
     await flushAll();
     expect(count()).toBe(2);
     expect(seen).toEqual([1, 2]);
+  });
+});
+
+describe("isKrateError", () => {
+  it("knows the error of another copy of this module", () => {
+    class KrateErrorOfTheStubs extends Error {
+      readonly code = "permission_denied";
+      override name = "KrateError";
+    }
+    expect(isKrateError(new KrateErrorOfTheStubs("no"))).toBe(true);
+    expect(isKrateError(new KrateError("internal", "x"))).toBe(true);
+    for (const other of [new Error("x"), Object.assign(new Error("x"), { code: "ENOENT" }), { name: "KrateError", code: "x" }, null]) {
+      expect(isKrateError(other)).toBe(false);
+    }
   });
 });

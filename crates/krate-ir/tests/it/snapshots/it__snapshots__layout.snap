@@ -1,0 +1,20 @@
+---
+source: crates/krate-ir/tests/it/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+cells:
+  c0 state open #0 = false
+tree:
+  <Layout> #0 tier=client island=s0 props={} layout
+    <div> class="shell"
+      <nav s2> aria-expanded=dyn(s1 [c0] Default = "false")
+        "menu"
+      <main>
+        slot children
+          <Page> #1 tier=client
+            <article>
+              <h1>
+                "Docs"
+
+html:
+<!--k:s0--><div class="shell"><nav aria-expanded="false" data-k="s2">menu</nav><main><article><h1>Docs</h1></article></main></div><!--/k:s0-->

@@ -68,6 +68,9 @@ func e2eBuildApp(t *testing.T, ex, out string) string {
 // directory.
 func e2eBuildNative(t *testing.T, ex, out string) string {
 	t.Helper()
+	if cli := os.Getenv("KRATE_E2E_CLI"); cli != "" {
+		return e2eBuildWithCLI(t, cli, ex, out)
+	}
 	cfg, err := config.Load(ex)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
@@ -78,6 +81,17 @@ func e2eBuildNative(t *testing.T, ex, out string) string {
 		t.Fatalf("native build: %v", err)
 	}
 	return res.AppDir
+}
+
+// e2eBuildWithCLI builds an app with the krate binary KRATE_E2E_CLI names, which
+// is how the same tests run against the Rust commands.
+func e2eBuildWithCLI(t *testing.T, cli, ex, out string) string {
+	t.Helper()
+	cmd := exec.Command(cli, "native", "build", ex, "--out", out)
+	if text, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s native build: %v\n%s", cli, err, text)
+	}
+	return filepath.Join(out, "app")
 }
 
 // e2eCheckBaked asserts the build functions of the example were evaluated at
@@ -112,9 +126,14 @@ func e2eCheckBaked(t *testing.T, appDir string) {
 	}
 }
 
-// e2eBuildShell compiles cmd/krate-shell from this checkout.
+// e2eBuildShell compiles cmd/krate-shell from this checkout, or returns the
+// binary KRATE_E2E_SHELL names, which is how the same tests run against the
+// Rust shell.
 func e2eBuildShell(t *testing.T, dir string) string {
 	t.Helper()
+	if bin := os.Getenv("KRATE_E2E_SHELL"); bin != "" {
+		return bin
+	}
 	bin := filepath.Join(dir, "krate-shell")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"

@@ -1,5 +1,5 @@
 import './avatar.css';
-import { createSignal, createEffect } from '@krate/runtime';
+import { createSignal } from '@krate/runtime';
 
 export interface AvatarProps {
   children?: any;
@@ -14,42 +14,23 @@ export interface AvatarProps {
   id?: string;
 }
 
+/** An image, or the initials in `fallback`. Without `src` it needs no JavaScript. */
 export function Avatar(props: AvatarProps) {
-  var src = props.src || "";
-  var alt = props.alt || "";
-  var fallback = props.fallback || "?";
-  var size = props.size || "md";
-  var [imageError, setImageError] = createSignal(false);
-
-  createEffect(function () {
-    if (src === "") {
-      setImageError(true);
-    }
-  });
-
-  function handleError() {
-    setImageError(true);
-  }
-
-  var className = "krate-avatar krate-avatar-" + size;
-  if (props.class) className += " " + props.class;
-  if (props.className) className += " " + props.className;
-
+  const { src, alt, fallback, size, class: cls, className, id } = props;
+  const text = fallback || "?";
   return (
-    <span class={className} id={props.id}>
-      {src !== "" && !imageError() ? (
-        <img
-          class="krate-avatar-image"
-          src={src}
-          alt={alt}
-          onError={handleError}
-        />
-      ) : null}
-      {(src === "" || imageError()) ? (
-        <span class="krate-avatar-fallback">
-          {fallback}
-        </span>
-      ) : null}
+    <span class={"krate-avatar krate-avatar-" + (size || "md") + (cls ? " " + cls : "") + (className ? " " + className : "")} id={id}>
+      {src ? <AvatarImage src={src} alt={alt || ""} fallback={text} /> : <span class="krate-avatar-fallback">{text}</span>}
     </span>
+  );
+}
+
+/** The image, replaced by the fallback when it does not load. */
+function AvatarImage(props: { src: string; alt: string; fallback: string }) {
+  const [failed, setFailed] = createSignal(false);
+  return failed() ? (
+    <span class="krate-avatar-fallback">{props.fallback}</span>
+  ) : (
+    <img class="krate-avatar-image" src={props.src} alt={props.alt} onError={() => setFailed(true)} />
   );
 }

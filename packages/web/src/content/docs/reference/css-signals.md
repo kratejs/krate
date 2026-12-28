@@ -108,6 +108,11 @@ const [stack, { push, pop, clear }] = createCSSStack(['root']);
 <div showIf={stack.top() === 'settings'}><button onClick={() => pop()}>Back</button></div>
 ```
 
+The stack also takes the spread form: `{...stack.trigger('settings')}` pushes a
+node, `{...stack.panel('settings')}` shows while it is on top,
+`{...stack.close()}` returns to the root and `{stack.current()}` is the top
+node as live text.
+
 ## Options object
 
 | Key | Type | Meaning |

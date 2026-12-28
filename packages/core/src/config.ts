@@ -175,7 +175,8 @@ export interface HighlightConfig {
   languages?: string[];
 }
 
-export type RuntimeName = "quickjs" | "node" | "bun" | "deno";
+/** "opon" runs code inside the server; "quickjs" is its old name. */
+export type RuntimeName = "opon" | "quickjs" | "node" | "bun" | "deno";
 
 /** Shared cache store (`cache`). */
 export interface CacheConfig {
@@ -199,6 +200,7 @@ export interface CacheConfig {
 }
 
 export interface SSRConfig {
+  /** @deprecated Does nothing since Krate 0.7. */
   rendererPort?: number;
   timeout?: number;
   maxCacheSize?: number;
@@ -208,25 +210,33 @@ export interface SSRConfig {
    * Least-recently-used entries are evicted to stay under it. Default 64.
    */
   cacheMemory?: number;
-  /**
-   * V8 old-generation heap limit of each Node process the server starts (SSR
-   * renderer and API sidecar workers), in MB. 0 (default) derives it from the
-   * container's memory limit when there is one; -1 leaves V8's default. A
-   * --max-old-space-size in NODE_OPTIONS wins.
-   */
+  /** @deprecated Does nothing since Krate 0.7. Set --max-old-space-size in NODE_OPTIONS. */
   nodeHeapLimit?: number;
+  /**
+   * What runs the middleware: "node" (default), "bun" or "deno" in a process
+   * of their own, or "opon" inside the server, which then needs no Node.
+   */
   middlewareRuntime?: RuntimeName;
   /**
-   * Runtime for API routes. "scriptc" is experimental and production only:
-   * routes scriptc accepts run in one native executable, the rest in QuickJS.
+   * What runs JavaScript API routes: "node" (default), "bun" or "deno" in a
+   * process of their own, or "opon" inside the server, which then needs no
+   * Node. A route with `export const runtime = "nodejs"` still runs in Node.
+   * "scriptc" (experimental) compiles the routes it accepts into a native
+   * server in `krate build`; the others run in Node.
    */
   apiRuntime?: RuntimeName | "scriptc";
   /** With `apiRuntime: "scriptc"`, fail the build when a route cannot be compiled. */
   scriptcStrict?: boolean;
-  ssrRuntime?: "quickjs" | "node" | "bun" | "deno";
   /**
-   * Size of the embedded QuickJS API worker pool; module state persists
-   * across requests. Default 1. Ignored with `apiIsolation`.
+   * What renders pages per request and runs server actions: "node" (default),
+   * "bun" or "deno" in a process of their own, or "opon" inside the server.
+   */
+  ssrRuntime?: RuntimeName;
+  /**
+   * How many processes a Node, Bun or Deno server runs, or the most engines
+   * of "opon"; the largest of this, `nodeWorkers` and `rendererWorkers` counts.
+   * Module state is kept in each. Default: one process, or one engine per
+   * processor, at most 8.
    */
   apiWorkers?: number;
   /** Dedicated embedded pools keyed by compiled route file, e.g. { "stream.js": 5 }. */
@@ -491,16 +501,16 @@ export interface NativeWindowConfig {
 
 /** Runtime for TypeScript host code in the native target. */
 export interface NativeHostConfig {
-  /** Default "quickjs". "scriptc" needs `experimental.scriptc`. */
-  runtime?: "quickjs" | "node" | "bun" | "deno" | "scriptc";
+  /** Default "opon"; "quickjs" is its old name. "scriptc" needs `experimental.scriptc`. */
+  runtime?: "opon" | "quickjs" | "node" | "bun" | "deno" | "scriptc";
   /** Pinned runtime version for node, bun and deno. */
   version?: string;
   /** Ship the runtime inside the app. Default true. */
   bundle?: boolean;
-  /** QuickJS heap limit in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
+  /** Heap limit of the embedded engine in MiB. Default 64 (balanced), 32 (minimal), 256 (performance). */
   memoryMB?: number;
   /** Packages that run in a different runtime than the main host runtime. */
-  islands?: Record<string, "node" | "bun" | "deno" | "quickjs">;
+  islands?: Record<string, "node" | "bun" | "deno" | "opon" | "quickjs">;
 }
 
 /** The `native` block: desktop target settings (`krate native`). Experimental. */
@@ -530,6 +540,7 @@ export type NativePermission =
   | "share"
   | "page"
   | "downloads"
+  | "updater"
   | "cookies"
   | "remote"
   | "remote:intercept"
@@ -635,8 +646,19 @@ export interface NativeConfig {
       };
     };
   };
-  /** In-app updates; `url` may contain `{target}`. Needs both fields. */
-  updater?: { url: string; publicKey: string };
+  /** In-app updates. The required URL may contain `{target}` and `{channel}`. */
+  updater?: {
+    url: string;
+    publicKey: string;
+    /** Feed channel. Defaults to "stable". */
+    channel?: string;
+    /** Starts allowed before rollback. Defaults to one. */
+    maxStarts?: number;
+    /** Seconds to confirm each start. Defaults to 60. */
+    healthTimeout?: number;
+    /** "auto" confirms after page load. "app" waits for updater.markHealthy(). */
+    confirm?: "auto" | "app";
+  };
   /**
    * Native plugins: a directory with a krate-plugin.json ("./native-plugins/hello"),
    * an npm package that ships one ("@acme/krate-sqlite") or a Go module
@@ -644,6 +666,38 @@ export interface NativeConfig {
    * shell built with the Go toolchain.
    */
   plugins?: string[];
+  /**
+   * What draws the pages: `"webview"` (default), the system webview, or
+   * `"native"`, the experimental renderer that needs no webview. No release
+   * contains that renderer yet, so an app that asks for it does not start.
+   */
+  renderer?: "webview" | "native";
+  /**
+   * The window of the native renderer: `"cpu"` (default), a plain window
+   * presented on the CPU, or `"gpui"`, a GPUI window. Only used with
+   * `renderer: "native"`.
+   */
+  rendererWindow?: "cpu" | "gpui";
+  /**
+   * How the page scripts run with `renderer: "native"`. With `compile`,
+   * `krate native build` turns them into a library with the Rust toolchain of
+   * the machine.
+   */
+  scripts?: {
+    /**
+     * `"never"` (default) runs them on the script engine. `"auto"` compiles
+     * them, and falls back to the engine when Rust or a linker is missing.
+     * `"always"` makes that an error.
+     */
+    compile?: "never" | "auto" | "always";
+    /**
+     * In KiB (default 256). A larger script that at most one page in ten can
+     * reach stays on the engine, with the pages that use it.
+     */
+    maxSize?: number;
+    /** By script name without its hash, such as `search`. */
+    overrides?: Record<string, "engine" | "compiled">;
+  };
   /**
    * Memory profile of the webview and host. "balanced" (default) trims what
    * the app does not use; "minimal" trims harder and turns the JS JIT off
@@ -889,6 +943,12 @@ export interface DocsPluginOptions {
    * manages the colour mode itself.
    */
   themeScript?: boolean;
+  /**
+   * Write the Markdown of each page as `<page>/index.md`, for the "Copy page"
+   * button and for tools that read Markdown (default true). Pages behind
+   * `auth.protect` get no file.
+   */
+  pageMarkdown?: boolean;
 }
 
 export type {
@@ -1508,7 +1568,7 @@ export interface ChecksConfig {
   failOn?: "error" | "warning";
   /**
    * Paths (relative to the project root) to JS/TS modules that export a custom
-   * `check(page, krate)` rule. Runs in the embedded QuickJS runtime.
+   * `check(page, krate)` rule. Runs in the embedded runtime.
    */
   custom?: string[];
 }

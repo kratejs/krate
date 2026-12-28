@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { distTag } from './release-tag.mjs';
-import { missingPackages, publishAll } from './publish-packages.mjs';
+import { compareVersions, distTag } from './release-tag.mjs';
+import { missingPackages, publishAll, waitForNpm, waves } from './publish-packages.mjs';
 import { bootstrapVersion, needsOTP, placeholderManifest, planTrust, trustsWorkflow } from './npm-trust.mjs';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { packageNotice, platformManifest, platforms } from './platform-package.mjs';
+import { dataNotice, packageNotice, platformManifest, platforms } from './platform-package.mjs';
 import { nativeTemplate, nativeTemplateKrateDep, npmPackageNames, pinNativeTemplate, releasePackages, trustedPublisher } from './release-packages.mjs';
 
 test('distTag rejects an identifier npm cannot use as a tag, before anything is published', () => {
@@ -22,17 +22,23 @@ test('distTag keeps latest from moving backwards for a patch on an older line', 
   assert.deepEqual(distTag('1.2.3', '1.10.0'), { tag: 'latest-1.2', prerelease: false });
 });
 
+test('compareVersions orders versions as semver does', () => {
+  const sorted = ['0.7.0-alpha.2', '0.7.0-alpha.10', '0.7.0-beta', '0.7.0-beta.1', '0.7.0-rc.1', '0.7.0', '0.7.1-alpha.1', '0.10.0'];
+  assert.deepEqual([...sorted].reverse().sort(compareVersions), sorted);
+  assert.equal(compareVersions('1.0.0', '1.0.0'), 0);
+});
+
 const manifests = { a: { name: '@k/a', version: '1.0.0' }, b: { name: '@k/b', version: '1.0.0' }, c: { name: '@k/c', version: '1.0.0' } };
 
-test('publishAll skips versions an earlier run already published and finishes the rest', () => {
+test('publishAll skips versions an earlier run already published and finishes the rest', async () => {
   const calls = [];
-  const r = publishAll({
+  const r = await publishAll({
     dirs: ['a', 'b', 'c'],
     tag: 'latest',
     read: (d) => manifests[d],
     view: (name) => name === '@k/a',
     exists: () => true,
-    publish: (d) => (calls.push(d), true),
+    publish: (d) => (calls.push(d), { ok: true, log: '' }),
     log: () => {},
   });
   assert.deepEqual(calls, ['b', 'c']);
@@ -40,11 +46,29 @@ test('publishAll skips versions an earlier run already published and finishes th
   assert.equal(r.failed, undefined);
 });
 
-test('publishAll stops at a failed publish and does not publish later packages', () => {
+test('publishAll starts nothing after a failed publish', async () => {
   const calls = [];
-  const r = publishAll({ dirs: ['a', 'b', 'c'], tag: 'beta', read: (d) => manifests[d], view: () => false, exists: () => true, publish: (d) => (calls.push(d), d !== 'b'), log: () => {} });
+  const publish = (d) => (calls.push(d), { ok: d !== 'b', log: 'why' });
+  const logs = [];
+  const r = await publishAll({ dirs: ['a', 'b', 'c'], tag: 'beta', atOnce: 1, read: (d) => manifests[d], view: () => false, exists: () => true, publish, log: (l) => logs.push(l) });
   assert.deepEqual(calls, ['a', 'b']);
   assert.match(r.failed, /@k\/b@1\.0\.0: pnpm publish failed/);
+  assert.ok(logs.includes('why'), 'the output of the failed publish');
+});
+
+test('packages go up after the ones they need, @krate/core alone at the end', () => {
+  const m = (name, more = {}) => ({ name, version: '1.0.0', ...more });
+  const all = [m('@krate/core', { optionalDependencies: { '@krate/core-linux-x64': '1' } }), m('@krate/core-linux-x64'), m('@krate/ui', { peerDependencies: { '@krate/runtime': '1', '@krate/core': '1' } }), m('@krate/runtime', { dependencies: { preact: '10' } }), m('@krate/x', { dependencies: { '@krate/y': '1' } }), m('@krate/y', { dependencies: { '@krate/x': '1' } })];
+  assert.deepEqual(waves(all).map((w) => w.map((p) => p.name)), [['@krate/core-linux-x64', '@krate/runtime'], ['@krate/ui'], ['@krate/x', '@krate/y'], ['@krate/core']]);
+});
+
+test('waitForNpm asks again for what npm does not serve yet, under the right tag', async () => {
+  let asked = 0;
+  const doc = (tag) => ({ ok: true, json: async () => ({ versions: { '1.0.0': {} }, 'dist-tags': { rc: tag } }) });
+  const get = async (url) => (++asked, url.endsWith('%2fa') ? doc('1.0.0') : asked > 3 ? doc('1.0.0') : doc('0.9.0'));
+  assert.deepEqual(await waitForNpm({ names: ['@k/a', '@k/b'], version: '1.0.0', tag: 'rc', get, wait: async () => {} }), []);
+  assert.equal(asked, 4);
+  assert.deepEqual(await waitForNpm({ names: ['@k/b'], version: '2.0.0', tag: 'rc', get, wait: async () => {}, tries: 2 }), ['@k/b']);
 });
 
 test('every package that is not private is released, and none that is', () => {
@@ -68,15 +92,15 @@ test('pinNativeTemplate pins every @krate dependency of the native template and 
   assert.match(pinned, /"typescript": "\^5/, 'other dependencies are left alone');
 });
 
-test('publishAll publishes nothing while a package is not on npm, and says how to create it', () => {
+test('publishAll publishes nothing while a package is not on npm, and says how to create it', async () => {
   const calls = [];
-  const r = publishAll({
+  const r = await publishAll({
     dirs: ['a', 'b', 'c'],
     tag: 'rc',
     read: (d) => manifests[d],
     view: () => false,
     exists: (name) => name !== '@k/c',
-    publish: (d) => (calls.push(d), true),
+    publish: (d) => (calls.push(d), { ok: true, log: '' }),
     log: () => {},
   });
   assert.deepEqual(calls, []);
@@ -84,8 +108,8 @@ test('publishAll publishes nothing while a package is not on npm, and says how t
   assert.match(r.failed, /node scripts\/npm-trust\.mjs @k\/c/);
 });
 
-test('missingPackages stops at a registry error instead of calling the package new', () => {
-  const r = missingPackages(['@k/a', '@k/b'], (name) => (name === '@k/a' ? new Error('ETIMEDOUT') : false));
+test('missingPackages stops at a registry error instead of calling the package new', async () => {
+  const r = await missingPackages(['@k/a', '@k/b'], (name) => (name === '@k/a' ? new Error('ETIMEDOUT') : false));
   assert.ok(r instanceof Error);
   assert.match(r.message, /@k\/a: cannot tell whether it is on npm: ETIMEDOUT/);
 });
@@ -137,5 +161,6 @@ test('every published package ships a NOTICE that credits Krate', () => {
   for (const target of platforms) {
     assert.ok(platformManifest(target, '0.0.0').files.includes('NOTICE'), `@krate/${target.pkg}: "files" must list NOTICE`);
   }
+  assert.match(dataNotice(readFileSync('NOTICE', 'utf8').replace(/\r\n/g, '\n')), /Unicode[\s\S]*UNICODE LICENSE V3[\s\S]*Unicode-3\.0\n$/);
   assert.match(packageNotice('@krate/x'), /^@krate\/x\n[\s\S]*https:\/\/github\.com\/kratejs\/krate/);
 });

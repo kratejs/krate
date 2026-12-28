@@ -29,26 +29,23 @@ output, and configuration may change between releases.
 
 **Krate** is a static-first web framework, not a static-only one. It compiles
 TSX/JSX pages into static HTML at build time and generates a small hydration
-bundle (about 22 KB gzipped for a counter page) that makes pages interactive on
-the client. When a route needs a server, the same pages take SSR, ISR,
-streaming, API routes and server actions, so one project can be a marketing
-site, a dynamic app, or both.
+bundle for interactive pages. A route can also use SSR, ISR or streaming.
 
-Builds run in milliseconds on a single Go binary with no bundler subprocess,
-and a static site needs no Node.js to build (Node is used by the npm wrapper,
-`generateStaticParams`, and the SSR and API-route sidecars).
+The Rust compiler runs config files and `generateStaticParams` on Opon.
+Node runs the npm wrapper and is the default for server JavaScript.
+See [Upgrading](/docs/guides/upgrading/#from-06-to-07) for the 0.7 alpha.
 
 ## Highlights
 
 - **Static by default** - every page is pre-rendered to static HTML; hydration binds signals to the DOM via `data-k`/`data-kh` markers only where needed.
 - **Fine-grained signals** - `createSignal` / `createEffect` / `createMemo`, with no virtual DOM.
 - **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
-- **Component tiers** - static, client, server (`@server`), and runtime (`@runtime`, rendered at request time by the sidecar) components in one page.
-- **Full CSS pipeline** - CSS Modules (FNV-32a scoping), Go-native Tailwind, minification, and `@import` inlining.
+- **Component tiers** - static, client, server (`@server`), and runtime (`@runtime`, rendered at request time by the renderer) components in one page.
+- **Full CSS pipeline** - CSS Modules (FNV-32a scoping), built-in Tailwind, minification, and `@import` inlining.
 - **SSR, ISR & streaming** - every page is a static shell; ISR revalidates cached page bodies and streaming resolves dynamic regions per request.
 - **SPA router** - client-side navigation with DOM tree reconciliation; state, focus, and scroll survive transitions.
-- **Plugin system** - Go plugin hooks plus community plugins written in JavaScript or TypeScript, executed inside the embedded QuickJS runtime and typed with `@krate/plugin`.
-- **Docs search** - the docs plugin ships a search bar that uses [Pagefind](https://pagefind.app) by default for a chunked, streamed index, with the docfind WASM engine used during development builds.
+- **Plugin system** - plugins written in JavaScript or TypeScript, run by the engine inside Krate and typed with `@krate/plugin`.
+- **Docs search** - use the built-in JSON index or enable [Pagefind](/docs/features/search/) for chunked search.
 
 ## A taste
 

@@ -1,7 +1,8 @@
 import { AuthError, type RequestContext } from "./config.js";
 import { ResponseCookies } from "./cookies.js";
 import { verifyCsrfCookie } from "./crypto.js";
-import { clientIp, consume } from "./ratelimit.js";
+import { LIMITED_HEADER, krateHost } from "./host.js";
+import { clientIp, consumeShared } from "./ratelimit.js";
 import { errorRedirect, jsonResponse, pagePath, redirectResponse, sanitizeRedirect } from "./redirect.js";
 import { destroySession, issueSession, requestCookies } from "./session.js";
 import type { Account, AdapterUser, CredentialsConfig, User } from "./types.js";
@@ -56,14 +57,18 @@ export async function assertCsrf(ctx: RequestContext, supplied: string | undefin
   }
 }
 
-export function limit(ctx: RequestContext, action: string, identifier?: string, max?: number): void {
-  const { rateLimit } = ctx.config;
+export async function limit(ctx: RequestContext, action: string, identifier?: string, max?: number): Promise<void> {
+  const { rateLimit, logger } = ctx.config;
   if (!rateLimit.enabled) return;
-  const ip = clientIp(ctx.request);
-  const checks = [`${action}:ip:${ip}`];
+  const checks: string[] = [];
+  // The Krate server counts the address before the request gets here, but only
+  // for itself: a configured store still counts every attempt.
+  const counted = !rateLimit.store && krateHost() !== undefined && ctx.request.headers.get(LIMITED_HEADER) === action;
+  if (!counted) checks.push(`${action}:ip:${clientIp(ctx.request)}`);
   if (identifier) checks.push(`${action}:id:${identifier.toLowerCase()}`);
   for (const key of checks) {
-    const result = consume(key, max === undefined ? rateLimit.max : Math.min(max, rateLimit.max), rateLimit.window);
+    const cap = max === undefined ? rateLimit.max : Math.min(max, rateLimit.max);
+    const result = await consumeShared(rateLimit.store, key, cap, rateLimit.window, (err) => logger.warn("RateLimitStoreError", err));
     if (!result.allowed) throw new AuthError("RateLimited", `too many attempts, retry in ${result.retryAfter}s`, 429);
   }
 }
@@ -166,7 +171,7 @@ export async function handleCredentials(ctx: RequestContext, provider: Credentia
   const body = direct ?? (await parseBody(ctx.request));
   if (!direct) await assertCsrf(ctx, body.csrfToken);
   const identifier = body.email ?? body.username ?? body.identifier;
-  limit(ctx, "credentials", identifier);
+  await limit(ctx, "credentials", identifier);
   const submitted: Record<string, string> = {};
   for (const key of Object.keys(provider.credentials)) if (body[key] !== undefined) submitted[key] = body[key]!;
   for (const [key, value] of Object.entries(body)) if (!(key in submitted) && key !== "csrfToken" && key !== "callbackUrl") submitted[key] = value;

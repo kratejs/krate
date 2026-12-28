@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Note list</title>
+<style>
+  body { margin: 24px; font: 16px/20px sans-serif }
+  th, td { padding: 8px }
+  input { width: 100px; padding: 6px }
+  :focus-visible { outline: 3px solid #154cdb; outline-offset: 2px }
+</style>
+<table>
+  <caption>Notes</caption>
+  <thead><tr><th scope="col">Day</th><th scope="col">Title</th></tr></thead>
+  <tbody>
+    <tr><th scope="row" id="mon">Monday</th><td><input id="first" aria-label="Monday title" value="Travel"></td></tr>
+    <tr><th scope="row" id="tue">Tuesday</th><td><input id="second" aria-label="Tuesday title" value="Meeting"></td></tr>
+  </tbody>
+</table>
+</html>

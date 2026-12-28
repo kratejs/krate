@@ -1,0 +1,19 @@
+.krate-textarea-field {
+  position: relative;
+}
+/* The rows attribute does not apply to a field sized by its content: the
+   limits are line heights plus the padding (16px) and the border (2px). */
+.krate-textarea-grow {
+  field-sizing: content;
+  resize: none;
+  min-height: calc(var(--krate-rows, 3) * 1.5em + 18px);
+  max-height: calc(var(--krate-max-rows, 9999) * 1.5em + 18px);
+  overflow-y: auto;
+}
+.krate-textarea-count {
+  margin-top: 4px;
+  text-align: end;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--krate-text-muted, #737373);
+}

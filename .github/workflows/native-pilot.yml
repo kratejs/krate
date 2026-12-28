@@ -1,0 +1,77 @@
+name: Native pilot and keyboard checks
+
+on:
+  push:
+    branches: [qa/native-pilot-linux, qa/native-pilot-windows, qa/native-pilot-macos, 'qa/native-almost-*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inputs:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    uses: ./.github/workflows/native-rehearsal-inputs.yml
+    with:
+      mode: pilot
+
+  pilot:
+    needs: inputs
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    name: Pilot ${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.inputs.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: ${{ matrix.package }}
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-candidate
+        with:
+          artifact: ${{ matrix.artifact }}
+          package: ${{ matrix.package }}
+
+      - name: Prepare the wire decoder and Chromium
+        id: setup
+        run: |
+          bash scripts/ci-fetch.sh pnpm install --frozen-lockfile
+          pnpm --filter @krate/runtime --filter @krate/app build
+          bash scripts/ci-fetch.sh node node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Exercise Pilot Note confirmation, rollback and interrupted downloads
+        env:
+          KRATE_NATIVE_GUI: "1"
+          KRATE_PILOT_FEED: "1"
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = Linux ]; then display=(crates/krate-native-platform/tests/on-display.sh); fi
+          # Keep the desktop wrapper's own output out of the JSON.
+          "${display[@]}" bash -c 'node scripts/native-pilot-health.mjs "candidate/$PKG" release-src/packages >evidence/health.json'
+          cat evidence/health.json
+
+      - name: Verify keyboard, focus and zoom against Chromium
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = Linux ]; then display=(crates/krate-native-platform/tests/on-display.sh); fi
+          export KRATE_KEYBOARD_PACKAGES="$PWD/release-src/packages"
+          "${display[@]}" node scripts/native-keyboard-note.mjs "candidate/$PKG" evidence/keyboard
+
+      - uses: ./.github/actions/icons-check
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pilot-${{ matrix.package }}-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30

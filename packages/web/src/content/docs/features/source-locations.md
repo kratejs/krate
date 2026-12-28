@@ -97,10 +97,10 @@ not marked.
 
 Not covered: document and head elements (`html`, `head`, `body`, `title`,
 `meta`, `link`, `script`, `style`, `template`, `slot`), files under
-`node_modules` or in hidden directories such as `.krate`, framework and plugin
-generated code, and pages rendered per request by the Node SSR sidecar
-(`ssr: true`, runtime-tier components, async server components), whose server
-markup has no locations; their client-created DOM does.
+`node_modules` or in hidden directories such as `.krate`, and framework and
+plugin generated code. The server markup of pages rendered per request
+(`ssr: true`, runtime-tier components, async server components) carries
+`data-krate-src` and `data-krate-dyn`, but not `data-krate-comp`.
 
 Hydration is unaffected: the attributes are static, the same on the server and
 in the client code, and the runtime never compares them.

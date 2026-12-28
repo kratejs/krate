@@ -1,23 +1,16 @@
-# @krate/3d
+# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/3d
 
-> **Labs.** `@krate/3d` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+Physically based 3D in JSX, on Google's Filament engine.
 
-Physically based 3D for Krate, rendered by Google's [Filament](https://github.com/google/filament)
-engine (WebGL2). You write Three.js-style JSX; the Krate compiler flattens
-static transforms, batches identical meshes and turns reactive props into
-direct engine writes.
+[![npm](https://img.shields.io/npm/v/@krate/3d?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/3d) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+
+[Docs](https://krate.js.org/docs/features/3d/) · [Design](https://github.com/kratejs/krate/blob/main/packages/3d/DESIGN.md)
 
 ## Install
 
 ```sh
-pnpm add @krate/3d filament
+npm install @krate/3d filament
 ```
-
-`filament` provides the WebAssembly engine and is a peer dependency, so it is
-never bundled into `@krate/3d` or the `krate` binary: the Krate build copies its
-`filament.js` and `filament.wasm` into `dist/assets/3d/filament-<version>/` and the
-page loads them with a script tag. Its version must match `materials/VERSION`, because the
-pre-compiled materials are version-locked (the build warns, KR8702, otherwise).
 
 ## Example
 
@@ -39,14 +32,33 @@ export default function Page() {
 }
 ```
 
-Besides `<Canvas>` and the mesh, geometry, material and light elements, the package
-exports `OrbitControls`, `Environment`, `useFrame` and `useGLTF`. The canvas fills its
-parent, so give the parent a size. Documentation: https://krate.js.org/docs/features/3d/
+The canvas fills its parent, so give the parent a size.
 
-## Materials
+## What is in it
+
+`<Canvas>`, meshes, geometries, materials and lights as elements, `OrbitControls`, `Environment`,
+`useFrame` and `useGLTF`. The compiler merges static transforms, draws equal meshes in one batch, and
+turns changing props into direct engine calls.
+
+<details>
+<summary><b>The Filament version</b></summary>
+
+`filament` is the engine in WebAssembly. The build copies it into `dist/assets/3d/`, and it is never
+bundled. Its version must be the one in `materials/VERSION`, because compiled materials work with one
+version only. The build warns (KR8702) when they differ.
+
+</details>
+
+<details>
+<summary><b>Building the materials (contributors)</b></summary>
 
 `materials/*.filamat` are compiled from `materials/src/*.mat`. Rebuild them with
 `pnpm run build:materials` (needs Filament's `matc`, found through
 `KRATE_FILAMENT_MATC` or `~/.krate/tools/filament/<version>/bin/matc`).
 
-See [DESIGN.md](./DESIGN.md) for the architecture.
+</details>
+
+---
+
+Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
+[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

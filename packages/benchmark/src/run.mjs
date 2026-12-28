@@ -140,10 +140,22 @@ Dependencies are installed automatically the first time a fixture is run. The
 SSR fixtures use the monorepo @krate/runtime, so run \`pnpm build\` first.
 `;
 
-// Build the krate CLI (outside any timed section) so build timing excludes Go
-// toolchain setup. It is rebuilt on every run so the benchmark never measures a
-// stale compiler; `go build` is incremental and fast when nothing changed.
+// Build or locate the krate CLI (outside any timed section) so build timing
+// excludes toolchain setup. Honor KRATE_BIN when set; otherwise build the Rust
+// CLI from `crates/` (or fall back to the Go CLI if `crates/` is absent).
 async function ensureKrateBin() {
+  if (process.env.KRATE_BIN && existsSync(process.env.KRATE_BIN)) {
+    log(`using KRATE_BIN=${process.env.KRATE_BIN}`);
+    return process.env.KRATE_BIN;
+  }
+  const cratesDir = join(repoRoot, 'crates');
+  if (existsSync(join(cratesDir, 'Cargo.toml'))) {
+    log('building Rust krate CLI...');
+    const res = await run('cargo', ['build', '--release', '-p', 'krate-cli'], { cwd: cratesDir });
+    if (res.code !== 0) throw new Error('failed to build Rust krate CLI:\n' + res.stderr);
+    const targetDir = process.env.CARGO_TARGET_DIR || join(cratesDir, 'target');
+    return join(targetDir, 'release', exeName('krate-rs'));
+  }
   const bin = join(BIN_DIR, exeName('krate'));
   await mkdirp(BIN_DIR);
   const compilerDir = join(pkgRoot, '..', 'compiler');
@@ -155,9 +167,10 @@ async function ensureKrateBin() {
 
 async function collectMeta() {
   const go = await run('go', ['version']);
+  const rustc = await run('rustc', ['--version']);
   const rev = await run('git', ['rev-parse', '--short', 'HEAD'], { cwd: pkgRoot });
   // Only the code that shapes the scores counts toward -dirty.
-  const dirty = await run('git', ['status', '--porcelain', '--', 'compiler', 'runtime', 'benchmark'], { cwd: join(pkgRoot, '..') });
+  const dirty = await run('git', ['status', '--porcelain', '--', 'crates', 'packages/compiler', 'packages/runtime', 'packages/benchmark'], { cwd: repoRoot });
   const bun = await run('bun', ['--version']);
   return {
     commit: rev.code === 0 ? rev.stdout.trim() + (dirty.stdout.trim() ? '-dirty' : '') : null,
@@ -166,6 +179,7 @@ async function collectMeta() {
     loadAverageStart: Math.round(os.loadavg()[0] * 100) / 100,
     node: process.version,
     go: go.stdout.trim().replace(/^go version go/, 'go'),
+    rust: rustc.code === 0 ? rustc.stdout.trim() : null,
     os: `${os.type()} ${os.release()}`,
     arch: process.arch,
     cpus: os.cpus().length,

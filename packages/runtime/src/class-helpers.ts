@@ -4,6 +4,8 @@
 // those npm packages. The compiler folds literal calls at build time; these
 // runtime versions cover dynamic cases.
 
+import { krateOn } from './events.js';
+
 export type ClassValue =
   | string
   | number
@@ -445,6 +447,10 @@ function applySlotProps(node: Node, props: Record<string, unknown>): void {
   for (const key of Object.keys(props)) {
     if (key === 'children' || key === 'ref') continue;
     const value = props[key];
+    if (/^on[a-z]/i.test(key)) {
+      krateOn(node, key, value as Parameters<typeof krateOn>[2]);
+      continue;
+    }
     if (value == null || value === false) continue;
     if (key === 'class' || key === 'className') {
       const existing = node.getAttribute('class');
@@ -456,10 +462,6 @@ function applySlotProps(node: Node, props: Record<string, unknown>): void {
       for (const [prop, val] of Object.entries(value as Record<string, unknown>)) {
         (node as HTMLElement).style.setProperty(kebab(prop), String(val));
       }
-      continue;
-    }
-    if (key.startsWith('on') && typeof value === 'function') {
-      (node as unknown as Record<string, unknown>)[key] = value;
       continue;
     }
     if (value === true) {
@@ -486,11 +488,14 @@ export function cloneElement(
 ): Node {
   if (!(element instanceof Node)) return element;
   if (props) applySlotProps(element, props);
+  if (!children.length && props && Object.prototype.hasOwnProperty.call(props, 'children')) {
+    children = [props.children];
+  }
   if (children.length > 0 && element instanceof Element) {
     element.textContent = '';
-    for (const child of children) {
+    for (const child of children.flat(Infinity)) {
       if (child instanceof Node) element.appendChild(child);
-      else if (child != null) element.appendChild(document.createTextNode(String(child)));
+      else if (child != null && typeof child !== "boolean") element.appendChild(document.createTextNode(String(child)));
     }
   }
   return element;

@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m \n$ROOT/krate.config.ts:3:3: syntax error in config: Expected \"}\" but found \"pagesDir\"\n  pagesDir: \"pages\",\n  ^\n  hint: check krate.config.ts near this position for a missing comma, bracket, quote or stray text\n"
+}

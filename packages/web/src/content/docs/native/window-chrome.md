@@ -259,14 +259,10 @@ one. `krate native build` derives them from the ids your code reaches
 
 ## Testing
 
-`go test ./platform/caps` covers the hit test, colors, tables, command-line
-quoting and validation; `go test ./internal/chrome` runs the page script's CSS
-parser in QuickJS and the endpoint. The Linux GUI tests in
-`platform/linux/gui_chrome_test.go` press the mouse with XTEST on a real window
-manager and check that a drag moves the window, a double press maximizes it and an
-edge resize grows it. The macOS and Windows GUI tests read the AppKit and Win32
-state back (style masks, button frames, `NSVisualEffectView` material, document
-state, `WM_NCHITTEST` results, the DWM backdrop type, the WebView2 background
-color, jump list and thumbnail button calls) and run in the CI native job.
+Unit tests cover the hit test, colors, tables, command-line quoting, validation,
+the CSS parser of the page script and the endpoint. On Linux, tests press the
+mouse on a real window manager and check that a drag moves the window, a double
+press maximizes it and an edge resize grows it. The macOS and Windows tests read
+the state of the windows back and run in CI.
 `examples/native-chrome` is a frameless app that the end-to-end test drives
 through the real shell.

@@ -1,11 +1,12 @@
 import './hover-card.css';
-import { createContext, onMount, Slot } from '@krate/runtime';
+import { useId } from 'react';
+import { createContext, Slot } from '@krate/runtime';
 
 const HoverCardCtx = createContext<string>('');
 
 export interface HoverCardProps {
   children?: any;
-  /** Optional id for the content. Without it the trigger is linked to the content when the page loads. */
+  /** Optional id for the content. Defaults to a per-instance id shared by the trigger and content. */
   id?: string;
   class?: string;
   /** Alias of `class`. */
@@ -27,19 +28,8 @@ export interface HoverCardProps {
  * To attach the card to a real link, use `<HoverCard.Trigger asChild>` around it.
  */
 export function HoverCard(props: HoverCardProps) {
-  var root: HTMLElement | null = null;
-  var given = props.id || "";
-
-  // Without an explicit `id`, link the trigger to the content on mount: the
-  // ids must be unique per instance and are not known when the page is built.
-  onMount(function () {
-    if (!root) return;
-    var trigger = root.querySelector(".krate-hover-card-trigger") as HTMLElement | null;
-    var content = root.querySelector(".krate-hover-card-content") as HTMLElement | null;
-    if (!trigger || !content) return;
-    if (!content.id) content.id = "krate-hover-card-" + Math.random().toString(36).slice(2, 8);
-    trigger.setAttribute("aria-describedby", content.id);
-  });
+  const generated = useId();
+  const given = props.id || "krate-hover-card-" + generated;
 
   function onEnter(e: Event) {
     var root = e.currentTarget as HTMLElement;
@@ -72,7 +62,6 @@ export function HoverCard(props: HoverCardProps) {
     <HoverCardCtx.Provider value={given}>
       <span
         class={"krate-hover-card" + (props.class ? " " + props.class : "") + (props.className ? " " + props.className : "")}
-        ref={function (el: Element) { root = el as HTMLElement; }}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onKeyDown={onKeyDown}

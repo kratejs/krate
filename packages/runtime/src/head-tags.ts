@@ -241,6 +241,8 @@ export function headKey(el: HeadElement): string {
   if (el.name === "link") {
     const rel = (a.get("rel") || "").toLowerCase().split(/\s+/);
     if (rel.includes("canonical")) return "link:canonical";
+    // The build preloads the fonts of the page's stylesheets.
+    if (rel.includes("preload") && a.get("as") === "font") return "link:font:" + (a.get("href") || "");
     return "";
   }
   if (el.name === "base") return "base";

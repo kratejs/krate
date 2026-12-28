@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createNodeStaticLayer, nodeRequestListener } from "./node-server.js";
+import { createNodeStaticLayer, listenHost, listenPort, nodeRequestListener } from "./node-server.js";
 import type { KrateHandler } from "./server-handler.js";
 
 let tmp: string;
@@ -46,6 +46,16 @@ afterAll(() => {
 function req(url: string, init: RequestInit = {}): Request {
   return new Request("http://localhost" + url, init);
 }
+
+describe("listenPort", () => {
+  it("takes PORT, 0 for any free port, else the configured one", () => {
+    expect(listenPort({ PORT: "8080" }, 4000)).toBe(8080);
+    expect(listenPort({ PORT: "0" }, 4000)).toBe(0);
+    expect(listenPort({ PORT: "" }, 4000)).toBe(4000);
+    expect(listenPort({ PORT: "x" })).toBe(3000);
+    expect(listenPort({})).toBe(3000);
+  });
+});
 
 describe("createNodeStaticLayer", () => {
   const layer = () => createNodeStaticLayer(dist);
@@ -168,5 +178,14 @@ describe("requestFromNode", () => {
       expect(r.headers["content-encoding"]).toBe("br");
       expect(zlib.brotliDecompressSync(r.body).toString("utf8")).toBe(body);
     });
+  });
+});
+
+describe("listenHost", () => {
+  it("does not take a container's own name for a choice", () => {
+    expect(listenHost({}, "box")).toBe("0.0.0.0");
+    expect(listenHost({ HOSTNAME: "box" }, "box")).toBe("0.0.0.0");
+    expect(listenHost({ HOSTNAME: "127.0.0.1" }, "box")).toBe("127.0.0.1");
+    expect(listenHost({ HOST: "::1", HOSTNAME: "box" }, "box")).toBe("::1");
   });
 });
