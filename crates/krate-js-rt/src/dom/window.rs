@@ -590,7 +590,10 @@ pub(crate) fn install<'g>(cx: Cx<'g>) {
     for (n, v) in [
         ("userAgent", ""),
         ("language", "en-US"),
-        ("platform", "Linux x86_64"),
+        #[cfg(feature = "doc")]
+        ("platform", krate_doc::navigator_platform()),
+        #[cfg(not(feature = "doc"))]
+        ("platform", if cfg!(windows) { "Win32" } else { "Linux x86_64" }),
     ] {
         cx.define(navigator, cx.atom(n), cx.str(v), 7);
     }

@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmDefWindowProc, DwmEnableBlurBehindWindow, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC, HDC,
-    HGDIOBJ, PAINTSTRUCT, ReleaseDC, ScreenToClient,
+    BeginPaint, ClientToScreen, CreateRectRgn, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    GetDC, HDC, HGDIOBJ, PAINTSTRUCT, ReleaseDC, ScreenToClient,
 };
 use windows::Win32::System::SystemServices::{
     APPCOMMAND_BROWSER_BACKWARD, APPCOMMAND_BROWSER_FORWARD,
@@ -42,7 +42,7 @@ use super::ime::Composing;
 use super::keyboard::{Keyboard, mods};
 use super::math::{Next, Turn, Wheel, cover, grown, next_paint, point};
 use super::{drops, math, touch};
-use crate::blit::Painter;
+use crate::blit::{DrawStats, Painter};
 
 const BACK: u32 = APPCOMMAND_BROWSER_BACKWARD.0;
 const FORWARD: u32 = APPCOMMAND_BROWSER_FORWARD.0;
@@ -60,6 +60,7 @@ pub struct WinWindow {
     /// Its size changed: the picture has to be there before the frame is.
     urgent: Cell<bool>,
     /// The window does not show what was drawn last.
+    blur_enabled: Cell<bool>,
     lost: Cell<bool>,
     painted: Cell<Option<(Instant, u64)>>,
     /// The content it was opened for, until it is shown.
@@ -211,6 +212,7 @@ impl WinWindow {
             painter: RefCell::default(),
             redraw: Cell::new(true),
             urgent: Cell::new(false),
+            blur_enabled: Cell::new(false),
             lost: Cell::new(true),
             painted: Cell::default(),
             wanted: Cell::new(Some((spec.width, spec.height))),
@@ -315,14 +317,20 @@ impl WinWindow {
         // SAFETY: called for WM_PAINT.
         let dc = unsafe { BeginPaint(self.w.0, &raw mut ps) };
         #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
-        if self.gpui.is_some() {
-            // DirectComposition keeps the front buffer. Only acknowledge damage
-            // here, as this can run during a swap-chain resize.
+        if let Some(gpui) = &self.gpui {
+            // DirectComposition keeps the front buffer. Acknowledge damage
+            // without forcing a full re-upload when this size is already shown.
             // SAFETY: paired with BeginPaint above.
             let _ = unsafe { EndPaint(self.w.0, &raw const ps) };
-            self.lost.set(true);
-            self.redraw.set(true);
-            self.hub.nudge();
+            let size = (client.width.unsigned_abs(), client.height.unsigned_abs());
+            let kept = gpui
+                .try_borrow()
+                .is_ok_and(|picture| picture.has_presented(size) && !self.lost.get());
+            if !kept {
+                self.lost.set(true);
+                self.redraw.set(true);
+                self.hub.nudge();
+            }
             return;
         }
         let r = ps.rcPaint;
@@ -353,6 +361,9 @@ impl WinWindow {
         let client = self.w.client();
         let size = (client.width, client.height);
         let old = self.size.replace(size);
+        if old.0 == 0 || old.1 == 0 {
+            self.lost.set(true);
+        }
         let new = grown(old, size);
         if !new.is_empty() && self.canvas.borrow().is_some() {
             // Until the page is laid out the new parts look like its edge.
@@ -752,13 +763,37 @@ impl WinWindow {
         #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
         if let Some(gpui) = &self.gpui {
             let mut picture = gpui.borrow_mut();
-            let other = picture.resize((width, height))?;
+            if picture.is_rested()
+                && !self.lost.get()
+                && self.painter.borrow().is_same(scene, (width, height))
+            {
+                return Ok(());
+            }
+            let other = picture.prepare((width, height))?;
             let lost = self.lost.replace(false) || other;
-            let damage = self.paint(scene, &mut picture.pixels, (width, height), lost);
+            let (damage, draw_stats) =
+                self.paint(scene, &mut picture.pixels, (width, height), lost);
             if !damage.is_empty() {
                 let start = self.trace.then(Instant::now);
-                picture.present(&damage, scene.clear)?;
-                self.presented("gpui", start);
+                let present_stats = picture.present(&damage, scene.clear, self.trace)?;
+                if let Some(start) = start {
+                    eprintln!(
+                        "krate: presented window=gpui submit_us={} upload_us={} draw_us={} page_us={} blit_us={} rasters={} patches={} tiles_uploaded={} tiles_total={} upload_bytes={} damage_rects={} damage_px={} lost={}",
+                        start.elapsed().as_micros(),
+                        present_stats.upload_us,
+                        present_stats.draw_us,
+                        draw_stats.page_us,
+                        draw_stats.blit_us,
+                        draw_stats.rasters,
+                        draw_stats.patches,
+                        present_stats.tiles_uploaded,
+                        present_stats.tiles_total,
+                        present_stats.upload_bytes,
+                        damage.len(),
+                        math::damage_pixels(&damage),
+                        u8::from(lost),
+                    );
+                }
             }
             return Ok(());
         }
@@ -769,7 +804,7 @@ impl WinWindow {
         };
         let other = canvas.resize((width, height))?;
         let lost = self.lost.replace(false) || other;
-        let damage = self.paint(scene, canvas.pixels(), (width, height), lost);
+        let (damage, draw_stats) = self.paint(scene, canvas.pixels(), (width, height), lost);
         if damage.is_empty() {
             return Ok(());
         }
@@ -785,22 +820,35 @@ impl WinWindow {
             canvas.show(dc, &damage);
             ReleaseDC(Some(self.w.0), dc);
         }
-        self.presented("cpu", start);
+        if let Some(start) = start {
+            eprintln!(
+                "krate: presented window=cpu submit_us={} page_us={} blit_us={} rasters={} patches={} damage_rects={} damage_px={} lost={}",
+                start.elapsed().as_micros(),
+                draw_stats.page_us,
+                draw_stats.blit_us,
+                draw_stats.rasters,
+                draw_stats.patches,
+                damage.len(),
+                math::damage_pixels(&damage),
+                u8::from(lost),
+            );
+        }
         Ok(())
     }
 
-    fn presented(&self, backend: &str, start: Option<Instant>) {
-        if let Some(start) = start {
-            eprintln!(
-                "krate: presented window={backend} submit_us={}",
-                start.elapsed().as_micros()
-            );
-        }
-    }
-
-    fn paint(&self, scene: &Scene, pixels: &mut [u32], size: (u32, u32), lost: bool) -> Vec<Rect> {
-        let damage = self.painter.borrow_mut().draw(scene, pixels, size, lost);
+    fn paint(
+        &self,
+        scene: &Scene,
+        pixels: &mut [u32],
+        size: (u32, u32),
+        lost: bool,
+    ) -> (Vec<Rect>, DrawStats) {
+        let (damage, mut stats) = self
+            .painter
+            .borrow_mut()
+            .draw_traced(scene, pixels, size, lost, self.trace);
         if !damage.is_empty() {
+            let cover_start = self.trace.then(Instant::now);
             let (rows, hole) = self.frame_inside();
             if rows > 0 {
                 let (width, height) = size;
@@ -808,8 +856,11 @@ impl WinWindow {
                 let hole = hole.map(|h| math::cut(h, whole));
                 cover(pixels, width.cast_signed(), &damage, rows, hole);
             }
+            if let Some(start) = cover_start {
+                stats.blit_us += start.elapsed().as_micros();
+            }
         }
-        damage
+        (damage, stats)
     }
 }
 
@@ -834,19 +885,33 @@ impl WinWindow {
     /// Lets what is behind the window show where its pixels are not opaque. A
     /// backdrop does that itself. The empty region blurs nothing.
     fn see_through(&self, on: bool) {
+        // Opaque windows start with blur disabled. Only undo a successful enable.
+        if on == self.blur_enabled.get() {
+            return;
+        }
         // SAFETY: the region is this function's own; the window copies it.
         unsafe {
-            let region = CreateRectRgn(0, 0, -1, -1);
-            let how = DWM_BLURBEHIND {
-                dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+            let mut how = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE,
                 fEnable: on.into(),
-                hRgnBlur: region,
-                fTransitionOnMaximized: false.into(),
+                ..Default::default()
             };
+            if on {
+                how.hRgnBlur = CreateRectRgn(0, 0, -1, -1);
+                if how.hRgnBlur.0.is_null() {
+                    eprintln!("krate: could not allocate the window blur region");
+                    return;
+                }
+                how.dwFlags |= DWM_BB_BLURREGION;
+            }
             if let Err(e) = DwmEnableBlurBehindWindow(self.w.0, &raw const how) {
                 eprintln!("krate: a window does not show through: {e}");
+            } else {
+                self.blur_enabled.set(on);
             }
-            let _ = DeleteObject(HGDIOBJ(region.0));
+            if on {
+                let _ = DeleteObject(HGDIOBJ(how.hRgnBlur.0));
+            }
         }
     }
 
@@ -1008,6 +1073,10 @@ impl OsWindow for WinWindow {
 
     fn rest(&self) {
         self.painter.borrow_mut().rest();
+        #[cfg(all(feature = "gpui", target_arch = "x86_64"))]
+        if let Some(gpui) = &self.gpui {
+            gpui.borrow_mut().rest();
+        }
     }
 
     fn redraw(&self) {

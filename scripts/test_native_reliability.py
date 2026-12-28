@@ -29,6 +29,14 @@ class Processes(unittest.TestCase):
         self.assertEqual(runner.wait_idle(proc, 12), 12.000000001)
         self.assertEqual(sleep.call_count, 2)
 
+    def test_gpui_requires_matching_trace(self):
+        with tempfile.TemporaryDirectory() as root:
+            trace = Path(root) / 'run.stderr'
+            trace.write_text('krate-shell: renderer=native window=gpui\n')
+            runner.check_stderr(trace, 'gpui')
+            with self.assertRaises(RuntimeError):
+                runner.check_stderr(trace, 'cpu')
+
     def test_idle_rejects_an_early_exit(self):
         with self.assertRaisesRegex(RuntimeError, 'early exit 0'):
             runner.wait_idle(Mock(returncode=0), 12)

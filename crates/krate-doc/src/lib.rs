@@ -3,6 +3,35 @@
 //! through the Blitz crates. Scripts are not run here: a script engine
 //! (`krate-script`) attaches through `Doc::set_script_hook`.
 
+/// Browser-compatible platform tokens shared by the native script engines.
+pub fn navigator_platform() -> &'static str {
+    if cfg!(windows) {
+        "Win32"
+    } else if cfg!(target_os = "macos") {
+        "MacIntel"
+    } else if cfg!(target_arch = "aarch64") {
+        "Linux aarch64"
+    } else {
+        "Linux x86_64"
+    }
+}
+
+pub fn user_agent_platform() -> &'static str {
+    if cfg!(all(windows, target_arch = "aarch64")) {
+        "Windows NT 10.0; ARM64"
+    } else if cfg!(all(windows, target_pointer_width = "64")) {
+        "Windows NT 10.0; Win64; x64"
+    } else if cfg!(windows) {
+        "Windows NT 10.0"
+    } else if cfg!(target_os = "macos") {
+        "Macintosh; Intel Mac OS X 10_15_7"
+    } else if cfg!(target_arch = "aarch64") {
+        "X11; Linux aarch64"
+    } else {
+        "X11; Linux x86_64"
+    }
+}
+
 pub mod ax;
 mod boxes;
 mod caret;

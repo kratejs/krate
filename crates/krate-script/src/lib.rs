@@ -61,7 +61,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             user_agent: format!(
-                "Mozilla/5.0 (X11; Linux x86_64) KrateNative/{} QuickJS",
+                "Mozilla/5.0 ({}) KrateNative/{} QuickJS",
+                krate_doc::user_agent_platform(),
                 env!("CARGO_PKG_VERSION")
             ),
             virtual_time: None,

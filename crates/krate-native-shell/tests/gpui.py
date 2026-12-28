@@ -138,14 +138,26 @@ def capture(proc, hwnd, n, path):
           'could not get the client rectangle')
     bounds = (origin.x, origin.y, origin.x + rect.right, origin.y + rect.bottom)
 
+    previous = None
+
     def frame():
+        nonlocal previous
+        # Sample across compositor frames, including when 100% zoom is a no-op.
+        check(ct.windll.dwmapi.DwmFlush() == 0, 'DWM did not flush')
         image = ImageGrab.grab(bbox=bounds).convert('RGB')
         if image.getpixel((3, 3)) != (41 * n, 15, 171):
+            previous = None
             return None
         # Require both the light blue note panel and ink from the heading.
         colors = image.getcolors(maxcolors=rect.right * rect.bottom)
         counts = {color: count for count, color in colors}
         if counts.get((241, 247, 250), 0) < 1000 or counts.get((21, 49, 70), 0) < 20:
+            previous = None
+            return None
+        # At 100% the first key can coincide with initial layout and font loading.
+        # The marker alone only proves that the key handler ran.
+        last, previous = previous, image
+        if last is None or ImageChops.difference(last, image).getbbox():
             return None
         image.save(path)
         return image
@@ -261,9 +273,31 @@ def run(exe, backend, home, env, phase, row):
 
 
 def difference(a, b):
+    check(a.size == b.size, f'frame sizes differ: {a.size} and {b.size}')
     diff = ImageChops.difference(a, b)
-    changed = sum(count for count, color in diff.getcolors(diff.width * diff.height) if color != (0, 0, 0))
-    return dict(changed_pixels=changed, mean_absolute_rgb=ImageStat.Stat(diff).mean)
+    red, green, blue = diff.split()
+    peak = ImageChops.lighter(red, ImageChops.lighter(green, blue))
+    histogram = peak.histogram()
+    changed = sum(histogram[1:])
+    return dict(changed_pixels=changed, mean_absolute_rgb=ImageStat.Stat(diff).mean,
+                bounds=peak.getbbox(), max_channel_delta=peak.getextrema()[1],
+                pixels_over_8=sum(histogram[9:]), pixels_over_32=sum(histogram[33:]),
+                large_delta_share=sum(histogram[33:]) / (a.width * a.height))
+
+
+def check_chromium(metrics):
+    # Allow text antialiasing and native control differences. A shared layout
+    # regression must still fail even when both native backends agree.
+    cpu, gpu = metrics['cpu_chromium'], metrics['gpui_chromium']
+    # 520 x 320 at 96 DPI, Chromium 145. Allow roughly two percentage
+    # points and three channel levels above the observed per-zoom errors.
+    limits = {100: (.055, 7.5), 125: (.095, 12.5), 150: (.085, 12), 200: (.035, 5.5)}
+    share, mean = limits[metrics['simulated_page_zoom']]
+    for sample in (cpu, gpu):
+        check(sample['large_delta_share'] <= share and max(sample['mean_absolute_rgb']) <= mean,
+              f'large Chromium mismatch: {metrics}')
+    check(gpu['large_delta_share'] <= cpu['large_delta_share'] + .005,
+          f'GPUI exceeds CPU Chromium mismatch by over 0.5 percentage points: {metrics}')
 
 
 def compare(report):
@@ -285,9 +319,12 @@ def compare(report):
             chrome = Image.open(path).convert('RGB')
             metrics = dict(simulated_page_zoom=scale, gpui_cpu=difference(gpu, cpu),
                            gpui_chromium=difference(gpu, chrome), cpu_chromium=difference(cpu, chrome))
+            ImageChops.difference(gpu, cpu).save(OUT / f'gpui-cpu-diff-{scale}.png')
             print(metrics)
             report['comparisons'].append(metrics)
         browser.close()
+    for metrics in report['comparisons']:
+        check_chromium(metrics)
     check(all(max(m['gpui_cpu']['mean_absolute_rgb']) < 1 for m in report['comparisons']),
           'GPUI differs from CPU, inspect the captured frames')
 

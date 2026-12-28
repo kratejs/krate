@@ -28,6 +28,25 @@ pub fn run() {
         eprintln!("the Windows GUI test hangs");
         std::process::exit(3);
     });
+    if std::env::args().any(|arg| arg == "title-bar") {
+        stage::run(|line| {
+            let user = User(line);
+            let hwnd = user.opens();
+            user.draws_its_own_title_bar(hwnd);
+            let opaque = Look::default();
+            let clear = Look {
+                transparent: true,
+                ..Look::default()
+            };
+            user.on_window(move |w| {
+                w.set_look(&opaque, &clear)?;
+                w.set_look(&clear, &opaque)
+            })
+            .expect("toggle transparency");
+        });
+        println!("ok: title bar and transparency transitions");
+        return;
+    }
     stage::run(|line| User(line).plays());
     println!("ok: windows, input, surfaces, clipboard and drops on Windows");
 }

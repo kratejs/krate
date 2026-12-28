@@ -98,6 +98,67 @@ zero-length interval. A fresh [macOS 26 run](https://github.com/kratejs/krate/ac
 on the same release artifacts passed the stricter clock checks with
 19.680 ms input and 23.912 ms frame p95. Ten updates missed their slots.
 
+## Windows native desktop follow-up · 28 December 2026
+
+Local agent work on `781b236d6` added WebView benchmark support, backend
+checks for GPUI reliability runs and target-specific native user agents.
+Opaque windows skip redundant DWM blur calls. The platform GUI harness
+accepts Cargo capture and thread flags. The Windows note comparison now
+requires two matching captures and saves a CPU/GPUI difference image.
+At 100%, 125%, 150% and 200% zoom the Chromium gates allow 5.5%, 9.5%,
+8.5% and 3.5% of pixels respectively above 32 in any channel. The
+corresponding mean error limits are 7.5, 12.5, 12 and 5.5 per channel.
+GPUI may exceed CPU by at most 0.5 percentage points.
+
+Local checks passed 13 reliability tests, 29 benchmark tests and 8 Node
+tests. The Windows platform page scenario passed with both
+`--test-threads=1` and `--nocapture`. A live WebView2 round completed
+after handling delayed browser profile unlocks on Windows.
+
+The original 520 x 320 note captures had 8,670 different pixels at 100%
+zoom. None differed by more than 32 in any channel. Capturing consecutive
+matching frames with the same binaries left 8 differences in the bottom
+right 4 x 4 pixels. The other zooms still matched exactly. This implicates
+desktop capture timing but does not establish a GPU raster defect. Original
+Chromium comparisons peaked at 7.28% above 32 and 9.08 channel mean error.
+
+In the qualification logs the two DWM errors occurred during opaque
+title-bar changes. Original click medians were 0.919 ms (CPU) and 1.569 ms
+(GPUI), with 0.088 and 0.554 ms spent presenting. Dialog medians were
+1.153 and 2.635 ms, including 0.205 and 1.515 ms presenting. A local
+diagnostic run of the original binaries under build load found 15/455 CPU
+and 19/445 GPUI intervals above 33 ms. Median summed phases on those
+ending frames were 1.55 and 3.41 ms. Do not attribute the whole delay to
+raster or upload. Use the display wait trace to investigate pacing.
+
+An optimized build and 52 krate-soft unit tests passed. With
+`KRATE_NATIVE_GUI=1`, the focused `title-bar` test on CPU and GPUI
+switched title bars and toggled blur without either DWM warning. This
+checks the calls, not per-pixel transparency on other hardware.
+
+Eight alternating launches of one work fixture (old/new/new/old, twice)
+reduced the median GPUI working set after six seconds from 92.38 to
+88.51 MiB. The candidate frees idle CPU pixels, packing scratch, scene
+and atlas entries. The first two-round run was noisier (99.30 and
+88.42 MiB). Its GPUI click and dialog medians were 1.364 and 2.503 ms.
+The input trace uploaded a median 2 of 20 tiles. Scroll still uploaded
+all 20, with median packing and upload 1.436 ms and draw 0.260 ms.
+Traces are diagnostic and the runs overlapped other builds. The two
+untraced rounds still had 34/892 GPUI and 33/902 CPU intervals over
+33 ms. This is an open pacing issue, with no demonstrated reduction.
+In separate instrumented scroll runs, 16/456 GPUI and 20/442 CPU
+intervals exceeded 33 ms. Neither logged a DwmFlush call over 16 ms.
+The maximum GPUI submission was 7.34 ms. The gap remains unattributed.
+
+The final optimized shell on Intel UHD Graphics passed the note
+save/reopen, accessibility and Chromium checks. CPU and GPUI had zero
+different pixels at all four zooms with the compositor flush and stable
+capture check. Both reported Windows NT 10.0, Win64 and x64. A one-cycle
+GPUI reliability smoke and final reopen passed. This is not a two-hour
+qualification. The CLI and stripped control were from the original
+qualification at the same commit. Local edits were in the tested shell,
+SDK checkout and harnesses.
+
 ## Native desktop two-hour runs Â· 27 December 2026
 
 The [Windows](https://github.com/kratejs/krate/actions/runs/52145180313),

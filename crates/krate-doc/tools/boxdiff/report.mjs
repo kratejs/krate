@@ -1,36 +1,40 @@
 // Aggregates the result.json files of a run into Markdown and summary.json.
 //
-//   node report.mjs <run dir> [--viewport 1280x800] > report.md
+//   node report.mjs <run dir> [--viewport 1280x800] [--preset site|strict-component|exact]
+//     [--thresholds file.json] [--baseline <dir>] [--enforce] > report.md
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROPS } from './props.mjs';
+import { evaluateRun, extractThresholdOptions, formatMarkdown, loadThresholds, readRunDir } from './thresholds.mjs';
 
 const args = process.argv.slice(2);
 const runDir = args[0];
-const vpIndex = args.indexOf('--viewport');
-const onlyViewport = vpIndex !== -1 ? args[vpIndex + 1] : null;
-if (!runDir) {
-  console.error('usage: report.mjs <run dir> [--viewport WxH]');
+const flagValue = (name) => {
+  const i = args.indexOf(name);
+  return i !== -1 ? args[i + 1] : undefined;
+};
+const onlyViewport = flagValue('--viewport') || null;
+const enforce = args.includes('--enforce');
+if (!runDir || runDir.startsWith('--')) {
+  console.error('usage: report.mjs <run dir> [--viewport WxH] [--preset site|strict-component|exact] [--thresholds file.json] [--baseline <dir>] [--enforce]');
   process.exit(2);
 }
 
-const results = [];
-const failed = [];
-for (const set of fs.readdirSync(runDir).sort()) {
-  const setDir = path.join(runDir, set);
-  if (!fs.statSync(setDir).isDirectory()) continue;
-  for (const page of fs.readdirSync(setDir).sort()) {
-    const file = path.join(setDir, page, 'result.json');
-    if (!fs.existsSync(file)) continue;
-    const r = JSON.parse(fs.readFileSync(file, 'utf8'));
-    r.dir = `${set}/${page}`;
-    r.vp = r.viewport && r.viewport.width ? `${r.viewport.width}x${r.viewport.height}` : r.viewport;
-    if (onlyViewport && r.vp !== onlyViewport) continue;
-    if (r.scale && r.scale !== 1) r.vp += ` @ ${r.scale}x`;
-    if (r.error) failed.push(r);
-    else results.push(r);
-  }
-}
+const thresholdSpec = extractThresholdOptions({
+  preset: flagValue('--preset'),
+  thresholds: flagValue('--thresholds'),
+  baseline: flagValue('--baseline'),
+  tolerance: flagValue('--tolerance'),
+  'max-pixel-share': flagValue('--max-pixel-share'),
+  'max-differing-pixels': flagValue('--max-differing-pixels'),
+  'min-abs-1px': flagValue('--min-abs-1px'),
+  'min-local-1px': flagValue('--min-local-1px'),
+  'max-pixel-share-regression': flagValue('--max-pixel-share-regression'),
+  'max-differing-pixels-regression': flagValue('--max-differing-pixels-regression'),
+});
+const thresholdConfig = thresholdSpec.enabled ? loadThresholds(thresholdSpec) : null;
+
+const { results, failed } = readRunDir(runDir, { viewport: onlyViewport });
 
 const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) : '-');
 const median = (xs) => {
@@ -249,5 +253,14 @@ if (treeBreaks.length) {
   for (const r of treeBreaks) out.push(`- ${r.set}: ${r.page} @${r.vp}: chromium ${r.elements.chromium} elements, krate-doc ${r.elements.krate}; first difference: chromium #${r.tree.breaks[0]?.chromium_index} \`${r.tree.breaks[0]?.chromium}\` vs krate-doc \`${r.tree.breaks[0]?.krate}\``);
   out.push('');
 }
+let evaluation = null;
+if (thresholdConfig) {
+  const baseline = thresholdSpec.baseline ? readRunDir(thresholdSpec.baseline, { viewport: onlyViewport }).results : null;
+  evaluation = evaluateRun(results, failed, thresholdConfig, baseline);
+  out.push(formatMarkdown(evaluation));
+}
 console.log(out.join('\n'));
-fs.writeFileSync(path.join(runDir, onlyViewport ? `summary-${onlyViewport}.json` : 'summary.json'), JSON.stringify({ totals: T, groups: ranked.slice(0, 200) }, null, 1));
+const summaryPayload = { totals: T, groups: ranked.slice(0, 200) };
+if (evaluation) summaryPayload.thresholds = evaluation;
+fs.writeFileSync(path.join(runDir, onlyViewport ? `summary-${onlyViewport}.json` : 'summary.json'), JSON.stringify(summaryPayload, null, 1));
+if (enforce && evaluation && !evaluation.pass) process.exitCode = 1;

@@ -17,19 +17,19 @@ use std::time::{Duration, Instant};
 use krate_native_platform::backend::win32::{Desk, Hears, wake};
 use krate_native_platform::{Event, WindowRef};
 use krate_native_renderer::window::{App, SurfaceEvent, WindowEvent};
-use windows::Win32::Foundation::{HANDLE, HWND, WAIT_FAILED};
+use windows::Win32::Foundation::{HANDLE, HWND, WAIT_FAILED, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
-    TIMER_ALL_ACCESS,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, KillTimer, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
     PeekMessageW, QS_ALLINPUT, SetTimer, TranslateMessage, WM_QUIT,
 };
 
-use super::math::Next;
+use super::math::{Next, clock_wait};
 use super::surface::Shown;
 use super::window::WinWindow;
 
@@ -80,16 +80,22 @@ fn next_job() -> Option<Job> {
 struct Clock {
     asked: Arc<(Mutex<bool>, Condvar)>,
     ticks: Arc<AtomicU64>,
+    period_us: Arc<AtomicU64>,
     started: Cell<bool>,
 }
 
 impl Clock {
-    fn new() -> Self {
+    fn new(period: Duration) -> Self {
         Self {
             asked: Arc::default(),
             ticks: Arc::default(),
+            period_us: Arc::new(AtomicU64::new(duration_us(period))),
             started: Cell::new(false),
         }
+    }
+
+    fn set_period(&self, period: Duration) {
+        self.period_us.store(duration_us(period), Ordering::Relaxed);
     }
 
     fn ticks(&self) -> u64 {
@@ -106,8 +112,15 @@ impl Clock {
     }
 
     fn start(&self) {
-        let (asked, ticks) = (self.asked.clone(), self.ticks.clone());
+        let (asked, ticks, period_us) = (
+            self.asked.clone(),
+            self.ticks.clone(),
+            self.period_us.clone(),
+        );
         let run = move || {
+            let timer = exact_timer();
+            let trace = std::env::var_os("KRATE_PRESENT_TRACE").as_deref() == Some("1".as_ref());
+            let mut last_tick: Option<Instant> = None;
             loop {
                 let guard = asked.0.lock().unwrap_or_else(PoisonError::into_inner);
                 let guard = asked.1.wait_while(guard, |asked| !*asked);
@@ -115,11 +128,17 @@ impl Clock {
                 let start = Instant::now();
                 // SAFETY: waits until the desktop was put together once more.
                 let done = unsafe { DwmFlush() };
-                // Without a display it does not wait.
-                let took = start.elapsed();
-                if done.is_err() || took < Duration::from_micros(200) {
-                    std::thread::sleep(FRAME.saturating_sub(took));
+                let now = Instant::now();
+                let took = now.saturating_duration_since(start);
+                if trace && took > Duration::from_millis(16) {
+                    eprintln!("krate: display wait_us={}", took.as_micros());
                 }
+                let since = last_tick.map(|last| now.saturating_duration_since(last));
+                let period = Duration::from_micros(period_us.load(Ordering::Relaxed));
+                if let Some(wait) = clock_wait(done.is_ok(), took, since, period) {
+                    sleep_exact(timer, wait);
+                }
+                last_tick = Some(Instant::now());
                 ticks.fetch_add(1, Ordering::AcqRel);
                 wake_up();
             }
@@ -129,6 +148,30 @@ impl Clock {
             eprintln!("krate: no thread for the pictures of the display: {e}");
         }
     }
+}
+
+fn duration_us(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros())
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
+/// Sleeps with a high-resolution waitable timer when available, avoiding the
+/// 15.625 ms Windows scheduler tick quantization of `std::thread::sleep`.
+fn sleep_exact(timer: Option<HANDLE>, wait: Duration) {
+    if let Some(timer) = timer {
+        // In steps of 100 nanoseconds; negative values count from now.
+        let steps = wait.as_nanos().div_ceil(100).max(1);
+        if let Ok(due) = i64::try_from(steps).map(|n| -n)
+            // SAFETY: the timer belongs to this thread and stays open for its lifetime.
+            && unsafe { SetWaitableTimer(timer, &raw const due, 0, None, None, false).is_ok() }
+            // SAFETY: waiting on the same thread-owned waitable timer handle.
+            && unsafe { WaitForSingleObject(timer, INFINITE) } == WAIT_OBJECT_0
+        {
+            return;
+        }
+    }
+    std::thread::sleep(wait);
 }
 
 /// A timer that is exact to about half a millisecond. The limit of a wait ends
@@ -219,7 +262,9 @@ impl Hears for Ears {
     fn event(&self, event: Event) {
         with(|hub| {
             if matches!(event, Event::DisplaysChanged) {
-                hub.frame.set(frame());
+                let period = frame();
+                hub.frame.set(period);
+                hub.clock.set_period(period);
             }
             hub.told.borrow_mut().push_back(Told::System(event));
             hub.nudge();
@@ -237,6 +282,7 @@ unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
 
 impl Hub {
     pub fn new() -> Rc<Self> {
+        let period = frame();
         let hub = Rc::new(Self {
             desk: OnceCell::new(),
             app: RefCell::default(),
@@ -248,9 +294,9 @@ impl Hub {
             windows: RefCell::default(),
             surfaces: RefCell::default(),
             grab: Cell::default(),
-            clock: Clock::new(),
+            clock: Clock::new(period),
             exact: exact_timer(),
-            frame: Cell::new(frame()),
+            frame: Cell::new(period),
             next: Cell::default(),
             ended: Cell::new(false),
             failure: Cell::default(),
@@ -403,7 +449,8 @@ impl Hub {
                 app.window(id, WindowEvent::Paint);
             }
             match window.wants_paint(self.frame.get(), self.clock.ticks()) {
-                Some(Next::Now | Next::Frame) => self.clock.ask(),
+                Some(Next::Now) => next = Some(Instant::now()),
+                Some(Next::Frame) => self.clock.ask(),
                 Some(Next::At(at)) => next = Some(next.map_or(at, |n| n.min(at))),
                 None => {}
             }
@@ -440,6 +487,9 @@ impl Hub {
     /// Sleeps until a message comes or the time is over.
     fn sleep(&self, until: Option<Instant>) {
         let left = until.map(|at| at.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return;
+        }
         let timer = self.exact.filter(|timer| {
             // In steps of 100 nanoseconds; what is negative counts from now.
             let steps = left.map(|left| left.as_nanos().div_ceil(100).max(1));

@@ -1383,7 +1383,8 @@ impl Host for Bridge {
     }
     fn user_agent(&self) -> String {
         format!(
-            "Mozilla/5.0 (X11; Linux x86_64) KrateNative/{}",
+            "Mozilla/5.0 ({}) KrateNative/{}",
+            krate_doc::user_agent_platform(),
             env!("CARGO_PKG_VERSION")
         )
     }
