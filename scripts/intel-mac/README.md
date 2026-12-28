@@ -18,6 +18,11 @@ Keep these private, including any downloaded release artifacts.
   `alpha-pin.json` and use `example-pin.json` as the format for `pin.json`.
   Take the four binary hashes from the independent paired build report. Never
   replace a pin with the digest of an unverified download.
+- For a local source comparison, keep the verified alpha pin. Build the CLI,
+  shells and SDK from the same clean commit. Pin the source SHA and hashes of
+  the original build outputs before copying them into a separate kit. Mark
+  its pin with `"source_build": true` and omit the release comparison ID.
+  The runner accepts this kit only for smoke tests and diagnostics.
 - Supply x64 Node 22 at `tools/node`, standalone Python 3.12 at
   `tools/python/bin/python3.12`, Pillow and NumPy under `tools/modules`, and
   Playwright with playwright-core under `node_modules`. Install its matching
@@ -39,7 +44,8 @@ Keep these private, including any downloaded release artifacts.
 Run `./Run\ Intel\ Tests.command --smoke` inside the kit. Omit the flag for
 three paired benchmarks, desktop and visual checks, memory-pressure trials
 and the two-hour reliability loop. Use `--diagnose` for keyboard and focused
-0/64 MiB scroll tests. The AppKit test shell exercises local events when
+0/64 MiB scroll tests. Both short modes include a no-burst control. Smoke
+runs add one 64 MiB trial and diagnostics add two. The AppKit test shell exercises local events when
 macOS denies key posting. The direct release check remains blocked.
 
 For remote use, place the kit in ~/KrateTests/kit and configure a verified SSH
@@ -55,5 +61,20 @@ completed run back with rsync. A disconnected monitor can reconnect with
 1 for failure, 2 for a blocked check and 130 for interruption.
 Inspect report.json, the raw timing samples, renders.csv and tiles.csv.
 A measured row records differences without declaring parity.
+
+`pressure.json` counts missed 60 Hz deadlines for the control and separately
+before, during and after the synchronous allocation loop. This describes when
+deadlines fell, without attributing a cause. The CPU speed limit comes from
+`pmset` before launch and after exit. A missing reading is null. The zero-skip
+requirement applies to all candidate trials through 64 MiB in short runs and
+128 MiB in full runs.
+
+`renders.csv` records script preloads blocked by JavaScript-disabled Chromium
+separately when the page declares them and the local files exist. Other failed
+requests fail the visual stage and appear in private `failed-requests.json`.
+The exact tile counts in the status page compare every RGBA channel at both
+scales. Run the browser regression with the kit's Node and Playwright setup
+using `node --test crates/krate-doc/tools/boxdiff/capture.test.mjs`.
+
 Use the [reporting guide](../../TESTING.md) to share a filtered summary on
 [#173](https://github.com/kratejs/krate/issues/173). Keep the raw run private.

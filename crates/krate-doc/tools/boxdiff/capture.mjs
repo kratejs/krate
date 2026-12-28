@@ -170,7 +170,11 @@ export async function capturePage(browser, origin, opts) {
   });
   const page = await context.newPage();
   const failed = [];
-  page.on('requestfailed', (r) => failed.push(r.url()));
+  const blockedScripts = [];
+  page.on('requestfailed', (r) => {
+    if (r.resourceType() === 'script' && r.failure()?.errorText === 'csp') blockedScripts.push(r.url());
+    else failed.push(r.url());
+  });
   page.on('response', (r) => {
     if (r.status() >= 400) failed.push(`${r.status()} ${r.url()}`);
   });
@@ -211,7 +215,16 @@ export async function capturePage(browser, origin, opts) {
   await cdp.send('CSS.enable');
   const resolved = await resolveFamilies(page, cdp, data.families);
   for (const el of data.elements) el.style['font-family'] = resolved[el.style['font-family-list']] ?? '';
+  // Chromium can block even a local script preload when scripting is disabled.
+  // Keep its URL for diagnostics. Missing files and other failures still count.
+  const preloads = blockedScripts.length ? await page.evaluate(() =>
+    Array.from(document.querySelectorAll('link[rel~="preload"][as="script"]'), link => link.href)) : [];
   await context.close();
+  const skipped = [];
+  for (const url of blockedScripts) {
+    if (isLocalScriptPreload(url, origin, opts.root, preloads)) skipped.push(url);
+    else failed.push(url);
+  }
   return {
     engine: 'chromium',
     version: browser.version(),
@@ -224,9 +237,23 @@ export async function capturePage(browser, origin, opts) {
     quirks: data.quirks,
     timing: { load_ms: Math.round(loadMs) },
     failed_requests: failed,
+    blocked_script_preloads: skipped,
     screenshot_error: screenshotError,
     elements: data.elements,
   };
+}
+
+function isLocalScriptPreload(url, origin, root, preloads) {
+  if (!root || !preloads.includes(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin !== origin) return false;
+    const base = path.resolve(root);
+    const file = path.join(base, decodeURIComponent(parsed.pathname));
+    return file.startsWith(base + path.sep) && fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export function parseScale(value = '1') {
@@ -271,6 +298,7 @@ async function main() {
   const browser = await launch();
   try {
     const result = await capturePage(browser, `http://127.0.0.1:${port}`, {
+      root: a.root,
       page: a.page,
       viewport: parseViewport(a.viewport || '1280x800'),
       scale: parseScale(a.scale),

@@ -15,6 +15,7 @@ work = kit / "tools"
 sys.path.insert(0, str(kit / "crates/krate-native-shell/tools/bench"))
 import desktop
 import paired
+from pressure_report import speed_limit
 
 
 class Usage(ctypes.Structure):
@@ -64,9 +65,21 @@ def observe(pid):
     )
 
 
+def cpu_speed_limit():
+    try:
+        output = subprocess.run(
+            ["/usr/bin/pmset", "-g", "therm"],
+            capture_output=True, text=True, timeout=3,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return speed_limit(output)
+
+
 def trial(tag, program, app, pressure):
     path = here / (tag + ".json")
     assert not path.exists()
+    before = cpu_speed_limit()
     with desktop.launch(program, app, "/list/", True) as (shell, x):
         x.update(tag=tag, pressure=pressure)
         pid = shell.proc.pid
@@ -116,6 +129,7 @@ def trial(tag, program, app, pressure):
             thread.join()
         x["activity"] = [first] + [json.loads(r) for r in more.splitlines()]
         x["time_ms_rss_B_footprint_B"] = samples + [memory(shell.proc)]
+    x["cpu_speed_limit"] = {"before": before, "after": cpu_speed_limit()}
     path.write_text(json.dumps(x, separators=(",", ":")) + "\n")
     print(
         tag,

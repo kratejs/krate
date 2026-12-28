@@ -18,6 +18,7 @@ import traceback
 import uuid
 from pathlib import Path
 
+from pressure_report import phases
 from status import Progress, save
 
 K = Path(__file__).resolve().parent
@@ -60,6 +61,8 @@ try:
 except BlockingIOError:
     sys.exit("Another run is in progress.")
 smoke = args.smoke or args.diagnose
+if pin.get("source_build") and not smoke:
+    ap.error("Use --smoke or --diagnose with a locally built candidate")
 out = K.parent / "Results" / args.run_id
 out.mkdir(parents=True)
 print(out, flush=True)
@@ -312,7 +315,7 @@ def pressure():
     p = out / "pressure"
     p.mkdir()
     tags = (
-        ["candidate-64-1"]
+        ["candidate-0-1", "candidate-64-1"]
         if smoke
         else [
             "alpha-0-1",
@@ -360,27 +363,31 @@ def pressure():
                 "foreground": visible,
                 "max_ms": max(d["frame_intervals_ms"]),
                 "skipped": d["skipped_slots"],
+                "missed_deadlines": phases(d),
+                "cpu_speed_limit": d["cpu_speed_limit"],
                 "peak_rss": max(r[1] for r in d["time_ms_rss_B_footprint_B"]),
             }
         )
     record("pressure.json", rows)
     if not all(r["foreground"] for r in rows):
         raise Blocked("Focus or visibility lost · timings retained for diagnosis")
-    misses = sum(
-        r["skipped"]
-        for r in rows
+    checked = [
+        r for r in rows
         if r["tag"].startswith("candidate-") and "-256-" not in r["tag"]
-    )
+    ]
+    misses = sum(r["skipped"] for r in checked)
+    counts = {
+        key: sum(r["missed_deadlines"].get(key, 0) for r in checked)
+        for key in ("control", "before", "during", "after")
+    }
+    step["missed_deadlines"] = counts
+    detail = " · ".join(f"{value} {key}" for key, value in counts.items())
+    limit = 64 if smoke else 128
     require(
         not misses,
-        f"{misses} candidate slots skipped "
-        + ("at 64 MiB" if smoke else "at ≤128 MiB"),
+        f"{misses} candidate skips through {limit} MiB · {detail}",
     )
-    return (
-        f"{len(rows)} trials · no candidate skips through "
-        + ("64" if smoke else "128")
-        + " MiB"
-    )
+    return f"{len(rows)} trials · no candidate skips through {limit} MiB"
 
 
 def strict():
@@ -443,6 +450,7 @@ ui = Progress(
     "Diagnostics" if args.diagnose else "Smoke test" if smoke else "Full suite",
     [n for n, _ in tasks],
     pin["sha"][:9]
+    + (" · local build" if pin.get("source_build") else "")
     + " · "
     + (
         "Short samples only. No performance verdict."

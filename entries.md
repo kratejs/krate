@@ -51,6 +51,25 @@ Preact island does not reach it at build time. The page links nine
 stylesheets (Next.js: two), more than the six connections a browser opens
 to a host: the last row is the same build with them joined by hand.
 
+## Intel Mac follow-up · 28 December 2026
+
+A private source build of `6436a0ec4` used the current desktop benchmarks.
+The smoke test now includes a no-burst control and reports each missed
+deadline relative to the synchronous allocation interval. The control
+missed 8 of 660 deadlines. The 64 MiB run missed 46 of 660, with 45
+before the burst, one during it and none afterward. Both windows stayed
+visible and foregrounded. The zero-skip check still fails. Profile ordinary
+scrolling separately from allocation stalls. Short runs cannot establish
+a performance change or replace the full stability test.
+
+All six exact Chromium fixtures passed and the negative control failed
+as expected. The mismatch counts on all 498 tile samples were unchanged
+from the earlier run. A disabled-script capture now distinguishes existing
+local script preloads blocked by Chromium from failed resource requests.
+The browser test retains missing scripts and stylesheets as failures.
+Threshold checks also inspect browser failures on cached comparisons.
+Direct key posting to the release binary remains blocked by macOS.
+
 ## Physical Intel smoke run · 28 December 2026
 
 The physical 60 Hz Intel iMac ran candidate `089f782e4` against alpha
@@ -61,7 +80,8 @@ Chromium comparisons passed. Of 249 CSS cases, 114 matched exactly at
 compared with zero for the idle control. All 12 Chromium and in-process
 AppKit keyboard scenarios passed. macOS blocked direct event delivery to
 the release shell. See [the runner](scripts/intel-mac/README.md) for the
-full protocol. The two-hour physical run remains open.
+full protocol. A later full run on this older candidate completed 60
+reopens and 1,200 view switches over two hours. The scroll check failed.
 
 ## Wrapped link hit testing · 28 December 2026
 

@@ -12,6 +12,7 @@ import {
   formatMarkdown,
   loadThresholds,
   PRESETS,
+  readResult,
   validateThresholds,
 } from './thresholds.mjs';
 
@@ -51,6 +52,7 @@ function makeResult(overrides = {}) {
     props: makeProps(),
     prop_compared: compared,
     groups: [],
+    chromium_failed_requests: 0,
     krate_missing: overrides.missing ?? [],
     krate_blocked: overrides.blocked ?? [],
     png_truncated: overrides.truncated ?? false,
@@ -111,11 +113,31 @@ test('strict-component passes within budget and fails on pixel, layout, dimensio
   assert.equal(tolEval.pass, false);
   assert.ok(tolEval.violations.some((v) => v.includes('pixdiff tolerance')));
 
+  const browserFailure = evaluatePage({ ...makeResult(), chromium_failed_requests: 1 }, cfg);
+  assert.equal(browserFailure.pass, false);
+  assert.ok(browserFailure.violations.some((v) => v.includes('chromium=1')));
+
   const missingAsset = makeResult({ missing: ['/img/a.png'], truncated: true });
   const assetEval = evaluatePage(missingAsset, cfg);
   assert.equal(assetEval.pass, false);
   assert.ok(assetEval.violations.some((v) => v.includes('truncated')));
   assert.ok(assetEval.violations.some((v) => v.includes('resource load failed')));
+});
+
+test('cached pages use the original capture and fail closed without resource evidence', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'boxdiff-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'result.json');
+  const result = makeResult();
+  delete result.chromium_failed_requests;
+  fs.writeFileSync(file, JSON.stringify(result));
+  const cfg = loadThresholds({ preset: 'strict-component' });
+  assert.equal(evaluatePage(readResult(file), cfg).pass, false);
+  const capture = path.join(dir, 'c.json');
+  fs.writeFileSync(capture, JSON.stringify({ failed_requests: ['404 missing.css'] }));
+  assert.equal(evaluatePage(readResult(file), cfg).pass, false);
+  fs.writeFileSync(capture, JSON.stringify({ failed_requests: [] }));
+  assert.equal(evaluatePage(readResult(file), cfg).pass, true);
 });
 
 test('per-page overrides tighten or relax individual routes without weakening defaults', () => {

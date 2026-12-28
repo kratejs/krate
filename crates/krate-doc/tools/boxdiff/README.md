@@ -102,9 +102,13 @@ done
 pixel, a different image size, an incomplete capture, a failed resource
 request or an empty selection. It implies `--png --force` and rejects
 `--reuse`. See `exact.reasons` in each successful capture's `result.json`.
-Use self-contained pages. Chromium can report cancelled script preloads
-when page scripts are disabled. This check is about pixel equality at the
-captured size. Run the box comparison as well to find offscreen shifts.
+Use self-contained pages. Chromium can block script preloads when scripts
+are disabled. The capture records a CSP-blocked script separately in
+`blocked_script_preloads` only if the page declares it as a preload and
+the same-origin file exists under the served root. Missing files, HTTP
+errors and other failed requests still fail resource checks. Thresholds
+read older browser evidence from the adjacent `c.json`. Recapture pages
+that lack this evidence. Run the box comparison to find offscreen shifts.
 
 For exploratory comparisons, `--png` counts pixels where any RGB channel
 differs by more than 16 (adjustable via `--tolerance N`). `--scheme light` is

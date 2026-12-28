@@ -16,6 +16,7 @@ for src in [
     for name in (
         "run.py",
         "pressure.py",
+        "pressure_report.py",
         "visuals.py",
         "status.py",
         "Run Intel Tests.command",

@@ -35,6 +35,7 @@ def run(cmd, out, V, T, D, smoke, step):
     cmd(T / "node", D / "fontprobe.mjs", "--out", fonts, "dist", "matrix", cwd=V)
     summary = []
     tile_rows = []
+    failed_requests = {}
     with tempfile.TemporaryDirectory(dir=out, prefix="captures-") as temp:
         p = Path(temp)
         for source, scheme, scale in [
@@ -111,6 +112,8 @@ def run(cmd, out, V, T, D, smoke, step):
                 }
 
             browser = json.loads((folder / "c.json").read_bytes())
+            if browser["failed_requests"]:
+                failed_requests[name] = browser["failed_requests"]
             summary.append(
                 dict(
                     group=group,
@@ -120,7 +123,8 @@ def run(cmd, out, V, T, D, smoke, step):
                     tree_same=r["tree"]["same"],
                     compared=r["compared"],
                     within_1=r["abs"]["1"],
-                    browser_request_failures=len(browser.get("failed_requests", [])),
+                    browser_request_failures=len(browser["failed_requests"]),
+                    blocked_script_preloads=len(browser.get("blocked_script_preloads", [])),
                     **metrics(delta),
                 )
             )
@@ -149,12 +153,25 @@ def run(cmd, out, V, T, D, smoke, step):
             dest.mkdir(parents=True)
             for file in ("c.png", "k.png", "result.json"):
                 shutil.copyfile(src / file, dest / file)
+    exact = {
+        scale: sum(r["scale"] == scale and r["unequal"] == 0 for r in tile_rows)
+        for scale in (1, 2)
+    }
     step["observations"] = {
+        "exact_tiles": exact,
         "views": len(views),
         "tile_samples": len(tile_rows),
         "unequal": sum(r["unequal"] for r in summary),
         "over16": sum(r["over16"] for r in summary),
         "tree_mismatches": sum(not r["tree_same"] for r in summary),
         "browser_request_failures": sum(r["browser_request_failures"] for r in summary),
+        "blocked_script_preloads": sum(r["blocked_script_preloads"] for r in summary),
     }
-    return f"{len(views)} views · 249 tiles at 1× and 2× · {sum(r['unequal'] > 0 for r in summary)}/{len(summary)} renders differ"
+    failures = step["observations"]["browser_request_failures"]
+    if failures:
+        (out / "failed-requests.json").write_text(json.dumps(failed_requests, indent=2))
+        raise ValueError(f"{failures} failed Chromium requests · inspect failed-requests.json")
+    return (
+        f"{len(views)} views · exact tiles {exact[1]}/249 at 1× and {exact[2]}/249 at 2× · "
+        f"{sum(r['unequal'] > 0 for r in summary)}/{len(summary)} renders differ"
+    )

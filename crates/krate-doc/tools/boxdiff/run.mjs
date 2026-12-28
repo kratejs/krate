@@ -18,7 +18,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { capturePage, launch, parseArgs, parseScale, parseScroll, parseViewport, serve } from './capture.mjs';
 import { comparePage } from './compare.mjs';
-import { evaluatePage, evaluateRun, extractThresholdOptions, formatMarkdown, loadThresholds, readRunDir } from './thresholds.mjs';
+import { evaluatePage, evaluateRun, extractThresholdOptions, formatMarkdown, loadThresholds, readResult, readRunDir } from './thresholds.mjs';
 
 const a = parseArgs(process.argv.slice(2));
 const scheme = a.scheme ?? 'light';
@@ -85,7 +85,7 @@ try {
     const resultFile = path.join(dir, 'result.json');
     if (fs.existsSync(resultFile) && !a.force) {
       if (thresholdConfig) {
-        const existing = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+        const existing = readResult(resultFile);
         existing.dir = dirKey;
         if (existing.error) failedResults.push(existing);
         else collected.push(existing);
@@ -132,7 +132,7 @@ try {
           timer = setTimeout(() => reject(new Error('capture timed out')), CAPTURE_LIMIT_MS);
         });
         try {
-          c = await Promise.race([capturePage(browser, origin, { scheme, scale, page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
+          c = await Promise.race([capturePage(browser, origin, { scheme, scale, root: j.root, page: j.page, viewport: parseViewport(j.viewport), png, scroll: parseScroll(j.scroll) }), limit]);
         } catch (e) {
           console.log(`${j.set} ${j.page} @${j.viewport}: ${e.message}${png ? ', retrying without a screenshot' : ''}`);
           await browser.close().catch(() => {});
@@ -164,6 +164,8 @@ try {
     r.timing = k.timing;
     r.krate_missing = k.missing;
     r.krate_blocked = k.blocked;
+    r.chromium_failed_requests = c.failed_requests.length;
+    r.chromium_blocked_script_preloads = c.blocked_script_preloads?.length ?? 0;
     r.png_truncated = k.png_truncated;
     if (c.screenshot_error) r.screenshot_error = c.screenshot_error;
     if (a.png && fs.existsSync(path.join(dir, 'c.png'))) {

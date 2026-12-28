@@ -302,6 +302,18 @@ export function loadThresholds({ preset, file, overrides = {} } = {}) {
   return validateThresholds(config);
 }
 
+// Older comparisons kept browser failures only in the adjacent capture.
+export function readResult(file) {
+  const result = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!result.error && result.chromium_failed_requests == null) {
+    const capture = path.join(path.dirname(file), 'c.json');
+    if (fs.existsSync(capture)) {
+      result.chromium_failed_requests = JSON.parse(fs.readFileSync(capture, 'utf8')).failed_requests?.length;
+    }
+  }
+  return result;
+}
+
 export function readRunDir(runDir, { viewport = null } = {}) {
   const results = [];
   const failed = [];
@@ -312,7 +324,7 @@ export function readRunDir(runDir, { viewport = null } = {}) {
     for (const page of fs.readdirSync(setDir).sort()) {
       const file = path.join(setDir, page, 'result.json');
       if (!fs.existsSync(file)) continue;
-      const r = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const r = readResult(file);
       r.dir = `${set}/${page}`;
       r.vp = r.viewport && r.viewport.width ? `${r.viewport.width}x${r.viewport.height}` : r.viewport;
       if (viewport && r.vp !== viewport) continue;
@@ -402,8 +414,12 @@ export function evaluatePage(result, config, baselineResult = null) {
   if (limits.requireCleanResources) {
     const missing = result.krate_missing?.length || 0;
     const blocked = result.krate_blocked?.length || 0;
-    if (missing || blocked) {
-      violations.push(`resource load failed (missing=${missing}, blocked=${blocked})`);
+    const chromium = result.chromium_failed_requests;
+    if (!Number.isSafeInteger(chromium) || chromium < 0) {
+      violations.push('missing Chromium resource evidence, recapture the page');
+    }
+    if (missing || blocked || chromium > 0) {
+      violations.push(`resource load failed (missing=${missing}, blocked=${blocked}, chromium=${chromium})`);
     }
   }
   if (limits.requireTreeSame && !treeSame) {
