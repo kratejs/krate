@@ -28,8 +28,9 @@ use crate::stylo_to_parley;
 // Krate patch: rebreak short paragraphs without reshaping. Keep the number
 // of lines, available space for alignment and the original CSS box width.
 // Leave forced breaks and float-shaped lines to the normal pass.
-fn wrap_paragraph(
-    layout: &mut parley::Layout<impl parley::style::Brush>,
+fn wrap_paragraph<B: parley::style::Brush>(
+    layout: &mut parley::Layout<B>,
+    joined: Option<&parley::Layout<B>>,
     text: &str,
     width: f32,
     style: style::values::computed::TextWrapStyle,
@@ -52,7 +53,7 @@ fn wrap_paragraph(
         return false;
     }
 
-    if !super::pretty::reflow(layout, text, width, style == Balance) {
+    if !super::pretty::reflow(layout, text, width, style == Balance, joined) {
         if style == Pretty { return false; }
 
         // Find the smallest measure that still fits. Cap the work even
@@ -192,7 +193,7 @@ fn reshape_at_break(
         if split.len() < 2 {
             return false;
         }
-        wrap_paragraph(&mut split, text, width, style);
+        wrap_paragraph(&mut split, Some(layout), text, width, style);
         let before = opportunities.len();
         opportunities.retain(|&at| split.lines().any(|l| l.text_range().start == at));
         if opportunities.len() == before {
@@ -1295,6 +1296,7 @@ impl LayoutPassState<'_> {
                 last_line_alignment,
             ) || wrap_paragraph(
                 &mut inline_layout.layout,
+                None,
                 &inline_layout.text,
                 max_advance,
                 s.get_inherited_text().text_wrap_style,
