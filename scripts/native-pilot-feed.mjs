@@ -55,6 +55,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
   mkdirSync(data, {recursive:true});
   const env = environment(home);
   const requests = [];
+  const otherRequests = [];
   const checks = [];
   let mode = 'interrupted';
   let manifest;
@@ -68,7 +69,7 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
     if (!binary || req.url !== new URL(JSON.parse(manifest).url).pathname) return res.writeHead(404).end();
     const range = req.headers.range || '';
     const start = Number(/^bytes=(\d+)-$/.exec(range)?.[1] || 0);
-    requests.push({ mode, start });
+    (mode === 'otherSigner' ? otherRequests : requests).push({ mode, start });
     if (mode === 'interrupted') {
       res.writeHead(200, {'Content-Length':binary.length});
       res.write(binary.subarray(0, 131072), () => res.destroy());
@@ -85,15 +86,15 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
   await once(transfer, 'listening');
   const origin = 'http://127.0.0.1:' + transfer.address().port;
   const opts = { cwd: installed, encoding:'utf8', timeout:120_000, env, stdio:'pipe' };
-  const release = (first) => {
+  const release = (first, signingKey = key, settings = template) => {
     rmSync(built, {recursive:true,force:true});
     // Only the older installer opts into a test feed override. The update
     // has the normal distributed manifest with no debug controls.
-    const configText = first ? template.replace("version: '1.1.0'", "version: '1.0.0', debug: true") : template;
+    const configText = first ? settings.replace("version: '1.1.0'", "version: '1.0.0', debug: true") : settings;
     writeFileSync(config, configText);
     execFileSync(cli, ['native','build','.', '--release','--renderer','native','--window','cpu','--shell',shell,
       '--package','--format',format,'--update-base-url',origin], {
-      ...opts, cwd:project, env:{...env,KRATE_UPDATER_PRIVATE_KEY_FILE:key},
+      ...opts, cwd:project, env:{...env,KRATE_UPDATER_PRIVATE_KEY_FILE:signingKey},
     });
     const file = readdirSync(built).find(f => f.endsWith('.' + format));
     assert.ok(file, 'missing release archive');
@@ -112,15 +113,34 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
     }
     assert.equal(version(), 'Pilot Note 1.0.0');
     const before = digest(program);
+    const latest = () => readFileSync(join(built, readdirSync(built).find(f => f.startsWith('latest-') && f.endsWith('.json'))), 'utf8');
+    // A complete archive signed by a different test identity must be rejected
+    // even though the package and its own feed agree.
+    const otherKey = join(fresh, 'second-throwaway.key');
+    const generated = execFileSync(cli, ['native', 'keygen', '--key-out', otherKey], opts);
+    const publicKey = /publicKey: "([^"]+)"/.exec(generated)?.[1];
+    assert.ok(publicKey);
+    const otherSettings = template.replace(/publicKey: '[^']+'/, `publicKey: '${publicKey}'`);
+    assert.notEqual(otherSettings, template);
+    const alternate = release(false, otherKey, otherSettings);
+    const otherManifest = latest();
+    const otherData = readFileSync(alternate);
+    const otherSigner = {archive: digest(alternate), requests: otherRequests};
     const update = release(false);
-    manifest = readFileSync(join(built, readdirSync(built).find(f => f.startsWith('latest-') && f.endsWith('.json'))), 'utf8');
-    const feed = JSON.parse(manifest);
+    const trustedManifest = latest();
+    const feed = JSON.parse(trustedManifest);
     assert.equal(feed.version,'1.1.0');
     assert.ok(feed.signature && !feed.critical && !feed.min_version);
     assert.equal(new URL(feed.url).origin,origin);
     assert.equal(decodeURIComponent(basename(new URL(feed.url).pathname)),basename(update));
-    binary = readFileSync(update);
-    const report = { format, previous:before, archive:digest(update), requests };
+    const trustedData = readFileSync(update);
+    const otherFeed = JSON.parse(otherManifest);
+    assert.equal(otherFeed.version, feed.version);
+    assert.equal(otherFeed.url, feed.url);
+    assert.ok(otherFeed.signature && otherFeed.signature !== feed.signature);
+    assert.equal(otherFeed.size, otherData.length);
+    const report = { format, previous:before, archive:digest(update), requests, otherSigner };
+    assert.notEqual(report.archive, otherSigner.archive);
     // Save in the installed old app before staging anything.
     await session(app, async url => {
       const page = await browser.newPage();
@@ -133,8 +153,10 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
       } finally { await page.close(); }
     });
     assert.equal(readFileSync(note, 'utf8'), saved);
-    for (const trial of ['halted', 'corrupt', 'interrupted', 'retry']) {
+    for (const trial of ['halted', 'otherSigner', 'corrupt', 'interrupted', 'retry']) {
       mode = trial;
+      manifest = mode === 'otherSigner' ? otherManifest : trustedManifest;
+      binary = mode === 'otherSigner' ? otherData : trustedData;
       await session(app, async url => {
         const {call, download} = await updater(url);
         if (mode === 'halted') {
@@ -162,6 +184,10 @@ export async function rehearse({project, fresh, cli, shell, template, key, sessi
         if (mode === 'retry') {
           assert.equal(result.end,true);
           await call('apply');
+        } else if (mode === 'otherSigner') {
+          assert.deepEqual(otherRequests, [{mode, start:0}]);
+          assert.equal(result.err?.code, 'bad_signature');
+          otherSigner.rejection = result.err.code;
         } else {
           assert.ok(result.err, 'the failed download completed');
           report[mode] = result.err.code;
