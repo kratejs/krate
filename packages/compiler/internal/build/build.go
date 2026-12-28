@@ -1628,17 +1628,16 @@ func (b *Builder) BuildAll() error {
 	}
 	if len(staticParamPages) > 0 {
 		printf("  %s*%s Building %d statically generated pages from generateStaticParams\n", cCyan, cReset, len(staticParamPages))
-		for _, spp := range staticParamPages {
-			result, _, err := b.buildStaticParamsPage(spp)
+		b.buildStaticParamsPages(staticParamPages, func(spp staticParamsPage, result *PageResult, err error) {
 			if err != nil {
 				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, err))
 				if !repeatedFailures.first(err.Error(), spp.OutPath) {
-					continue
+					return
 				}
 				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, err)
 				fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, msg)
 				failureMessages = append(failureMessages, "  "+msg)
-				continue
+				return
 			}
 			results = append(results, result)
 			// Run AfterPage plugins for the generated page
@@ -1659,7 +1658,7 @@ func (b *Builder) BuildAll() error {
 			}
 			result.HTML = afterPageCtx.HTML
 			result.HeadHTML = afterPageCtx.HeadHTML
-		}
+		})
 	}
 
 	flushRepeatedFailures()

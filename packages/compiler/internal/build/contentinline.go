@@ -60,7 +60,7 @@ func (b *Builder) InlineContent(prog *ast.Program) {
 	if prog == nil || len(b.contentCollections) == 0 {
 		return
 	}
-	ic := &inlineCtx{collections: b.contentCollections, use: collectFieldUse(prog), deferred: map[*ast.VarDecl]bool{}}
+	ic := &inlineCtx{dev: b.DevMode, collections: b.contentCollections, use: collectFieldUse(prog), deferred: map[*ast.VarDecl]bool{}}
 	if v, ok := b.templateCovered.Load(prog); ok {
 		ic.covered = v.(map[string]bool)
 	}
@@ -89,6 +89,7 @@ func (b *Builder) InlineContent(prog *ast.Program) {
 
 // inlineCtx carries the state of one program's content inlining.
 type inlineCtx struct {
+	dev         bool
 	collections map[string][]content.Entry
 	// use limits the inlined entry fields to the ones the program mentions.
 	use *content.FieldUse
@@ -310,6 +311,11 @@ func inlineContentExpr(expr ast.Expr, ic *inlineCtx, bindings map[string]string)
 	}
 	switch e := expr.(type) {
 	case *ast.CallExpr:
+		if ic.dev {
+			if rep := ic.foldSlugFind(e, bindings); rep != nil {
+				return rep
+			}
+		}
 		if rep := ic.foldAliased(e, bindings); rep != nil {
 			return rep
 		}
@@ -351,6 +357,11 @@ func inlineContentExpr(expr ast.Expr, ic *inlineCtx, bindings map[string]string)
 		}
 		return e
 	case *ast.MemberExpr:
+		if ic.dev {
+			if rep := ic.foldSlugFind(e, bindings); rep != nil {
+				return rep
+			}
+		}
 		if rep := ic.foldAliased(e, bindings); rep != nil {
 			return rep
 		}
@@ -449,6 +460,99 @@ func getCollectionName(call *ast.CallExpr) string {
 		return lit.Value
 	}
 	return ""
+}
+
+// foldSlugFind avoids serializing every post for each field of a generated
+// page. Only a direct find with a pure slug comparison can skip other rows.
+// Keep the usual JS evaluation, including any reads after the find.
+func (ic *inlineCtx) foldSlugFind(expr ast.Expr, bindings map[string]string) ast.Expr {
+	if expanded := ic.expandAlias(expr); expanded != nil {
+		expr = expanded
+	}
+	receiver := expr
+	for {
+		m, ok := receiver.(*ast.MemberExpr)
+		if !ok {
+			break
+		}
+		if m.Optional || m.Computed {
+			return nil
+		}
+		receiver = m.Object
+	}
+	find, ok := receiver.(*ast.CallExpr)
+	if !ok || find.Optional || len(find.Args) != 1 {
+		return nil
+	}
+	root, ok := contentFieldBase(find.Callee, "find").(*ast.CallExpr)
+	if !ok || root.Optional {
+		return nil
+	}
+	name := getCollectionName(root)
+	entries := ic.collections[name]
+	if name == "" || len(entries) < 2 {
+		return nil
+	}
+	slug, ok := strictSlugPredicate(find.Args[0], bindings)
+	if !ok {
+		return nil
+	}
+	match := -1
+	for i := range entries {
+		if entries[i].Slug == slug {
+			if match >= 0 {
+				return nil
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return nil
+	}
+	return foldCollectionChain(expr, map[string][]content.Entry{name: entries[match : match+1]}, bindings)
+}
+
+func contentFieldBase(expr ast.Expr, field string) ast.Expr {
+	m, ok := expr.(*ast.MemberExpr)
+	if !ok || m.Computed || m.Optional {
+		return nil
+	}
+	if id, ok := m.Property.(*ast.Identifier); ok && id.Name == field {
+		return m.Object
+	}
+	return nil
+}
+
+// strictSlugPredicate recognizes p => p.slug === "value" after substitution.
+func strictSlugPredicate(expr ast.Expr, bindings map[string]string) (string, bool) {
+	fn, ok := expr.(*ast.ArrowFn)
+	if !ok || fn.Async || fn.Generator || fn.Function || len(fn.Params) != 1 || len(fn.Body) != 1 {
+		return "", false
+	}
+	p := fn.Params[0]
+	if p == nil || p.Name == "" || p.Default != nil || p.IsRest || p.Target != nil || p.Pattern != "" {
+		return "", false
+	}
+	ret, ok := fn.Body[0].(*ast.ReturnStmt)
+	if !ok {
+		return "", false
+	}
+	cmp, ok := ret.Value.(*ast.BinaryExpr)
+	if !ok || cmp.Op != "===" {
+		return "", false
+	}
+	obj, ok := contentFieldBase(cmp.Left, "slug").(*ast.Identifier)
+	if !ok || obj.Name != p.Name {
+		return "", false
+	}
+	value := cmp.Right
+	if id, ok := value.(*ast.Identifier); ok && id.Name != p.Name {
+		value = substituteBindings(id, bindings)
+	}
+	if lit, ok := value.(*ast.Literal); ok && lit.Kind == ast.StringLit {
+		return lit.Value, true
+	}
+	return "", false
 }
 
 // foldContentMapReceiver detects a `.map(...)` call whose receiver is a chain

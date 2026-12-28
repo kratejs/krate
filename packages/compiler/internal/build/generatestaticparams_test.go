@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kratejs/krate/packages/compiler/internal/config"
+	"github.com/kratejs/krate/packages/compiler/internal/plugin"
 )
 
 func TestExecuteGenerateStaticParams(t *testing.T) {
@@ -314,5 +315,101 @@ func TestGSPResultSkipsLoggedOutput(t *testing.T) {
 	}
 	if string(gspResult([]byte(`[{"id":"b"}]`))) != `[{"id":"b"}]` {
 		t.Fatal("output without the marker changed")
+	}
+}
+
+func TestDevStaticParamsCollectionEdit(t *testing.T) {
+	root := t.TempDir()
+	writeFileRel(t, root, "src/pages/blog/[slug].tsx", `import { getCollection } from "krate/content";
+export function generateStaticParams() {
+  return getCollection("blog").map(p => ({ slug: p.slug }));
+}
+export default function Post(props: { params?: { slug: string } }) {
+  const post = getCollection("blog").find(p => p.slug === props.params?.slug);
+  if (!post) return <h1>Missing</h1>;
+  return <article><h1>{post.data.title}</h1><div dangerouslySetInnerHTML={{ __html: post.html }} /></article>;
+}`)
+	cfg := contentConfigFor(root, map[string]any{"title": "string"})
+	cfg.Output = "static"
+	b := New(root, cfg)
+	b.DevMode = true
+	writePost := func(slug, body string) {
+		writeFileRel(t, root, "content/blog/"+slug+".md", "---\ntitle: Title-"+slug+"\n---\n"+body+"\n")
+	}
+	want := map[string]string{"first": "FirstBody", "second": "SecondBody", "third": "ThirdBody"}
+	for slug, body := range want {
+		writePost(slug, body)
+	}
+	check := func() {
+		t.Helper()
+		if err := b.BuildAll(); err != nil {
+			t.Fatal(err)
+		}
+		for slug, body := range want {
+			data, err := os.ReadFile(filepath.Join(cfg.OutDir, "blog", slug, "index.html"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(data)
+			if !strings.Contains(html, "Title-"+slug) || !strings.Contains(html, body) {
+				t.Errorf("wrong content for %s, expected %s:\n%s", slug, body, html)
+			}
+		}
+	}
+	check()
+	want["second"] = "EditedSecond"
+	writePost("second", want["second"])
+	delete(want, "third")
+	if err := os.Remove(filepath.Join(root, "content/blog/third.md")); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if distHas(root, "blog/third/index.html") {
+		t.Error("deleted post survived the dev rebuild")
+	}
+}
+
+func TestDevStaticParamsHookOrder(t *testing.T) {
+	for _, perPage := range []bool{false, true} {
+		b, _ := scProject(t, map[string]string{
+			"src/pages/blog/[slug].tsx": `export function generateStaticParams() {
+  return [{slug:"z"}, {slug:"a"}, {slug:"m"}];
+}
+export default function Post({params}: any) { return <p>{params.slug}</p>; }`,
+		})
+		b.DevMode = true
+		reg := plugin.NewRegistry()
+		var pages, events []string
+		hooks := plugin.PluginHooks{
+			AfterBuild: func(ctx *plugin.BuildResultHookCtx) error {
+				for _, page := range ctx.Pages {
+					pages = append(pages, page.OutName)
+				}
+				return nil
+			},
+		}
+		if perPage {
+			hooks.AfterRender = func(*plugin.RenderHookCtx) error {
+				events = append(events, "render")
+				return nil
+			}
+			hooks.AfterPage = func(ctx *plugin.PageHookCtx) error {
+				events = append(events, ctx.OutName)
+				return nil
+			}
+		}
+		if err := reg.Add(plugin.NewHookFunc("record", 1, hooks)); err != nil {
+			t.Fatal(err)
+		}
+		usePlugins(b, reg)
+		if err := b.BuildAll(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(strings.Join(pages, ","), "blog/z,blog/a,blog/m") {
+			t.Errorf("perPage=%t: unexpected expansion order %v", perPage, pages)
+		}
+		if perPage && !strings.HasSuffix(strings.Join(events, ","), "render,blog/z,render,blog/a,render,blog/m") {
+			t.Errorf("per-page hooks ran out of order: %v", events)
+		}
 	}
 }

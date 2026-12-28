@@ -697,6 +697,40 @@ func entryJSON(params map[string]string) string {
 	return string(data)
 }
 
+// buildStaticParamsPages keeps results and diagnostics in expansion order.
+// A collection edit can trigger a full dev rebuild. Use the same bounded
+// workers as a partial rebuild, unless a plugin can observe page order.
+func (b *Builder) buildStaticParamsPages(pages []staticParamsPage, visit func(staticParamsPage, *PageResult, error)) {
+	if !b.DevMode || len(pages) < 2 || b.plugins.HasPerPageHooks() || hasCommunityPlugins(b.Cfg) {
+		for _, page := range pages {
+			result, _, err := b.buildStaticParamsPage(page)
+			visit(page, result, err)
+		}
+		return
+	}
+
+	type outcome struct {
+		result *PageResult
+		err    error
+	}
+	built := make([]outcome, len(pages))
+	pool := newWorkerPool(devPageWorkers(len(pages)))
+	var wg sync.WaitGroup
+	for i, page := range pages {
+		pool.acquire()
+		wg.Go(func() {
+			defer pool.release()
+			built[i].result, _, built[i].err = recoverPage(func() (*PageResult, string, error) {
+				return b.buildStaticParamsPage(page)
+			})
+		})
+	}
+	wg.Wait()
+	for i, page := range pages {
+		visit(page, built[i].result, built[i].err)
+	}
+}
+
 // buildStaticParamsPage builds a single page with its params injected into the
 // page component's props (via injectStaticParams).
 func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, string, error) {
