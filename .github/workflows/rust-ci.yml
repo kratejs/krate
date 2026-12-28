@@ -100,8 +100,8 @@ jobs:
           node-version: "22"
           cache: pnpm
 
-      - name: Install root lint tools
-        run: bash scripts/ci-fetch.sh pnpm --filter krate install --frozen-lockfile
+      - name: Install lint tools and component workspace links
+        run: bash scripts/ci-fetch.sh pnpm --filter krate --filter @krate/components install --frozen-lockfile
 
       # Prelude fragments share a scope. The repository lint script assembles
       # them in engine order and checks both units as well as standalone files.

@@ -114,10 +114,17 @@ try {
         assert.equal(await role('link').first().getAttribute('tabindex'), '-1');
       } else if (name === 'toggle' || name === 'controlled-toggle') {
         await page.emulateMedia({ forcedColors: 'active' });
-        await role('button').tap();
-        assert.equal(await role('button').getAttribute('aria-pressed'), name === 'toggle' ? 'true' : 'false');
-        await role('button').press('Space');
-        assert.equal(await role('button').getAttribute('aria-pressed'), 'false');
+        const button = role('button');
+        await button.evaluate(el => {
+          let clicks = 0;
+          el.addEventListener('click', () => { el.dataset.clicks = String(++clicks); });
+        });
+        await button.tap();
+        await page.locator('button[data-clicks="1"]').waitFor();
+        assert.equal(await button.getAttribute('aria-pressed'), name === 'toggle' ? 'true' : 'false');
+        await button.press('Space');
+        await page.locator('button[data-clicks="2"]').waitFor();
+        assert.equal(await button.getAttribute('aria-pressed'), 'false');
         await page.emulateMedia({ forcedColors: 'none' });
       } else if (name === 'toast') {
         await role('button').press('Space');

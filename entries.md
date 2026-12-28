@@ -737,6 +737,17 @@ input, the live date picker and the complete CI matrix remain unverified.
 
 ## Unstyled UI primitives · 28 December 2026
 
+PR 185 exposed two install failures. A root-only pnpm install left
+the styled barrel without its workspace links and produced 38 export errors.
+Including @krate/components in the filtered install resolved all 38. The
+dashboard server bundle imported react-dom through Portal and returned 500
+for signed-in customer requests. Portal now uses the Krate runtime and skips
+placement outside the browser. The same scaffold passed sign-in, customer
+filtering and missing-record checks with krate start and the deployed Node
+server on Linux. Other platforms still depend on CI.
+The Chromium Toggle check initially read the old state after Space. It now
+waits for the touch and keyboard clicks individually. All 69 routes passed.
+
 On the Rust line, shared controls now live in `@krate/primitives`. The
 `@krate/components` entry points add theme CSS. A seven-page fixture built
 with local packed runtime, primitives and components packages. Its plain

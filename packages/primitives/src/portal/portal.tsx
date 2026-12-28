@@ -1,4 +1,4 @@
-import { createPortal } from 'react-dom';
+import { createPortal } from '@krate/runtime/react';
 
 export interface PortalProps {
   container?: Element | DocumentFragment;
@@ -6,5 +6,6 @@ export interface PortalProps {
 }
 
 export function Portal(props: PortalProps) {
+  if (typeof document === 'undefined') return null;
   return <>{createPortal(props.children, props.container || document.body)}</>;
 }
