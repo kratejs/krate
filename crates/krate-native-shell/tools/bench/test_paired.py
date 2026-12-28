@@ -101,6 +101,67 @@ class Pacing(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "clock"):
                 desktop.read_frames(log, offset, last)
 
+    def test_cross_backend_comparison_allows_same_commit(self):
+        a = {"target": "windows-amd64", "os_version": "10.0",
+             "renderer": "webview", "window": "system",
+             "build": {"sha": "a" * 40, "shell": "1", "shell_sha256": "x", "cli_sha256": "y"},
+             "fixture": {"app": "bench", "page_js_sha256": "z"}}
+        b = copy.deepcopy(a)
+        b["renderer"] = "native"
+        b["window"] = "cpu"
+        paired.check_builds(a, b, smoke=False)
+        b["renderer"] = "webview"
+        b["window"] = "system"
+        with self.assertRaisesRegex(RuntimeError, "identical sha"):
+            paired.check_builds(a, b, smoke=False)
+
+    def test_webview_paced_scroll_records_frame_intervals(self):
+        shell = Mock()
+        trace = {
+            "start_epoch_ms": 1000,
+            "updates": [[0, 0], [1, 17], [3, 50], [5, 84]],
+            "paint_epoch_ms": [995, 1008.2, 1024.7, 1058.1, 1091.6],
+        }
+        shell.query.side_effect = [10000, True, trace, 400]
+        result = paired.paced_scroll(shell, 6, renderer="webview")
+        shell.paint.assert_not_called()
+        self.assertEqual(result["skipped_slots"], 2)
+        self.assertEqual(result["paint_source"], "raf-messagechannel")
+        self.assertEqual(result["paint_epoch_ms"], [1008.2, 1024.7, 1058.1, 1091.6])
+        self.assertEqual(result["frame_intervals_ms"], [16.5, 33.4, 33.5])
+
+    def test_mixed_webview_and_native_paired_capture(self):
+        programs = {
+            "alpha": ("krate-shell", None, "webview", "system"),
+            "candidate": ("krate-shell-native", None, "native", "cpu"),
+        }
+        runs = {name: dict(startups=[], inputs=[], installed_files_bytes={"app": 42}) for name in programs}
+        seen_renderers = []
+
+        def launch(binary, app, page, dev, renderer="native", window=None):
+            seen_renderers.append((binary, page, dev, renderer, window))
+            return nullcontext((Mock(), {"first_paint_ms": 5}))
+
+        def fake_inputs(shell, times, renderer="native"):
+            return {"samples": [{"input_to_paint_ms": 9}] * (10 * times),
+                    "burst": {"input_to_paint_ms": 200}}
+
+        scroll = {"scheduled_slots": 60, "updates": [[0, 0], [59, 984]],
+                  "skipped_slots": 58, "update_intervals_ms": [984],
+                  "paint_epoch_ms": [10, 994], "frame_intervals_ms": [984]}
+        with patch.object(desktop, "launch", launch), patch.object(desktop, "inputs", fake_inputs), \
+             patch.object(desktop, "process_rows"), patch.object(paired.time, "sleep"), \
+             patch.object(desktop, "darwin_webkit_pids", return_value=set()), \
+             patch.object(desktop, "tree", return_value={"total_resident_bytes": 2048}), \
+             patch.object(paired, "paced_scroll", return_value=scroll):
+            paired.capture(programs, runs, smoke=True)
+        self.assertTrue(any(r[3] == "webview" and r[4] == "system" for r in seen_renderers))
+        self.assertTrue(any(r[3] == "native" for r in seen_renderers))
+        for run in runs.values():
+            summary = paired.summarize(run, smoke=True)
+            self.assertEqual(summary["inputs"], 10)
+            self.assertEqual(summary["starts"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

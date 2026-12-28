@@ -153,6 +153,43 @@ pub fn next_paint(last: Option<Instant>, now: Instant, frame: Duration, seen: bo
     }
 }
 
+/// Extra sleep after `DwmFlush` when no display paced the call.
+///
+/// A real display can return in under 200 microseconds when asked right before
+/// vblank, so only sleep when `DwmFlush` failed or two ticks would otherwise
+/// arrive within half a refresh period.
+pub fn clock_wait(
+    done_ok: bool,
+    took: Duration,
+    since_last_tick: Option<Duration>,
+    period: Duration,
+) -> Option<Duration> {
+    const TOO_FAST: Duration = Duration::from_micros(200);
+    if !done_ok {
+        let wait = since_last_tick.map_or_else(
+            || period.saturating_sub(took),
+            |since| period.saturating_sub(since),
+        );
+        return (!wait.is_zero()).then_some(wait);
+    }
+    if took < TOO_FAST
+        && let Some(since) = since_last_tick
+        && since < period / 2
+    {
+        let wait = period.saturating_sub(since);
+        return (!wait.is_zero()).then_some(wait);
+    }
+    None
+}
+
+/// Total pixels covered by a list of damage rectangles.
+pub fn damage_pixels(damage: &[Rect]) -> u64 {
+    damage
+        .iter()
+        .map(|r| u64::try_from(r.width).unwrap_or(0) * u64::try_from(r.height).unwrap_or(0))
+        .sum()
+}
+
 /// Pixels of the renderer, which are opaque, in the order of a bitmap of Windows.
 pub fn bgra(rgba: &[u8], to: &mut [u8]) {
     for (from, to) in rgba.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
@@ -261,5 +298,80 @@ mod tests {
         assert_eq!(super::pressure(512, true), 0.5);
         assert_eq!(super::pressure(2000, true), 1.0);
         assert_eq!(super::pressure(0, false), 0.5);
+    }
+
+    #[test]
+    fn clock_wait_avoids_stalling_near_real_vblank() {
+        let hz60 = Duration::from_micros(16_667);
+        let hz100 = Duration::from_millis(10);
+        // Normal blocking DwmFlush needs no extra sleep.
+        assert_eq!(
+            clock_wait(true, Duration::from_millis(8), Some(hz60), hz60),
+            None
+        );
+        // Asking right before a real vblank returns quickly, after a full frame elapsed.
+        assert_eq!(
+            clock_wait(true, Duration::from_micros(50), None, hz60),
+            None
+        );
+        assert_eq!(
+            clock_wait(
+                true,
+                Duration::from_micros(50),
+                Some(Duration::from_millis(16)),
+                hz60
+            ),
+            None
+        );
+        // Without a display, back-to-back quick returns are paced to the refresh period.
+        assert_eq!(
+            clock_wait(
+                true,
+                Duration::from_micros(10),
+                Some(Duration::from_millis(2)),
+                hz60
+            ),
+            Some(hz60 - Duration::from_millis(2))
+        );
+        assert_eq!(
+            clock_wait(
+                true,
+                Duration::from_micros(10),
+                Some(Duration::from_millis(2)),
+                hz100
+            ),
+            Some(Duration::from_millis(8))
+        );
+        // Failed DwmFlush sleeps only the remaining part of the period.
+        assert_eq!(
+            clock_wait(false, Duration::from_micros(5), None, hz100),
+            Some(hz100 - Duration::from_micros(5))
+        );
+        assert_eq!(
+            clock_wait(
+                false,
+                Duration::from_micros(5),
+                Some(Duration::from_millis(3)),
+                hz100
+            ),
+            Some(Duration::from_millis(7))
+        );
+        assert_eq!(
+            clock_wait(
+                false,
+                Duration::from_micros(5),
+                Some(Duration::from_millis(20)),
+                hz100
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn damage_pixels_sums_positive_areas() {
+        let r = Rect::new;
+        assert_eq!(damage_pixels(&[]), 0);
+        assert_eq!(damage_pixels(&[r(0, 0, 10, 20), r(5, 5, 3, 4)]), 212);
+        assert_eq!(damage_pixels(&[r(0, 0, -4, 10), r(0, 0, 5, 0)]), 0);
     }
 }

@@ -24,7 +24,10 @@ verifier rejects every smoke run regardless of its length.
 
 ## What runs
 
-The Rust CLI builds a private native CPU app. The shell runs it with
+The Rust CLI builds a private native CPU app by default. For GPUI, build
+the Windows x64 shell with `--features gpui` and add `--window gpui` to
+the capture command. Use a separate output directory for each backend.
+Verification checks every launch trace against the recorded backend. The shell runs it with
 `--dev` for the benchmark driver's control channel. This exercises the
 native renderer, QuickJS, routing and the TypeScript file host. It does
 not exercise OS input delivery, signed installation or a distributed

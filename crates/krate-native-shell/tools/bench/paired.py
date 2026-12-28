@@ -21,9 +21,10 @@ RATE = 4000
 BUILDS = ("alpha", "candidate")
 
 
-def prepare(root, folder, sha, packages):
-    cli, shell, doctor, identity = desktop.binaries(folder, sha)
-    app, fixture = desktop.build(root, cli, shell, packages)
+def prepare(root, folder, sha, packages, renderer="native", window=None):
+    renderer, window = desktop.normalize_target(renderer, window)
+    cli, shell, doctor, identity = desktop.binaries(folder, sha, renderer=renderer, window=window)
+    app, fixture = desktop.build(root, cli, shell, packages, renderer=renderer, window=window)
     version = fixture["packages"]["core"]
     if (set(fixture["packages"].values()) != {version}
             or identity["shell"] != f"krate-shell {version} (rust)"
@@ -40,8 +41,9 @@ def prepare(root, folder, sha, packages):
         if desktop.digest(dist / "app" / name) != expected:
             raise RuntimeError(f"installed app differs from measured fixture at {name}")
     files = {p.relative_to(dist).as_posix(): p.stat().st_size for p in sorted(dist.rglob("*")) if p.is_file()}
-    return (shell, app), {
+    return (shell, app, renderer, window), {
         "build": identity, "target": target, "os_version": doctor.get("osVersion") or platform.version(),
+        "renderer": renderer, "window": window, "backend_trace": desktop.trace_for(renderer, window),
         "fixture": fixture, "installed_files_bytes": files, "startups": [], "inputs": [],
     }
 
@@ -53,7 +55,9 @@ def check_builds(a, b, smoke):
     for key in ("app", "page_js_sha256"):
         if a["fixture"][key] != b["fixture"][key]:
             raise RuntimeError(f"mismatched {key}")
-    if not smoke:
+    same_backend = (a.get("renderer", "native"), a.get("window", "cpu")) == (
+        b.get("renderer", "native"), b.get("window", "cpu"))
+    if not smoke and same_backend:
         for key in ("sha", "shell", "shell_sha256", "cli_sha256"):
             if a["build"][key] == b["build"][key]:
                 raise RuntimeError(f"identical {key}, supply two distinct stamped release builds")
@@ -66,12 +70,14 @@ def intervals(times):
     return gaps
 
 
-def paced_scroll(shell, ticks):
+def paced_scroll(shell, ticks, renderer="native"):
     rows = shell.query("document.getElementById('rows').children.length")
     if rows != 10000:
         raise RuntimeError(f"expected 10000 list rows, got {rows}")
     shell.query("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
-    trace = shell.query(f"krateBench.pacedScroll({HZ}, {ticks}, {RATE})")
+    expr = (f"krateBench.pacedScroll({HZ}, {ticks}, {RATE}, true)"
+            if renderer == "webview" else f"krateBench.pacedScroll({HZ}, {ticks}, {RATE})")
+    trace = shell.query(expr)
     if len(trace["updates"]) < 2:
         raise RuntimeError("too few scroll updates")
     slots, elapsed = zip(*trace["updates"])
@@ -80,15 +86,29 @@ def paced_scroll(shell, ticks):
     if any(t + 0.001 < i * 1000 / HZ for i, t in trace["updates"]):
         raise RuntimeError("early scroll update")
     start = trace["start_epoch_ms"]
-    last = shell.paint(start + elapsed[-1])["ended"]
-    moved = shell.query("scrollY")
+    if renderer == "webview":
+        raw_paints = trace.get("paint_epoch_ms") or []
+        paints = [round(t, 3) for t in raw_paints if t >= start]
+        moved = shell.query("scrollY")
+    else:
+        last = shell.paint(start + elapsed[-1])["ended"]
+        moved = shell.query("scrollY")
+        paints = [f["ended"] for f in desktop.content_frames(shell.log) if start <= f["ended"] <= last]
     if abs(moved - ticks * RATE / HZ) > 1:
         raise RuntimeError(f"unexpected final scroll position {moved}")
-    paints = [f["ended"] for f in desktop.content_frames(shell.log) if start <= f["ended"] <= last]
-    return {**trace, "rows": rows, "end_css_px": moved, "rate_css_px_per_s": RATE,
-            "target_hz": HZ, "scheduled_slots": ticks, "skipped_slots": ticks - len(slots),
-            "update_intervals_ms": intervals(elapsed), "paint_epoch_ms": paints,
-            "frame_intervals_ms": intervals(paints)}
+    result = {**trace, "rows": rows, "end_css_px": moved, "rate_css_px_per_s": RATE,
+              "target_hz": HZ, "scheduled_slots": ticks, "skipped_slots": ticks - len(slots),
+              "update_intervals_ms": intervals(elapsed), "paint_epoch_ms": paints,
+              "frame_intervals_ms": intervals(paints)}
+    if renderer == "webview":
+        result["paint_source"] = "raf-messagechannel"
+    return result
+
+
+def unpack_program(spec):
+    if len(spec) == 2:
+        return spec[0], spec[1], "native", "cpu"
+    return spec
 
 
 def capture(programs, runs, smoke):
@@ -99,22 +119,36 @@ def capture(programs, runs, smoke):
         for i in range(starts):
             order = BUILDS if (block * starts + i) % 2 == 0 else BUILDS[::-1]
             for name in order:
-                with desktop.launch(*programs[name], "/work/", False) as (shell, data):
+                binary, app, renderer, window = unpack_program(programs[name])
+                launch_kwargs = {} if (renderer == "native" and window == "cpu") else {
+                    "renderer": renderer, "window": window}
+                before_webkit = desktop.darwin_webkit_pids() if renderer == "webview" else set()
+                with desktop.launch(binary, app, "/work/", False, **launch_kwargs) as (shell, data):
                     data["pid"] = shell.proc.pid
                     if i == block:
                         time.sleep(desktop.IDLE_SECONDS)
-                        data["memory"] = {**desktop.tree(shell.proc.pid, desktop.process_rows()),
-                                          "idle_seconds": desktop.IDLE_SECONDS}
+                        extra = desktop.darwin_webkit_pids() - before_webkit if renderer == "webview" else ()
+                        mem = (desktop.tree(shell.proc.pid, desktop.process_rows(), extra_pids=extra)
+                               if extra else desktop.tree(shell.proc.pid, desktop.process_rows()))
+                        data["memory"] = {**mem, "idle_seconds": desktop.IDLE_SECONDS}
                     runs[name]["startups"].append(data)
         for name in BUILDS if block % 2 == 0 else BUILDS[::-1]:
-            with desktop.launch(*programs[name], "/work/", True) as (shell, data):
-                data.update(desktop.inputs(shell, groups))
+            binary, app, renderer, window = unpack_program(programs[name])
+            launch_kwargs = {} if (renderer == "native" and window == "cpu") else {
+                "renderer": renderer, "window": window}
+            with desktop.launch(binary, app, "/work/", True, **launch_kwargs) as (shell, data):
+                data.update(desktop.inputs(shell, groups) if renderer == "native"
+                            else desktop.inputs(shell, groups, renderer="webview"))
                 runs[name]["inputs"].append(data)
         print(f"Paired startup and input block {block + 1}/{blocks} complete", flush=True)
 
     for name in BUILDS[::-1]:
-        with desktop.launch(*programs[name], "/list/", True) as (shell, data):
-            data.update(paced_scroll(shell, HZ * (1 if smoke else 5)))
+        binary, app, renderer, window = unpack_program(programs[name])
+        launch_kwargs = {} if (renderer == "native" and window == "cpu") else {
+            "renderer": renderer, "window": window}
+        with desktop.launch(binary, app, "/list/", True, **launch_kwargs) as (shell, data):
+            data.update(paced_scroll(shell, HZ * (1 if smoke else 5)) if renderer == "native"
+                        else paced_scroll(shell, HZ * (1 if smoke else 5), renderer="webview"))
             runs[name]["scroll"] = data
 
 
@@ -158,11 +192,21 @@ def thresholds(alpha, candidate):
 
 def measure(args):
     started = datetime.now(timezone.utc).isoformat()
+    alpha_renderer, alpha_window = desktop.normalize_target(
+        getattr(args, "alpha_renderer", None) or getattr(args, "renderer", "native"),
+        getattr(args, "alpha_window", None) if getattr(args, "alpha_renderer", None) or getattr(args, "alpha_window", None) is not None else getattr(args, "window", None),
+    )
+    cand_renderer, cand_window = desktop.normalize_target(
+        getattr(args, "renderer", "native"),
+        getattr(args, "window", None),
+    )
     programs, runs = {}, {}
     with tempfile.TemporaryDirectory(prefix="kb-", dir="/tmp" if sys.platform == "darwin" else None) as root:
         programs["alpha"], runs["alpha"] = prepare(Path(root) / "a", args.alpha_bin,
-                                                   args.alpha_sha, args.alpha_packages)
-        programs["candidate"], runs["candidate"] = prepare(Path(root) / "b", args.bin, args.sha, args.packages)
+                                                   args.alpha_sha, args.alpha_packages,
+                                                   renderer=alpha_renderer, window=alpha_window)
+        programs["candidate"], runs["candidate"] = prepare(Path(root) / "b", args.bin, args.sha, args.packages,
+                                                           renderer=cand_renderer, window=cand_window)
         check_builds(runs["alpha"], runs["candidate"], args.smoke)
         hardware = desktop.hardware()
         capture(programs, runs, args.smoke)
@@ -174,16 +218,28 @@ def measure(args):
         raise RuntimeError("inconsistent scroll viewports or scales")
     summary = {name: summarize(run, args.smoke) for name, run in runs.items()}
     checks = {} if args.smoke else thresholds(**summary)
+    traces = {name: runs[name]["backend_trace"] for name in BUILDS}
+    same_trace = traces["alpha"] == traces["candidate"]
+    uses_webview = "webview" in (alpha_renderer, cand_renderer)
+    handoff_desc = (
+        "Native: KRATE_FRAME_LOG ended (Unix ms), present and commands > 0. "
+        "WebView: PerformancePaintTiming first-contentful-paint (startup) and post-rAF MessageChannel task (input/scroll). "
+        "Excludes OS delivery, compositing and scan-out."
+        if uses_webview else
+        "KRATE_FRAME_LOG ended (Unix ms), present and commands > 0. Excludes OS delivery, compositing and scan-out."
+    )
     return {
         "schema": 1, "smoke": args.smoke, "started_utc": started,
         "finished_utc": datetime.now(timezone.utc).isoformat(),
-        "hardware": hardware, "backend_trace": desktop.TRACE,
+        "hardware": hardware,
+        "backend_trace": traces["candidate"] if same_trace else traces,
         "method": {
-            "startup": "Fresh process and app home to first content handoff. OS caches retained.",
-            "input": "In-process DOM dispatch to next content handoff with layout or raster work. Resets and bursts excluded.",
-            "scroll": "60 Hz deadlines. updates = [zero-based slot, elapsed ms]. Frame intervals between handoffs.",
-            "handoff": "KRATE_FRAME_LOG ended (Unix ms), present and commands > 0. Excludes OS delivery, compositing and scan-out.",
-            "memory": "Sum of process-tree " + ("working sets" if sys.platform == "win32" else "RSS"),
+            "startup": "Fresh process and app home to first content paint. OS caches retained.",
+            "input": "In-process DOM dispatch to next paint (native handoff with layout/raster work, or WebView post-rAF task). Resets and bursts excluded.",
+            "scroll": "60 Hz deadlines. updates = [zero-based slot, elapsed ms]. Frame intervals between paints.",
+            "handoff": handoff_desc,
+            "memory": "Sum of process-tree " + ("working sets" if sys.platform == "win32" else "RSS")
+                      + (" (plus newly spawned macOS WebKit XPC services for WebView)" if uses_webview and sys.platform == "darwin" else ""),
             "installed": "Uncompressed file lengths in dist-native/<target> before route selection",
             "p95": "nearest rank",
         },
@@ -198,11 +254,26 @@ def main():
         parser.add_argument("--" + prefix + "bin", required=True, type=Path)
         parser.add_argument("--" + prefix + "packages", required=True, type=Path)
         parser.add_argument("--" + prefix + "sha", required=True, help="source commit of the release binaries")
+    parser.add_argument("--renderer", choices=("native", "webview"), default="native",
+                        help="renderer for candidate (and alpha unless --alpha-renderer is set)")
+    parser.add_argument("--window", choices=("cpu", "gpui", "system"), default=None,
+                        help="window backend for candidate (and alpha unless --alpha-window is set)")
+    parser.add_argument("--alpha-renderer", choices=("native", "webview"), default=None,
+                        help="override alpha renderer for cross-backend paired comparisons")
+    parser.add_argument("--alpha-window", choices=("cpu", "gpui", "system"), default=None,
+                        help="override alpha window backend for cross-backend paired comparisons")
     parser.add_argument("--out", required=True, type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enforce", action="store_true", help="exit 1 after saving if a proposed limit is exceeded")
     mode.add_argument("--smoke", action="store_true", help="short harness check with no verdict")
     args = parser.parse_args()
+    try:
+        desktop.normalize_target(args.renderer, args.window)
+        alpha_renderer = args.alpha_renderer or args.renderer
+        alpha_window = args.alpha_window if (args.alpha_renderer or args.alpha_window is not None) else args.window
+        desktop.normalize_target(alpha_renderer, alpha_window)
+    except ValueError as e:
+        parser.error(str(e))
     if any(not re.fullmatch("[0-9a-f]{40}", sha) or not int(sha, 16) for sha in (args.alpha_sha, args.sha)):
         parser.error("use nonzero full lowercase Git commit hashes")
     if args.out.exists():

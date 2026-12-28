@@ -51,13 +51,13 @@ def build(root, args):
         dest = project / 'node_modules/@krate' / name
         shutil.copytree(source / 'dist', dest / 'dist')
         shutil.copyfile(source / 'package.json', dest / 'package.json')
-    subprocess.run([cli, 'native', 'build', '.', '--renderer', 'native', '--window', 'cpu', '--shell', shell],
+    subprocess.run([cli, 'native', 'build', '.', '--renderer', 'native', '--window', args.window, '--shell', shell],
                    cwd=project, check=True, timeout=120)
     app = project / 'dist-native/app'
     manifest = json.loads((app / 'app.json').read_text(encoding='utf-8'))
     require(manifest['appId'] == APP and manifest['renderer'] == 'native'
-            and manifest['rendererWindow'] == 'cpu' and not manifest['debug'], 'wrong native app')
-    metadata = dict(sha=args.sha, os=doctor['os'], arch=doctor['arch'], os_version=doctor.get('osVersion'),
+            and manifest['rendererWindow'] == args.window and not manifest['debug'], 'wrong native app')
+    metadata = dict(window=args.window, sha=args.sha, os=doctor['os'], arch=doctor['arch'], os_version=doctor.get('osVersion'),
                     hardware=desktop.hardware(), cli=version, shell=doctor['shell'],
                     cli_sha256=desktop.digest(cli), shell_sha256=desktop.digest(shell),
                     assets={p.relative_to(app).as_posix(): desktop.digest(p)
@@ -67,6 +67,7 @@ def build(root, args):
 
 def environment(home):
     env = os.environ.copy()
+    env.pop('KRATE_NATIVE_WINDOW', None)
     if sys.platform == 'linux':
         require(env.get('DISPLAY'), 'Linux requires X11')
         env.setdefault('XAUTHORITY', str(Path.home() / '.Xauthority'))
@@ -174,7 +175,7 @@ def wait_idle(proc, idle):
     raise RuntimeError(f'early exit {proc.returncode} during idle')
 
 
-def session(shell, app, home, out, log, cycle, token, idle, final=False):
+def session(shell, app, home, out, log, cycle, token, idle, window='cpu', final=False):
     previous = note(token, cycle - 1)
     text = note(token, cycle)
     path = (home / 'Library/Application Support' if MAC else home) / APP / 'note.txt'
@@ -193,6 +194,8 @@ def session(shell, app, home, out, log, cycle, token, idle, final=False):
             phase = 'read'
             actual = loaded(s)
             agent = s.query('navigator.userAgent')
+            if WINDOWS:
+                require('Windows NT' in agent and 'Linux' not in agent, 'wrong Windows user agent ' + agent)
             log('loaded', value=actual, agent=agent)
             require('KrateNative/' in agent and 'QuickJS' in agent, 'unexpected backend ' + agent)
             require(actual == previous, f'reopened {actual!r}, expected {previous!r}')
@@ -235,7 +238,7 @@ def session(shell, app, home, out, log, cycle, token, idle, final=False):
             require(reply == 'ok' and code == 0, 'abnormal quit')
             require(not remaining and not crashes, f'survivors {remaining}, crashes {crashes}')
             require(disk == (previous if final else text), 'save lost after quit')
-            check_stderr(stderr)
+            check_stderr(stderr, window)
         except BaseException as error:
             try:
                 log('failed', cycle=cycle, phase=phase, reason=repr(error), exit=proc.poll())
@@ -250,9 +253,9 @@ def session(shell, app, home, out, log, cycle, token, idle, final=False):
             raise
 
 
-def check_stderr(path):
+def check_stderr(path, window):
     output = path.read_text(encoding='utf-8', errors='replace')
-    require(desktop.TRACE in output and 'panicked at' not in output, 'check ' + str(path))
+    require(re.search(rf'renderer=native window={window}(?:\s|$)', output) and 'panicked at' not in output, 'check ' + str(path))
 
 
 def run(args):
@@ -270,12 +273,12 @@ def run(args):
             n = 0
             while True:
                 n += 1
-                session(shell, app, home, args.out, log, n, token, idle)
+                session(shell, app, home, args.out, log, n, token, idle, args.window)
                 elapsed = log.closed - log.first_open
                 print(f'{n} closed after {elapsed:.1f}s', flush=True)
                 if (n == args.cycles if args.cycles else elapsed >= DURATION):
                     break
-            session(shell, app, home, args.out, log, n + 1, token, idle, final=True)
+            session(shell, app, home, args.out, log, n + 1, token, idle, args.window, final=True)
             log('finish', cycles=n)
 
 
@@ -303,6 +306,8 @@ def audit(out):
     token = first['token']
     require(re.fullmatch('[a-f0-9]{16}', token), 'invalid run token')
     build = first['build']
+    window = build.get('window', 'cpu')
+    require(window in ('cpu', 'gpui'), 'invalid window backend')
     require(re.fullmatch('[0-9a-f]{40}', build['sha']) and int(build['sha'], 16), 'invalid commit')
     require(build['os'] in ('linux', 'windows', 'darwin') and build['arch'], 'unknown machine')
     require(first['metric'] == ('working set' if build['os'] == 'windows' else 'RSS'), 'wrong memory metric')
@@ -354,7 +359,7 @@ def audit(out):
                 counts.append(len(sizes))
             memory.append(samples)
         stderr = out / f'{n:06d}.stderr'
-        check_stderr(stderr)
+        check_stderr(stderr, window)
         closed = read('close', code=0, reply='ok', survivors={}, crashes=[], disk=previous if final else expected,
                       stderr_sha256=desktop.digest(stderr))
         if final:
@@ -397,6 +402,7 @@ def verify(out, write=False, sha=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--window', choices=('cpu', 'gpui'))
     ap.add_argument('--bin', type=Path)
     ap.add_argument('--packages', type=Path, default=HERE.parent / 'packages')
     ap.add_argument('--out', type=Path)
@@ -405,9 +411,10 @@ def main():
     ap.add_argument('--verify', type=Path, help='audit a finished two-hour run')
     args = ap.parse_args()
     if args.verify:
-        if args.bin or args.out or args.cycles is not None:
+        if args.window or args.bin or args.out or args.cycles is not None:
             ap.error('--verify accepts only --sha alongside it')
         return verify(args.verify, sha=args.sha)
+    args.window = args.window or "cpu"
     if not args.bin or not args.out or not re.fullmatch('[0-9a-f]{40}', args.sha or '') or not int(args.sha, 16):
         ap.error('--bin, --out and a full, non-zero --sha are required')
     if args.cycles is not None and args.cycles < 1:

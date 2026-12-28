@@ -512,12 +512,31 @@ fn run_all() -> ! {
 }
 
 fn main() {
+    // Arguments choose scenarios by name.
+    // Cargo may forward libtest options even though this binary owns its main thread.
+    let mut only = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--list" => {
+                for name in SCENARIOS {
+                    println!("{name}: test");
+                }
+                return;
+            }
+            "--nocapture" | "--no-capture" | "--exact" | "--show-output" | "--quiet" | "-q" => {}
+            "--test-threads" => {
+                args.next().expect("--test-threads requires a count");
+            }
+            option if option.starts_with("--test-threads=") => {}
+            name if SCENARIOS.contains(&name) => only.push(arg),
+            _ => panic!("unknown scenario or option {arg:?}, use --list"),
+        }
+    }
     if std::env::var("KRATE_NATIVE_GUI").as_deref() != Ok("1") {
         println!("test result: ok. skipped: set KRATE_NATIVE_GUI=1 to open real windows");
         return;
     }
-    // Arguments choose scenarios by name.
-    let only: Vec<String> = std::env::args().skip(1).collect();
     if only.is_empty() {
         run_all();
     }

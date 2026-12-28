@@ -133,5 +133,120 @@ class Pictures(unittest.TestCase):
         self.assertEqual(result["frame_intervals_ms"], [16])
 
 
+class WebViewSupport(unittest.TestCase):
+    def test_profile_cleanup_waits_for_webview_shutdown(self):
+        with tempfile.TemporaryDirectory() as parent:
+            remove = desktop.shutil.rmtree
+            errors = []
+            for code in (32, 145):
+                error = OSError("WebView2 still closing")
+                error.winerror = code
+                errors.append(error)
+
+            def releasing(path):
+                if errors:
+                    raise errors.pop()
+                remove(path)
+
+            with patch.object(desktop.shutil, "rmtree", side_effect=releasing), patch.object(desktop.time, "sleep"):
+                with desktop.launch_directory(parent) as directory:
+                    self.assertTrue(Path(directory).is_dir())
+                self.assertFalse(Path(directory).exists())
+
+
+    def test_normalize_target_and_traces(self):
+        self.assertEqual(desktop.normalize_target("native", None), ("native", "cpu"))
+        self.assertEqual(desktop.normalize_target("native", "gpui"), ("native", "gpui"))
+        self.assertEqual(desktop.normalize_target("webview", None), ("webview", "system"))
+        self.assertEqual(desktop.trace_for("webview"), "renderer=webview window=system")
+        self.assertEqual(desktop.trace_for("native", "gpui"), "renderer=native window=gpui")
+        with self.assertRaises(ValueError):
+            desktop.normalize_target("webview", "cpu")
+        with self.assertRaises(ValueError):
+            desktop.normalize_target("native", "system")
+
+    def test_tree_includes_extra_xpc_pids_without_double_counting(self):
+        rows = [(10, 1, 5000), (11, 10, 2000), (20, 1, 3000), (21, 20, 1000), (30, 1, 9000)]
+        snap = desktop.tree(10, rows, extra_pids=(11, 20))
+        self.assertEqual(snap["resident_bytes_by_pid"], {10: 5000, 11: 2000, 20: 3000, 21: 1000})
+        self.assertEqual(snap["total_resident_bytes"], 11000)
+        self.assertEqual(snap["included_xpc_pids"], [20, 21])
+
+    def test_webview_first_paint_accepts_fcp_and_rejects_early_clock(self):
+        shell = desktop.Shell(Mock(stdout=[], poll=lambda: None), Path("unused"))
+        shell.line = Mock(return_value="ready")
+        shell.query = Mock(side_effect=[RuntimeError("loading"), {"source": "first-contentful-paint", "epoch_ms": 1250.5}])
+        shell.wait = lambda check, label: check() or check()
+        first = shell.webview_first_paint(1000.0)
+        self.assertEqual(first, {"ended": 1250.5, "source": "first-contentful-paint"})
+
+        shell2 = desktop.Shell(Mock(stdout=[], poll=lambda: None), Path("unused"))
+        shell2.line = Mock(return_value="ready")
+        shell2.query = Mock(return_value={"source": "first-paint", "epoch_ms": 999.0})
+        shell2.wait = lambda check, label: check()
+        with self.assertRaisesRegex(RuntimeError, "precedes spawn"):
+            shell2.webview_first_paint(1000.0)
+
+    def test_ready_webview_rejects_native_user_agent(self):
+        shell = desktop.Shell(Mock(stdout=[], poll=lambda: None), Path("unused"))
+        shell.wait = lambda check, label: check()
+        shell.query = Mock(side_effect=[12.0, ["/work/", 1280, 800, 1, "Mozilla/5.0 AppleWebKit/605.1.15"], True])
+        viewport, agent = shell.ready_webview("/work/", already_ready=True)
+        self.assertEqual(viewport, {"width_css_px": 1280, "height_css_px": 800, "device_pixel_ratio": 1})
+        self.assertIn("AppleWebKit", agent)
+
+        shell2 = desktop.Shell(Mock(stdout=[], poll=lambda: None), Path("unused"))
+        shell2.wait = lambda check, label: check()
+        shell2.query = Mock(side_effect=[12.0, ["/work/", 1280, 800, 1, "KrateNative/0.7"], True])
+        with self.assertRaisesRegex(RuntimeError, "unexpected webview"):
+            shell2.ready_webview("/work/", already_ready=True)
+
+    def test_webview_inputs_use_input_and_paint_and_enforce_monotonicity(self):
+        shell = Mock()
+        shell.query.side_effect = [
+            {"start": 1000.0 + i * 25, "end": 1012.5 + i * 25, "ok": True}
+            for i in range(15)
+        ]
+        result = desktop.inputs(shell, 1, renderer="webview")
+        self.assertEqual(len(result["samples"]), 10)
+        self.assertEqual(result["samples"][0]["input_to_paint_ms"], 12.5)
+        self.assertEqual(result["samples"][0]["paint_source"], "raf-messagechannel")
+        self.assertEqual(result["burst"]["name"], "burst200")
+        self.assertIn("krateBench.inputAndPaint('click')", shell.query.call_args_list[0].args[0])
+        shell.paint.assert_not_called()
+
+        bad = Mock()
+        bad.query.return_value = {"start": 100.0, "end": 100.0, "ok": True}
+        with self.assertRaisesRegex(RuntimeError, "invalid dispatch"):
+            desktop.inputs(bad, 1, renderer="webview")
+
+    def test_webview_scroll_uses_paint_times(self):
+        shell = Mock()
+        shell.query.side_effect = [
+            10000, True, 10000,
+            ([20, 36, 52], [1010.0, 1025.0, 1041.5, 1058.0]),
+            [1000.0, 128],
+        ]
+        result = desktop.scroll(shell, rate=4000, duration=32, renderer="webview")
+        self.assertEqual(result["raf_epoch_ms"], [1020.0, 1036.0, 1052.0])
+        self.assertEqual(result["paint_epoch_ms"], [1025.0, 1041.5, 1058.0])
+        self.assertEqual(result["frame_intervals_ms"], [16.5, 16.5])
+
+    def test_binaries_accepts_krate_shell_for_webview(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            suffix = ".exe" if desktop.sys.platform == "win32" else ""
+            cli = root / ("krate" + suffix)
+            shell = root / ("krate-shell" + suffix)
+            cli.write_bytes(b"cli")
+            shell.write_bytes(b"shell")
+            doctor = json.dumps({"shell": "krate-shell 0.7.0 (rust)", "os": "windows", "arch": "amd64"})
+            with patch.object(desktop, "output", side_effect=[doctor, "krate v0.7.0 (rust)"]):
+                got_cli, got_shell, _, identity = desktop.binaries(root, "a" * 40, renderer="webview")
+            self.assertEqual(got_cli, cli.resolve())
+            self.assertEqual(got_shell, shell.resolve())
+            self.assertEqual(identity["shell"], "krate-shell 0.7.0 (rust)")
+
+
 if __name__ == "__main__":
     unittest.main()

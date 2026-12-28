@@ -5,6 +5,23 @@
   // The end of the next frame: a task after the animation callbacks, which
   // comes when styles, layout and drawing in this thread are done.
   const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+  // Post-render task without timer clamping for WebView paint boundaries.
+  const afterRenderTask = (fn) => {
+    if (typeof MessageChannel === 'function') {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        ch.port1.close();
+        ch.port2.close();
+        fn();
+      };
+      ch.port2.postMessage(null);
+      return;
+    }
+    setTimeout(fn, 0);
+  };
+  const afterPaint = () => new Promise((done) => {
+    requestAnimationFrame(() => afterRenderTask(() => done(performance.timeOrigin + performance.now())));
+  });
   const item = (i) => {
     const li = document.createElement('li');
     li.textContent = 'Item ' + i;
@@ -90,9 +107,11 @@
       return out;
     },
     // Scrolls the page at `rate` pixels a second, down and up again, and keeps
-    // when the animation frames came.
-    scroll(rate, ms) {
+    // when the animation frames came. With `recordPaints`, also records a
+    // post-render timestamp after each animation frame for WebView runs.
+    scroll(rate, ms, recordPaints = false) {
       const times = [];
+      const paints = [];
       const end = () => document.documentElement.scrollHeight - innerHeight;
       const max = end();
       let start = 0;
@@ -103,20 +122,47 @@
         const way = (rate * (now - start)) / 1000;
         const lap = Math.floor(way / max);
         scrollTo({ top: lap % 2 ? max - (way % max) : way % max, behavior: 'instant' });
-        if (now - start < ms) requestAnimationFrame(step);
+        const last = !(now - start < ms);
+        if (recordPaints) {
+          afterRenderTask(() => {
+            const stamped = performance.timeOrigin + performance.now();
+            if (!paints.length || stamped > paints[paints.length - 1]) paints.push(stamped);
+            if (last) bench.paintTimes = paints;
+          });
+        }
+        if (!last) requestAnimationFrame(step);
         else bench.times = times;
       };
       bench.times = null;
+      bench.paintTimes = null;
       requestAnimationFrame(step);
       return max;
     },
     // Start each scroll step on an absolute deadline. A late timer skips elapsed
     // slots instead of running several updates back to back to make up for them.
-    pacedScroll(hz, ticks, rate) {
+    // With `recordFrames`, observes animation-frame paint completions alongside
+    // the deadline schedule for engines without KRATE_FRAME_LOG.
+    pacedScroll(hz, ticks, rate, recordFrames = false) {
       return new Promise((done) => {
         const start = performance.now();
         const updates = [];
+        const paints = [];
         let slot = 0;
+        let active = recordFrames;
+        let rafId = 0;
+        const recordPaint = (onDone) => {
+          afterRenderTask(() => {
+            const stamped = performance.timeOrigin + performance.now();
+            if (!paints.length || stamped > paints[paints.length - 1]) paints.push(stamped);
+            if (onDone) onDone();
+          });
+        };
+        const frame = () => {
+          if (!active) return;
+          recordPaint();
+          rafId = requestAnimationFrame(frame);
+        };
+        if (recordFrames) rafId = requestAnimationFrame(frame);
         function step() {
           const elapsed = performance.now() - start;
           const delay = (slot * 1000) / hz - elapsed;
@@ -128,7 +174,14 @@
           updates.push([slot, elapsed]);
           scrollTo({ top: Math.round((++slot * rate) / hz), behavior: 'instant' });
           if (slot === ticks) {
-            done({ start_epoch_ms: performance.timeOrigin + start, updates });
+            const result = { start_epoch_ms: performance.timeOrigin + start, updates };
+            if (!recordFrames) {
+              done(result);
+              return;
+            }
+            active = false;
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+            requestAnimationFrame(() => recordPaint(() => done({ ...result, paint_epoch_ms: paints })));
           } else {
             setTimeout(step, Math.max(0, Math.ceil((slot * 1000) / hz + start - performance.now())));
           }
@@ -176,6 +229,13 @@
         }
         default: throw new Error('unknown input: ' + name);
       }
+    },
+    // Process-local input for WebView benchmarking: dispatches the same DOM
+    // action and waits for the post-rAF render task in the same clock domain.
+    inputAndPaint(name) {
+      const event = bench.input(name);
+      if (!event.ok) return Promise.resolve(event);
+      return afterPaint().then((end) => ({ ...event, end }));
     },
     watch(count) {
       bench.reached = 0;

@@ -1,13 +1,27 @@
 //! Copies the tiles of a scene into the pixels of a window.
-#![cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+#![cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Instant;
 
 use krate_doc::profile::{Phase, logged};
 use krate_doc::tiles::{Frame, Placed, Target, TileCache, blit, blit_clear};
 use krate_native_platform::layout::Rect;
 use krate_native_renderer::window::Scene;
+
+/// Timing and raster counts for one [`Painter`] draw when tracing is enabled.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct DrawStats {
+    pub page_us: u128,
+    pub blit_us: u128,
+    pub rasters: u64,
+    pub patches: u64,
+}
 
 /// The tiles of the documents of a window, and what its pixels show.
 #[derive(Default)]
@@ -36,14 +50,34 @@ const MOST: usize = 12;
 impl Painter {
     /// Frees the tiles that the last picture did not show.
     pub fn rest(&mut self) {
-        self.caches.values_mut().for_each(TileCache::rest);
+        for cache in self.caches.values_mut() {
+            cache.rest();
+            let _ = cache.take_evicted();
+        }
+    }
+
+    /// Whether `scene` already matches the last picture drawn at `size`.
+    #[cfg_attr(
+        not(all(feature = "gpui", windows, target_arch = "x86_64")),
+        allow(dead_code)
+    )]
+    pub fn is_same(&self, scene: &Scene, size: (u32, u32)) -> bool {
+        self.shown.as_ref().is_some_and(|shown| {
+            shown.size == size
+                && shown.empty == scene.empty
+                && shown.clear == scene.clear
+                && shown.parts.len() == scene.parts.len()
+                && shown.parts.iter().zip(&scene.parts).all(|(a, b)| {
+                    a.key == b.key && a.area == b.area && Rc::ptr_eq(&a.frame, &b.frame)
+                })
+        })
     }
 
     /// Draws a scene into `ARGB` pixels, which are those the last call left
     /// unless they are `lost`. They are opaque but for those of a clear one. The
     /// result is where they changed.
     // The windows of macOS have several buffers in turn.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
     pub fn draw(
         &mut self,
         scene: &Scene,
@@ -52,6 +86,20 @@ impl Painter {
         lost: bool,
     ) -> Vec<Rect> {
         self.draw_into(scene, size, lost, |_| buffer)
+    }
+
+    /// Like [`Self::draw`], also recording rasterization and blit timings when
+    /// `trace` is true.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn draw_traced(
+        &mut self,
+        scene: &Scene,
+        buffer: &mut [u32],
+        size: (u32, u32),
+        lost: bool,
+        trace: bool,
+    ) -> (Vec<Rect>, DrawStats) {
+        self.draw_into_traced(scene, size, lost, trace, |_| buffer)
     }
 
     /// The same into pixels that are only needed once it is known where they
@@ -63,6 +111,17 @@ impl Painter {
         lost: bool,
         pixels: impl FnOnce(&[Rect]) -> &'a mut [u32],
     ) -> Vec<Rect> {
+        self.draw_into_traced(scene, size, lost, false, pixels).0
+    }
+
+    fn draw_into_traced<'a>(
+        &mut self,
+        scene: &Scene,
+        size: (u32, u32),
+        lost: bool,
+        trace: bool,
+        pixels: impl FnOnce(&[Rect]) -> &'a mut [u32],
+    ) -> (Vec<Rect>, DrawStats) {
         self.caches
             .retain(|key, _| scene.parts.iter().any(|p| p.key == *key));
         let mut before = self.shown.take().filter(|shown| {
@@ -79,12 +138,23 @@ impl Painter {
         let window = Rect::new(0, 0, size.0.cast_signed(), size.1.cast_signed());
         let mut damage = Vec::new();
         let mut parts = Vec::with_capacity(scene.parts.len());
+        let mut stats = DrawStats::default();
         for (n, part) in scene.parts.iter().enumerate() {
             let old = before.as_mut().map(|shown| &mut shown.parts[n]);
             let placed = match old {
                 Some(old) if Rc::ptr_eq(&old.frame, &part.frame) => std::mem::take(&mut old.placed),
                 old => {
-                    let placed = self.caches.entry(part.key).or_default().page(&part.frame);
+                    let cache = self.caches.entry(part.key).or_default();
+                    let before_stats = trace.then(|| cache.stats());
+                    let page_start = trace.then(Instant::now);
+                    let placed = cache.page(&part.frame);
+                    let _ = cache.take_evicted();
+                    if let (Some(start), Some(was)) = (page_start, before_stats) {
+                        let now = cache.stats();
+                        stats.page_us += start.elapsed().as_micros();
+                        stats.rasters += now.rasterized.saturating_sub(was.rasterized);
+                        stats.patches += now.patched.saturating_sub(was.patched);
+                    }
                     if let Some(old) = old {
                         changes(&old.placed, &placed, part.area, &mut damage);
                     }
@@ -109,8 +179,13 @@ impl Painter {
         } else {
             pixels(&damage)
         };
+        let blit_start = trace.then(Instant::now);
         let _span = logged(Phase::Blit);
-        let empty = if scene.clear { 0 } else { scene.empty | 0xff00_0000 };
+        let empty = if scene.clear {
+            0
+        } else {
+            scene.empty | 0xff00_0000
+        };
         for rect in &damage {
             // What a clear page does not paint has to be empty again.
             if scene.clear || !parts.iter().any(|p| cut(p.area, *rect) == *rect) {
@@ -134,13 +209,16 @@ impl Painter {
                 }
             }
         }
+        if let Some(start) = blit_start {
+            stats.blit_us = start.elapsed().as_micros();
+        }
         self.shown = Some(Shown {
             size,
             empty: scene.empty,
             clear: scene.clear,
             parts,
         });
-        damage
+        (damage, stats)
     }
 }
 
@@ -400,5 +478,83 @@ mod tests {
         let cut = [r(0, 0, 10, 10), r(990, 990, 10, 10)];
         assert_eq!(merged(apart, window), cut);
         assert!(merged(vec![r(-20, 0, 20, 20)], window).is_empty());
+    }
+
+    #[test]
+    fn rest_drains_evicted_tile_keys() {
+        let area = Rect::new(0, 0, 16, 16);
+        let mut painter = Painter::default();
+        let mut pixels = vec![0; 16 * 16];
+        let red = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![part(1, "#ff0000", area)],
+        };
+        let blue = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![part(1, "#0000ff", area)],
+        };
+        painter.draw(&red, &mut pixels, (16, 16), true);
+        painter.draw(&blue, &mut pixels, (16, 16), false);
+        painter.rest();
+        assert!(
+            painter
+                .caches
+                .get_mut(&1)
+                .expect("cache")
+                .take_evicted()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn is_same_tracks_frame_identity_and_size() {
+        let area = Rect::new(0, 0, 16, 16);
+        let mut painter = Painter::default();
+        let mut pixels = vec![0; 16 * 16];
+        let first = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![part(1, "#ff0000", area)],
+        };
+        assert!(!painter.is_same(&first, (16, 16)));
+        painter.draw(&first, &mut pixels, (16, 16), true);
+        assert!(painter.is_same(&first, (16, 16)));
+        assert!(!painter.is_same(&first, (32, 16)));
+        let other_empty = Scene {
+            empty: 1,
+            clear: false,
+            parts: vec![Part {
+                key: first.parts[0].key,
+                area: first.parts[0].area,
+                frame: first.parts[0].frame.clone(),
+            }],
+        };
+        assert!(!painter.is_same(&other_empty, (16, 16)));
+        let other_frame = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![part(1, "#ff0000", area)],
+        };
+        assert!(!painter.is_same(&other_frame, (16, 16)));
+    }
+
+    #[test]
+    fn draw_traced_counts_rasters_only_when_tracing() {
+        let area = Rect::new(0, 0, 16, 16);
+        let mut painter = Painter::default();
+        let mut pixels = vec![0; 16 * 16];
+        let scene = Scene {
+            empty: 0,
+            clear: false,
+            parts: vec![part(1, "#00ff00", area)],
+        };
+        let (damage, stats) = painter.draw_traced(&scene, &mut pixels, (16, 16), true, true);
+        assert_eq!(damage, [area]);
+        assert!(stats.rasters > 0);
+        let (damage, stats) = painter.draw_traced(&scene, &mut pixels, (16, 16), false, true);
+        assert!(damage.is_empty());
+        assert_eq!(stats.rasters, 0);
     }
 }

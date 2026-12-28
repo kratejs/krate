@@ -1,9 +1,11 @@
-# Measuring the native renderer
+# Measuring the native renderer and system WebView
 
-## Native CPU capture on Windows, macOS and Linux X11
+## Desktop capture on Windows, macOS and Linux X11
 
 `desktop.py` builds the existing `app/` fixture in a temporary directory and
-opens three short-lived windows per round. Use Python 3.9 or newer with a
+opens three short-lived windows per round for either the native renderer
+(`--renderer native --window cpu|gpui`, default `native`/`cpu`) or the system
+WebView (`--renderer webview --window system`). Use Python 3.9 or newer with a
 logged-in desktop, or an isolated X11 display. No Python packages are needed.
 Run these commands at the root of a clean checkout with dependencies installed.
 
@@ -11,12 +13,14 @@ Run these commands at the root of a clean checkout with dependencies installed.
 pnpm build
 cargo build --locked -p krate-cli -p krate-native-shell
 python3 crates/krate-native-shell/tools/bench/desktop.py --bin target/debug --sha "$(git rev-parse HEAD)" --out ../native-sample.json
+python3 crates/krate-native-shell/tools/bench/desktop.py --renderer webview --bin target/debug --sha "$(git rev-parse HEAD)" --out ../webview-sample.json
 ```
 
-Use this last command in PowerShell.
+Use these last commands in PowerShell (also supporting `--window gpui` on Windows x64).
 
 ```powershell
 python crates/krate-native-shell/tools/bench/desktop.py --bin target/debug --sha (git rev-parse HEAD) --out ../native-sample.json
+python crates/krate-native-shell/tools/bench/desktop.py --renderer webview --bin target/debug --sha (git rev-parse HEAD) --out ../webview-sample.json
 ```
 
 Use the debug build to check the harness. For an alpha run, point `--bin` at
@@ -24,34 +28,44 @@ the platform package's `bin` directory, `--packages` at the matching built
 workspace `packages` directory, and `--sha` at the full source commit of
 the binaries. This commit is caller-supplied. The export also records the
 SHA-256 of each executable and the fixture files, version strings, effective
-backend, OS, CPU, RAM, viewport and units. Use a fresh output path for every
-run. The driver rejects a webview, a failed page action or missing paint data.
+backend (`renderer` and `window`), OS, CPU, RAM, viewport and units. Use a
+fresh output path for every run. Native runs reject a webview and WebView runs
+reject `KrateNative/` user agents, failed page actions or missing paint data.
+For `--renderer webview`, `desktop.py` prefers `krate-shell` in `--bin` and
+falls back to `krate-shell-native` when `krate-shell` is not present.
 
 Each round in the JSON contains the following measurements.
 
-- `startup` launches `/work/` without `--dev`. First paint runs from spawn to
-  the first frame with drawing commands and a positive present duration in
-  `KRATE_FRAME_LOG`. Six seconds later the driver sums the shell and descendants
-  in one process snapshot. Windows uses PowerShell CIM working set bytes.
-  macOS and Linux use `ps` RSS converted from KiB to bytes. Shared pages may
-  count more than once. A fresh app home leaves the OS file cache intact.
+- `startup` launches `/work/`. For native runs (`dev=false`), first paint runs
+  from spawn to the first frame with drawing commands and a positive present
+  duration in `KRATE_FRAME_LOG`. For WebView runs, the driver passes `--dev`
+  to read `PerformancePaintTiming` (`first-contentful-paint`, falling back to
+  `first-paint` or two animation frames after load) over the stdin query channel
+  without opening DevTools or injecting `page.js`, recording `paint_source`.
+  Six seconds later the driver sums the shell and descendants in one process
+  snapshot. Windows uses PowerShell CIM working set bytes (covering WebView2
+  child processes). macOS and Linux use `ps` RSS converted from KiB to bytes;
+  on macOS WebView runs also include newly started `com.apple.WebKit.*` XPC
+  services (`included_xpc_pids`). Shared pages may count more than once. A
+  fresh app home leaves the OS file cache intact.
 - `input` opens `/work/` with `--dev` and uses `page.js` inside the process.
   Each `--times` unit runs two count clicks, two menu opens, two dialog opens
   and four single-character edits. The default is five units. Resets must
   paint before the next action. A separate burst inserts 200 characters.
   The driver checks each DOM result, then pairs the action's start with the
-  next content presentation that resolved layout or rasterized tiles. A
-  menu can reuse tiles and a new raster can follow an earlier layout pass.
-  Each sample records both counters, commands and presentation duration.
-  Both timestamps use Unix milliseconds. The script uses elapsed time
-  since its origin and the renderer reads the wall clock at handoff.
-  If a dispatch overlaps the previous handoff or an interval rounds to
-  zero, the capture fails. Keep the failed log and repeat the full pair.
+  next paint: for native runs, the next `KRATE_FRAME_LOG` content presentation
+  that resolved layout or rasterized tiles; for WebView runs, `krateBench.inputAndPaint`
+  waits for the next `requestAnimationFrame` followed by a `MessageChannel`
+  post-render task (`paint_source: "raf-messagechannel"`) to measure end of
+  style, layout and paint without `setTimeout` clamping.
+  Both timestamps use Unix milliseconds. If a dispatch overlaps the previous
+  handoff or an interval rounds to zero, the capture fails. Keep the failed
+  log and repeat the full pair.
 - `scroll` checks all 10,000 rows on `/list/` and runs the same
   `krateBench.scroll` as X11. The defaults are `--ms 5000 --rate 4000`
-  (CSS pixels per second). It records animation callbacks, renderer
-  presentations and intervals between presentations. Use `--rounds N`
-  to repeat all three launches.
+  (CSS pixels per second). It records animation callbacks, paint timestamps
+  (`KRATE_FRAME_LOG` for native, post-rAF `MessageChannel` tasks for WebView)
+  and intervals between paints. Use `--rounds N` to repeat all three launches.
 
 The hosted Mac comparison also records a five-second AppKit display-link
 sample after the benchmark. On a physical Mac running macOS 14 or later,
@@ -98,11 +112,23 @@ python3 -B crates/krate-native-shell/tools/bench/paired.py \
   --alpha-sha "$(git -C "$ALPHA" rev-parse HEAD)" \
   --bin "$CANDIDATE/dist-platform/$PLATFORM/bin" --packages "$CANDIDATE/packages" \
   --sha "$(git -C "$CANDIDATE" rev-parse HEAD)" --out ../paired.json
+
+# Paired WebView vs native comparison on the same build:
+python3 -B crates/krate-native-shell/tools/bench/paired.py \
+  --alpha-renderer webview --renderer native --window cpu \
+  --alpha-bin "$CANDIDATE/dist-platform/$PLATFORM/bin" --alpha-packages "$CANDIDATE/packages" \
+  --alpha-sha "$(git -C "$CANDIDATE" rev-parse HEAD)" \
+  --bin "$CANDIDATE/dist-platform/$PLATFORM/bin" --packages "$CANDIDATE/packages" \
+  --sha "$(git -C "$CANDIDATE" rev-parse HEAD)" --out ../webview-vs-cpu.json
 ```
 
 The driver checks versions within each build, distinct commits and executable
-hashes, matching targets, app ID, page driver, CPU renderer and equal viewports
-for each workload. Commit IDs are caller-supplied. Keep build logs to establish
+hashes (when both sides measure the same renderer and window backend),
+matching targets, app ID, page driver, expected backend traces and equal
+viewports for each workload. Use `--renderer` and `--window` to benchmark both
+sides on `webview` or `gpui`, or pair `--alpha-renderer` / `--alpha-window`
+with `--renderer` / `--window` for alternating cross-backend comparisons on
+one desktop. Commit IDs are caller-supplied. Keep build logs to establish
 the profiles and source revisions. The release app is built twice from the
 same fixture. Before choosing routes, the driver verifies the distributed
 executable and app files against their originals. Installed bytes sum file
@@ -222,3 +248,17 @@ The suites are `start`, `memory`, `work`, `input` and `scroll`. `--scale 2` runs
   counted against 60 a second.
 - `KRATE_FRAME_LOG=<file>` makes the native shell write the phases of each picture.
   `KRATE_SAMPLES` is for the profiler. Without them nothing is measured.
+
+### Investigating slow native frames on Windows
+
+Each scroll result lists intervals over 33 ms in `over_33_ms`. The index
+points to the ending frame in `paint_epoch_ms`. Native entries include
+that frame's phase counters. Time between submissions also includes waits
+and scheduling outside those phases.
+
+Set `KRATE_PRESENT_TRACE=1` for a diagnostic native run. Each launch then
+includes `present_trace` and `display_waits_over_16ms_us`. The latter records
+long DwmFlush calls on the pacing thread. GPUI upload time includes packing
+dirty tiles and inserting them into the atlas. Draw time includes finishing
+the scene and submitting it. Neither measures physical scanout. Tracing
+adds work, so keep diagnostic runs separate from baseline measurements.

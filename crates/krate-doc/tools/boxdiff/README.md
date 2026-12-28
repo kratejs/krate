@@ -21,7 +21,12 @@ chromium`).
   comment states what is excluded.
 - `run.mjs`: both engines and the comparison over a list of pages. `--reuse
   <run dir>` takes the Chromium side from an earlier run of the same pages.
-- `report.mjs`: Markdown tables and `summary.json` from a run directory.
+- `report.mjs`: Markdown tables and `summary.json` from a run directory, with
+  optional visual regression threshold evaluation (`--preset`, `--thresholds`,
+  `--baseline`, `--enforce`).
+- `thresholds.mjs`: evaluates Chromium visual regression thresholds (pixel
+  fidelity, layout box fidelity, element tree parity, capture integrity and
+  optional baseline-relative regression limits) on any run directory.
 - `window.mjs`: the window instead of the document: for each page a
   Chromium screenshot of the viewport, captures of the `krate-view` window
   with both painters and the document's own raster, and the share of pixels
@@ -102,8 +107,63 @@ when page scripts are disabled. This check is about pixel equality at the
 captured size. Run the box comparison as well to find offscreen shifts.
 
 For exploratory comparisons, `--png` counts pixels where any RGB channel
-differs by more than 16. `--scheme light` is the default. Dark output adds
-`+dark` to the directory name so the two runs can share an output root.
-Reuse references only with the same page bytes, viewport, scroll, device
-scale, fonts and browser settings. With JavaScript disabled this measures
-the static page before hydration.
+differs by more than 16 (adjustable via `--tolerance N`). `--scheme light` is
+the default. Dark output adds `+dark` to the directory name so the two runs
+can share an output root. Reuse references only with the same page bytes,
+viewport, scroll, device scale, fonts and browser settings. With JavaScript
+disabled this measures the static page before hydration.
+
+## Visual regression thresholds
+
+Beyond `--exact` (zero differing pixels on tiny controlled fixtures), real
+pages need multi-dimensional regression thresholds that catch visual, layout
+and structural breaks without breaking on benign font antialiasing differences.
+
+`thresholds.mjs` (also integrated into `run.mjs` and `report.mjs`) enforces
+five categories together:
+
+1. **Capture integrity:** rejects `krate-doc`/Chromium errors, missing or
+   truncated PNGs, mismatched image dimensions, pixdiff tolerance mismatches
+   and missing or blocked resources.
+2. **Element tree parity:** requires `tree.same === true` (or aggregate
+   `maxTreeMismatches`).
+3. **Layout box fidelity:** checks `abs[1]`, `local[1]` and `size[1]` 1 CSS px
+   match shares plus `render_differs` (elements rendered by one engine only).
+4. **Pixel fidelity:** checks `share`, `share_common_area` and optional
+   `differing` pixel counts at the configured channel `--tolerance`.
+5. **Baseline regression detection (`--baseline <dir>`):** compares each page
+   against an earlier run directory and fails if pixel diff share or differing
+   pixel count grows past allowed slack, if 1 CSS px layout match drops, if a
+   previously matching element tree breaks, or if a baseline page is missing.
+
+Built-in presets:
+
+| Preset | Tolerance | Per-page pixel limit | Aggregate pixel limit | Layout 1px floor | Baseline slack |
+| --- | ---: | ---: | ---: | --- | --- |
+| `exact` | 0 | 0% (0 px) | 0% (0 px) | tree same, 0 one-engine | 0 px, 0% boxes |
+| `strict-component` | 16 | <= 1.0% | <= 0.5% | >= 98% page / >= 99% agg | +0.1% / +25 px, 0% boxes |
+| `site` | 16 | <= 5.0% | <= 0.5% | >= 95% local / >= 99% agg | +0.1% / +50 px, 0% boxes |
+
+```sh
+# Gate a run directly during capture:
+node crates/krate-doc/tools/boxdiff/run.mjs \
+  --bin $BIN --out out --fonts fonts.txt --list pages.txt \
+  --preset site --baseline prev-out
+
+# Evaluate an existing run directory (exit 1 on failure):
+node crates/krate-doc/tools/boxdiff/thresholds.mjs out \
+  --preset strict-component --baseline prev-out --out out/thresholds.json
+
+# Include the threshold table in report.mjs and fail on violations:
+node crates/krate-doc/tools/boxdiff/report.mjs out \
+  --preset site --baseline prev-out --enforce > report.md
+
+# Custom JSON config (supports "extends" and per-page "pages" overrides):
+node crates/krate-doc/tools/boxdiff/thresholds.mjs out --thresholds my-thresholds.json
+```
+
+Run the threshold unit tests without Chromium or `krate-doc`:
+
+```sh
+node --test crates/krate-doc/tools/boxdiff/thresholds.test.mjs
+```

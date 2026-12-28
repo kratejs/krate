@@ -2198,15 +2198,7 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, sh: &Rc<Shared>) -> rquickjs::Result<
         s.random(len.min(65536) as usize)
     });
     def!("userAgent", |s| s.options.user_agent.clone());
-    def!("platform", |_s| {
-        if cfg!(target_os = "macos") {
-            "MacIntel"
-        } else if cfg!(windows) {
-            "Win32"
-        } else {
-            "Linux x86_64"
-        }
-    });
+    def!("platform", |_s| krate_doc::navigator_platform());
 
     def!("imageInfo", |s, url: String| -> Option<Vec<f64>> {
         let bytes = s.net.read_url(&url)?;

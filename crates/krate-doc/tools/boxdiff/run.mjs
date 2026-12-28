@@ -18,11 +18,18 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { capturePage, launch, parseArgs, parseScale, parseScroll, parseViewport, serve } from './capture.mjs';
 import { comparePage } from './compare.mjs';
+import { evaluatePage, evaluateRun, extractThresholdOptions, formatMarkdown, loadThresholds, readRunDir } from './thresholds.mjs';
 
 const a = parseArgs(process.argv.slice(2));
 const scheme = a.scheme ?? 'light';
 const scale = parseScale(a.scale);
 if (!['light', 'dark'].includes(scheme)) throw new Error('expected --scheme light or dark');
+const thresholdSpec = extractThresholdOptions(a);
+const thresholdConfig = thresholdSpec.enabled ? loadThresholds(thresholdSpec) : null;
+const baselineMap = new Map();
+if (thresholdSpec.baseline) {
+  for (const row of readRunDir(thresholdSpec.baseline).results) baselineMap.set(row.dir, row);
+}
 if (a.exact) {
   // A gate must see both current images. An old result or an incomplete
   // capture cannot establish that there are zero differing pixels.
@@ -30,8 +37,15 @@ if (a.exact) {
   a.png = true;
   a.force = true;
 }
+if (thresholdConfig) {
+  a.png = true;
+}
+const pixTolerance = a.exact ? 0 : thresholdConfig ? thresholdConfig.tolerance : a.tolerance !== undefined ? Number(a.tolerance) : 16;
+if (!Number.isInteger(pixTolerance) || pixTolerance < 0 || pixTolerance > 255) {
+  throw new Error(`expected --tolerance to be an integer in [0, 255], got ${pixTolerance}`);
+}
 if (!a.bin || !a.out || !a.list) {
-  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--scheme light|dark] [--scale factor] [--exact] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
+  console.error('usage: run.mjs --bin <krate-doc> --out <dir> --list pages.txt [--fonts fonts.txt] [--png] [--scheme light|dark] [--scale factor] [--tolerance N] [--exact] [--preset site|strict-component|exact] [--thresholds file.json] [--baseline <dir>] [--only substring] [--force] [--extra-css file.css] [--reuse <run dir>]');
   process.exit(2);
 }
 const jobs = fs
@@ -60,13 +74,24 @@ export const slug = (j) => `${j.page.replace(/\/?index\.html$/, '').replace(/[^\
 const servers = new Map();
 let browser = null;
 let failures = 0;
+const collected = [];
+const failedResults = [];
 try {
   for (const j of jobs) {
     const key = slug(j) + (scheme === 'dark' ? '+dark' : '') + (scale === 1 ? '' : `+${scale}x`);
     const dir = path.join(a.out, j.set, key);
+    const dirKey = `${j.set}/${key}`;
     fs.mkdirSync(dir, { recursive: true });
     const resultFile = path.join(dir, 'result.json');
-    if (fs.existsSync(resultFile) && !a.force) continue;
+    if (fs.existsSync(resultFile) && !a.force) {
+      if (thresholdConfig) {
+        const existing = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+        existing.dir = dirKey;
+        if (existing.error) failedResults.push(existing);
+        else collected.push(existing);
+      }
+      continue;
+    }
     if (a.exact) {
       for (const file of ['c.png', 'k.png', 'c.json', 'k.json', 'result.json']) fs.rmSync(path.join(dir, file), { force: true });
     }
@@ -83,7 +108,9 @@ try {
     if (run.status !== 0) {
       failures++;
       const why = run.signal ? `signal ${run.signal}` : `exit ${run.status}`;
-      fs.writeFileSync(resultFile, JSON.stringify({ page: j.page, set: j.set, viewport: j.viewport, scale, error: `krate-doc ${why}`, stderr: (run.stderr || '').slice(-2000) }));
+      const errResult = { page: j.page, set: j.set, viewport: j.viewport, scale, error: `krate-doc ${why}`, stderr: (run.stderr || '').slice(-2000) };
+      fs.writeFileSync(resultFile, JSON.stringify(errResult));
+      failedResults.push({ ...errResult, dir: dirKey });
       console.log(`${j.set} ${j.page} @${j.viewport}: krate-doc FAILED (${why})`);
       continue;
     }
@@ -118,7 +145,9 @@ try {
       }
       if (!c) {
         failures++;
-        fs.writeFileSync(resultFile, JSON.stringify({ page: j.page, set: j.set, viewport: j.viewport, error: 'chromium capture timed out' }));
+        const errResult = { page: j.page, set: j.set, viewport: j.viewport, error: 'chromium capture timed out' };
+        fs.writeFileSync(resultFile, JSON.stringify(errResult));
+        failedResults.push({ ...errResult, dir: dirKey });
         continue;
       }
     }
@@ -136,9 +165,10 @@ try {
     r.krate_missing = k.missing;
     r.krate_blocked = k.blocked;
     r.png_truncated = k.png_truncated;
+    if (c.screenshot_error) r.screenshot_error = c.screenshot_error;
     if (a.png && fs.existsSync(path.join(dir, 'c.png'))) {
       const args = ['pixdiff', path.join(dir, 'c.png'), path.join(dir, 'k.png')];
-      if (a.exact) args.push('--tolerance', '0');
+      if (pixTolerance !== 16 || a.exact) args.push('--tolerance', String(pixTolerance));
       const pix = spawnSync(a.bin, args, { encoding: 'utf8' });
       try {
         if (pix.status !== 0) throw new Error('pixel comparison failed');
@@ -159,6 +189,14 @@ try {
         console.error(`${j.page} @${j.viewport}: ${reasons.join(', ')}`);
       }
     }
+    if (thresholdConfig) {
+      const pageVerdict = evaluatePage({ ...r, dir: dirKey }, thresholdConfig, baselineMap.get(dirKey));
+      r.thresholds = { preset: thresholdConfig.name, pass: pageVerdict.pass, violations: pageVerdict.violations, baselineDiff: pageVerdict.baselineDiff };
+      if (!pageVerdict.pass) {
+        console.error(`${dirKey}: THRESHOLD FAIL: ${pageVerdict.violations.join('; ')}`);
+      }
+    }
+    collected.push({ ...r, dir: dirKey });
     fs.writeFileSync(resultFile, JSON.stringify(r, null, 1));
     const n = r.compared;
     const p = (v) => (n ? ((100 * v) / n).toFixed(1) : '-');
@@ -167,6 +205,13 @@ try {
 } finally {
   if (browser) await browser.close();
   for (const s of servers.values()) s.server.close();
+}
+if (thresholdConfig) {
+  const baselineList = thresholdSpec.baseline ? [...baselineMap.values()] : null;
+  const gate = evaluateRun(collected, failedResults, thresholdConfig, baselineList);
+  fs.writeFileSync(path.join(a.out, 'thresholds.json'), JSON.stringify(gate, null, 2) + '\n');
+  console.log('\n' + formatMarkdown(gate));
+  if (!gate.pass) process.exitCode = 1;
 }
 if (failures) {
   console.error(`${failures} page comparison(s) failed`);
