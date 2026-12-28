@@ -356,3 +356,41 @@ fn native_han_glyphs_survive_transforms_and_direction_changes() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn padded_text_reserves_layout_units_without_splitting_intrinsic_widths() {
+    // Pinned Chromium 161. Increasing the available width by one layout
+    // unit moves the second hyphen up to the first line at each size.
+    for scale in [1.0, 2.0] {
+        for (size, word, narrow, wide) in [
+            ("14", "b", "82.203125", "82.21875"),
+            ("14.875", "b", "86.34375", "86.359375"),
+            ("11.7", "bbbbbbbbbbb", "141.34375", "141.359375"),
+        ] {
+            let row = format!("a <span>{word}</span> c <span>--x</span>");
+            let doc = scaled_page(
+                &format!(
+                    "<!doctype html><style>\
+                     @font-face{{font-family:Mono;src:url(/fonts/jetbrains-mono.woff2);font-weight:100 900}}\
+                     body{{margin:0;font:450 {size}px/24px Mono}}span{{padding-inline:5px}}\
+                     #a{{width:{narrow}px}}#b{{width:{wide}px}}#c{{width:max-content}}\
+                     </style><div id=a>{row}</div><div id=b>{row}</div><div id=c>{row}</div>"
+                ),
+                scale,
+            );
+            for (selector, two_hyphens) in
+                [("#a span:last-child", false), ("#b span:last-child", true)]
+            {
+                let boxes = doc.inner().node_client_rects(doc.select(selector).unwrap());
+                assert_eq!(boxes.len(), 2);
+                assert_eq!(
+                    boxes[0].width > boxes[1].width,
+                    two_hyphens,
+                    "{size}px {scale}x {selector}"
+                );
+            }
+            assert_eq!(rect(&doc, "#c")[3], 24.0);
+        }
+    }
+}

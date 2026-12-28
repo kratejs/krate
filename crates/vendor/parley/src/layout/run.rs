@@ -99,6 +99,19 @@ impl<'a, B: Brush> Run<'a, B> {
         self.shaped.font_size
     }
 
+    /// Krate patch: fit the span with 16.16 advances in ems and CSS pixels
+    /// on macOS. Leave glyph placement and actual line advances unchanged.
+    #[inline]
+    pub fn fit_advance(&self, advance: f32) -> f32 {
+        #[cfg(target_os = "macos")]
+        if self.font_size() > 0.0 {
+            let unit = self.layout.scale() / 65536.0;
+            let em = self.font_size() / 65536.0;
+            return ((advance / em).trunc() * em / unit).trunc() * unit;
+        }
+        advance
+    }
+
     /// Returns the font attributes for the run.
     pub fn font_attrs(&self) -> &'a fontique::Attributes {
         &self.data.font_attrs
