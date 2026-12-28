@@ -1,0 +1,128 @@
+name: Intel Mac display and paired check
+on:
+  push:
+    branches: [qa/clock-089f782e4]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  clock:
+    if: github.repository == 'kratejs/krate' && !github.event.deleted
+    name: Display on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26-intel]
+        artifact: [platform-macos]
+        package: [core-darwin-x64]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PKG: ${{ matrix.package }}
+      ALPHA_SHA: c0298889ac9ce9c6243bd1397d1a2e2db9137064
+      BENCH: crates/krate-native-shell/tools/bench
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record display rates without changing settings
+        id: clock
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+          mkdir -p evidence
+          echo "$GITHUB_SHA $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" > evidence/host.txt
+          sw_vers > evidence/os.txt
+          cc=(clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework CoreGraphics -framework QuartzCore)
+          "${cc[@]}" .github/intel-modes.m -o "$RUNNER_TEMP/modes"
+          "${cc[@]}" "$BENCH/display-clock.m" -o "$RUNNER_TEMP/clock"
+          "$RUNNER_TEMP/modes" > evidence/modes.json
+          "$RUNNER_TEMP/clock" > evidence/independent.json
+          python3 - <<'PY'
+          import math, os, json
+          m=json.load(open('evidence/modes.json'))
+          d=json.load(open('evidence/independent.json'))
+          v=[t[0] for t in d['samples_s']]
+          a=sorted(1000*(y-x) for x,y in zip(v,v[1:]))
+          assert len(a)>70 and min(a)>0 and m['max_fps']==d['maximum_fps']
+          summary=dict(active=m['active'],max_fps=m['max_fps'],modes=len(m['available']),
+              rates=sorted(set(s['refresh_hz'] for s in m['available'])),clock_ms_p95=a[math.ceil(len(a)*0.95)-1],intervals=len(a),over=sum(x>33 for x in a))
+          print(json.dumps(summary))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('rate='+('fast' if m['max_fps']>=60 else 'limited'),file=f)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              print('The paired test requires an active 60 Hz or faster display.',json.dumps(summary),file=f)
+          PY
+      - uses: ./.github/actions/native-candidate
+        if: steps.clock.outputs.rate == 'fast'
+        with:
+          artifact: ${{ matrix.artifact }}
+          package: ${{ matrix.package }}
+
+      - name: Verify the alpha run and extract the pinned baseline
+        if: steps.clock.outputs.rate == 'fast'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/actions/native-candidate/unpack.py fetch alpha \
+            --artifact "alpha-$PKG" --package "$PKG" --output alpha --evidence evidence
+
+      - name: Check the driver and 60 Hz scheduler
+        if: steps.clock.outputs.rate == 'fast'
+        run: |
+          python -B -m unittest discover -s "$BENCH"
+          node --test "$BENCH/paced.test.mjs"
+
+      - name: Pair both releases on one desktop
+        if: steps.clock.outputs.rate == 'fast'
+        timeout-minutes: 20
+        run: |
+          display=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            export KRATE_ON_DISPLAY=1 WINIT_X11_SCALE_FACTOR=1
+            display=(xvfb-run -a -s "-screen 0 1920x1200x24" crates/krate-native-platform/tests/on-display.sh)
+          fi
+          "${display[@]}" python -B -u "$BENCH/paired.py" \
+            --alpha-bin alpha/bin --alpha-packages alpha/packages --alpha-sha "$ALPHA_SHA" \
+            --bin "candidate/$PKG/bin" --packages release-src/packages --sha "$CANDIDATE_SHA" \
+            --out evidence/paired.json 2>&1 | tee evidence/paired.log
+
+      - name: Sample the AppKit clock separately from the renderer
+        if: steps.clock.outputs.rate == 'fast' && (!cancelled() && runner.os == 'macOS')
+        run: |
+          clang -fobjc-arc -Wall -Wextra -Werror -mmacosx-version-min=14 -framework AppKit -framework QuartzCore \
+            "$BENCH/display-clock.m" -o "$RUNNER_TEMP/display-clock"
+          "$RUNNER_TEMP/display-clock" > evidence/display-clock.json
+
+      - name: Record proposed limits and measured rates
+        if: steps.clock.outputs.rate == 'fast' && always()
+        run: |
+          echo "### $PKG" >> "$GITHUB_STEP_SUMMARY"
+          if test -s evidence/paired.json; then
+            python - <<'PY' | tee evidence/summary.json
+          import json
+          from pathlib import Path
+          data = json.loads(Path("evidence/paired.json").read_text(encoding="utf-8"))
+          print(json.dumps({k: data[k] for k in ("summary", "proposed_limits", "pass")}, indent=2))
+          PY
+            {
+              echo '```json'
+              cat evidence/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No complete paired result. Inspect setup and capture logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: ./.github/actions/icons-check
+        if: steps.clock.outputs.rate == 'fast' && always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: display-${{ matrix.runner }}-${{ github.run_attempt }}
+          path: evidence
+          if-no-files-found: error
+          retention-days: 30
