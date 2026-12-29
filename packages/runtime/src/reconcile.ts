@@ -181,23 +181,13 @@ function nodeKey(n: Node): string | null {
 }
 
 function syncAttributes(oldEl: Element, newEl: Element): void {
-  // Pass 1: apply (or update) attributes present on the new element.
-  const newNames = new Set<string>();
   for (let i = 0; i < newEl.attributes.length; i++) {
-    const name = newEl.attributes[i].name;
-    const value = newEl.attributes[i].value;
-    newNames.add(name);
-    if (oldEl.getAttribute(name) !== value) {
-      oldEl.setAttribute(name, value);
-    }
+    const a = newEl.attributes[i];
+    if (oldEl.getAttribute(a.name) !== a.value) oldEl.setAttribute(a.name, a.value);
   }
-  // Pass 2: remove attributes no longer present. Iterate backwards because
-  // removing an attribute shifts the live NamedNodeMap left.
   for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
     const name = oldEl.attributes[i].name;
-    if (!newNames.has(name)) {
-      oldEl.removeAttribute(name);
-    }
+    if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
   }
 }
 
@@ -252,27 +242,25 @@ function reconcileNode(oldNode: Node, newNode: Node): Node {
 }
 
 function reconcileChildren(parent: Node, newParent: Node): void {
-  const oldKids = Array.from(parent.childNodes);
-  const newKids = Array.from(newParent.childNodes);
-
-  // Fast path: identical child counts and identical node keys in order. This
-  // is the common case for static navigation, and it avoids building the
-  // key maps and per-node bookkeeping entirely.
-  if (oldKids.length === newKids.length) {
+  const oldNodes = parent.childNodes;
+  const newNodes = newParent.childNodes;
+  const n = newNodes.length;
+  if (oldNodes.length === n) {
     let same = true;
-    for (let i = 0; i < newKids.length; i++) {
-      if (nodeKey(oldKids[i]) !== nodeKey(newKids[i])) {
+    for (let i = 0; i < n; i++) {
+      if (nodeKey(oldNodes[i]) !== nodeKey(newNodes[i])) {
         same = false;
         break;
       }
     }
     if (same) {
-      for (let i = 0; i < newKids.length; i++) {
-        reconcileNode(oldKids[i], newKids[i]);
-      }
+      for (let i = 0; i < n; i++) reconcileNode(oldNodes[i], newNodes[i]);
       return;
     }
   }
+
+  const oldKids = Array.from(oldNodes);
+  const newKids = Array.from(newNodes);
 
   const keyToIndex = new Map<string, number>();
   const unkeyedOld: number[] = [];

@@ -64,7 +64,7 @@ const REACT_TYPE: Record<string, string> = { focusin: 'focus', focusout: 'blur' 
 
 // Events React attaches to the element instead of the root (they do not bubble,
 // or React emulates them per element).
-const DIRECT = new Set(
+const DIRECT = /* @__PURE__ */ new Set(
   (
     'scroll scrollend load error abort cancel close invalid toggle beforetoggle ' +
     'mouseenter mouseleave pointerenter pointerleave ' +
@@ -196,9 +196,9 @@ function emit(native: Event, name: string, target: Node | null, phases: number, 
 }
 
 // Root containers with their installed native types.
-const rootTypes = new WeakMap<Node, Set<string>>();
-const roots = new Set<Node>();
-const allTypes = new Set<string>();
+const rootTypes = /* @__PURE__ */ new WeakMap<Node, Set<string>>();
+const roots = /* @__PURE__ */ new Set<Node>();
+const allTypes = /* @__PURE__ */ new Set<string>();
 
 function defaultRoot(): Node | null {
   if (typeof document === 'undefined') return null;
@@ -326,9 +326,8 @@ export function krateEventName(prop: string): [name: string, capture: boolean] {
  * (`onClick`, `onChangeCapture`, ...) on `el`.
  */
 export function krateOn(el: Element, prop: string, fn: ((e: KrateSyntheticEvent<any>) => unknown) | null | undefined): void {
-  if (el.hasAttribute(prop)) el.removeAttribute(prop);
-  const lower = prop.toLowerCase();
-  if (lower !== prop && el.hasAttribute(lower)) el.removeAttribute(lower);
+  el.removeAttribute(prop);
+  el.removeAttribute(prop.toLowerCase());
   const [name, capture] = krateEventName(prop);
   const node = el as unknown as KNode;
   const table = node.__kh || (node.__kh = {});
@@ -377,7 +376,7 @@ export function krateMountFields(root: ParentNode): void {
 
 // value tracking and onChange
 
-const TEXT_TYPES = new Set(
+const TEXT_TYPES = /* @__PURE__ */ new Set(
   'color date datetime datetime-local email month number password range search tel text time url week'.split(' ')
 );
 

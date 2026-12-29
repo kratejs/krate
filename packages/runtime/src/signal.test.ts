@@ -11,6 +11,7 @@ import {
   krateEnterScope,
   krateLeaveScope,
   krateDisposeExcept,
+  krateFlushSync,
 } from './signal';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -126,5 +127,78 @@ describe('compiled render dependencies', () => {
     deps.ready();
     expect(reads).toBe(0);
     expect(deps()).toEqual([1]);
+  });
+});
+
+describe('dynamic source transitions (single <-> multi)', () => {
+  beforeEach(() => disposeAll());
+
+  it('unsubscribes cleanly after shrinking from 2 sources to 1 and disposing', async () => {
+    const [mode, setMode] = createSignal(true);
+    const [extra, setExtra] = createSignal(1);
+    let runs = 0;
+    const stop = createEffect(() => {
+      runs++;
+      if (mode()) extra();
+    });
+    expect(runs).toBe(1);
+
+    // Shrink from 2 sources (mode, extra) down to 1 source (mode)
+    setMode(false);
+    await flush();
+    expect(runs).toBe(2);
+
+    // extra is no longer tracked
+    setExtra(2);
+    await flush();
+    expect(runs).toBe(2);
+
+    // Disposing must unsubscribe the remaining single source (mode)
+    stop();
+    setMode(true);
+    await flush();
+    expect(runs).toBe(2);
+  });
+
+  it('keeps tracking and settling after shrinking to 1 memo source and growing again', async () => {
+    const [flag, setFlag] = createSignal(true);
+    const [n, setN] = createSignal(1);
+    const [other, setOther] = createSignal(10);
+    const doubled = createMemo(() => n() * 2);
+    const derived = krateDerived(() => (flag() ? doubled() + other() : doubled()));
+
+    expect(derived()).toBe(12);
+
+    // Shrink derived from 3 sources to 2, then test settling when reading only doubled
+    setFlag(false);
+    await flush();
+    expect(derived()).toBe(2);
+
+    setN(5);
+    await flush();
+    expect(derived()).toBe(10);
+
+    // Grow back to multi-source
+    setFlag(true);
+    await flush();
+    expect(derived()).toBe(20);
+    setOther(30);
+    await flush();
+    expect(derived()).toBe(40);
+  });
+
+  it('aborts cleanly if a createMemo writes a signal it reads', () => {
+    const [n, setN] = createSignal(0);
+    const loop = createMemo(() => {
+      const v = n();
+      if (v > 0) setN(v + 1);
+      return v;
+    });
+    expect(loop()).toBe(0);
+    setN(1);
+    expect(() => {
+      // Force synchronous flush to hit MAX_UPDATE_PASSES cleanly
+      krateFlushSync();
+    }).toThrow(/Maximum update depth exceeded/);
   });
 });

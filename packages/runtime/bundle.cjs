@@ -215,14 +215,88 @@ async function buildIslandSwap() {
   console.log(`Built krate-island-swap.js (${(result.outputFiles[0].text.length / 1024).toFixed(1)} KB)`);
 }
 
-async function buildBundle(outFile, entry, minify = true, plugins = []) {
+// Browser-only IIFE bundles never run inside a server AsyncLocalStorage
+// request context, so navigation-server.ts and getRequestContext() are dead
+// code there. Stubbing them lets esbuild drop ~2 KB of server-only code from
+// krate-hydrate.js, krate-hydrate-lite.js, krate-runtime.js and krate-f-navigation.js.
+const browserNavPlugin = {
+  name: 'krate-browser-nav',
+  setup(build) {
+    build.onResolve({ filter: /^\.\/navigation-server(\.js)?$/ }, () => ({
+      path: 'navigation-server',
+      namespace: 'krate-browser-stub',
+    }));
+    build.onResolve({ filter: /^\.\/request-context(\.js)?$/ }, () => ({
+      path: 'request-context',
+      namespace: 'krate-browser-stub',
+    }));
+    build.onLoad({ filter: /.*/, namespace: 'krate-browser-stub' }, (args) => {
+      if (args.path === 'navigation-server') {
+        return { contents: 'export {};', loader: 'js' };
+      }
+      return {
+        contents: `
+export const getRequestContext = () => undefined;
+export function notFound() {
+  const e = new Error('NEXT_NOT_FOUND');
+  e.__krateNotFound = true;
+  e.digest = 'NEXT_NOT_FOUND';
+  throw e;
+}
+function httpFallback(status) {
+  const e = new Error(status === 403 ? 'NEXT_FORBIDDEN' : 'NEXT_UNAUTHORIZED');
+  e.__krateHTTPStatus = status;
+  e.digest = 'NEXT_HTTP_ERROR_FALLBACK;' + status;
+  throw e;
+}
+export function forbidden() { return httpFallback(403); }
+export function unauthorized() { return httpFallback(401); }
+`,
+        loader: 'js',
+      };
+    });
+  },
+};
+
+async function buildBundle(outFile, entry, minify = true, plugins = [], attachExports = true) {
+  let contents = entry;
+  if (attachExports) {
+    // Re-exporting through `globalName` makes esbuild emit an `__export` helper
+    // and an `() => fn` getter thunk for every exported name (~4-6 KB). Binding
+    // them directly with `Object.assign(window, { ... })` eliminates that glue
+    // and avoids hundreds of Object.defineProperty calls at startup.
+    const names = await exportNames(entry);
+    if (names.length > 0) {
+      const moduleImports = [];
+      const seen = new Set();
+      const lines = entry.split('\n').map((l) => l.trim()).filter(Boolean);
+      const allBindings = [];
+      for (let i = 0; i < lines.length; i++) {
+        const m = /^export \* from ['"]([^'"]+)['"];?$/.exec(lines[i]);
+        if (!m) {
+          moduleImports.push(lines[i]);
+          continue;
+        }
+        const modNames = await exportNames(lines[i]);
+        const picked = modNames.filter((n) => !seen.has(n));
+        if (picked.length === 0) continue;
+        for (const n of picked) seen.add(n);
+        const specifiers = picked.map((n) => `${n} as _e${allBindings.length + picked.indexOf(n)}`);
+        const base = allBindings.length;
+        for (let j = 0; j < picked.length; j++) allBindings.push(`${picked[j]}:_e${base + j}`);
+        moduleImports.push(`import { ${specifiers.join(', ')} } from '${m[1]}';`);
+      }
+      if (allBindings.length > 0) {
+        contents = `${moduleImports.join('\n')}\nObject.assign(window,{${allBindings.join(',')}});\n`;
+      }
+    }
+  }
   const result = await esbuild.build({
-    plugins,
-    stdin: { contents: entry, resolveDir: __dirname, sourcefile: 'krate-entry.ts' },
+    plugins: [...plugins, browserNavPlugin],
+    stdin: { contents, resolveDir: __dirname, sourcefile: 'krate-entry.ts' },
     bundle: true,
     write: false,
     format: 'iife',
-    globalName: '__krate_exports',
     minify,
     treeShaking: true,
     // Matches the .browserslistrc baseline (ES2020); the compiler emits ES2020
@@ -230,9 +304,6 @@ async function buildBundle(outFile, entry, minify = true, plugins = []) {
     target: 'es2020',
     charset: 'utf8',
     logLevel: 'silent',
-    footer: {
-      js: 'for (const k in __krate_exports) { window[k] = __krate_exports[k]; }',
-    },
   });
   const fs = require('node:fs');
   fs.writeFileSync(require('node:path').join(__dirname, 'dist', outFile), result.outputFiles[0].text);
@@ -284,7 +355,7 @@ async function main() {
   await buildBundle('krate-hydrate-lite.js', LITE_ENTRY, true, [liteRouterPlugin]);
   await buildBundle('krate-suspense.js', SUSPENSE_ENTRY, true, [sharedGlobalsPlugin]);
   await buildSplitRuntime();
-  await buildBundle('krate-dev.js', DEV_ENTRY);
+  await buildBundle('krate-dev.js', DEV_ENTRY, true, [], false);
   await buildIslandSwap();
   // Opt-in typing bridge (@krate/runtime/react-types): a hand-written .d.ts
   // that tsc does not emit, plus an empty module for the "default" condition.

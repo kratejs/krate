@@ -91,12 +91,16 @@ function detach(e: RefEntry): void {
   if (undo) undo();
 }
 
+function newEntry(el: unknown, ref: KrateRef, assign?: (v: unknown) => void): RefEntry {
+  return { el, ref, assign, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner(), hosted: krateHosted(run) };
+}
+
 /**
  * Attaches `value` (an element or an imperative handle) to `ref` and returns
  * the detach function. Used by useImperativeHandle.
  */
 export function krateSetRef(ref: KrateRef, value: unknown): () => void {
-  const e: RefEntry = { el: value, ref, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner(), hosted: krateHosted(run) };
+  const e = newEntry(value, ref);
   attach(e);
   return () => detach(e);
 }
@@ -203,7 +207,7 @@ export function krateRefsFlush(): void {
  * unregister), safe to call more than once.
  */
 export function krateAttachRef(el: Element, ref: KrateRef, assign?: (v: unknown) => void, mode?: 'now' | 'defer'): () => void {
-  const e: RefEntry = { el, ref, assign, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner(), hosted: krateHosted(run) };
+  const e = newEntry(el, ref, assign);
   live.add(e);
   if (mode === 'defer' && deferred) {
     deferred.push(e);
