@@ -198,6 +198,8 @@ fn null_if_empty<T: Serialize, S: Serializer>(v: &[T], s: S) -> Result<S::Ok, S:
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<super::Prerequisite>,
     pub root: String,
     pub framework: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -302,6 +304,8 @@ pub struct ScanOptions {
     pub skip_libs: bool,
     /// Include build prerequisites and environment names in plan warnings.
     pub check_prerequisites: bool,
+    /// Remove unused Next build plugins after checking retained files and scripts.
+    pub clean_next_plugins: bool,
 }
 
 /// Go's json.MarshalIndent(v, "", "  ") of a serde value, with Go's

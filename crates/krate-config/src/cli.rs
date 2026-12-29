@@ -54,6 +54,9 @@ pub struct Flags {
     pub serve_check: bool,
     pub probe_paths: Vec<String>,
     pub browser_check: bool,
+    pub responsive: bool,
+    pub compare_origin: String,
+    pub visual_threshold: Option<u8>,
     pub generate_content: bool,
     /// `--port`, checked to be 0 (any free one) to 65535.
     pub port: Option<u16>,
@@ -149,6 +152,8 @@ const VALUED_FLAGS: &[&str] = &[
     "--target",
     "--mode",
     "--probe",
+    "--compare-origin",
+    "--visual-threshold",
     "--report",
     "--backup-dir",
     "--backup",
@@ -257,6 +262,37 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                 "--target" => {
                     flags.native.targets.extend(comma_list(&val));
                     flags.target = val;
+                }
+                "--compare-origin" => {
+                    let Some((host, port)) = val
+                        .strip_prefix("http://")
+                        .and_then(|s| s.trim_end_matches('/').rsplit_once(':'))
+                    else {
+                        return Err(fail(
+                            "--compare-origin expects http://127.0.0.1:PORT".into(),
+                        ));
+                    };
+                    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+                        || !port.bytes().all(|b| b.is_ascii_digit())
+                        || !matches!(port.parse::<u16>(), Ok(1..))
+                    {
+                        return Err(fail(
+                            "--compare-origin requires an HTTP loopback origin with a port".into(),
+                        ));
+                    }
+                    flags.compare_origin = format!("http://{host}:{port}");
+                    flags.browser_check = true;
+                    flags.serve_check = true;
+                }
+                "--visual-threshold" => {
+                    flags.visual_threshold = Some(
+                        val.parse::<u8>()
+                            .ok()
+                            .filter(|n| *n <= 100)
+                            .ok_or_else(|| {
+                                fail("--visual-threshold expects a percentage from 0 to 100".into())
+                            })?,
+                    );
                 }
                 "--probe" => {
                     if !val.starts_with('/')
@@ -370,6 +406,11 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--latest" => flags.latest = true,
             "--clean" => flags.clean = true,
             "--serve-check" => flags.serve_check = true,
+            "--responsive" => {
+                flags.responsive = true;
+                flags.browser_check = true;
+                flags.serve_check = true;
+            }
             "--browser-check" => {
                 flags.browser_check = true;
                 flags.serve_check = true;
@@ -410,6 +451,9 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             _ => rest.push(a.clone()),
         }
         i += 1;
+    }
+    if flags.visual_threshold.is_some() && flags.compare_origin.is_empty() {
+        return Err("--visual-threshold requires --compare-origin".into());
     }
     Ok((flags, rest))
 }

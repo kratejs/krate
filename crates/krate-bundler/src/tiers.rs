@@ -74,6 +74,8 @@ pub struct PackageInfo {
 struct ModuleImports {
     client: bool,
     motion_island: bool,
+    // Imported values used to select a JSX tag outside a direct JSX member.
+    selectors: BTreeSet<String>,
     server_marker: bool,
     /// Static imports: (resolved path, binding names imported, "default"
     /// and "*" included).
@@ -704,7 +706,18 @@ impl TierAnalyzer {
                 imports
                     .targets
                     .iter()
-                    .filter(|t| Path::new(t).starts_with(root) && is_script(t))
+                    .filter(|t| {
+                        if !is_script(t) {
+                            return false;
+                        }
+                        if Path::new(t).starts_with(root) {
+                            return true;
+                        }
+                        // A compiled wrapper can delegate to another React package
+                        // without declaring React as its own peer.
+                        self.metadata(t)
+                            .is_some_and(|p| p.react && p.tier == Tier::Preact)
+                    })
                     .cloned(),
             );
         }
@@ -790,6 +803,40 @@ impl TierAnalyzer {
         self.imports_of(path).imports.clone()
     }
 
+    pub(crate) fn selects_component(&self, path: &str) -> bool {
+        !self.imports_of(path).selectors.is_empty()
+    }
+
+    // Follow static value edges through local wrappers. Stop at package
+    // boundaries and at server-only imports, and tolerate import cycles.
+    pub(crate) fn client_dependency_tier(&self, path: &str) -> Tier {
+        if self.reaches_server_only(path) {
+            return Tier::Krate;
+        }
+        let mut pending = vec![path.to_owned()];
+        let mut seen = BTreeSet::new();
+        let mut required = Tier::Krate;
+        while let Some(file) = pending.pop() {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            for (target, names) in &self.imports_of(&file).imports {
+                if names.is_empty() || in_node_modules(target) || !is_script(target) {
+                    continue;
+                }
+                let tier = self.module_tier(target);
+                required = required.max(tier);
+                if tier == Tier::Krate {
+                    pending.push(target.clone())
+                }
+                if required == Tier::React {
+                    return required;
+                }
+            }
+        }
+        required
+    }
+
     /// Whether a module starts with "use client".
     pub(crate) fn is_client_module(&self, path: &str) -> bool {
         self.imports_of(path).client
@@ -827,6 +874,9 @@ impl TierAnalyzer {
                         .directives
                         .iter()
                         .any(|d| d.directive == "use client");
+                    if !in_node_modules(path) && source.contains('<') && source.contains("const") {
+                        out.selectors = crate::islands::indirect_imports(&ret.program);
+                    }
                     let info = module_info(&ret.program, &source, path);
                     for r in &info.imports {
                         // An import only types refer to is erased, never
@@ -1031,7 +1081,16 @@ impl TierAnalyzer {
                         pending.push(target.clone());
                         graph.add_node(Tier::Krate)
                     });
-                    graph.add_edge(from, to, names.iter().any(|n| is_hook_name(n) || n == "*"));
+                    graph.add_edge(
+                        from,
+                        to,
+                        names.iter().any(|n| is_hook_name(n) || n == "*")
+                            || (!imports.selectors.is_empty()
+                                && imports.selectors.iter().any(|spec| {
+                                    self.resolve(&file, spec).as_deref() == Some(target)
+                                })
+                                && !self.reaches_server_only(&file)),
+                    );
                 }
             }
             if imports.client {
@@ -1192,4 +1251,97 @@ fn client_hook_follows_providers_local_preact_child() {
         ),
         Tier::Krate
     );
+}
+
+#[test]
+fn migrate_transitive_wrapper_registry_and_server_guards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let write = |rel: &str, src: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, src).unwrap();
+        p.to_string_lossy().to_string()
+    };
+    write(
+        "node_modules/ui/package.json",
+        r#"{"name":"ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    );
+    write(
+        "node_modules/ui/index.js",
+        "import {useState} from 'react'; export const Badge=()=>useState(1)[0]",
+    );
+    write(
+        "node_modules/wrapper/package.json",
+        r#"{"name":"wrapper","main":"index.js"}"#,
+    );
+    let wrapped = write("node_modules/wrapper/index.js", "export {Badge} from 'ui'");
+    write(
+        "icons.tsx",
+        "import {Badge} from 'wrapper'; export const Icons={check:Badge}",
+    );
+    let lookup = write(
+        "lookup.tsx",
+        "import {Icons} from './icons'; export function Pick({name}){const Tag=Icons[name];return <Tag/>}",
+    );
+    write(
+        "middle.tsx",
+        "import {Pick} from './lookup'; export function Middle(){return <Pick name='check'/>}",
+    );
+    let client = write(
+        "client.tsx",
+        "'use client'; import {Middle} from './middle'; export function Shell(){return <Middle/>}",
+    );
+    let private = write(
+        "private.tsx",
+        "import 'node:fs'; import {Icons} from './icons'; export function Page({key}){const Tag=Icons[key];return <Tag/>}",
+    );
+    let tiers = TierAnalyzer::new(Resolver::new(), vec![]);
+    assert_eq!(tiers.tier_of_target(&wrapped), Tier::Preact);
+    assert_eq!(tiers.module_tier(&lookup), Tier::Preact);
+    assert_eq!(tiers.client_dependency_tier(&client), Tier::Preact);
+    assert_eq!(tiers.module_tier(&private), Tier::Krate);
+    assert_eq!(tiers.client_dependency_tier(&private), Tier::Krate);
+    let extracted = crate::islands::extract(
+        &root.join("page.tsx").to_string_lossy(),
+        "import {Shell} from './client'; export function Page(){return <Shell/>}",
+        &tiers,
+    );
+    assert_eq!(extracted.islands.len(), 1);
+    assert_eq!(extracted.islands[0].tier, Tier::Preact);
+}
+
+#[test]
+fn migrate_registry_props_stay_inside_package_islands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("node_modules/ui");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(
+        lib.join("package.json"),
+        r#"{"name":"ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("index.js"),
+        "export const Viewer=()=>null; export const Button=()=>null",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("registry.ts"),
+        "import {Button} from 'ui';export const components={Button}",
+    )
+    .unwrap();
+    let tiers = TierAnalyzer::new(Resolver::new(), vec![]);
+    let extracted = crate::islands::extract(
+        &tmp.path().join("page.tsx").to_string_lossy(),
+        "import {Viewer} from 'ui'; import {components} from './registry';export function Page({text}){return <Viewer text={text} components={components}/>}",
+        &tiers,
+    );
+    assert_eq!(extracted.islands.len(), 1);
+    assert!(
+        extracted.islands[0]
+            .source
+            .contains("components={components}")
+    );
+    assert!(!extracted.code.unwrap().contains("registry"));
 }

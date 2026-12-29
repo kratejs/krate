@@ -41,6 +41,8 @@ mod page_alias;
 mod pages;
 mod preflight;
 mod prerequisites;
+pub use prerequisites::Prerequisite;
+mod registry;
 mod relocated;
 mod rename;
 mod server_jsx;
@@ -245,6 +247,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     if has_app {
         server_jsx::adjust(&mut rep);
     }
+    registry::adjust(&mut rep);
     relocated::adjust(&mut rep);
     if has_pages && !has_app {
         pages::mark_pages_router_client_modules(&mut rep);
@@ -287,7 +290,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     }
     warn_unmigrated_sources(&abs, &mut rep);
     if opts.check_prerequisites {
-        prerequisites::environment(&mut rep);
+        prerequisites::environment(&mut rep, &next_cfg.env_dir);
     }
     prune_unchanged_modules(&mut rep);
     add_api_rewrites(&mut next_cfg, &rep);
@@ -313,7 +316,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     plan_move_aside(&abs, &trees, &mut rep);
     prerequisites::inspect(&mut rep, opts.check_prerequisites);
     stranded::rewrite_stranded_imports(&abs, &mut rep);
-    finish_package(&mut rep, &abs);
+    finish_package(&mut rep, &abs, opts.clean_next_plugins);
 
     let has_krate_config = [
         "krate.config.ts",

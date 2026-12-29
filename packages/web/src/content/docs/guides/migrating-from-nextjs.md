@@ -753,6 +753,40 @@ without config changes and without a React runtime. Compiled React packages run
 as small Preact islands, and libraries that need React's reconciler run as real
 React islands.
 
+## Compare the original and migrated sites
+
+Keep an untouched copy of the original project and serve its production build
+locally. Run the following in the migrated copy, substituting the original
+server's port. Both copies should use the same test data, locale and fonts.
+
+```sh
+krate migrate verify . --compare-origin http://127.0.0.1:3100 --responsive --visual-threshold 1 --json
+```
+
+Krate compares each successful page with the same path on the original.
+Each visit uses a fresh Chromium context with reduced motion and off-origin
+HTTP blocked. Without `--responsive` the comparison runs at 1280 × 720.
+Verification reports startup errors, changes to the title, normalized visible
+text or document height, and horizontal overflow. These checks are independent
+of the pixel threshold. Screenshots cover the viewport width and the first
+4096 CSS pixels of page height. A pixel is different if any RGB channel changes
+by more than 16. Extra rows count as changed pixels against the taller capture.
+
+Inspect `serveCheck.routes[].views` for measurements and `evidencePrefix`.
+The first twelve failing views with a screenshot save `-migrated.png` and,
+when available, `-original.png` under that prefix in a temporary directory.
+Screenshots can contain private information. Review and remove them after use.
+Check time-dependent content and external assets manually before attributing
+differences to migration.
+
+The migrator can expand small single-use local component maps into explicit
+JSX branches. It leaves ambiguous selection for review. The compiler tracks
+imported component aliases, registry lookups and React dependencies through
+local wrappers. Server-only imports remain a boundary. Review third-party
+packages that mix client hooks and server exports. The package plan removes
+unused Next build plugins after checking remaining source imports and scripts.
+Retain the original lockfile and dependencies with the original copy.
+
 ## What is intentionally different
 
 - No `getServerSideProps` / `getStaticProps` / `getStaticPaths` /

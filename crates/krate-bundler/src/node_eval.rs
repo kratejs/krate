@@ -76,6 +76,16 @@ impl NodeEval<'_> {
     /// from `dir`) and runs it. The entry must default-export an async
     /// function whose JSON-serializable result is returned.
     pub fn run(&self, dir: &Path, source: &str) -> Result<serde_json::Value, String> {
+        self.run_with_modules(dir, source, &[])
+    }
+
+    /// Supply build-time implementations shared with the embedded engine.
+    pub fn run_with_modules(
+        &self,
+        dir: &Path,
+        source: &str,
+        modules: &[(&str, &str)],
+    ) -> Result<serde_json::Value, String> {
         if !available() {
             return Err("Node.js is not installed (it runs this module at build time)".into());
         }
@@ -96,6 +106,9 @@ impl NodeEval<'_> {
         let driver = format!(
             "import run from {entry_id:?};\nconst {{ writeFileSync }} = await import(\"node:fs\");\ntry {{\n  const value = await run();\n  writeFileSync(process.argv[2], JSON.stringify({{ value: value === undefined ? null : value }}));\n}} catch (e) {{\n  writeFileSync(process.argv[2], JSON.stringify({{ error: String((e && e.message) || e) }}));\n}}\nprocess.exit(0);\n"
         );
+        for &(name, code) in modules {
+            req.virtual_modules.insert(name.into(), code.into());
+        }
         req.virtual_modules.insert(entry_id, source.to_owned());
         req.virtual_modules.insert("krate:node-eval".into(), driver);
         req.entries = vec![EntryPoint {

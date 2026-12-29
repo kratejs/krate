@@ -168,12 +168,7 @@ fn run_verify(cli: &Cli) -> ExitCode {
     };
     let serve = if cli.flags.serve_check && ver.ok() {
         let routes = ver.actual_routes.clone().unwrap_or_default();
-        match run_serve_check(
-            root,
-            &routes,
-            cli.flags.browser_check,
-            &cli.flags.probe_paths,
-        ) {
+        match run_serve_check(root, &routes, cli, &ver) {
             Ok(s) => Some(s),
             Err(e) => {
                 krate_diag::errln!("{C_RED}Serve check error:{C_RESET} {e}");
@@ -229,6 +224,7 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         krate_version: VERSION.to_string(),
         offline: flags.offline,
         check_prerequisites: true,
+        clean_next_plugins: true,
         skip_libs: flags.skip_libs,
         ..Default::default()
     };
@@ -355,12 +351,7 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         };
         let serve = if flags.serve_check && ver.ok() {
             let routes = ver.actual_routes.clone().unwrap_or_default();
-            match run_serve_check(
-                root,
-                &routes,
-                cli.flags.browser_check,
-                &cli.flags.probe_paths,
-            ) {
+            match run_serve_check(root, &routes, cli, &ver) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     krate_diag::errln!("{C_RED}Serve check error:{C_RESET} {e}");
@@ -466,6 +457,7 @@ fn check_browser(
     root: &Path,
     addr: std::net::SocketAddr,
     rows: &mut [ServeRouteCheck],
+    cli: &Cli,
 ) -> Result<(), String> {
     use std::io::Write;
     use std::process::Stdio;
@@ -491,7 +483,7 @@ fn check_browser(
         .take()
         .unwrap()
         .write_all(
-            serde_json::json!({"origin":format!("http://{addr}"),"routes":routes})
+            serde_json::json!({"origin":format!("http://{addr}"),"routes":routes,"responsive":cli.flags.responsive,"original":cli.flags.compare_origin,"threshold":cli.flags.visual_threshold.unwrap_or(1)})
                 .to_string()
                 .as_bytes(),
         )
@@ -503,16 +495,19 @@ fn check_browser(
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let checks: Vec<Vec<String>> =
+    let checks: Vec<serde_json::Value> =
         serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
     if checks.len() != routes.len() {
         return Err("Incomplete browser results".into());
     }
-    for (row, errors) in rows
+    for (row, result) in rows
         .iter_mut()
         .filter(|r| r.ok && r.status < 300)
         .zip(checks)
     {
+        let errors: Vec<String> =
+            serde_json::from_value(result["errors"].clone()).map_err(|e| e.to_string())?;
+        row.views = result["views"].clone();
         row.browser_checked = true;
         if !errors.is_empty() {
             row.ok = false;
@@ -569,6 +564,7 @@ struct ServeRouteCheck {
     route: String,
     status: u16,
     browser_checked: bool,
+    views: serde_json::Value,
     ok: bool,
     error: String,
 }
@@ -578,6 +574,7 @@ struct ServeCheckResult {
     ok: bool,
     checked: usize,
     skipped: usize,
+    uncovered: Vec<String>,
     routes: Vec<ServeRouteCheck>,
 }
 
@@ -598,6 +595,9 @@ impl ServeCheckResult {
                     "redirected".into(),
                     serde_json::json!((300..400).contains(&r.status)),
                 );
+                if r.browser_checked {
+                    m.insert("views".into(), r.views.clone());
+                }
                 m.insert("ok".into(), serde_json::json!(r.ok));
                 if !r.error.is_empty() {
                     m.insert("error".into(), serde_json::json!(r.error));
@@ -611,6 +611,7 @@ impl ServeCheckResult {
             "redirected":self.routes.iter().filter(|r|r.status>=300 && r.status<400).count(),
             "browserChecked":self.routes.iter().filter(|r|r.browser_checked).count(),
             "skipped": self.skipped,
+            "uncoveredPatterns": self.uncovered,
             "routes": routes,
         })
     }
@@ -620,11 +621,36 @@ fn is_concrete_route(route: &str) -> bool {
     !route.contains('[') && !route.contains(':') && !route.contains('*')
 }
 
+fn generated_probe(path: &str, slash: &str, static_file: bool) -> String {
+    if slash == "always"
+        && !path.ends_with('/')
+        && !static_file
+        && !path.starts_with("/api/")
+        && path != "/api"
+    {
+        return format!("{path}/");
+    }
+    path.to_owned()
+}
+
+#[test]
+fn migrate_generated_probes_use_canonical_page_paths() {
+    assert_eq!(
+        generated_probe("/blog/v2.0", "always", false),
+        "/blog/v2.0/"
+    );
+    for path in ["/", "/blog/", "/api/feed"] {
+        assert_eq!(generated_probe(path, "always", false), path);
+    }
+    assert_eq!(generated_probe("/blog", "never", false), "/blog");
+    assert_eq!(generated_probe("/feed", "always", true), "/feed");
+}
+
 fn run_serve_check(
     root: &str,
     routes: &[String],
-    browser: bool,
-    probes: &[String],
+    cli: &Cli,
+    verification: &migrate::verify::MigrationVerification,
 ) -> Result<ServeCheckResult, String> {
     let abs = krate_config::paths::abs(root);
     let config = krate_config::load::load_with(&abs, &Default::default())
@@ -637,25 +663,47 @@ fn run_serve_check(
         .build()
         .map_err(|e| format!("create runtime: {e}"))?;
 
+    let fixtures = &verification.fixtures;
     let mut concrete = Vec::new();
-    let mut skipped = 0;
-    for r in routes {
+
+    let mut seen = std::collections::BTreeSet::new();
+    for r in routes.iter().chain(fixtures.values().flatten()) {
         if is_concrete_route(r) {
-            concrete.push(r.clone());
-        } else {
-            skipped += 1;
+            let path = generated_probe(
+                r,
+                config.trailing_slash_mode(),
+                verification.static_files.contains(r),
+            );
+            if seen.insert(path.clone()) {
+                concrete.push(path);
+            }
         }
     }
+    let browser = cli.flags.browser_check;
+    let probes = &cli.flags.probe_paths;
     for probe in probes {
-        if !concrete.contains(probe) {
+        if seen.insert(probe.clone()) {
             concrete.push(probe.clone());
         }
     }
+    let uncovered: Vec<_> = routes
+        .iter()
+        .filter(|pat| {
+            !is_concrete_route(pat)
+                && !fixtures.contains_key(*pat)
+                && !probes.iter().any(|url| {
+                    migrate::verify::route_matches(pat, url.split('?').next().unwrap_or(url))
+                })
+        })
+        .cloned()
+        .collect();
+    let skipped = uncovered.len();
     if concrete.is_empty() {
         return Ok(ServeCheckResult {
             ok: false,
             checked: 0,
             skipped,
+            uncovered,
             routes: Vec::new(),
         });
     }
@@ -704,6 +752,7 @@ fn run_serve_check(
                         route,
                         status,
                         browser_checked: false,
+                        views: serde_json::Value::Null,
                         ok,
                         error: if ok {
                             String::new()
@@ -717,6 +766,7 @@ fn run_serve_check(
                         route,
                         status: 0,
                         browser_checked: false,
+                        views: serde_json::Value::Null,
                         ok: false,
                         error,
                     });
@@ -724,7 +774,7 @@ fn run_serve_check(
             }
         }
         let outcome = if browser {
-            check_browser(Path::new(&abs), addr, &mut results)
+            check_browser(Path::new(&abs), addr, &mut results, cli)
         } else {
             Ok(())
         };
@@ -741,6 +791,7 @@ fn run_serve_check(
             ok: all_ok,
             checked: results.len(),
             skipped,
+            uncovered,
             routes: results,
         })
     })
@@ -783,6 +834,9 @@ fn print_serve_check(s: &ServeCheckResult) {
     if inspected > 0 {
         krate_diag::outln!("  Chromium checked {inspected} route(s)");
     }
+    if !s.uncovered.is_empty() {
+        krate_diag::outln!("  No example URL for {}", s.uncovered.join(", "));
+    }
     if redirects > 0 {
         krate_diag::outln!("  {redirects} redirect(s), destination content unverified");
     }
@@ -803,12 +857,27 @@ fn print_serve_check(s: &ServeCheckResult) {
         krate_diag::outln!("  {C_RED}serve check failed:{C_RESET}");
         for r in s.routes.iter().filter(|r| !r.ok) {
             krate_diag::outln!("    - {}: {}", r.route, r.error);
+            for v in r.views.as_array().into_iter().flatten() {
+                if let Some(prefix) = v["evidencePrefix"].as_str() {
+                    krate_diag::outln!("      Screenshot files start with {prefix}");
+                }
+            }
         }
     }
 }
 
 fn print_plan(rep: &Report) {
     krate_diag::outln!("Next.js migration plan: {}", rep.root);
+    for item in rep.prerequisites.iter().take(8) {
+        krate_diag::outln!(
+            "  Check {} ({}) at {}:{} - {}",
+            item.key,
+            item.category,
+            item.file,
+            item.line,
+            item.hint
+        );
+    }
     if !rep.detected.is_empty() {
         krate_diag::outln!("  detected: [{}]", rep.detected.join(" "));
     }

@@ -16,6 +16,8 @@ use super::util::fp;
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationVerification {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<super::Prerequisite>,
     pub root: String,
     #[serde(rename = "buildOk")]
     pub build_ok: bool,
@@ -26,7 +28,12 @@ pub struct MigrationVerification {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub check_error: String,
     pub expected_routes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fixtures: BTreeMap<String, Vec<String>>,
     pub actual_routes: Option<Vec<String>>,
+    /// Static GET files keep their exact URLs even under trailingSlash always.
+    #[serde(skip)]
+    pub static_files: BTreeSet<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_routes: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -82,6 +89,7 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
         .map_err(|e| format!("load migrated config: {e}"))?;
     let mut ver = MigrationVerification {
         root: root.to_string(),
+        prerequisites: super::prerequisites::installed(&abs, &cfg.env_dir),
         ..Default::default()
     };
     let mut expected_pages = BTreeSet::new();
@@ -139,6 +147,7 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
             .is_file()
         {
             let want = normalize(url);
+            ver.static_files.insert(want.clone());
             if actual.insert(want.clone()) {
                 order.push(want);
             }
@@ -157,6 +166,22 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
             order.push(want);
         }
     }
+    ver.fixtures = collect_fixtures(
+        &expected_pages,
+        &actual,
+        report
+            .routes
+            .iter()
+            .filter(|r| !r.template && !matches!(r.kind, PageKind::Status(_)))
+            .take(128)
+            .filter_map(|r| {
+                let path = builder.out_dir().join(&r.html_file);
+                if std::fs::metadata(&path).ok()?.len() > 2_097_152 {
+                    return None;
+                }
+                std::fs::read_to_string(path).ok()
+            }),
+    );
     let mut actual_sorted = order.clone();
     actual_sorted.sort();
     for a in actual_sorted {
@@ -318,6 +343,12 @@ pub fn format_migration_verification(ver: &MigrationVerification) -> (String, bo
         "  check: {}\n",
         label(ver.check_ok, &ver.check_error)
     ));
+    for item in ver.prerequisites.iter().take(8) {
+        b.push_str(&format!(
+            "  Check {} ({}) at {}:{} - {}\n",
+            item.key, item.category, item.file, item.line, item.hint
+        ));
+    }
     let n = |v: &Option<Vec<String>>| v.as_ref().map_or(0, Vec::len);
     b.push_str(&format!(
         "  routes: {} expected, {} built\n",
@@ -353,7 +384,7 @@ pub fn format_migration_verification(ver: &MigrationVerification) -> (String, bo
 }
 
 /// Whether a concrete built route fits an expected route pattern.
-pub(crate) fn route_matches(pattern: &str, actual: &str) -> bool {
+pub fn route_matches(pattern: &str, actual: &str) -> bool {
     let pattern = normalize(pattern);
     let actual = normalize(actual);
     if pattern == actual {
@@ -364,6 +395,9 @@ pub(crate) fn route_matches(pattern: &str, actual: &str) -> bool {
     }
     if pattern == "/" {
         return actual == "/";
+    }
+    if actual == "/" {
+        return pattern.starts_with("/[[...") && !pattern[1..].contains('/');
     }
     let ps: Vec<&str> = pattern.trim_matches('/').split('/').collect();
     let as_: Vec<&str> = actual.trim_matches('/').split('/').collect();
@@ -385,4 +419,64 @@ pub(crate) fn route_matches(pattern: &str, actual: &str) -> bool {
         }
     }
     ps.len() == as_.len()
+}
+
+fn collect_fixtures(
+    patterns: &BTreeSet<String>,
+    actual: &BTreeSet<String>,
+    pages: impl Iterator<Item = String>,
+) -> BTreeMap<String, Vec<String>> {
+    let all = patterns;
+    let patterns: Vec<_> = patterns.iter().filter(|s| s.contains('[')).collect();
+    if patterns.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut fixtures = BTreeMap::<String, Vec<String>>::new();
+    let mut record = |url: &str| {
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.contains(['[', ']', '\\', '*', ':'])
+            || path.chars().any(|c| c.is_whitespace() || c.is_control())
+            || path.split('/').any(|p| matches!(p, "." | ".."))
+            || path.len() > 2048
+        {
+            return;
+        }
+        let path = normalize(path);
+        if all.contains(&path) || path.to_ascii_lowercase().contains("%2e") {
+            return;
+        }
+        for pattern in &patterns {
+            if route_matches(pattern, &path) {
+                let found = fixtures.entry((*pattern).clone()).or_default();
+                if found.len() < 3 && !found.contains(&path) {
+                    found.push(path.clone())
+                }
+            }
+        }
+    };
+    for path in actual {
+        record(path)
+    }
+    let selector = scraper::Selector::parse("a[href]:not([download])").unwrap();
+    for html in pages.take(128) {
+        let doc = scraper::Html::parse_document(&html);
+        for link in doc.select(&selector).take(512) {
+            if let Some(href) = link.value().attr("href") {
+                record(href)
+            }
+        }
+    }
+    fixtures
+}
+
+#[test]
+fn migrate_discovers_only_local_dynamic_links() {
+    let patterns = BTreeSet::from(["/post/[id]".into(), "/topics/[...tags]".into()]);
+    let actual = BTreeSet::from(["/post/built".into()]);
+    let html = r#"<a href="/post/a?secret=test"></a><a href="/post/a"></a><a href="//other/post/b"></a><a href="/post/.." ></a><a href="/topics/one/two"></a><a href="/post/download" download></a>"#;
+    let data = collect_fixtures(&patterns, &actual, std::iter::once(html.into()));
+    assert_eq!(data["/post/[id]"], ["/post/built", "/post/a"]);
+    assert_eq!(data["/topics/[...tags]"], ["/topics/one/two"]);
 }

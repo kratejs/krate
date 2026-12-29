@@ -145,6 +145,16 @@ rest at build time. It is not a browser: do not expect arbitrary CSS to work.
 `li` and `img`. Every element is a flex box. Function components are called;
 async components are not allowed. The `tw` prop is not supported.
 
+**Inline SVG.** Use `<svg width="64" height="58" viewBox="0 0 32 28">`
+with paths, circles, ellipses, rectangles, lines, polygons, polylines and
+groups. The renderer supports fills, strokes, transforms, clipping paths and
+local linear or radial gradients. Supply explicit geometry and paint attributes.
+External references, scripts, filters, embedded images and SVG text are
+unsupported. Keep the serialized vector under 512 KiB, with up to 32 levels
+below the root and a maximum raster size of 4096 pixels per side. Build-time
+metadata routes use the CLI serializer. API routes need a runtime with SVG
+attribute support as well.
+
 **Layout.** `display` (`flex`, `none`), `flexDirection`, `flexWrap`,
 `justifyContent`, `alignItems`, `alignSelf`, `flex`, `flexGrow`, `flexShrink`,
 `flexBasis`, `width`, `height`, `min/maxWidth`, `min/maxHeight`, `margin*`,

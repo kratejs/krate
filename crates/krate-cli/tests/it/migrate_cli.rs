@@ -297,3 +297,35 @@ fn migration_distinguishes_documentation_from_exports() {
             .contains("<nav")
     );
 }
+
+#[test]
+fn migrate_comparison_only_accepts_local_origins_and_valid_thresholds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    for origin in [
+        "https://example.com",
+        "http://127.0.0.1:8000/path",
+        "http://localhost:0",
+        "http://localhost:8080@other",
+    ] {
+        let (code, out) = krate(&["migrate", "verify", root, "--compare-origin", origin]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--compare-origin"), "{out}");
+    }
+    for value in ["-1", "101", "1"] {
+        let (code, out) = krate(&["migrate", "verify", root, "--visual-threshold", value]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--visual-threshold"), "{out}");
+    }
+    let (_, out) = krate(&[
+        "migrate",
+        "verify",
+        root,
+        "--compare-origin",
+        "http://127.0.0.1:8080",
+        "--visual-threshold",
+        "0",
+        "--responsive",
+    ]);
+    assert!(out.contains("No saved migration plan"), "{out}");
+}

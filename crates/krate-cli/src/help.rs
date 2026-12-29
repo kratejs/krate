@@ -139,8 +139,8 @@ Apply conservative, parse-gated source fixes. Dry-run by default.
 "
         }
         "migrate" => {
-            "Usage: krate migrate [nextjs] [dir] [--apply] [--install] [--verify] [--serve-check] [--probe <path>] [--browser-check] [--generate-content] [--force] [--no-update-package] [--offline] [--skip-libs] [--diff] [--backup-dir <dir>] [--report <path>] [--json]
-       krate migrate verify [dir] [--backup <dir>] [--serve-check] [--probe <path>] [--browser-check] [--generate-content] [--json]
+            "Usage: krate migrate [nextjs] [dir] [--apply] [--install] [--verify] [--serve-check] [--probe <path>] [--browser-check] [--responsive] [--compare-origin <url>] [--visual-threshold <percent>] [--generate-content] [--force] [--no-update-package] [--offline] [--skip-libs] [--diff] [--backup-dir <dir>] [--report <path>] [--json]
+       krate migrate verify [dir] [--backup <dir>] [--serve-check] [--probe <path>] [--browser-check] [--responsive] [--compare-origin <url>] [--visual-threshold <percent>] [--generate-content] [--json]
        krate migrate backups [dir] [--clean] [--json]
        krate migrate rollback <backup-dir> | --latest [dir]
 

@@ -312,7 +312,10 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         "import * as mod from {path:?};\nimport {{ renderSitemapXML, renderRobotsTXT, renderManifestJSON }} from \"@krate/runtime/server\";\nexport default async function run() {{\n{body}\n}}\n",
         path = f.path.to_string_lossy()
     );
-    node.run(&dir, &src)
+    // Older installed runtimes discard SVG geometry during serialization.
+    // Keep both evaluators on the same build-time image format.
+    let modules = [("@krate/runtime/og", IMAGE_MODULE)];
+    node.run_with_modules(&dir, &src, if f.kind.is_image() { &modules } else { &[] })
         .map_err(|e| format!("{e} (after the embedded engine failed: {err})"))
 }
 
@@ -345,6 +348,10 @@ function serialize(node, path) {
   if (props.tw !== undefined) throw new TypeError(`ImageResponse: the tw prop is not supported (${path} <${node.type}>); use the style prop`);
   const style = { ...(typeof props.style === "object" && props.style ? props.style : {}) };
   const out = { type: "element", tag: node.type, style };
+  if (/^(svg|path|circle|ellipse|rect|line|polygon|polyline|g|defs|linearGradient|radialGradient|stop|clipPath)$/.test(node.type)) {
+    out.attrs = Object.fromEntries(Object.entries(props).filter(([, value]) =>
+      typeof value === 'string' || typeof value === 'number'));
+  }
   if (node.type === "img") {
     out.src = typeof props.src === "string" ? props.src : "";
     if (props.width !== undefined && style.width === undefined) style.width = props.width;

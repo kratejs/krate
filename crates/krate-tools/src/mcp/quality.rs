@@ -620,6 +620,7 @@ impl Service {
             krate_version: env!("CARGO_PKG_VERSION").into(),
             offline: arg_bool(a, "offline", false),
             check_prerequisites: true,
+            clean_next_plugins: true,
             skip_libs: arg_bool(a, "skipLibs", false),
             ..Default::default()
         };

@@ -104,6 +104,9 @@ uses matching workspace Krate packages, with no edits to generated TSX.
 
 ### Follow-up on the migration branch
 
+See the [ten-site reproduction guide](MIGRATION-TRIAL.md) for pinned archives,
+commands, unresolved failures and checks for closing each one.
+
 The ten source archives above now have a repeatable control. Run
 `node scripts/migrate-sites.mjs /absolute/path/to/krate-rs /path/to/archives`
 in an isolated environment. The script expects the directories named in its
@@ -142,15 +145,25 @@ or execute a project build. Next configuration can execute during planning.
 - Nextly passed its Chromium check with JSX in application .js files, a
   client boundary around the component composition and Preact's store hook
   as fallback for older runtime extras.
-- Blog reached Comments.tsx (KR7128, useState on the server) after content
-  generation and SVG handling. A layout chosen from a component map still
-  needs a client boundary. Taxonomy got past the generated JSON assertion
-  and empty optional slug. It reports missing environment variables and
-  fails on components/icons.tsx (KR8013, an icon registry crosses tiers).
-- Commerce progressed past fs/promises and the supported static tw values.
-  Its Open Graph logo uses inline SVG (KR7131). The published ImageResponse
-  tree omits SVG path data. A raster asset or a change to the runtime and
-  image renderer is required to preserve this image.
+- Blog now builds after content generation. The compiler follows local
+  client wrappers, package boundaries and imported component maps. Two
+  generated posts loaded in Chromium with visible content and islands.
+  Canonical URLs returned 53 HTTP 200s and three 404s on draft and
+  pagination paths. All four dynamic patterns had examples.
+  Taxonomy cleared KR8013 on the icon registry and now stops at the app's
+  environment validator. Plans and verification list missing key names,
+  categories and source locations. No configured auth flow was tested.
+- Commerce generated a 1200 by 630 image with the SVG logo and a test
+  SITE_NAME through the Node evaluator. Both storefront probes returned
+  503 on unresolved next/cache imports. The plan retains those dependencies
+  and reports unsupported cache functions for manual porting.
+- The archive control passed again after adding Next plugin cleanup. The
+  196-plan compatibility corpus, CLI and MCP migration tests, 41 island
+  and tier integration tests, SVG pixel tests and browser controls passed.
+  Comparing Portfolio with its production Next build at three widths
+  detected text and screenshot differences on all five tested routes.
+  The tag pattern still needs an example. This test establishes detection,
+  with no claim of theme parity.
 - Conference initially returned HTTP 200 on six pages even when the islands
   failed. With data loaders translated and the store hook preserved, all six
   passed Chromium, including /expo, /jobs and /schedule. Four dynamic patterns
