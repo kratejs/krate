@@ -18,6 +18,7 @@ const pageloadSource = path.join(root, "packages/web/src/data/migration-pageload
 const pageloadTarget = path.join(root, "packages/web/src/content/docs/guides/migration-page-load.md");
 const readme = path.join(root, "README.md");
 const check = process.argv.includes("--check");
+const syncCharts = process.argv.includes("--charts");
 const START = "<!-- benchmarks:start -->";
 const END = "<!-- benchmarks:end -->";
 
@@ -515,7 +516,7 @@ const outputs = [
   [whyTarget, JSON.stringify(whyData(JSON.parse(fs.readFileSync(pageloadSource, "utf8"))), null, 1) + "\n"],
   [pageloadTarget, pageloadPage],
   [readme, readmeNext],
-  ...charts,
+  ...(syncCharts ? charts : []),
 ];
 let stale = false;
 for (const [file, text] of outputs) {
