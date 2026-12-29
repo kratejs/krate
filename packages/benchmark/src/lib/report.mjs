@@ -95,7 +95,7 @@ export function renderMarkdown(results) {
     lines.push(`|--------|----------|${levels.map(() => '--------:').join('|')}|`);
     for (const id of targets) {
       const t = byId.get(id);
-      const renderer = t.impl === 'go' ? 'Go host' : `${t.sidecar ?? 'node'} SSR`;
+      const renderer = t.sidecar === 'opon' ? 'Opon in process' : t.impl === 'go' ? 'Go host' : `${t.sidecar ?? 'node'} SSR`;
       const cells = levels.map((l) => {
         const r = t.levels.get(l);
         return r ? r.rps.toLocaleString() : '-';
@@ -125,8 +125,7 @@ export function renderMarkdown(results) {
   );
   lines.push(
     '- **SSR**: a streaming page rendering one runtime-tier component is warmed up, then ' +
-      'load-tested the same way. TSX components render on the Node SSR sidecar (node vs bun); ' +
-      'Go components render on the compiled Go host with no Node renderer in the path.',
+      'load-tested the same way. The TSX component runs in process on Opon or on a Node or Bun sidecar.',
   );
   const la = results.meta?.loadAverageStart;
   if (la != null) {

@@ -4,7 +4,31 @@ const page = (title: string, path: string, labs = false) => ({
   ...(labs ? { badge: { text: "Labs", variant: "labs" } } : {}),
 });
 
-const group = (title: string, ...children: ReturnType<typeof page>[]) => ({ title, children });
+const icons: Record<string, string> = {
+  "Getting Started": "rocket",
+  "Core Concepts": "blocks",
+  "Routing & Navigation": "route",
+  "Components & Styling": "panels-top-left",
+  "Data & Rendering": "database",
+  "Server & API Routes": "server",
+  "Assets & Metadata": "image",
+  "Authentication & Security": "shield-check",
+  "Integrations & Plugins": "plug",
+  "Testing & Debugging": "bug",
+  "Performance": "gauge",
+  "Deployment": "cloud-upload",
+  "Migration Guides": "arrow-right-left",
+  "Reference": "book-open",
+  "Contributing": "git-pull-request",
+  "Windows & Views": "app-window",
+  "Host Code": "braces",
+  "Native SDK": "box",
+  "System Integration": "monitor",
+  "Security & Permissions": "lock-keyhole",
+  "Packaging & Distribution": "package",
+};
+
+const group = (title: string, ...children: ReturnType<typeof page>[]) => ({ title, icon: "lucide:" + icons[title], children });
 const native = (title: string, path: string) => page(title, "native/" + path);
 
 // Keep each URL in one place. The docs generator also uses this order for pagination.
@@ -114,6 +138,7 @@ export const docsSidebar = [
     page("Diagnostic Codes", "reference/diagnostics"),
     page("API Runtimes", "reference/api-runtime-compat"),
     page("Compatibility Matrix", "guides/compatibility"),
+    page("Release Notes", "guides/releases"),
     page("Version Matrix", "guides/version-matrix"),
     page("What Labs Means", "guides/labs"),
     page("Feature Index", "features"),
@@ -123,6 +148,7 @@ export const docsSidebar = [
     page("Overview", "contributing"),
     page("Architecture", "contributing/architecture"),
     page("Rendering Internals", "contributing/rendering"),
+    page("How These Docs Work", "contributing/docs-site"),
     page("Writing Docs", "contributing/docs"),
     page("Agent Evaluation", "guides/agent-eval"),
   ),

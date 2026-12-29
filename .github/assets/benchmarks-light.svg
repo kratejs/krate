@@ -3,27 +3,27 @@
   <text x="0" y="18" font-weight="600">Cold build of a counter page</text>
   <text x="760" y="18" text-anchor="end" fill="#59636e">JavaScript on the page</text>
   <text x="0" y="60" font-weight="600">Krate</text>
-  <rect x="110" y="48" width="8.4" height="16" rx="3" fill="#fa7814"/>
-  <text x="126.4" y="60" font-weight="600">137 ms</text>
-  <text x="760" y="60" text-anchor="end" fill="#1f2328" font-weight="600">14.4 KB</text>
+  <rect x="110" y="48" width="55.6" height="16" rx="3" fill="#fa7814"/>
+  <text x="173.6" y="60" font-weight="600">468 ms</text>
+  <text x="760" y="60" text-anchor="end" fill="#1f2328" font-weight="600">16.2 KB</text>
   <text x="0" y="90">Vite + React</text>
-  <rect x="110" y="78" width="138.3" height="16" rx="3" fill="#d1d9e0"/>
-  <text x="256.3" y="90">2.25 s</text>
+  <rect x="110" y="78" width="155.4" height="16" rx="3" fill="#d1d9e0"/>
+  <text x="273.4" y="90">1.31 s</text>
   <text x="760" y="90" text-anchor="end" fill="#59636e">59.4 KB</text>
   <text x="0" y="120">Remix</text>
-  <rect x="110" y="108" width="224.7" height="16" rx="3" fill="#d1d9e0"/>
-  <text x="342.7" y="120">3.65 s</text>
+  <rect x="110" y="108" width="282.5" height="16" rx="3" fill="#d1d9e0"/>
+  <text x="400.5" y="120">2.38 s</text>
   <text x="760" y="120" text-anchor="end" fill="#59636e">84.0 KB</text>
   <text x="0" y="150">Astro</text>
-  <rect x="110" y="138" width="226.8" height="16" rx="3" fill="#d1d9e0"/>
-  <text x="344.8" y="150">3.69 s</text>
+  <rect x="110" y="138" width="300.3" height="16" rx="3" fill="#d1d9e0"/>
+  <text x="418.3" y="150">2.53 s</text>
   <text x="760" y="150" text-anchor="end" fill="#59636e">46.3 KB</text>
   <text x="0" y="180">SvelteKit</text>
-  <rect x="110" y="168" width="336.4" height="16" rx="3" fill="#d1d9e0"/>
-  <text x="454.4" y="180">5.47 s</text>
+  <rect x="110" y="168" width="456.0" height="16" rx="3" fill="#d1d9e0"/>
+  <text x="574.0" y="180">3.83 s</text>
   <text x="760" y="180" text-anchor="end" fill="#59636e">37.1 KB</text>
   <text x="0" y="210">Next.js</text>
   <rect x="110" y="198" width="480.0" height="16" rx="3" fill="#d1d9e0"/>
-  <text x="598.0" y="210">7.80 s</text>
+  <text x="598.0" y="210">4.04 s</text>
   <text x="760" y="210" text-anchor="end" fill="#59636e">134 KB</text>
 </svg>

@@ -442,7 +442,7 @@ krate migrate rollback .krate/migrate/nextjs-<timestamp>`}</code></pre>
         <ul class="roadmap-list">
           <li>Node (<code>krate deploy --target node</code>): SSR, ISR, streaming, API routes, actions, middleware. No Go binary needed.</li>
           <li>Vercel, Netlify, Cloudflare: the same features through one function or worker; caches are per instance.</li>
-          <li>Not on serverless: Go API routes, Go components, a custom API sidecar, community plugins with serve hooks. <code>krate deploy</code> refuses them and points at Docker.</li>
+          <li>Not on serverless: Go API routes, a custom API sidecar, community plugins with serve hooks. <code>krate deploy</code> refuses them and points at Docker.</li>
           <li>Planned: a shared cache store for ISR and revalidation across instances (the handler already takes an <code>isrStore</code>).</li>
         </ul>
       </section>

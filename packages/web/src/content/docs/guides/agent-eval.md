@@ -14,6 +14,8 @@ This page puts a number on that. Two coding agents were given the same 30 web
 tasks in a fresh Krate app and in a fresh Next.js 16 app, and each result was
 graded by building the app and checking its behaviour.
 
+> **Historical evaluation.** The scores apply to the pinned framework and agent versions below. They do not measure the current compiler.
+
 Measured 2026-12-13 at commit `4d58bf0b`: one shared Linux x64 machine, runs strictly sequential. One attempt per task and agent.
 
 ## Results

@@ -1,5 +1,5 @@
 import { createSignal, createMemo, onMount, onCleanup } from "@krate/runtime";
-import { cities, migrated, result, server, type Result } from "./data";
+import { meta, cities, migrated, result, server, type Result } from "./data";
 import { Choice } from "./choice";
 import { calmerBy, lessCode } from "./figures";
 import { createGlobe } from "./globe";
@@ -156,8 +156,7 @@ export function Opening() {
         </h1>
         <div class="wy-intro">
           <p>
-            Krate rebuilds an existing website to send visitors less code: typically {percent(lessCode)} less, across the five
-            we moved. The time a phone sat frozen while loading, ignoring taps, <strong>fell by {percent(calmerBy)}</strong>.
+            In our {meta.date} test with Krate {meta.krate}, the five sites we moved sent a median of {percent(lessCode)} less code. The time a phone sat frozen while loading, ignoring taps, <strong>fell by {percent(calmerBy)}</strong>.
           </p>
           <div class="wy-actions">
             <a class="btn btn-primary" href="#try">How to try it</a>

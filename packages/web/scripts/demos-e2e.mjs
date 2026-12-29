@@ -116,7 +116,7 @@ const tests = {
     assert.match(amount, /\$9/, "the live text follows the choice: " + amount);
     await page.locator(".cz-chips label", { hasText: /^CSS$/ }).click();
     assert.ok(await page.locator(".demo-stage li:visible", { hasText: "CSS Modules and Tailwind" }).isVisible());
-    assert.ok(!(await page.locator(".demo-stage li:visible", { hasText: "Go components and API routes" }).isVisible()));
+    assert.ok(!(await page.locator(".demo-stage li:visible", { hasText: "Go API routes and host functions" }).isVisible()));
     await page.locator(".cz-q:visible", { hasText: "Where does the state live" }).click();
     assert.ok(await page.locator(".demo-stage").getByText("In the DOM: a hidden radio").isVisible());
     await page.locator(".cz-q:visible", { hasText: "Where does the state live" }).click();
@@ -264,7 +264,7 @@ try {
     await page.locator(".bc-tabs label", { hasText: "API requests" }).click();
     assert.ok(await page.locator(".bc-table:visible").getByText("Next.js - route handler").isVisible());
     assert.ok((await page.locator(".bc-table:visible tbody tr").count()) >= 5);
-    await page.locator(".bc-tabs label", { hasText: "Client JS" }).click();
+    await page.locator(".bc-tabs label", { hasText: "JS loaded by page" }).click();
     assert.ok(await page.locator(".bc-table:visible").getByRole("row", { name: /Krate/ }).first().isVisible());
     assert.ok((await page.locator(".home-demos a").count()) >= 6, "demo teasers");
     assert.ok(await page.getByRole("link", { name: "Demos", exact: true }).first().isVisible(), "header nav has Demos");
@@ -319,7 +319,7 @@ try {
     await page.locator(".cz-seg label", { hasText: "Yearly" }).click();
     assert.match(await page.locator(".cz-amount").evaluate((el) => getComputedStyle(el, "::after").content), /\$9/);
     await page.locator(".cz-chips label", { hasText: /^Go$/ }).click();
-    assert.ok(await page.locator(".demo-stage li:visible", { hasText: "Go components and API routes" }).isVisible());
+    assert.ok(await page.locator(".demo-stage li:visible", { hasText: "Go API routes and host functions" }).isVisible());
     await page.locator(".cz-q:visible", { hasText: "Can it be closed again" }).click();
     assert.ok(await page.locator(".demo-stage").getByText("Clicking an open question closes it.").isVisible());
     await page.locator(".cz-chips label", { hasText: /^2$/ }).click();

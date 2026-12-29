@@ -69,7 +69,7 @@ function setupApps(variants) {
     w("empty.tsx", emptyPage(v));
     fs.writeFileSync(path.join(d, "package.json"), JSON.stringify({ name: "bench-" + v, private: true, type: "module" }));
     fs.mkdirSync(path.join(d, "node_modules", "@krate"), { recursive: true });
-    const link = (name, target) => fs.symlinkSync(target, path.join(d, "node_modules", name));
+    const link = (name, target) => fs.symlinkSync(target, path.join(d, "node_modules", name), process.platform === "win32" ? "junction" : "dir");
     link("@krate/runtime", path.join(repo, "packages", "runtime"));
     if (v === "filament") {
       link("@krate/3d", path.join(repo, "packages", "3d"));
@@ -305,14 +305,28 @@ async function measure(v, pageName, base) {
     const n0 = await page.evaluate(() => window.__rafN);
     await waitWindow(page, n0 + args.warmup, 2, 600000);
     const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
-    const afterWarm = { m: await metrics(), p: procSnapshot() };
+    // /proc is Linux-only. Elsewhere CDP reports per-process CPU seconds,
+    // and the report leaves OS memory counters unavailable.
+    const session = process.platform === "linux" ? null : await ctx.browser().newBrowserCDPSession();
+    const snapshot = async () => {
+      if (!session) return procSnapshot();
+      const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+      const result = {};
+      for (const { type, cpuTime } of processInfo) {
+        const key = type === "GPU" ? "gpu" : type;
+        const entry = result[key] ||= { cpuSec: 0 };
+        entry.cpuSec += cpuTime;
+      }
+      return result;
+    };
+    const afterWarm = { m: await metrics(), p: await snapshot() };
     const a = await page.evaluate(() => ({ n: window.__rafN, ef: window.__engineFrames, t: performance.now() }));
     const m0 = afterWarm.m;
     const p0 = afterWarm.p;
     await waitWindow(page, a.n + args.frames, 5, 900000);
     const b = await page.evaluate(() => ({ n: window.__rafN, ef: window.__engineFrames, t: performance.now() }));
     const m1 = await metrics();
-    const p1 = procSnapshot();
+    const p1 = await snapshot();
     const frames = b.n - a.n;
     const iv = await page.evaluate(([i, j]) => Array.from(window.__raf.slice(i, j)), [a.n, b.n]);
     const dts = iv.slice(1).map((x, i) => x - iv[i]);
@@ -336,7 +350,7 @@ async function measure(v, pageName, base) {
     await cdp.send("HeapProfiler.collectGarbage");
     await cdp.send("HeapProfiler.collectGarbage");
     const m2 = await metrics();
-    const p2 = procSnapshot();
+    const p2 = session ? null : procSnapshot();
     const wasm = await page.evaluate(() => {
       const mem = window.Filament && window.Filament.HEAPU8 ? window.Filament.HEAPU8.buffer.byteLength : null;
       const patched = (window.__mems || []).reduce((s, m) => s + m.buffer.byteLength, 0);
@@ -349,15 +363,17 @@ async function measure(v, pageName, base) {
       jsHeapUsedMB: mb(m2.JSHeapUsedSize),
       jsHeapTotalMB: mb(m2.JSHeapTotalSize),
       wasmMemoryMB: wasm.filamentHeapBytes != null ? mb(wasm.filamentHeapBytes) : wasm.wasmMemoriesBytes ? mb(wasm.wasmMemoriesBytes) : 0,
-      rendererRssMB: p2.renderer.rssKB / 1024,
-      rendererPssMB: p2.renderer.pssKB / 1024,
-      rendererHwmMB: p2.renderer.hwmKB / 1024,
-      gpuRssMB: p2.gpu ? p2.gpu.rssKB / 1024 : 0,
-      gpuPssMB: p2.gpu ? p2.gpu.pssKB / 1024 : 0,
-      gpuHwmMB: p2.gpu ? p2.gpu.hwmKB / 1024 : 0,
-      browserRssMB: p2.browser ? p2.browser.rssKB / 1024 : 0,
-      totalRssMB: Object.values(p2).reduce((s, c) => s + c.rssKB, 0) / 1024,
-      totalPssMB: Object.values(p2).reduce((s, c) => s + c.pssKB, 0) / 1024,
+      ...(p2 ? {
+        rendererRssMB: p2.renderer.rssKB / 1024,
+        rendererPssMB: p2.renderer.pssKB / 1024,
+        rendererHwmMB: p2.renderer.hwmKB / 1024,
+        gpuRssMB: p2.gpu ? p2.gpu.rssKB / 1024 : 0,
+        gpuPssMB: p2.gpu ? p2.gpu.pssKB / 1024 : 0,
+        gpuHwmMB: p2.gpu ? p2.gpu.hwmKB / 1024 : 0,
+        browserRssMB: p2.browser ? p2.browser.rssKB / 1024 : 0,
+        totalRssMB: Object.values(p2).reduce((s, c) => s + c.rssKB, 0) / 1024,
+        totalPssMB: Object.values(p2).reduce((s, c) => s + c.pssKB, 0) / 1024,
+      } : {}),
     };
     return { startup, frame, memory, errors: errors.slice(0, 5) };
   } finally {
@@ -404,9 +420,14 @@ async function countsAndShots(v, pageName, base, shotPath) {
 
 // ---------------------------------------------------------------- payload
 
+const sizeCache = new Map();
 function fileSizes(dist, urlPath) {
+  const key = path.join(dist, urlPath);
+  if (sizeCache.has(key)) return sizeCache.get(key);
   const buf = fs.readFileSync(path.join(dist, urlPath));
-  return { path: urlPath, bytes: buf.length, gzip: zlib.gzipSync(buf, { level: 9 }).length, brotli: zlib.brotliCompressSync(buf).length };
+  const sizes = { path: urlPath, bytes: buf.length, gzip: zlib.gzipSync(buf, { level: 9 }).length, brotli: zlib.brotliCompressSync(buf).length };
+  sizeCache.set(key, sizes);
+  return sizes;
 }
 
 function kind(p) {
@@ -476,7 +497,7 @@ function machine() {
   try {
     gitSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
   } catch {}
-  return { cpu: cpus[0].model, cores: cpus.length, ramGB: Math.round(os.totalmem() / 2 ** 30), loadavg: os.loadavg(), node: process.version, kernel: os.release(), gitSha, chromiumVersion };
+  return { cpu: cpus[0].model, cores: cpus.length, ramGB: Math.round(os.totalmem() / 2 ** 30), os: os.type(), loadavg: process.platform === "win32" ? null : os.loadavg(), node: process.version, kernel: os.release(), gitSha, chromiumVersion };
 }
 
 async function run() {
@@ -593,9 +614,9 @@ Generated by \`node run.mjs report\` from \`results.json\`.
 ## Machine
 
 - CPU: ${m.cpu}, ${m.cores} logical cores, ${m.ramGB} GB RAM
-- OS: Linux ${m.kernel}, Node ${m.node}, Chromium ${m.chromiumVersion} (Playwright, headless)
+- OS: ${m.os ?? "Linux"} ${m.kernel}, Node ${m.node}, Chromium ${m.chromiumVersion} (Playwright, headless)
 - WebGL renderer: \`${gl}\`
-- Branch commit: ${m.gitSha}; load average at start: ${m.loadavg.map((x) => x.toFixed(2)).join(" ")}
+- Branch commit: ${m.gitSha}; load average at start: ${m.loadavg?.map((x) => x.toFixed(2)).join(" ") ?? "unavailable"}
 - Runs: median of ${R.config.runs}, ${R.config.warmupFrames} warmup frames, ${R.config.measuredFrames} measured frames; fresh browser per run, one at a time
 
 ## Results (median of ${R.config.runs})

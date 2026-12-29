@@ -8,7 +8,8 @@ description: Add an interactive reading counter to a Krate page with useState.
 Create `src/pages/books.tsx` in the React starter. The shared layout already
 provides a header and a main region, so the page only needs the counter.
 
-```tsx
+```tsx {5,10}
+// src/pages/books.tsx
 import { useState } from "react";
 
 export default function Books() {

@@ -108,6 +108,9 @@ jobs:
       - name: Check embedded docs are in sync
         run: node scripts/sync-krate-docs.mjs --check
 
+      - name: Check docs examples and API coverage
+        run: node packages/web/scripts/audit-docs.mjs
+
       - name: Check compatibility matrix
         run: pnpm run check:matrix
 

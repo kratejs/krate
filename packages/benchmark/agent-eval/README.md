@@ -43,14 +43,15 @@ wins) so a token refresh in a run does not strand your own login.
 
 ## Run it
 
-Requirements: Go, Node 20+, pnpm, `claude` and `codex` logged in, Playwright with
+Requirements: Rust and Cargo, Node 20+, pnpm, `claude` and `codex` logged in, Playwright with
 Chromium (`pnpm exec playwright install chromium`), network for `create-next-app`.
 
 ```sh
 # from the repo root
 pnpm install --frozen-lockfile
 pnpm sync:docs                                   # so search_docs has docs
-(cd packages/compiler && go build -o ../core/bin/krate ./cmd/krate)
+cargo build --release -p krate-cli
+cp target/release/krate-rs packages/core/bin/krate
 pnpm --filter @krate/core --filter @krate/runtime --filter @krate/components --filter create-krate-app run build
 
 export AGENT_EVAL_HOME=~/wt/agent-eval           # never under /tmp

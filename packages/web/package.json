@@ -6,17 +6,18 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "krate dev",
-    "build": "node scripts/build-playground.mjs && node scripts/build-compiled-demo.mjs && node scripts/build-demo-sources.mjs && krate build && node scripts/check-output.mjs",
+    "dev": "node scripts/build-reader.mjs && krate dev",
+    "build": "node scripts/build-reader.mjs && node scripts/build-playground.mjs && node scripts/build-compiled-demo.mjs && node scripts/build-demo-sources.mjs && krate build && node scripts/check-output.mjs && node scripts/audit-docs.mjs --html",
     "build:playground": "node scripts/build-playground.mjs",
     "test:playground": "node scripts/playground-smoke.mjs",
     "test:playground:e2e": "node scripts/playground-e2e.mjs",
     "build:demos": "node scripts/build-compiled-demo.mjs && node scripts/build-demo-sources.mjs",
+    "test:reader": "node scripts/reader-e2e.mjs",
     "test:demos:e2e": "node scripts/demos-e2e.mjs",
     "serve": "krate serve",
     "preview": "krate serve",
     "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit",
-    "test:docs": "krate build"
+    "test:docs": "node scripts/build-reader.mjs && krate build && node scripts/check-output.mjs"
   },
   "devDependencies": {
     "@krate/base-docs-theme": "workspace:*",

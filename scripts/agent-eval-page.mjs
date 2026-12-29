@@ -51,6 +51,8 @@ This page puts a number on that. Two coding agents were given the same ${m.tasks
 tasks in a fresh Krate app and in a fresh Next.js 16 app, and each result was
 graded by building the app and checking its behaviour.
 
+> **Historical evaluation.** The scores apply to the pinned framework and agent versions below. They do not measure the current compiler.
+
 Measured ${m.date} at commit \`${m.gitSha.slice(0, 8)}\`: ${m.machine}. One attempt per task and agent.
 
 ## Results

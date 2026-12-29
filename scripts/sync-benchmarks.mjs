@@ -87,8 +87,7 @@ const scriptcNote = data.api.some((r) => r.id === "krate-ts-scriptc")
 `
   : "";
 
-const apiAdvice = `API routes run in Node unless \`ssr.apiRuntime\` says otherwise, in one process unless
-\`ssr.nodeWorkers\` does.`;
+const apiAdvice = "By default, API routes run in one Node worker. The Opon row opts into the embedded engine. The eight-worker row uses Node clustering.";
 
 const levels = data.ssrMeta?.connectionsList?.length ? data.ssrMeta.connectionsList : [...new Set(data.ssr.map((r) => r.connections))];
 const ssrIds = [...new Set(data.ssr.map((r) => r.id))];
@@ -98,7 +97,7 @@ const ssr = table(
   ssrIds.map((id) => {
     const rows = data.ssr.filter((r) => r.id === id);
     const first = rows[0];
-    const renderer = first.impl === "go" ? "Go host" : `${first.sidecar ?? "node"} SSR sidecar`;
+    const renderer = first.sidecar === "opon" ? "Opon in process" : first.impl === "go" ? "Go host" : `${first.sidecar ?? "node"} SSR sidecar`;
     return [first.name, renderer, ...levels.map((l) => {
       const r = rows.find((x) => x.connections === l);
       return r ? `${num(r.rps)} req/s` : "-";
@@ -113,6 +112,37 @@ const loadSentence =
     ? `The 1-minute load average on the machine was ${m.loadAverageStart} when the run started and ${m.loadAverageEnd ?? "-"} when it ended, on ${m.cpus} CPUs; the machine is shared, so treat small differences as noise.`
     : "";
 const toolchain = [`Node ${m.node}`, m.rust ? m.rust.replace(/^rustc\s+/, "Rust ").split(" ")[0] + " " + (m.rust.split(" ")[1] ?? "") : null, `Go ${m.go.replace(/^go/, "")}`, m.bun ? `Bun ${m.bun}` : null].filter(Boolean).join(", ");
+
+function extraMeasurements() {
+  const file = path.join(root, "packages/web/src/data/browser-benchmarks.json");
+  if (!fs.existsSync(file)) return "";
+  const { mobile, graphics } = JSON.parse(fs.readFileSync(file, "utf8"));
+  const profile = mobile.profiles[0];
+  const rows = mobile.apps[0].pages[0].results;
+  const sections = [
+    "## Mobile page load",
+    "Krate " + mobile.meta.krate + " and Next.js " + mobile.next + " served the counter on " + mobile.meta.platform +
+      " (" + mobile.meta.cpuModel.trim() + "). Median of " + mobile.meta.runs + " cold loads in Chromium " + mobile.meta.chromium +
+      " on " + mobile.meta.date + ". The servers took turns after one warm-up each. The mobile profile applies " +
+      profile.rttMs + " ms round-trip latency, " + profile.downKbps + " Kbit/s download and " + profile.cpuSlowdown + "× CPU slowdown.",
+    table(["Server", "First contentful paint", "Largest contentful paint", "Last response", "Blocking time"], ["l","r","r","r","r"],
+      Object.entries(rows).map(([id, values]) => {
+        const row = values[profile.id];
+        return [id === "krate" ? "Krate" : "Next.js", ms(row.fcpMs), ms(row.lcpMs), ms(row.fullyLoadedMs), ms(row.blockingMs)];
+      })),
+    "Last response measures the end of network activity. Blocking time counts the part of each main-thread task over 50 ms after first paint. Run `node src/counter-load.mjs` in the benchmark package after the framework suite.",
+    "## 3D rendering",
+    "The same 1280 × 720 scene contains 1,000 boxes, four additional meshes, a ground plane and a ring of 100 spheres. The ring moves in the animated case. Each row is the median of " +
+      graphics.runs + " fresh Chromium " + graphics.chromium + " sessions on " + graphics.os + " (" + graphics.cpu.trim() + "), commit `" + graphics.commit + "`. " +
+      "The test uses SwiftShader software rendering. Frame rate here measures animation callbacks on this CPU, not displayed frames on a hardware GPU.",
+    table(["Renderer", "Scene", "First frame", "Callbacks/s", "Script per frame", "JS heap after GC"], ["l","l","r","r","r","r"],
+      graphics.rows.map(r => [r.name, r.scene, ms(r.firstFrameMs), r.fps.toFixed(1), r.scriptMs.toFixed(2) + " ms", r.heap.toFixed(1) + " MiB"])),
+    "The JS heap excludes WebAssembly memory. Filament also used " + graphics.wasm.toFixed(1) + " MiB of WebAssembly memory in the animated scene. " +
+      "After at least " + graphics.warmup + " warm-up frames and two seconds, the harness samples at least " + graphics.frames +
+      " frames and five seconds. [Scene and measurement code](https://github.com/kratejs/krate/tree/dev/packages/benchmark/3d).",
+  ];
+  return sections.join("\n\n") + "\n\n";
+}
 
 const page = `---
 title: Framework benchmarks
@@ -164,7 +194,7 @@ ${build}
 
 \`GET /api/json\` returning \`{"message":"hello","id":42}\`, ${data.apiMeta?.connections ?? 32}
 keep-alive connections for ${Math.round((data.apiMeta?.durationMs ?? 5000) / 1000)} s after a warm-up, driven by autocannon
-with ${data.apiMeta?.clientWorkers ?? 1} client worker threads so the client is not the bottleneck.
+with ${data.apiMeta?.clientWorkers ?? 1} client worker threads. Client and server share this machine, so the client can limit throughput.
 The server processes behind each row are stated in its name. The rows are not all the
 same shape, so read the notes under the table before comparing two of them.
 
@@ -184,11 +214,9 @@ ${apiAdvice}
 - **Krate - TS API route (node, 8 workers)** sets \`ssr.nodeWorkers: 8\`: eight Node
   API workers behind \`krate serve\`. It shows how the route scales with processes;
   it is not comparable with a single-process server.
-- **Krate - TS API route (QuickJS, embedded default)** ran on the embedded engine
-  that Krate had up to 0.6. Its VMs shared one allocator lock, so it did not scale
-  with connections. Krate 0.7 has
-  [Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon) in its
-  place, which is not in these numbers yet.
+- **Krate - TS API route (Opon, inside the server)** sets \`ssr.apiRuntime: "opon"\`.
+  The Rust server runs the route in [Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon)
+  without a separate Node worker.
 - **Next.js - route handler (1 next start process)** is one \`next start\` process.
   Next.js was not clustered or put behind a load balancer here, so it is a single
   process, like the 1-worker Krate rows.
@@ -199,11 +227,11 @@ ${scriptcNote}- Node \`http\` and Go \`net/http\` are bare servers with no frame
 
 A streaming page whose only dynamic content is one
 [runtime-tier component](/docs/core-concepts/component-tiers/), served by
-\`krate serve\`. TSX components render on the SSR sidecar (Node or Bun, clustered).
+\`krate serve\`. The same TSX component runs inside the server with Opon or on a clustered Node or Bun sidecar. The harness verifies the last of 50 rendered rows before timing each server. Each test runs for ${data.ssrMeta.durationMs / 1000} seconds after warm-up. The default renderer limit is the CPU count capped at eight.
 
 ${ssr}
 
-## Run it yourself
+${extraMeasurements()}## Run it yourself
 
 \`\`\`bash
 pnpm build                                   # the SSR fixtures use the checkout's @krate/runtime
@@ -234,7 +262,7 @@ const block = `${START}
   <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: ${cold.map((r) => `${r.name} ${ms(r.medianMs)}`).join(", ")}">
 </picture>
 
-Measured ${date} on ${m.cpus} CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
+Measured ${date} on ${m.os} ${m.arch} with ${m.cpus} CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
 
 <details>
 <summary><b>The numbers, and server speed</b></summary>
@@ -373,6 +401,8 @@ The same pages of five public Next.js apps, served by the original Next.js
 production build and by the app after \`krate migrate nextjs\`, loaded in a
 throttled browser. Every cell below is **Next.js / Krate**. These are the
 figures behind [Why use Krate?](/why/).
+
+> **Historical comparison.** These migrations used the versions below. See [Framework benchmarks](/docs/guides/benchmarks/) for the current compiler and Opon measurements.
 
 Measured ${lm.date} with Krate ${lm.krate}${lm.migratedWith && lm.migratedWith !== lm.krate ? ` (the apps were migrated with ${lm.migratedWith} and rebuilt with ${lm.krate})` : ""} on ${lm.platform}, ${lm.cpus} CPUs (${String(lm.cpuModel).trim()}); Node ${lm.node}, Chromium ${lm.chromium}; median of ${lm.runs} loads.
 

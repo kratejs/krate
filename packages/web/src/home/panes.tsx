@@ -55,7 +55,9 @@ export function BenchTable(props: { metric: string }) {
       ? [...benchmarks.build].sort((a, b) => a.medianMs - b.medianMs).map((r) => ({ id: r.id, name: r.name, v: r.medianMs, text: ms(r.medianMs) }))
       : m === "js"
         ? [...benchmarks.build].sort((a, b) => a.pageJsGzipBytes! - b.pageJsGzipBytes!).map((r) => ({ id: r.id, name: r.name, v: r.pageJsGzipBytes!, text: kb(r.pageJsGzipBytes!) }))
-        : benchmarks.api
+        : m === "ssr"
+          ? [...benchmarks.ssr].sort((a, b) => b.rps - a.rps).map(r => ({ id: r.id, name: r.name + " · " + r.connections + " connections", v: r.rps, text: rps(r.rps) }))
+          : benchmarks.api
             .filter((r) => ["krate-go", "krate-go-serve", "go-nethttp", "node-http", "krate-ts-node-8", "krate-ts-node", "nextjs", "krate-ts"].includes(r.id))
             .sort((a, b) => b.rps - a.rps)
             .map((r) => ({ id: r.id, name: r.name, v: r.rps, text: rps(r.rps) }));
@@ -65,14 +67,15 @@ export function BenchTable(props: { metric: string }) {
       ? "Cold build of the same counter page. Shorter is better."
       : m === "js"
         ? "JavaScript the browser downloads to load the counter page, gzipped. Smaller is better."
-        : "A JSON API route under 32 connections. Server process counts are in each name. Higher is better.";
+        : m === "ssr" ? "Streaming a runtime TSX component with 50 rows. Higher is better."
+          : "A JSON API route under " + benchmarks.apiMeta.connections + " connections. Higher is better.";
   return (
     <table class="bc-table">
       <caption>{caption}</caption>
-      <thead><tr><th scope="col">{m === "api" ? "Server" : "Framework"}</th><th scope="col">Bar</th><th scope="col">Result</th></tr></thead>
+      <thead><tr><th scope="col">{m === "api" || m === "ssr" ? "Server" : "Framework"}</th><th scope="col">Bar</th><th scope="col">Result</th></tr></thead>
       <tbody>
         {rows.map((r) => (
-          <tr class={r.id === "krate" || r.id === "krate-go" ? "bc-krate" : ""}>
+          <tr class={r.id === "krate" || r.id === "krate-ts" || r.id === "krate-ssr-tsx-opon" ? "bc-krate" : ""}>
             <th scope="row">{r.name}</th>
             <td><span class="bc-bar" style={"width: " + Math.max(1.5, (r.v / max) * 100).toFixed(1) + "%"}></span></td>
             <td class="bc-val">{r.text}</td>
@@ -84,7 +87,7 @@ export function BenchTable(props: { metric: string }) {
 }
 
 export function BenchNote() {
-  return <p class="bc-note">Median of {benchmarks.buildMeta.runs} runs on a {benchmarks.meta.cpus}-core machine, from the published benchmark run. Next.js {benchmarks.build.find((r) => r.id === "nextjs")!.version}. <a href="/docs/guides/benchmarks/">Methodology</a>.</p>;
+  return <p class="bc-note">Measured {benchmarks.meta.date.slice(0, 10)} on {benchmarks.meta.os}, {benchmarks.meta.cpus} logical CPUs. Build times are medians of {benchmarks.buildMeta.runs} runs. Next.js {benchmarks.build.find((r) => r.id === "nextjs")!.version}. <a href="/docs/guides/benchmarks/">Methodology</a>.</p>;
 }
 
 export function DemoTeasers() {

@@ -1,0 +1,141 @@
+{
+  "mobile": {
+    "server": null,
+    "meta": {
+      "date": "2026-12-29",
+      "platform": "Windows_NT 10.0.26300 x64",
+      "cpus": 12,
+      "cpuModel": "12th Gen Intel(R) Core(TM) i5-12450H",
+      "node": "v26.4.0",
+      "chromium": "156.0.8078.4",
+      "runs": 5,
+      "krate": "60dcb7f36-dirty"
+    },
+    "profiles": [
+      {
+        "id": "lighthouse-mobile",
+        "name": "Lighthouse mobile preset",
+        "rttMs": 150,
+        "downKbps": 1638.4,
+        "upKbps": 750,
+        "cpuSlowdown": 4
+      }
+    ],
+    "apps": [
+      {
+        "id": "counter",
+        "name": "Counter",
+        "pages": [
+          {
+            "path": "/",
+            "results": {
+              "krate": {
+                "lighthouse-mobile": {
+                  "fcpMs": 256,
+                  "lcpMs": 256,
+                  "domContentLoadedMs": 365,
+                  "loadMs": 366,
+                  "fullyLoadedMs": 556,
+                  "blockingMs": 0,
+                  "requests": 4,
+                  "jsRequests": 3,
+                  "bytes": {
+                    "total": 18398,
+                    "html": 969,
+                    "js": 17429,
+                    "css": 0,
+                    "image": 0,
+                    "font": 0,
+                    "other": 0
+                  }
+                }
+              },
+              "nextjs": {
+                "lighthouse-mobile": {
+                  "fcpMs": 256,
+                  "lcpMs": 256,
+                  "domContentLoadedMs": 254,
+                  "loadMs": 1187,
+                  "fullyLoadedMs": 1055,
+                  "blockingMs": 68,
+                  "requests": 7,
+                  "jsRequests": 6,
+                  "bytes": {
+                    "total": 142292,
+                    "html": 2624,
+                    "js": 139668,
+                    "css": 0,
+                    "image": 0,
+                    "font": 0,
+                    "other": 0
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "next": "16.5.1"
+  },
+  "graphics": {
+    "os": "Windows_NT 10.0.26300",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12450H",
+    "commit": "60dcb7f36",
+    "chromium": "156.0.8078.4",
+    "runs": 3,
+    "warmup": 15,
+    "frames": 60,
+    "wasm": 38.625,
+    "rows": [
+      {
+        "name": "Filament",
+        "scene": "static",
+        "firstFrameMs": 164,
+        "fps": 65.113,
+        "scriptMs": 0.307,
+        "heap": 3.86
+      },
+      {
+        "name": "Filament",
+        "scene": "animated",
+        "firstFrameMs": 172.2,
+        "fps": 64.232,
+        "scriptMs": 0.55,
+        "heap": 4.318
+      },
+      {
+        "name": "three.js compiled",
+        "scene": "static",
+        "firstFrameMs": 137.6,
+        "fps": 204.225,
+        "scriptMs": 4.513,
+        "heap": 4.076
+      },
+      {
+        "name": "three.js compiled",
+        "scene": "animated",
+        "firstFrameMs": 136,
+        "fps": 182.294,
+        "scriptMs": 5.026,
+        "heap": 4.313
+      },
+      {
+        "name": "three.js runtime",
+        "scene": "static",
+        "firstFrameMs": 206.1,
+        "fps": 46.83,
+        "scriptMs": 20.699,
+        "heap": 21.98
+      },
+      {
+        "name": "three.js runtime",
+        "scene": "animated",
+        "firstFrameMs": 207.8,
+        "fps": 46.734,
+        "scriptMs": 20.887,
+        "heap": 22.535
+      }
+    ]
+  }
+}

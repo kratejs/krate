@@ -7,7 +7,7 @@
 //   node src/run.mjs report
 import os from 'node:os';
 import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { BUILD_FRAMEWORKS, API_FRAMEWORKS, SSR_FRAMEWORKS, exeName } from './lib/frameworks.mjs';
 import {
   pkgRoot,
@@ -18,7 +18,6 @@ import {
   dirSize,
   jsGzipSize,
   readJson,
-  mkdirp,
   rmrf,
 } from './lib/exec.mjs';
 import { loadTest } from './lib/loadtest.mjs';
@@ -29,7 +28,6 @@ const RESULTS_DIR = join(pkgRoot, 'results');
 const repoRoot = join(pkgRoot, '..', '..');
 // The docs site reads published scores from here (see `publish`).
 const WEB_DATA = join(repoRoot, 'packages', 'web', 'src', 'data', 'benchmarks.json');
-const BIN_DIR = join(pkgRoot, '.krate-bench');
 
 function log(...a) {
   process.stdout.write(a.join(' ') + '\n');
@@ -119,14 +117,14 @@ Usage: node src/run.mjs <build|api|ssr|all|report|publish> [options]
 Commands:
   build    Time cold production builds across frameworks
   api      Measure API throughput across servers
-  ssr      Measure SSR page throughput (runtime TSX vs Go; node/bun sidecar)
+  ssr      Measure SSR page throughput (runtime TSX on Opon, Node and Bun)
   all      Run build + api + ssr (default)
   report   Print the latest results as Markdown
   publish  Copy the latest full run into packages/web (benchmarks.json and the
            docs page generated from it)
 
 Options:
-  --filter <id>     Only run one target (e.g. krate, nextjs, krate-ssr-go-node)
+  --filter <id>     Only run one target (e.g. krate, nextjs, krate-ssr-tsx-opon)
   --runs N          Number of build timing runs (default 3)
   --duration ms     Load-test duration (default 5000)
   --connections N   Load-test concurrency; a comma list sweeps the SSR test
@@ -140,29 +138,18 @@ Dependencies are installed automatically the first time a fixture is run. The
 SSR fixtures use the monorepo @krate/runtime, so run \`pnpm build\` first.
 `;
 
-// Build or locate the krate CLI (outside any timed section) so build timing
-// excludes toolchain setup. Honor KRATE_BIN when set; otherwise build the Rust
-// CLI from `crates/` (or fall back to the Go CLI if `crates/` is absent).
+// The Rust workspace lives at the repository root. Never silently benchmark
+// a legacy compiler when the current binary is missing.
 async function ensureKrateBin() {
-  if (process.env.KRATE_BIN && existsSync(process.env.KRATE_BIN)) {
-    log(`using KRATE_BIN=${process.env.KRATE_BIN}`);
-    return process.env.KRATE_BIN;
+  if (process.env.KRATE_BIN) {
+    const bin = resolve(process.env.KRATE_BIN);
+    if (!existsSync(bin)) throw new Error('Missing KRATE_BIN: ' + bin);
+    log('using KRATE_BIN=' + bin);
+    return bin;
   }
-  const cratesDir = join(repoRoot, 'crates');
-  if (existsSync(join(cratesDir, 'Cargo.toml'))) {
-    log('building Rust krate CLI...');
-    const res = await run('cargo', ['build', '--release', '-p', 'krate-cli'], { cwd: cratesDir });
-    if (res.code !== 0) throw new Error('failed to build Rust krate CLI:\n' + res.stderr);
-    const targetDir = process.env.CARGO_TARGET_DIR || join(cratesDir, 'target');
-    return join(targetDir, 'release', exeName('krate-rs'));
-  }
-  const bin = join(BIN_DIR, exeName('krate'));
-  await mkdirp(BIN_DIR);
-  const compilerDir = join(pkgRoot, '..', 'compiler');
-  log('building krate CLI...');
-  const res = await run('go', ['build', '-o', bin, './cmd/krate'], { cwd: compilerDir });
-  if (res.code !== 0) throw new Error('failed to build krate CLI:\n' + res.stderr);
-  return bin;
+  const res = await run('cargo', ['build', '--release', '-p', 'krate-cli'], { cwd: repoRoot });
+  if (res.code !== 0) throw new Error('failed to build Rust krate CLI: ' + res.stderr);
+  return resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release', exeName('krate-rs'));
 }
 
 async function collectMeta() {
@@ -176,7 +163,7 @@ async function collectMeta() {
     commit: rev.code === 0 ? rev.stdout.trim() + (dirty.stdout.trim() ? '-dirty' : '') : null,
     bun: bun.code === 0 ? bun.stdout.trim() : null,
     date: new Date().toISOString(),
-    loadAverageStart: Math.round(os.loadavg()[0] * 100) / 100,
+    loadAverageStart: process.platform === 'win32' ? null : Math.round(os.loadavg()[0] * 100) / 100,
     node: process.version,
     go: go.stdout.trim().replace(/^go version go/, 'go'),
     rust: rustc.code === 0 ? rustc.stdout.trim() : null,
@@ -289,7 +276,10 @@ async function runBuild(opts, krateBin) {
     if (fw.serve) {
       page = await measurePageJs(fw.serve, dir);
       if (page.error) warn(`${fw.name} page JS not measured: ${page.error}`);
-      else if (!page.hydrated) warn(`${fw.name}: the counter did not update after load; page JS may be incomplete`);
+      else if (!page.hydrated) {
+        warn(`${fw.name}: the counter did not update after load; page JS may be incomplete`);
+        continue;
+      }
     }
     // Next.js 16 builds with Turbopack by default; older versions use webpack.
     const bundler = fw.id === 'nextjs' && version ? (parseInt(version, 10) >= 16 ? 'Turbopack' : 'webpack') : null;
@@ -344,6 +334,16 @@ async function runApi(opts, krateBin) {
     const ready = await waitForUrl(url);
     if (!ready) {
       warn(`${fw.name} did not become ready; skipping`);
+      await handle.stop();
+      continue;
+    }
+
+    try {
+      const response = await fetch(url);
+      const body = await response.json();
+      if (!response.ok || body.message !== 'hello' || body.id !== 42) throw new Error('unexpected JSON');
+    } catch (err) {
+      warn(fw.name + ' failed API verification: ' + err.message);
       await handle.stop();
       continue;
     }
@@ -406,9 +406,12 @@ async function runSsr(opts, krateBin) {
     // runtime region renders (a broken region would still 200 with a shell).
     try {
       const warm = await fetch(url);
-      await warm.text();
-    } catch {
-      // ignore; the load test will surface real failures
+      const body = await warm.text();
+      if (!warm.ok || !body.includes('row-49')) throw new Error('missing final row');
+    } catch (err) {
+      warn(fw.name + ' failed SSR verification: ' + err.message);
+      await handle.stop();
+      continue;
     }
 
     // Sweep concurrency levels so single-core vs multi-core scaling is visible.
@@ -460,6 +463,14 @@ async function publish() {
   have(results.api, API_FRAMEWORKS.filter((fw) => !fw.optional));
   have(results.ssr, SSR_FRAMEWORKS);
   for (const r of results.build ?? []) if (r.pageJsGzipBytes == null) missing.push(`${r.id} page JS`);
+  for (const row of [...(results.api ?? []), ...(results.ssr ?? [])]) {
+    if (row.errors !== 0 || !(row.rps > 0)) missing.push(row.id + ' valid responses');
+  }
+  for (const level of results.ssrMeta?.connectionsList ?? []) {
+    for (const fw of SSR_FRAMEWORKS) {
+      if (!results.ssr?.some(r => r.id === fw.id && r.connections === level)) missing.push(fw.id + ' at ' + level);
+    }
+  }
   if (results.meta?.filter || missing.length) {
     warn(`refusing to publish a partial run (missing: ${missing.join(', ') || 'filtered run'}); run \`node src/run.mjs all\``);
     process.exit(1);
@@ -541,7 +552,7 @@ async function main() {
     results.ssr = await runSsr(opts, krateBin);
   }
 
-  meta.loadAverageEnd = Math.round(os.loadavg()[0] * 100) / 100;
+  meta.loadAverageEnd = process.platform === 'win32' ? null : Math.round(os.loadavg()[0] * 100) / 100;
   const out = await writeResults(results, RESULTS_DIR);
   log('\n' + out.markdown);
 }

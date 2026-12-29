@@ -29,6 +29,7 @@ export interface BaseDocsThemeOptions {
   themeStorageKey?: string;
   /** The "Copy page" button, which copies the page as Markdown (default true). */
   copyPage?: boolean;
+  readerAssets?: { script: string; style: string; signalExamples?: string[] };
   wordmark?: { light: string; dark: string; label: string; homeLabel?: string };
   /** Give a top-level sidebar section with an index page its own navigation tab. */
   sectionTabs?: { rootLabel: string; sectionLabel: string; slug: string };

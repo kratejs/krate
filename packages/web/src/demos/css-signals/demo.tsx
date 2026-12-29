@@ -41,12 +41,12 @@ export default function Demo() {
           <ul class="cz-list">
             <li>createSignal and createMemo</li>
             <li>CSS Modules and Tailwind</li>
-            <li>Go components and API routes</li>
+            <li>Go API routes and host functions</li>
           </ul>
         </div>
         <div {...topic.panel("signals")}><ul class="cz-list"><li>createSignal and createMemo</li></ul></div>
         <div {...topic.panel("css")}><ul class="cz-list"><li>CSS Modules and Tailwind</li></ul></div>
-        <div {...topic.panel("go")}><ul class="cz-list"><li>Go components and API routes</li></ul></div>
+        <div {...topic.panel("go")}><ul class="cz-list"><li>Go API routes and host functions</li></ul></div>
       </section>
 
       <section class="cz-block">

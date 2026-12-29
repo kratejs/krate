@@ -1,6 +1,6 @@
 import { SidebarNav, TOCNav, Breadcrumbs, CopyPage, PrevNext, SocialLinks } from "./chrome";
 import { DocsSearch } from "./search";
-import { createSignal, createEffect, onMount, onCleanup } from "@krate/runtime";
+import { createSignal, createMemo, createEffect, onMount, onCleanup } from "@krate/runtime";
 import { initialTheme } from "./colormode";
 import "./theme.css";
 
@@ -110,6 +110,7 @@ interface BaseDocsLayoutProps {
   options?: {
     themeStorageKey?: string;
     copyPage?: boolean;
+    readerAssets?: { script: string; style: string; signalExamples?: string[] };
     wordmark?: { light: string; dark: string; label: string; homeLabel?: string };
     sectionTabs?: { rootLabel: string; sectionLabel: string; slug: string };
     feedback?: { repo: string; discussions?: boolean; label?: string };
@@ -129,6 +130,24 @@ function feedbackURL(fb: { repo: string; discussions?: boolean }, title: string,
     encodeURIComponent(heading) +
     "&body=" +
     encodeURIComponent(body)
+  );
+}
+
+function SignalExample() {
+  const [count, setCount] = createSignal(3);
+  const double = createMemo(() => count() * 2);
+  const [bindings, setBindings] = createSignal(false);
+  return (
+    <section class={bindings() ? "reader-preview reader-bindings" : "reader-preview"} aria-label="Signal example">
+      <strong>Static heading</strong>
+      <input type="range" aria-label="Signal value" min="0" max="20" value={count()}
+        onInput={(event: Event) => setCount(Number((event.currentTarget as HTMLInputElement).value))} />
+      <output>count() = {count()} → double() = {double()}</output>
+      <button type="button" aria-pressed={bindings() ? "true" : "false"} onClick={() => setBindings(!bindings())}>
+        {bindings() ? "Hide bindings" : "Show bindings"}
+      </button>
+      <small class="reader-caption">The slider writes to a signal. A memo doubles it. The heading stays static.</small>
+    </section>
   );
 }
 
@@ -319,6 +338,8 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     <div class={`docs-page${showToc ? "" : " docs-page-no-toc"}`}>
       <Head>
         <title>{pageTitle} - {siteTitle}</title>
+        {themeOptions.readerAssets && <link rel="stylesheet" href={themeOptions.readerAssets.style} />}
+        {themeOptions.readerAssets && <script defer src={themeOptions.readerAssets.script}></script>}
         <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
         <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
       </Head>
@@ -380,7 +401,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
               </details>
             )}
           </div>
-          <DocsSearch placeholder={props.search?.placeholder} hotkey={props.search?.hotkey} />
+          <DocsSearch platformTabs={tabs} placeholder={props.search?.placeholder} hotkey={props.search?.hotkey} />
           <div class="navbar-social-links">
             <SocialLinks links={props.socialLinks} />
           </div>
@@ -518,6 +539,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
               )}
             </section>
           )}
+          {themeOptions.readerAssets?.signalExamples?.includes(props.currentPath) && <SignalExample />}
           <div class="docs-content">{props.children}</div>
           {(hasTags || hasCategories) && (
             <div class="docs-tags">

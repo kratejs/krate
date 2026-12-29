@@ -245,8 +245,10 @@ async function main() {
         }
       }
       // The machine's 1-minute load average while this page was measured.
-      row.loadAverage = { min: +Math.min(...loads).toFixed(2), max: +Math.max(...loads).toFixed(2), mean: +(loads.reduce((x, y) => x + y, 0) / loads.length).toFixed(2) };
-      process.stdout.write(`${app.id} ${path} load average ${row.loadAverage.min}-${row.loadAverage.max} (mean ${row.loadAverage.mean})\n`);
+      if (process.platform !== 'win32') {
+        row.loadAverage = { min: +Math.min(...loads).toFixed(2), max: +Math.max(...loads).toFixed(2), mean: +(loads.reduce((x, y) => x + y, 0) / loads.length).toFixed(2) };
+        process.stdout.write(`${app.id} ${path} load average ${row.loadAverage.min}-${row.loadAverage.max} (mean ${row.loadAverage.mean})\n`);
+      }
       entry.pages.push(row);
     }
     out.apps.push(entry);
