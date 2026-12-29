@@ -303,8 +303,7 @@
         !/from\s+['"](?!react['"]|@krate\/(?:runtime|components)['"])|import\s*['"]|@server|@runtime/.test(source) && source.length < 10000)) {
         const actions = el("div","reader-run");
         if (window.CompressionStream) actions.append(button("Open in Playground ↗",()=>playground(code.textContent)));
-        actions.append(link("Repo in VS Code ↗","vscode://github.remotehub/open/kratejs/krate"),
-          button("Copy TSX",e=>copy(e.currentTarget,code.textContent)));
+        actions.append(link("Repo in VS Code ↗","vscode://github.remotehub/open/kratejs/krate"));
         block.append(actions);
         if (pair) preview(block,source);
       }
