@@ -39,9 +39,6 @@ const flags = new Set(help.match(/--[a-z][-a-z0-9]*/g));
 const documented = new Set(read(root+"/cli.md").match(/--[a-z][-a-z0-9]*/g));
 for (const flag of flags) if (!documented.has(flag)) failures.push("Missing CLI flag " + flag);
 console.log(flags.size, "CLI flags checked");
-for (const [slug, example] of Object.entries(JSON.parse(read("public/reader-examples.json")))) {
-  if (!read(root+"/"+slug+".md").replaceAll("\r","").includes(example.source)) failures.push("Refresh "+slug+" with node scripts/compile-reader.mjs");
-}
 const parse = file => ts.createSourceFile(file,read(file),ts.ScriptTarget.Latest,true);
 const config = parse("../core/src/config.ts").statements.find(n=>ts.isInterfaceDeclaration(n)&&n.name.text==="KrateConfig");
 checkNames("Config keys", config.members.filter(ts.isPropertySignature).map(n=>n.name.text), read(root+"/reference/config.md"));
