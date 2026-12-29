@@ -16,6 +16,7 @@
   "list_changes": "git_diff shows working-tree changes; undo reverts MCP edits",
   "list_components": "visual editor tool: workspace_symbols finds components",
   "migrate_nextjs": "one-time Next.js migration plan",
+  "migrate_verify": "post-migration build, route-diff and check verification",
   "upgrade": "one-time 0.4 to 0.5 upgrade"
  },
  "prompts": [
@@ -2225,6 +2226,14 @@
       "description": "Files per page (default 60, max 400)",
       "type": "number"
      },
+     "offline": {
+      "description": "Skip downloading Google Font files during planning; default false",
+      "type": "boolean"
+     },
+     "skipLibs": {
+      "description": "Skip optional third-party library migrations (framer-motion, lenis, react-konva, @react-three/fiber); default false",
+      "type": "boolean"
+     },
      "updatePackage": {
       "description": "Plan the package.json update (Krate scripts, @krate/* dependencies, removal of unused next packages); default true, false leaves package.json alone",
       "type": "boolean"
@@ -2233,6 +2242,26 @@
     "type": "object"
    },
    "name": "migrate_nextjs"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Verify Migration"
+   },
+   "description": "Verify an applied migration: builds the migrated project, checks that emitted browser modules do not import Node builtins or server-only, diffs the built route inventory against the saved migration backup manifest, and runs Krate quality checks.",
+   "inputSchema": {
+    "properties": {
+     "backupDir": {
+      "description": "Optional backup directory containing manifest.json; defaults to the latest backup under .krate/migrate/",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "migrate_verify"
   },
   {
    "annotations": {

@@ -6,6 +6,7 @@
 //! original Next.js tree: --apply moves it into the backup directory after
 //! every write succeeded, and `krate migrate rollback` moves it back.
 
+mod ast;
 mod buildtools;
 mod compat;
 mod configmerge;
@@ -29,6 +30,7 @@ mod nextconfig_code;
 mod nextglobals;
 mod nextroutes;
 mod nextscript;
+mod ops;
 mod packagedeps;
 mod page_alias;
 mod pages;
@@ -53,6 +55,10 @@ use serde::{Deserialize, Serialize};
 
 pub use metadata::page_metadata_tags;
 pub use nextroutes::next_router_helper_source;
+pub use ops::{
+    BackupInfo, EnrichedManualItem, clean_backups, detect_package_manager, enrich_manual_items,
+    format_plan_diff, latest_backup, list_backups, read_backup_routes,
+};
 pub use preflight::{ManualGroup, PreflightSummary, compute_preflight, format_preflight};
 pub use types::{
     ApplyOptions, ApplyResult, FileKind, ManualItem, PlannedFile, Report, Route, ScanOptions,
@@ -246,10 +252,12 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     buildtools::flag_tailwind_plugins(&abs, &mut rep);
     buildtools::flag_tailwind_v3(&abs, &mut rep);
     buildtools::flag_contentlayer(&abs, &mut rep);
-    libmigrate::migrate_react_konva(&mut rep, &abs);
-    libmigrate::migrate_framer_motion(&mut rep, &abs);
-    libmigrate::migrate_lenis(&mut rep, &abs);
-    libmigrate::migrate_react_three(&mut rep, &abs);
+    if !opts.skip_libs {
+        libmigrate::migrate_react_konva(&mut rep, &abs);
+        libmigrate::migrate_framer_motion(&mut rep, &abs);
+        libmigrate::migrate_lenis(&mut rep, &abs);
+        libmigrate::migrate_react_three(&mut rep, &abs);
+    }
     nextauth::migrate_next_auth(&mut rep, &abs);
     warn_client_boundary_runtime(&mut rep);
     let mut env_dirs = Vec::new();
@@ -2042,6 +2050,8 @@ struct Manifest {
     files: Option<Vec<ManifestFile>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     moved: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    routes: Vec<Route>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -2165,6 +2175,7 @@ pub fn apply(rep: &Report, opts: &ApplyOptions) -> Result<ApplyResult, String> {
         created,
         files: Some(Vec::new()),
         moved: moves.clone(),
+        routes: rep.routes.clone(),
     };
     for f in &rep.files {
         let target = target_path(&rep.root, &f.target)?;

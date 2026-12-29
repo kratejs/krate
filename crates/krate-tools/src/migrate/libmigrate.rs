@@ -69,6 +69,55 @@ fn bare_specifier_package(spec: &str) -> String {
     parts[0].to_string()
 }
 
+/// Parsed import/re-export entry used by library migrations.
+struct ParsedImport {
+    specifier: String,
+    names: Vec<String>,
+    all: bool,
+}
+
+/// Extracts imports and re-exports using Oxc AST, falling back to regex only
+/// when the file does not parse cleanly.
+fn parsed_imports(src: &str, path_hint: &str) -> Vec<ParsedImport> {
+    if let Some(imports) = super::ast::collect_module_imports(src, path_hint) {
+        return imports
+            .into_iter()
+            .map(|imp| {
+                let mut names = imp.names;
+                if let Some(ns) = imp.namespace {
+                    let member =
+                        go_re(&format!(r"\b{}\s*\.\s*([A-Za-z_$][\w$]*)", quote_meta(&ns)));
+                    for m in member.captures_iter(src) {
+                        let n = m[1].to_string();
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                }
+                ParsedImport {
+                    specifier: imp.specifier,
+                    names,
+                    all: imp.is_star,
+                }
+            })
+            .collect();
+    }
+    let mut out = Vec::new();
+    for m in THREE_IMPORT_STMT.captures_iter(src) {
+        let (kind, clause, spec) = (&m[1], &m[2], &m[3]);
+        if kind == "export" && !clause.contains('{') && !clause.contains('*') {
+            continue;
+        }
+        let (names, all) = three_clause_names(src, clause);
+        out.push(ParsedImport {
+            specifier: spec.to_string(),
+            names,
+            all,
+        });
+    }
+    out
+}
+
 /// The names an import or export clause brings in, or all for `*`.
 fn three_clause_names(src: &str, clause: &str) -> (Vec<String>, bool) {
     let clause = clause.trim();
@@ -289,8 +338,9 @@ pub(crate) fn migrate_react_konva(rep: &mut Report, root: &str) {
             continue;
         }
         let src = f.text();
-        let mentions = THREE_IMPORT_STMT.captures_iter(&src).any(|m| {
-            let pkg = bare_specifier_package(&m[3]);
+        let imports = parsed_imports(&src, file_label(f));
+        let mentions = imports.iter().any(|imp| {
+            let pkg = bare_specifier_package(&imp.specifier);
             !pkg.is_empty() && pkg != "konva" && konva_based(&pkg)
         });
         if !src.contains(REACT_KONVA) && !mentions {
@@ -302,16 +352,12 @@ pub(crate) fn migrate_react_konva(rep: &mut Report, root: &str) {
             blockers: Vec::new(),
         };
         let mut uses = false;
-        for m in THREE_IMPORT_STMT.captures_iter(&src) {
-            let (kind, clause, spec) = (&m[1], &m[2], &m[3]);
-            if kind == "export" && !clause.contains('{') && !clause.contains('*') {
-                continue;
-            }
+        for imp in &imports {
+            let spec = imp.specifier.as_str();
             if is_react_konva(spec) {
                 uses = true;
-                let (names, all) = three_clause_names(&src, clause);
-                if !all {
-                    scan.names.extend(names);
+                if !imp.all {
+                    scan.names.extend(imp.names.clone());
                 }
             } else if spec.starts_with("react-konva/") {
                 uses = true;
@@ -456,16 +502,12 @@ pub(crate) fn migrate_framer_motion(rep: &mut Report, root: &str) {
             blockers: Vec::new(),
         };
         let mut uses = false;
-        for m in THREE_IMPORT_STMT.captures_iter(&src) {
-            let (kind, clause, spec) = (&m[1], &m[2], &m[3]);
-            if kind == "export" && !clause.contains('{') && !clause.contains('*') {
-                continue;
-            }
+        for imp in parsed_imports(&src, file_label(f)) {
+            let spec = imp.specifier.as_str();
             if MOTION_MODULES.contains(&spec) {
                 uses = true;
-                let (names, all) = three_clause_names(&src, clause);
-                if !all {
-                    scan.names.extend(names);
+                if !imp.all {
+                    scan.names.extend(imp.names);
                 }
             } else if spec.starts_with("framer-motion/") || spec.starts_with("motion/") {
                 uses = true;
@@ -784,8 +826,9 @@ pub(crate) fn migrate_react_three(rep: &mut Report, root: &str) {
             continue;
         }
         let src = f.text();
-        let mentions = THREE_IMPORT_STMT.captures_iter(&src).any(|m| {
-            let pkg = bare_specifier_package(&m[3]);
+        let imports = parsed_imports(&src, file_label(f));
+        let mentions = imports.iter().any(|imp| {
+            let pkg = bare_specifier_package(&imp.specifier);
             !pkg.is_empty() && fiber_based(&pkg)
         });
         if !src.contains("@react-three/") && !mentions {
@@ -796,14 +839,10 @@ pub(crate) fn migrate_react_three(rep: &mut Report, root: &str) {
             uses: Vec::new(),
             blockers: Vec::new(),
         };
-        for m in THREE_IMPORT_STMT.captures_iter(&src) {
-            let (kind, clause, spec) = (&m[1], &m[2], &m[3]);
-            if kind == "export" && !clause.contains('{') && !clause.contains('*') {
-                continue;
-            }
+        for imp in imports {
+            let spec = imp.specifier.as_str();
             if spec == FIBER || spec == DREI {
-                let (names, all) = three_clause_names(&src, clause);
-                if all {
+                if imp.all {
                     if spec == DREI {
                         scan.blockers.push(format!(
                             "re-exports all of @react-three/drei; @krate/three/drei has only {}",
@@ -813,7 +852,7 @@ pub(crate) fn migrate_react_three(rep: &mut Report, root: &str) {
                     continue;
                 }
                 let module: &'static str = if spec == FIBER { FIBER } else { DREI };
-                scan.uses.extend(names.into_iter().map(|n| (module, n)));
+                scan.uses.extend(imp.names.into_iter().map(|n| (module, n)));
             } else {
                 let pkg = bare_specifier_package(spec);
                 if !pkg.is_empty()

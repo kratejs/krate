@@ -1,6 +1,6 @@
 //! The migration plan: planned files, manual items, routes and the report.
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use super::nextconfig::NextRewrite;
 use super::packagedeps::KrateSpecs;
@@ -251,16 +251,16 @@ impl Report {
 }
 
 /// One route the migration will produce.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
     pub route: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
     pub target: String,
     pub kind: String,
     pub status: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
 }
 
@@ -297,6 +297,9 @@ pub struct ScanOptions {
     /// Never download Google font files (KRATE_OFFLINE_FONTS has the same
     /// effect); Go's tests replace the HTTP client to the same end.
     pub offline: bool,
+    /// Skip optional third-party library swaps (framer-motion, lenis,
+    /// react-konva, @react-three/fiber).
+    pub skip_libs: bool,
 }
 
 /// Go's json.MarshalIndent(v, "", "  ") of a serde value, with Go's

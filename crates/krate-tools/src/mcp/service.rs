@@ -269,6 +269,7 @@ impl Service {
             "typecheck" => self.typecheck(args),
             "upgrade" => self.upgrade(args),
             "migrate_nextjs" => self.migrate_nextjs(args),
+            "migrate_verify" => self.migrate_verify(args),
             "search_docs" => self.search_docs(args),
             "page_check" => self.browser_tool(args, false),
             "browser_eval" => self.browser_tool(args, true),

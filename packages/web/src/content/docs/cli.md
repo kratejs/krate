@@ -453,21 +453,31 @@ under `.krate/migrate/<framework>-<timestamp>/`.
 
 ```sh
 krate migrate nextjs
-krate migrate nextjs ./my-site
-krate migrate nextjs --apply
-krate migrate nextjs --apply --force
-krate migrate nextjs --apply --verify
+krate migrate ./my-site
+krate migrate nextjs --diff
+krate migrate nextjs --apply --install --verify
+krate migrate verify ./my-site --serve-check
+krate migrate backups ./my-site
+krate migrate rollback --latest ./my-site
 krate migrate rollback .krate/migrate/nextjs-20261027-190904
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--apply` | Write the plan atomically, then move the original Next route trees (`app/`, `src/app/`, `pages/`) into the backup; rollback moves them back |
-| `--verify` | After applying, build, run checks, and diff the route inventory. Stops before writing when `@krate/core` does not resolve from the project (install the dependencies first) |
+| `--install` | After `--apply`, run the detected package manager (`pnpm`/`yarn`/`bun`/`npm install`) before `--verify` |
+| `--verify` | After applying, build, run checks, and diff the route inventory. Without `--install`, stops before writing when `@krate/core` does not resolve from the project |
+| `--serve-check` | With `--verify` or `krate migrate verify`, boot the built site on a local ephemeral port and verify every concrete route responds 2xx/3xx |
+| `--diff` | On dry run, print a unified diff for every planned file |
+| `--offline` | Skip downloading Google Font files during planning |
+| `--skip-libs` | Skip optional third-party library swaps (`framer-motion`, `lenis`, `react-konva`, `@react-three/fiber`) |
+| `--backup-dir <dir>` / `--backup <dir>` | Override the backup directory on `--apply`, or select a backup manifest for `krate migrate verify` / `rollback` |
+| `--latest` | With `krate migrate rollback`, roll back the most recent backup under `.krate/migrate/` |
+| `--clean` | With `krate migrate backups`, remove saved migration backups under `.krate/migrate/` |
 | `--force` | Allow overwriting existing target files |
 | `--no-update-package` | Leave `package.json` alone. By default the migration rewrites its scripts, adds the `@krate/*` dependencies and removes `next`, `next-auth` and `@next/env` once nothing imports them (`--update-package` is accepted and does nothing) |
 | `--report <path>` | Write the plan as JSON before applying |
-| `--json` | Print the plan (or apply result) as JSON |
+| `--json` | Print the plan, apply result, verification, or backup list as JSON |
 
 The Next.js migrator copies App Router and Pages Router pages, layouts, loading
 and 404 files, and API route handlers into `src/pages` and `src/api`. App-local

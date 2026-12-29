@@ -71,6 +71,7 @@ pub const PORTED: &[&str] = &[
     "typecheck",
     "upgrade",
     "migrate_nextjs",
+    "migrate_verify",
     "search_docs",
     "page_check",
     "browser_eval",

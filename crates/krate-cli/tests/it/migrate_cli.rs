@@ -132,3 +132,91 @@ fn migrate_verify_stops_before_writing_when_packages_are_missing() {
     assert!(root.join("app/page.tsx").exists());
     assert!(!root.join(".krate").exists());
 }
+
+#[test]
+fn migrate_diff_autodetect_skip_libs_and_backup_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15.0.0","framer-motion":"11.0.0"}}"#,
+    );
+    write(
+        root,
+        "app/page.tsx",
+        "import Link from \"next/link\";\nimport { motion } from \"framer-motion\";\nexport default function Home() { return <motion.div><Link href=\"/\">Hi</Link></motion.div>; }\n",
+    );
+    let r = root.to_str().unwrap();
+
+    // Auto-detect Next.js without specifying `nextjs`.
+    let (code, out) = krate(&["migrate", r, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Next.js migration plan:"), "{out}");
+
+    // --diff prints unified hunks.
+    let (code, diff) = krate(&["migrate", "nextjs", r, "--diff", "--offline"]);
+    assert_eq!(code, 0, "{diff}");
+    assert!(diff.contains("--- a/app/page.tsx"), "{diff}");
+    assert!(diff.contains("+++ b/src/pages/index.tsx"), "{diff}");
+    assert!(diff.contains("-import Link from \"next/link\";"), "{diff}");
+    assert!(diff.contains("@krate/motion"), "{diff}");
+
+    // --skip-libs leaves framer-motion untouched.
+    let (code, diff_no_libs) =
+        krate(&["migrate", "nextjs", r, "--diff", "--offline", "--skip-libs"]);
+    assert_eq!(code, 0, "{diff_no_libs}");
+    assert!(!diff_no_libs.contains("@krate/motion"), "{diff_no_libs}");
+
+    // Apply with --backup-dir and verify backup listing + manifest routes.
+    let (code, apply_out) = krate(&["migrate", "nextjs", r, "--apply", "--offline"]);
+    assert_eq!(code, 0, "{apply_out}");
+    assert!(root.join("src/pages/index.tsx").is_file());
+    assert!(!root.join("app").exists());
+
+    let (code, backups_json) = krate(&["migrate", "backups", r, "--json"]);
+    assert_eq!(code, 0, "{backups_json}");
+    let backups: serde_json::Value = serde_json::from_str(&backups_json).unwrap();
+    let arr = backups.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["framework"].as_str(), Some("nextjs"));
+    assert!(
+        arr[0]["routes"].as_array().is_some_and(|rs| !rs.is_empty()),
+        "manifest should record planned routes: {backups_json}"
+    );
+
+    // Roll back with --latest restores the original tree.
+    let (code, rb_out) = krate(&["migrate", "rollback", "--latest", r]);
+    assert_eq!(code, 0, "{rb_out}");
+    assert!(root.join("app/page.tsx").is_file());
+    assert!(!root.join("src/pages/index.tsx").exists());
+
+    // After rollback, backups list is empty.
+    let (code, backups_after) = krate(&["migrate", "backups", r, "--json"]);
+    assert_eq!(code, 0, "{backups_after}");
+    let arr_after: serde_json::Value = serde_json::from_str(&backups_after).unwrap();
+    assert_eq!(arr_after.as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn migrate_manual_items_include_oxc_line_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15.0.0"}}"#,
+    );
+    write(
+        root,
+        "pages/posts.tsx",
+        "// comment\n\nexport async function getStaticProps() {\n  return { props: {} };\n}\nexport default function Posts() { return <main>Posts</main>; }\n",
+    );
+    let r = root.to_str().unwrap();
+    let (code, out) = krate(&["migrate", "nextjs", r, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("! pages/posts.tsx:3:"),
+        "expected line number in manual follow-up:\n{out}"
+    );
+}
