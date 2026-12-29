@@ -1,0 +1,4 @@
+:where(.krate-otp-field-input) {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+}

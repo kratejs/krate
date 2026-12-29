@@ -143,3 +143,6 @@
 
 .krate-select-content { padding: 6px; }
 .krate-select-item { padding: 9px 10px; }
+
+.krate-select-icon:empty::after { content: "\2304"; }
+.krate-select-item-indicator:empty::after { content: "\2713"; }

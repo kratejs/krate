@@ -4456,7 +4456,7 @@ fn write_page(
     let script = if c.scope_aria {
         format!(
             "<script data-krate-boot>{}</script>\n{script}",
-            cssaria_js()
+            scope_boot_js(&body)
         )
     } else {
         script
@@ -4578,6 +4578,22 @@ fn client_defines(cfg: &AppConfig) -> Vec<(String, String)> {
 /// browsers without `:has()`.
 const LEGACY_HAS_JS: &str = include_str!("js/legacy-has.js");
 
+// A standalone static tab list needs no layer management or controlled bridge.
+fn scope_boot_js(body: &str) -> &'static str {
+    if body.contains("data-kz=\"tabs\"")
+        && !body.contains("data-kfor=")
+        && !body.contains("data-kzo=")
+        && body
+            .split("data-kz=")
+            .skip(1)
+            .all(|s| s.starts_with("\"tabs\""))
+    {
+        include_str!("js/csstabs.js")
+    } else {
+        cssaria_js()
+    }
+}
+
 /// The keyboard and ARIA enhancer of CSS scopes, lines joined.
 fn cssaria_js() -> &'static str {
     static JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -4592,6 +4608,15 @@ fn cssaria_js() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_scopes_keep_layer_and_menu_handling() {
+        let tabs = r#"<div data-kz="tabs"></div>"#;
+        assert_ne!(scope_boot_js(tabs), cssaria_js());
+        for extra in [r#"<div data-kz="menu"></div>"#, "data-kfor=", "data-kzo="] {
+            assert_eq!(scope_boot_js(&format!("{tabs}{extra}")), cssaria_js());
+        }
+    }
 
     fn routed(pattern: Option<&str>, route: &str, params: serde_json::Value) -> Page {
         Page {

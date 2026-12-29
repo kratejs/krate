@@ -572,10 +572,18 @@ impl<'a> Lowerer<'a, '_> {
                     .reference_id
                     .get()
                     .and_then(|r| scoping.get_reference(r).symbol_id());
+                if path == ["Root"]
+                    && sym.and_then(|s| module.imports.get(s)).is_some_and(|imp| {
+                        imp.api() == Some(Api::Slot)
+                            && matches!(imp.source, "@krate/primitives" | "@krate/primitives/slot")
+                    })
+                {
+                    return Tag::Slot;
+                }
                 let linked = !external
-                    && sym
-                        .and_then(|s| module.imports.get(s))
-                        .is_some_and(|imp| !imp.is_api_namespace() && self.is_linked(m, imp.source));
+                    && sym.and_then(|s| module.imports.get(s)).is_some_and(|imp| {
+                        !imp.is_api_namespace() && self.is_linked(m, imp.source)
+                    });
                 if let Some(imp) = sym.and_then(|s| module.imports.get(s))
                     && !linked
                 {
@@ -947,11 +955,59 @@ impl<'a> Lowerer<'a, '_> {
     ) {
         use oxc_allocator::CloneIn;
         use oxc_ast::builder::AstBuilder;
+        // A Slottable marker moves its siblings inside the marked child.
+        // Match the import binding so a local component of the same name is safe.
+        let module = self.module(m);
+        let scoping = module.semantic.scoping();
+        let marker = el.children.iter().enumerate().find_map(|(i, node)| {
+            let JSXChild::Element(wrapper) = node else {
+                return None;
+            };
+            let (id, name) = match &wrapper.opening_element.name {
+                JSXElementName::IdentifierReference(id) => (&**id, "Slottable"),
+                JSXElementName::MemberExpression(member) if member.property.name == "Slottable" => {
+                    let JSXMemberExpressionObject::IdentifierReference(id) = &member.object else {
+                        return None;
+                    };
+                    (&**id, "Slot")
+                }
+                _ => return None,
+            };
+            let import = module.imports.of_reference(scoping, id)?;
+            if import.imported.as_str() != name
+                || !matches!(
+                    import.source,
+                    "@krate/primitives" | "@krate/primitives/slot"
+                )
+            {
+                return None;
+            }
+            let mut children = wrapper
+                .children
+                .iter()
+                .filter(|c| !matches!(c, JSXChild::Text(t) if t.value.trim().is_empty()));
+            match (children.next(), children.next()) {
+                (Some(JSXChild::Element(target)), None) => Some((i, target)),
+                _ => None,
+            }
+        });
+        let children = if let Some((index, target)) = marker {
+            let mut target = target.clone_in_with_semantic_ids(self.alloc);
+            let mut content = oxc_allocator::Vec::new_in(&self.alloc);
+            for (i, sibling) in el.children.iter().enumerate() {
+                if i == index {
+                    content.append(&mut target.children);
+                } else {
+                    content.push(sibling.clone_in_with_semantic_ids(self.alloc));
+                }
+            }
+            target.children = content;
+            std::slice::from_ref(self.alloc.alloc(JSXChild::Element(target)))
+        } else {
+            &el.children[..]
+        };
         let props = self.props(m, el, scope);
-        let Some(child) = self
-            .children_prop(m, &el.children, scope)
-            .and_then(|c| c.value)
-        else {
+        let Some(child) = self.children_prop(m, children, scope).and_then(|c| c.value) else {
             return;
         };
         let Some(j) = self.child_values(&child).and_then(|c| {
@@ -1023,16 +1079,23 @@ impl<'a> Lowerer<'a, '_> {
         let obj = self.ev(m).object(entries);
         let builder = AstBuilder::new(self.alloc);
         let mut clone = child_el.clone_in_with_semantic_ids(self.alloc);
+        // A nested Slot inherits its ancestor's captured values. Give each
+        // synthetic spread a distinct key so it reads its own attributes.
+        let mut values = (*j.values).clone();
+        let mut pos = child_el.opening_element.span.start;
+        while values.iter().any(|(key, _)| *key == (pos, pos)) {
+            pos += 1;
+        }
+        let span = oxc_span::Span::new(pos, pos);
         clone
             .opening_element
             .attributes
             .push(JSXAttributeItem::new_spread_attribute(
-                oxc_span::SPAN,
-                Expression::new_null_literal(oxc_span::SPAN, &builder),
+                span,
+                Expression::new_null_literal(span, &builder),
                 &builder,
             ));
-        let mut values = (*j.values).clone();
-        values.push(((0, 0), Some(obj)));
+        values.push(((pos, pos), Some(obj)));
         let node = krate_eval::JsxNode::Element(self.alloc.alloc(clone));
         let v = self
             .ev(m)
@@ -1642,4 +1705,26 @@ fn css_ident(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use crate::html::{RenderOptions, render_page};
+    use crate::{IrContext, Module, compile_page};
+
+    #[test]
+    fn slottable_preserves_siblings_in_initial_html() {
+        let alloc = oxc_allocator::Allocator::default();
+        let ctx = IrContext::default();
+        let src = r#"import { Slot as Frame, Slottable as Target } from '@krate/primitives';
+export default function Page() {
+  return <Frame.Root class="merged"><span>Save </span><Target><button>draft</button></Target>!</Frame.Root>;
+}"#;
+        let module = Module::parse(&alloc, "page.tsx", src, &ctx.tiers).unwrap();
+        let page = compile_page(&ctx, &alloc, &module, &[]).unwrap();
+        assert_eq!(
+            render_page(&page, RenderOptions { markers: false }),
+            r#"<button class="merged"><span>Save </span>draft!</button>"#
+        );
+    }
 }

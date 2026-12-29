@@ -1424,7 +1424,13 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         span: Span,
         out: &mut Vec<Node<'a>>,
     ) {
-        match self.frames.last().map(|f| f.module) {
+        // A child forwarded through props still has spans in its caller.
+        let module = self
+            .jsx_modules
+            .last()
+            .copied()
+            .or_else(|| self.frames.last().map(|f| f.module));
+        match module {
             Some(m) => self.leave_out(m, expr.map_or(span, GetSpan::span)),
             None => self.unresolved += 1,
         }

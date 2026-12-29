@@ -17,6 +17,11 @@ fn components_project(name: &str) -> std::path::PathBuf {
         "@krate/components",
         &repo().join("packages/components"),
     );
+    link_package(
+        &root,
+        "@krate/primitives",
+        &repo().join("packages/primitives"),
+    );
     link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
     root
 }
@@ -126,6 +131,48 @@ export default function Overlay() {
             { "text": "#state", "is": "open" },
             { "eval": title_visible, "is": true },
             { "text": "#changes", "is": "1" },
+        ]}]),
+    );
+    assert_clean(&r);
+}
+
+/// The unstyled package must work without the theme. A native modal above
+/// another layer owns Escape until the modal has closed.
+#[test]
+fn unstyled_palette_above_dismissable_layer() {
+    if !runtime_built() {
+        return;
+    }
+    let Some(browser) = browser() else {
+        return;
+    };
+    let root = components_project("primitives-palette");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Checkbox, CommandDialog, DismissableLayer } from '@krate/primitives';
+export default function Page() {
+  return <main>
+    <Checkbox>Accept</Checkbox>
+    <DismissableLayer onDismiss={() => document.body.dataset.closed = 'yes'}>Layer</DismissableLayer>
+    <CommandDialog items={[{value:'home',label:'Home'}]}>Palette</CommandDialog>
+  </main>;
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": [
+            { "eval": "getComputedStyle(document.querySelector('.krate-checkbox-input')).opacity", "is": "1" },
+            { "press": "Control+k" },
+            { "wait": "dialog input" },
+            { "press": "Escape" },
+            { "until": "!document.querySelector('dialog').open" },
+            { "eval": "!!document.body.dataset.closed", "is": false },
+            { "press": "Escape" },
+            { "until": "document.body.dataset.closed === 'yes'" },
         ]}]),
     );
     assert_clean(&r);

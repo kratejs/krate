@@ -735,6 +735,69 @@ input, the live date picker and the complete CI matrix remain unverified.
   webview support and 26,889,472 without either webview or page engine.
   All native variants retained SQLite and TypeScript host support.
 
+## Unstyled UI primitives · 28 December 2026
+
+PR 185 exposed two install failures. A root-only pnpm install left
+the styled barrel without its workspace links and produced 38 export errors.
+Including @krate/components in the filtered install resolved all 38. The
+dashboard server bundle imported react-dom through Portal and returned 500
+for signed-in customer requests. Portal now uses the Krate runtime and skips
+placement outside the browser. The same scaffold passed sign-in, customer
+filtering and missing-record checks with krate start and the deployed Node
+server on Linux. Other platforms still depend on CI.
+The Chromium Toggle check initially read the old state after Space. It now
+waits for the touch and keyboard clicks individually. All 69 routes passed.
+
+On the Rust line, shared controls now live in `@krate/primitives`. The
+`@krate/components` entry points add theme CSS. A seven-page fixture built
+with local packed runtime, primitives and components packages. Its plain
+checkbox page emitted 41 bytes of structural CSS and no script. The styled
+page retained the checkbox rules and emitted no script. These observations
+apply to that fixture only.
+
+The first browser check found a dismissable layer consuming Escape while a
+native command dialog was open. After the fix, the regression in
+`components_browser.rs` passed through the smoke runner in Chromium, Firefox
+and WebKit. The catalogue tests check 30 families and six utilities by root
+and subpath. They do not establish Radix API parity, screen reader behaviour
+or isolation of theme selectors when both versions share a document.
+
+The follow-up audit found nested Command links, duplicate Toast close
+controls in the example, a Toggle announced as a checkbox, no roving toolbar
+focus, and undersized accordion and OTP targets. The CSS scope transform also
+replaced a slotted button with two labels. Nested slots initially reused the
+outer spread during HTML lowering. The Rust compiler now preserves a single
+slotted trigger, keeps each spread separate, and links it to the hidden
+controller. Ordinary labels retain their CSS activation path.
+
+The expanded harness in `packages/primitives/browser` builds 69 routes with
+the local Rust CLI. All 69 passed in Chromium, Firefox and WebKit.
+A 12-page app built from packed runtime, primitives and
+components packages without diagnostics. The compiler now attributes JSX
+forwarded through props to the source that wrote it. Previously the gallery
+could panic while reporting a span outside the receiving file. The harness
+checks the initial HTML for Slottable sibling order, Presence and submenu
+content before running any client code.
+
+Compound Select lost its trigger name, showed the raw value until opened,
+ignored Escape and wrote rejected changes to the form. Empty range thumbs
+measured zero by zero and had no pointer handling. The compiled checks now
+cover initial labels, keyboard selection, rejected controlled changes, form
+values, thumb drag, RTL, inverted touch controls, nested dialog focus,
+submenu dismissal, scroll position, toast swipe and interrupted exit.
+The 53-example tailnet gallery passed a Chromium axe scan and a mobile
+viewport check of the select, nested dialogs and share submenu.
+
+Chromium measured 21 routes without scripts, 238 gzip bytes for Toggle, 198
+for Toast, 959 for standalone Tabs and 4,171 for the shared CSS scope enhancer.
+The compound range used 31,513 bytes, Select 37,061 and the submenu 40,483.
+The budgets count inline code, preloads, shared chunks and the idle router
+on each route. The driver starts the router and waits for it before measuring.
+Otherwise WebKit could charge its delayed request to the following page.
+These figures exclude later lazy loads and depend on the fixture set.
+Automated checks cannot certify a user's theme, actual screen reader output,
+physical touch devices or every Radix part combination.
+
 ## Rust general build speed · 22 December 2026
 
 Release builds on 12 cores and ext4 with a 6 GB cgroup limit, medians

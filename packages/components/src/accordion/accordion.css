@@ -50,3 +50,5 @@
   color: var(--krate-text-muted, #737373);
   line-height: 1.6;
 }
+
+.krate-accordion-trigger-icon:empty::after { content: "\2304"; }

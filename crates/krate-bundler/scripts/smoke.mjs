@@ -9,6 +9,7 @@
 // then its steps run:
 //
 //   { "click": selector }
+//   { "press": key }
 //   { "fill": selector, "value": text }
 //   { "type": selector, "keys": text }      focus, then type key by key
 //   { "text": selector, "is": text }        textContent must equal
@@ -72,6 +73,26 @@ const probe = `<script>(() => {
   window.__kAdoption = () => {
     for (const [el, attrs] of first) {
       for (const [n, old] of attrs) {
+        const t = el;
+        if (old === null && t.closest?.("[data-kz]")) {
+          // A tab panel must point back to the tab that controls it.
+          if (n === "aria-labelledby" && t.getAttribute("role") === "tabpanel") {
+            const tab = document.getElementById(t.getAttribute(n));
+            if (tab?.getAttribute("role") === "tab" && tab.getAttribute("aria-controls") === t.id) continue;
+          }
+          if (n === "data-state") {
+            const label = t.matches("[data-ka=t],[data-ka=a]") ? t : Array.from(t.closest("[data-kz]").querySelectorAll("[data-ka=t]")).find(l => l.getAttribute("aria-controls") === t.id);
+            const input = label && document.getElementById(label.getAttribute("data-kfor") || label.htmlFor);
+            const on = input?.checked || label?.dataset.ka === "a";
+            if (label && t.dataset.state === (label.getAttribute("role") === "tab" ? (on ? "active" : "inactive") : (on ? "open" : "closed"))) continue;
+            if (t.hasAttribute("data-accordion-item") && t.dataset.state === t.querySelector("[data-ka=t]")?.dataset.state) continue;
+          }
+          if (n === "style" && t.style.length === 2 && Array.from(t.style).every(k => /^--krate-(accordion|collapsible)-content-(height|width)$/.test(k) && t.style.getPropertyValue(k).endsWith("px"))) continue;
+        }
+        if (n === "tabindex" && old === null && t.closest?.("[role=toolbar]")) {
+          const controls = t.closest("[role=toolbar]").querySelectorAll("button:not(:disabled),a[href],[data-toolbar-item]");
+          if (t.tabIndex === (controls[0] === t ? 0 : -1)) continue;
+        }
         if (el.getAttribute(n) !== old) rec.attrs.push(name(el) + " " + n + ": " + old + " -> " + el.getAttribute(n));
       }
     }
@@ -175,6 +196,7 @@ for (const pg of plan.pages) {
     for (const s of pg.steps || []) {
       try {
         if (s.click) await page.click(s.click, { timeout: LIMIT });
+        else if (s.press) await page.keyboard.press(s.press);
         else if (s.reload) {
           await page.reload({ waitUntil: "networkidle" });
           await live(page);

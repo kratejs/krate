@@ -271,6 +271,10 @@ importers:
         version: 8.0.0
 
   packages/components:
+    dependencies:
+      '@krate/primitives':
+        specifier: workspace:*
+        version: link:../primitives
     devDependencies:
       '@krate/runtime':
         specifier: workspace:*
@@ -411,6 +415,27 @@ importers:
       typescript:
         specifier: ^5.5.0
         version: 5.9.3
+
+  packages/primitives:
+    devDependencies:
+      '@krate/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      axe-core:
+        specifier: 4.14.1
+        version: 4.14.1
+      esbuild:
+        specifier: ^0.28.0
+        version: 0.28.2
+      happy-dom:
+        specifier: ^20.14.5
+        version: 20.14.5
+      typescript:
+        specifier: ^5.5.0
+        version: 5.9.3
+      vitest:
+        specifier: ^5.0.3
+        version: 5.0.3(@types/node@26.2.0)(happy-dom@20.14.5)(vite@8.3.2(@types/node@26.2.0)(esbuild@0.28.2)(tsx@4.23.13))
 
   packages/react-oracle:
     devDependencies:
@@ -2126,6 +2151,10 @@ packages:
 
   autocannon@8.0.0:
     resolution: {integrity: sha512-fMMcWc2JPFcUaqHeR6+PbmEpTxCrPZyBUM95oG4w3ngJ8NfBNas/ZXA+pTHXLqJ0UlFVTcy05GC25WxKx/M20A==}
+
+  axe-core@4.14.1:
+    resolution: {integrity: sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ==}
+    engines: {node: '>=4'}
 
   balanced-match@4.0.4:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
@@ -4349,6 +4378,8 @@ snapshots:
       retimer: 3.0.0
       semver: 7.8.5
       timestring: 6.0.0
+
+  axe-core@4.14.1: {}
 
   balanced-match@4.0.4: {}
 

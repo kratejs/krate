@@ -37,7 +37,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 for (const key of ['KRATE_SHELL', 'KRATE_NATIVE_RENDERER', 'KRATE_NATIVE_WINDOW']) delete process.env[key];
 // The packages the scaffolded projects build with.
-const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'tsconfig', 'base-docs-theme', 'core'];
+const templateDirs = ['plugin', 'runtime', 'primitives', 'components', 'ts-plugin', 'tsconfig', 'base-docs-theme', 'core'];
 const addonDirs = [...templateDirs, 'auth'];
 // Each entry is [name, scaffolder, its options]. The projects are made by the
 // scaffolders themselves, in a folder whose path has a space and a letter

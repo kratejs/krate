@@ -5,6 +5,7 @@
 // runtime versions cover dynamic cases.
 
 import { krateOn } from './events.js';
+import { krateAttachRef, type KrateRef } from './refs.js';
 
 export type ClassValue =
   | string
@@ -413,16 +414,51 @@ function matchesCompound(
   return true;
 }
 
+const slottableNodes = new WeakSet<Node>();
+
+/** Mark a child element as the target of an enclosing `Slot` when siblings exist. */
+export function markSlottable<T>(children: T): T {
+  const node = firstNode(children);
+  if (node) slottableNodes.add(node);
+  return children;
+}
+
+function flattenNodes(children: unknown, out: Node[] = []): Node[] {
+  if (children == null || typeof children === 'boolean') return out;
+  if (Array.isArray(children)) {
+    for (const c of children) flattenNodes(c, out);
+  } else if (children instanceof Node) {
+    out.push(children);
+  } else if (typeof document !== 'undefined') {
+    out.push(document.createTextNode(String(children)));
+  }
+  return out;
+}
+
 /**
  * `Slot` - renders its single child element instead of wrapping it, merging the
  * Slot's own props onto that child. This is the `asChild` mechanic from
  * shadcn/radix: `<Slot className="x"><a /></Slot>` returns the `<a>` with `x`
- * merged onto it.
+ * merged onto it. Supports `<Slottable>` when siblings surround the slotted child.
  *
  * In Krate's DOM-node JSX model the child is already a built node, so this
  * applies the remaining props (minus `children`) to it and returns it.
  */
 export function Slot(props: Record<string, unknown> & { children?: unknown }): Node | null {
+  const nodes = flattenNodes(props?.children);
+  const slottableIdx = nodes.findIndex((n) => slottableNodes.has(n));
+  if (slottableIdx !== -1) {
+    const target = nodes[slottableIdx];
+    slottableNodes.delete(target);
+    if (target instanceof Element) {
+      const before = nodes.slice(0, slottableIdx);
+      const after = nodes.slice(slottableIdx + 1);
+      if (before.length) target.prepend(...before);
+      if (after.length) target.append(...after);
+    }
+    applySlotProps(target, props);
+    return target;
+  }
   const child = firstNode(props?.children);
   if (!child) return null;
   applySlotProps(child, props);
@@ -445,10 +481,18 @@ function firstNode(children: unknown): Node | null {
 function applySlotProps(node: Node, props: Record<string, unknown>): void {
   if (!(node instanceof Element)) return;
   for (const key of Object.keys(props)) {
-    if (key === 'children' || key === 'ref') continue;
+    if (key === 'children') continue;
     const value = props[key];
+    if (key === 'ref') {
+      if (value) krateAttachRef(node, value as KrateRef, undefined, 'now');
+      continue;
+    }
     if (/^on[a-z]/i.test(key)) {
-      krateOn(node, key, value as Parameters<typeof krateOn>[2]);
+      if (typeof value === 'function') {
+        krateOn(node, key, (event) => {
+          if (!event.defaultPrevented) value.call(node, event);
+        });
+      } else krateOn(node, key, value as Parameters<typeof krateOn>[2]);
       continue;
     }
     if (value == null || value === false) continue;
@@ -458,9 +502,17 @@ function applySlotProps(node: Node, props: Record<string, unknown>): void {
       node.setAttribute('class', merged);
       continue;
     }
-    if (key === 'style' && typeof value === 'object') {
-      for (const [prop, val] of Object.entries(value as Record<string, unknown>)) {
-        (node as HTMLElement).style.setProperty(kebab(prop), String(val));
+    if (key === 'style') {
+      if (typeof value === 'string') {
+        const existing = node.getAttribute('style');
+        node.setAttribute('style', existing ? value + '; ' + existing : value);
+      } else if (typeof value === 'object') {
+        for (const [prop, val] of Object.entries(value as Record<string, unknown>)) {
+          const cssProp = kebab(prop);
+          if (!(node as HTMLElement).style.getPropertyValue(cssProp)) {
+            (node as HTMLElement).style.setProperty(cssProp, String(val));
+          }
+        }
       }
       continue;
     }

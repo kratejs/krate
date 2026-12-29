@@ -55,3 +55,5 @@
 .krate-checkbox:has(.krate-checkbox-input:disabled) {
   cursor: not-allowed;
 }
+
+.krate-checkbox-box:empty::after { content: "\2713"; }

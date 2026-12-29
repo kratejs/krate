@@ -145,7 +145,11 @@ fn rejects_unknown_kinds_and_non_programs() {
 fn round_trips_repository_sources() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    for dir in ["examples/src", "packages/components/src"] {
+    for dir in [
+        "examples/src",
+        "packages/components/src",
+        "packages/primitives/src",
+    ] {
         collect(&root.join(dir), &mut files);
     }
     let mut checked = 0;

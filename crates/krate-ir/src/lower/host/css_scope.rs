@@ -315,7 +315,12 @@ impl<'a> HostFunction<'a> for Method<'a> {
                 } else {
                     inst.check_id(&o)
                 };
-                out.push(("for", Attr::S(target)));
+                let key = if matches!(arg(args, 1), Value::Bool(true)) {
+                    "data-kfor"
+                } else {
+                    "for"
+                };
+                out.push((key, Attr::S(target)));
                 if !alt && inst.is_disabled(&o) {
                     out.push(("aria-disabled", s("true")));
                 }
@@ -352,7 +357,12 @@ impl<'a> HostFunction<'a> for Method<'a> {
                 } else {
                     inst.radio_id("")
                 };
-                out.push(("for", Attr::S(target)));
+                let key = if matches!(a0, Value::Bool(true)) {
+                    "data-kfor"
+                } else {
+                    "for"
+                };
+                out.push((key, Attr::S(target)));
                 if !inst.d.trigger_role.is_empty() {
                     out.push(("data-ka", s("c")));
                     let item = if inst.d.item_role.is_empty() {

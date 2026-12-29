@@ -1,0 +1,98 @@
+{
+  "name": "@krate/primitives",
+  "version": "0.1.0",
+  "description": "Unstyled, accessible UI primitives for Krate.",
+  "license": "Apache-2.0",
+  "homepage": "https://krate.js.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kratejs/krate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kratejs/krate/issues"
+  },
+  "keywords": [
+    "krate",
+    "components",
+    "ui",
+    "ssg",
+    "tsx"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "src/index.ts",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./accessible-icon": "./src/accessible-icon/accessible-icon.tsx",
+    "./accordion": "./src/accordion/accordion.tsx",
+    "./alert-dialog": "./src/alert-dialog/alert-dialog.tsx",
+    "./aspect-ratio": "./src/aspect-ratio/aspect-ratio.tsx",
+    "./avatar": "./src/avatar/avatar.tsx",
+    "./button": "./src/button/button.tsx",
+    "./checkbox": "./src/checkbox/checkbox.tsx",
+    "./collapsible": "./src/collapsible/collapsible.tsx",
+    "./command": "./src/command/command.tsx",
+    "./command-dialog": "./src/command/command-dialog.tsx",
+    "./context-menu": "./src/context-menu/context-menu.tsx",
+    "./dialog": "./src/dialog/dialog.tsx",
+    "./direction-provider": "./src/direction-provider/direction-provider.tsx",
+    "./dismissable-layer": "./src/dismissable-layer/dismissable-layer.tsx",
+    "./dropdown-menu": "./src/dropdown-menu/dropdown-menu.tsx",
+    "./error-summary": "./src/form/error-summary.tsx",
+    "./form": "./src/form/form.tsx",
+    "./hover-card": "./src/hover-card/hover-card.tsx",
+    "./input": "./src/input/input.tsx",
+    "./label": "./src/label/label.tsx",
+    "./menubar": "./src/menu-bar/menu-bar.tsx",
+    "./native": "./src/native.ts",
+    "./native-select": "./src/select/native-select.tsx",
+    "./navigation-menu": "./src/navigation-menu/navigation-menu.tsx",
+    "./one-time-password-field": "./src/otp-field/otp-field.tsx",
+    "./overlay": "./src/overlay/overlay.ts",
+    "./overlay-bridge": "./src/overlay/overlay-bridge.tsx",
+    "./password-toggle-field": "./src/password-toggle-field/password-toggle-field.tsx",
+    "./popover": "./src/popover/popover.tsx",
+    "./portal": "./src/portal/portal.tsx",
+    "./progress": "./src/progress/progress.tsx",
+    "./radio-group": "./src/radio-group/radio-group.tsx",
+    "./scroll-area": "./src/scroll-area/scroll-area.tsx",
+    "./select": "./src/select/select.tsx",
+    "./separator": "./src/separator/separator.tsx",
+    "./slider": "./src/slider/slider.tsx",
+    "./slot": "./src/slot/slot.tsx",
+    "./switch": "./src/switch/switch.tsx",
+    "./tabs": "./src/tabs/tabs.tsx",
+    "./textarea": "./src/textarea/textarea.tsx",
+    "./textarea-field": "./src/textarea/textarea-field.tsx",
+    "./toast": "./src/toast/toast.tsx",
+    "./toast-api": "./src/toast/toast-api.ts",
+    "./toggle": "./src/toggle/toggle.tsx",
+    "./toggle-group": "./src/toggle-group/toggle-group.tsx",
+    "./toolbar": "./src/toolbar/toolbar.tsx",
+    "./tooltip": "./src/tooltip/tooltip.tsx",
+    "./visually-hidden": "./src/visually-hidden/visually-hidden.tsx"
+  },
+  "files": [
+    "src",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@krate/runtime": "^0.1.0"
+  },
+  "devDependencies": {
+    "@krate/runtime": "workspace:*",
+    "axe-core": "4.14.1",
+    "esbuild": "^0.28.0",
+    "happy-dom": "^20.14.5",
+    "typescript": "^5.5.0",
+    "vitest": "^5.0.3"
+  }
+}

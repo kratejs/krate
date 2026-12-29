@@ -1387,6 +1387,326 @@
   "renamed": {},
   "sites": 10
  },
+ "packages/primitives/src/accessible-icon/accessible-icon.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "packages/primitives/src/accordion/accordion.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 327
+ },
+ "packages/primitives/src/alert-dialog/alert-dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 273
+ },
+ "packages/primitives/src/aspect-ratio/aspect-ratio.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 26
+ },
+ "packages/primitives/src/avatar/avatar-parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 144
+ },
+ "packages/primitives/src/avatar/avatar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 43
+ },
+ "packages/primitives/src/button/button.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 49
+ },
+ "packages/primitives/src/checkbox/checkbox.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "4252": "label2",
+   "4300": "label2",
+   "4323": "label2",
+   "4372": "indicator2",
+   "4384": "label2",
+   "4459": "indicator2",
+   "4470": "indicator2"
+  },
+  "sites": 166
+ },
+ "packages/primitives/src/collapsible/collapsible.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 119
+ },
+ "packages/primitives/src/command/command-dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 151
+ },
+ "packages/primitives/src/command/command.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 262
+ },
+ "packages/primitives/src/context-menu/context-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 422
+ },
+ "packages/primitives/src/dialog/dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 257
+ },
+ "packages/primitives/src/direction-provider/direction-provider.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "packages/primitives/src/dismissable-layer/dismissable-layer.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 228
+ },
+ "packages/primitives/src/dropdown-menu/dropdown-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 331
+ },
+ "packages/primitives/src/form/error-summary.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 201
+ },
+ "packages/primitives/src/form/form-parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 377
+ },
+ "packages/primitives/src/form/form.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 141
+ },
+ "packages/primitives/src/foundation/core.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 544
+ },
+ "packages/primitives/src/foundation/focus.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 203
+ },
+ "packages/primitives/src/hover-card/hover-card.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 322
+ },
+ "packages/primitives/src/index.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/primitives/src/input/input.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 13
+ },
+ "packages/primitives/src/label/label.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 30
+ },
+ "packages/primitives/src/menu-bar/menu-bar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 353
+ },
+ "packages/primitives/src/native.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/primitives/src/navigation-menu/navigation-menu-viewport.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 92
+ },
+ "packages/primitives/src/navigation-menu/navigation-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 303
+ },
+ "packages/primitives/src/otp-field/otp-field.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 449
+ },
+ "packages/primitives/src/overlay/hover.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 45
+ },
+ "packages/primitives/src/overlay/menu-parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 594
+ },
+ "packages/primitives/src/overlay/overlay-bridge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 17
+ },
+ "packages/primitives/src/overlay/overlay.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 104
+ },
+ "packages/primitives/src/overlay/parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 196
+ },
+ "packages/primitives/src/overlay/position.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "926": "side2",
+   "977": "side2"
+  },
+  "sites": 347
+ },
+ "packages/primitives/src/password-toggle-field/password-toggle-field.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 184
+ },
+ "packages/primitives/src/popover/popover.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 324
+ },
+ "packages/primitives/src/portal/portal.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 8
+ },
+ "packages/primitives/src/progress/progress.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 106
+ },
+ "packages/primitives/src/radio-group/radio-group.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 161
+ },
+ "packages/primitives/src/react.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/primitives/src/scroll-area/scroll-area-parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 385
+ },
+ "packages/primitives/src/scroll-area/scroll-area.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 52
+ },
+ "packages/primitives/src/select/native-select.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 32
+ },
+ "packages/primitives/src/select/select.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 1286
+ },
+ "packages/primitives/src/separator/separator.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 33
+ },
+ "packages/primitives/src/slider/slider.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "6591": "e2",
+   "6809": "e2",
+   "6965": "e2"
+  },
+  "sites": 623
+ },
+ "packages/primitives/src/slot/slot.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 24
+ },
+ "packages/primitives/src/switch/switch.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 72
+ },
+ "packages/primitives/src/tabs/tabs.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 149
+ },
+ "packages/primitives/src/textarea/textarea-field.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 149
+ },
+ "packages/primitives/src/textarea/textarea.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
+ "packages/primitives/src/toast/toast-api.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 389
+ },
+ "packages/primitives/src/toast/toast-parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 303
+ },
+ "packages/primitives/src/toast/toast.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 142
+ },
+ "packages/primitives/src/toggle-group/toggle-group.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 173
+ },
+ "packages/primitives/src/toggle/toggle.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 105
+ },
+ "packages/primitives/src/toolbar/toolbar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 352
+ },
+ "packages/primitives/src/tooltip/tooltip.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 403
+ },
+ "packages/primitives/src/visually-hidden/visually-hidden.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
  "packages/web/src/components/compiled-output.tsx": {
   "ambiguous": 0,
   "renamed": {},

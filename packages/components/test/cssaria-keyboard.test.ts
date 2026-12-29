@@ -9,7 +9,7 @@ import { join } from 'node:path';
 // compiler output (see TestBuildOverlayARIAAndEnhancer in internal/build). There
 // is no layout engine here, so visibility is simulated: an element is visible
 // unless it, or an ancestor, has the `hidden` attribute.
-const source = readFileSync(join(__dirname, '..', '..', 'compiler', 'internal', 'renderer', 'cssaria.js'), 'utf8');
+const source = readFileSync(join(__dirname, '..', '..', '..', 'crates', 'krate-bundler', 'src', 'js', 'cssaria.js'), 'utf8');
 
 
 const dialog = `
@@ -179,5 +179,29 @@ describe('tabs', () => {
     expect(checked()).toBe('a');
     key($('tab-a'), 'ArrowRight');
     expect(checked()).toBe('b');
+  });
+});
+
+describe('CSS scope composition', () => {
+  it('skips disabled tabs and links the panel to the active tab', () => {
+    document.body.innerHTML = tabs('');
+    $('tab-b').setAttribute('disabled', '');
+    install();
+    $('tab-a').focus();
+    key($('tab-a'), 'ArrowRight');
+    expect(document.activeElement).toBe($('tab-c'));
+    expect($('tab-c').dataset.state).toBe('active');
+    expect($('tab-a').dataset.state).toBe('inactive');
+    expect($('pc').getAttribute('aria-labelledby')).toBe('tab-c');
+    expect($('pc').dataset.state).toBe('active');
+    expect($('tab-b').tabIndex).toBe(-1);
+  });
+
+  it('leaves horizontal arrows alone for a vertical tab list', () => {
+    document.body.innerHTML = tabs('aria-orientation="vertical"');
+    install();
+    $('tab-a').focus();
+    expect(key($('tab-a'), 'ArrowRight').defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe($('tab-a'));
   });
 });

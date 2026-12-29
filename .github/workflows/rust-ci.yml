@@ -100,8 +100,8 @@ jobs:
           node-version: "22"
           cache: pnpm
 
-      - name: Install root lint tools
-        run: bash scripts/ci-fetch.sh pnpm --filter krate install --frozen-lockfile
+      - name: Install lint tools and component workspace links
+        run: bash scripts/ci-fetch.sh pnpm --filter krate --filter @krate/components install --frozen-lockfile
 
       # Prelude fragments share a scope. The repository lint script assembles
       # them in engine order and checks both units as well as standalone files.
@@ -178,6 +178,10 @@ jobs:
 
       - name: Build krate-rs CLI
         run: cargo build -p krate-cli
+
+      - name: Check primitive accessibility and script budgets
+        if: matrix.os == 'ubuntu-26.04'
+        run: node packages/primitives/browser/check.mjs "$KRATE_BIN"
 
       - name: Build, serve, edit and deploy a site
         run: node scripts/rust-site-smoke.mjs "$KRATE_BIN"
@@ -812,6 +816,8 @@ jobs:
 
       - name: Run browser tests
         run: |
+          cargo build -p krate-cli
+          node packages/primitives/browser/check.mjs target/debug/krate-rs
           cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
           cargo test -p krate-build --test it -- hydration::
         env:

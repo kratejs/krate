@@ -17,6 +17,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const releasePackages = [
   'runtime',
+  'primitives',
   'components',
   'plugin',
   'ts-plugin',

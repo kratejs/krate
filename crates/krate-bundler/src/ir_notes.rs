@@ -19,7 +19,10 @@ const UNKNOWN_HINT: &str = "signal-less components are rendered to static HTML a
 
 fn at(set: &ModuleSet<'_>, module: &str, span: Span) -> Option<(i64, i64, String)> {
     let m = set.get(set.index_of(module)?);
-    let text = span.source_text(m.source).to_owned();
+    let text = m
+        .source
+        .get(span.start as usize..span.end as usize)?
+        .to_owned();
     // A tag name is reported at its element's `<`, as Go reports it.
     let span = if span.start > 0 && m.source.as_bytes()[span.start as usize - 1] == b'<' {
         Span::new(span.start - 1, span.end)
@@ -181,4 +184,21 @@ pub fn page(ir: &PageIr<'_>, set: &ModuleSet<'_>, native: bool) -> Vec<Diagnosti
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_locations_require_valid_source_boundaries() {
+        let alloc = oxc_allocator::Allocator::default();
+        let mut set = ModuleSet::new();
+        let file = "child.tsx";
+        set.add_entry(&alloc, file, "/*é*/<Tag/>", &Default::default())
+            .unwrap();
+        assert_eq!(at(&set, file, Span::new(23938, 23943)), None);
+        assert_eq!(at(&set, file, Span::new(3, 5)), None);
+        assert_eq!(at(&set, file, Span::new(7, 10)).unwrap().2, "Tag");
+    }
 }

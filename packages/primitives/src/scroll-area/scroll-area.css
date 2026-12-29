@@ -1,0 +1,4 @@
+.krate-scroll-area-vertical { overflow-y: auto; overflow-x: hidden; }
+.krate-scroll-area-horizontal { overflow-x: auto; overflow-y: hidden; }
+.krate-scroll-area-both { overflow: auto; }
+:where(.krate-scroll-area-thumb) { touch-action: none; }
