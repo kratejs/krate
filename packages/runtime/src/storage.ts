@@ -43,51 +43,42 @@ export interface ResolvedPersist<T> {
   sync: boolean;
 }
 
-function memoryStore(): StorageLike {
-  const map = new Map<string, string>();
-  return {
-    getItem: (k) => (map.has(k) ? (map.get(k) as string) : null),
-    setItem: (k, v) => {
-      map.set(k, v);
-    },
-    removeItem: (k) => {
-      map.delete(k);
-    },
-  };
-}
-
-// A shared in-memory fallback so persistence degrades gracefully when storage
-// is unavailable (SSR, private mode, quota errors) instead of throwing.
-const memoryFallback = memoryStore();
-
-function hasWindow(): boolean {
-  return typeof window !== 'undefined';
-}
+let memoryFallback: StorageLike | null = null;
 
 function pickStore(store: PersistStore | undefined): StorageLike {
   if (store && typeof store === 'object') return store;
-  if (!hasWindow()) return memoryFallback;
-  try {
-    if (store === 'session') return window.sessionStorage;
-    if (store === 'memory') return memoryFallback;
-    return window.localStorage;
-  } catch {
-    return memoryFallback;
+  if (typeof window !== 'undefined' && store !== 'memory') {
+    try {
+      return store === 'session' ? window.sessionStorage : window.localStorage;
+    } catch {
+      // fall through to memory store
+    }
   }
+  if (!memoryFallback) {
+    const map = new Map<string, string>();
+    memoryFallback = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        map.set(k, v);
+      },
+      removeItem: (k) => {
+        map.delete(k);
+      },
+    };
+  }
+  return memoryFallback;
 }
 
 /** Resolve a persist spec into concrete read/write configuration. */
 export function resolvePersist<T>(spec: PersistSpec<T>): ResolvedPersist<T> {
   const opts: PersistOptions<T> = typeof spec === 'string' ? { key: spec } : spec;
-  if (!opts.key) {
-    throw new Error('[krate] createSignal persist requires a key');
-  }
+  if (!opts.key) throw new Error('[krate] createSignal persist requires a key');
   const store = opts.store ?? 'local';
   return {
     key: opts.key,
     store,
-    serialize: opts.serialize ?? ((v: T) => JSON.stringify(v)),
-    deserialize: opts.deserialize ?? ((raw: string) => JSON.parse(raw) as T),
+    serialize: opts.serialize ?? JSON.stringify,
+    deserialize: opts.deserialize ?? JSON.parse,
     sync: opts.sync ?? store === 'local',
   };
 }
@@ -100,19 +91,14 @@ export interface Restored<T> {
 
 /** Read the durable SSR state embedded in the page for a key, if any. */
 export function readDurableState<T>(key: string, deserialize: (raw: string) => T): Restored<T> {
-  const g = globalThis as { __KRATE_STATE__?: Record<string, unknown> };
-  const state = g.__KRATE_STATE__;
-  if (!state || !Object.prototype.hasOwnProperty.call(state, key)) {
-    return { found: false };
-  }
+  const state = (globalThis as { __KRATE_STATE__?: Record<string, unknown> }).__KRATE_STATE__;
+  if (!state || !Object.prototype.hasOwnProperty.call(state, key)) return { found: false };
   const raw = state[key];
   if (typeof raw === 'string') {
     try {
       return { found: true, value: deserialize(raw) };
     } catch {
-      // The durable value may already be the plain value (e.g. "dark") rather
-      // than its serialized form (e.g. "\"dark\""); use it verbatim.
-      return { found: true, value: raw as unknown as T };
+      // The durable value may already be the plain value (e.g. "dark"); use it verbatim.
     }
   }
   return { found: true, value: raw as T };
@@ -120,18 +106,9 @@ export function readDurableState<T>(key: string, deserialize: (raw: string) => T
 
 /** Read a persisted value from a store, tolerating unavailable storage. */
 export function readPersisted<T>(p: ResolvedPersist<T>): Restored<T> {
-  const store = pickStore(p.store);
-  let raw: string | null;
   try {
-    raw = store.getItem(p.key);
-  } catch {
-    return { found: false };
-  }
-  if (raw === null || raw === undefined) {
-    return { found: false };
-  }
-  try {
-    return { found: true, value: p.deserialize(raw) };
+    const raw = pickStore(p.store).getItem(p.key);
+    return raw == null ? { found: false } : { found: true, value: p.deserialize(raw) };
   } catch {
     return { found: false };
   }
@@ -139,9 +116,8 @@ export function readPersisted<T>(p: ResolvedPersist<T>): Restored<T> {
 
 /** Persist a value, silently ignoring storage failures. */
 export function writePersisted<T>(p: ResolvedPersist<T>, value: T): void {
-  const store = pickStore(p.store);
   try {
-    store.setItem(p.key, p.serialize(value));
+    pickStore(p.store).setItem(p.key, p.serialize(value));
   } catch {
     // Quota exceeded / storage disabled: keep the in-memory value only.
   }
@@ -160,11 +136,11 @@ export function clearPersisted<T>(p: ResolvedPersist<T>): void {
 // A package-scoped registry of cross-tab listeners, installed lazily so the
 // runtime pays nothing when no signal opts into sync.
 type SyncListener = (raw: string | null) => void;
-const syncListeners = new Map<string, Set<SyncListener>>();
+const syncListeners = /* @__PURE__ */ new Map<string, Set<SyncListener>>();
 let storageListenerInstalled = false;
 
 function installStorageListener(): void {
-  if (storageListenerInstalled || !hasWindow()) return;
+  if (storageListenerInstalled || typeof window === 'undefined') return;
   storageListenerInstalled = true;
   window.addEventListener('storage', (e: StorageEvent) => {
     if (e.key === null) return;

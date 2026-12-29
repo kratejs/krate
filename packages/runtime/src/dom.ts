@@ -33,11 +33,6 @@ export type ComponentProps<C> = C extends Component<infer P> ? P : never;
 
 const effectsByNode = /* @__PURE__ */ new WeakMap<Node, Array<() => void>>();
 
-/** Register a disposer that runs when `node` (or an ancestor) is disposed. */
-export function trackEffect(node: Node, dispose: () => void): void {
-  krateTrackNode(node, dispose);
-}
-
 /** Registers `dispose` to run when `node` is disposed (removed by a binding). */
 export function krateTrackNode(node: Node, dispose: () => void): void {
   let arr = effectsByNode.get(node);
@@ -47,6 +42,9 @@ export function krateTrackNode(node: Node, dispose: () => void): void {
   }
   arr.push(dispose);
 }
+
+/** Register a disposer that runs when `node` (or an ancestor) is disposed. */
+export const trackEffect = krateTrackNode;
 
 function trackOwner(value: unknown, owner: unknown): void {
   const unmount = (): void => krateUnmount(owner);
@@ -151,8 +149,11 @@ export function disposeNode(node: Node): void {
     for (let i = 0; i < arr.length; i++) arr[i]();
     arr.length = 0;
   }
-  for (let c = node.firstChild; c; c = c.nextSibling) {
-    disposeNode(c);
+  // Iterate childNodes (not firstChild/nextSibling): islands.js overrides
+  // childNodes to [] on <krate-children> so nested islands survive hide/show.
+  const kids = node.childNodes;
+  for (let i = 0; i < kids.length; i++) {
+    disposeNode(kids[i]);
   }
 }
 
@@ -304,7 +305,7 @@ export function insert(parent: Node, value: unknown, startMarker: Node): void {
 
 /** Insert a value (or array of values) before a reference node. */
 function insertBefore(parent: Node, value: unknown, before: Node | null): void {
-  if (value == null || value === false || value === true) return;
+  if (value == null || typeof value === 'boolean') return;
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
     parent.insertBefore(document.createTextNode(String(value)), before);
   } else if (value instanceof Node) {
@@ -314,44 +315,26 @@ function insertBefore(parent: Node, value: unknown, before: Node | null): void {
   }
 }
 
-// Prop names whose DOM attribute differs from the JSX spelling.
-const ATTR_ALIASES: Record<string, string> = { htmlFor: 'for' };
+const ON_RE = /^on[a-z]/i;
 
 // CSS properties (hyphenated, vendor prefix removed) whose numeric values
 // take no px unit; mirrors the compiler's htmlspec table (React's
 // isUnitlessNumber).
-const UNITLESS = /* @__PURE__ */ new Set(
-  (
-    'animation-iteration-count aspect-ratio border-image-outset border-image-slice ' +
-    'border-image-width box-flex box-flex-group box-ordinal-group column-count ' +
-    'columns flex flex-grow flex-positive flex-shrink flex-negative flex-order ' +
-    'grid-area grid-row grid-row-end grid-row-span grid-row-start grid-column ' +
-    'grid-column-end grid-column-span grid-column-start font-weight line-clamp ' +
-    'line-height opacity order orphans scale tab-size widows z-index zoom ' +
-    'fill-opacity flood-opacity stop-opacity stroke-dasharray stroke-dashoffset ' +
-    'stroke-miterlimit stroke-opacity stroke-width'
-  ).split(' '),
-);
+const UNITLESS = /* @__PURE__ */ new Set([
+  'animation-iteration-count', 'aspect-ratio', 'border-image-outset', 'border-image-slice',
+  'border-image-width', 'box-flex', 'box-flex-group', 'box-ordinal-group', 'column-count',
+  'columns', 'flex', 'flex-grow', 'flex-positive', 'flex-shrink', 'flex-negative', 'flex-order',
+  'grid-area', 'grid-row', 'grid-row-end', 'grid-row-span', 'grid-row-start', 'grid-column',
+  'grid-column-end', 'grid-column-span', 'grid-column-start', 'font-weight', 'line-clamp',
+  'line-height', 'opacity', 'order', 'orphans', 'scale', 'tab-size', 'widows', 'z-index', 'zoom',
+  'fill-opacity', 'flood-opacity', 'stop-opacity', 'stroke-dasharray', 'stroke-dashoffset',
+  'stroke-miterlimit', 'stroke-opacity', 'stroke-width',
+]);
 
-const stylePropCache = /* @__PURE__ */ new Map<string, [string, boolean]>();
-
-function resolveStyleProp(key: string): [string, boolean] {
-  let cached = stylePropCache.get(key);
-  if (cached) return cached;
-  let name: string;
-  let unitless: boolean;
-  if (key.charCodeAt(0) === 45 && key.charCodeAt(1) === 45) {
-    name = key;
-    unitless = true;
-  } else {
-    name = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-    if (name.startsWith('ms-')) name = '-' + name;
-    const bare = name.charCodeAt(0) === 45 ? name.replace(/^-(webkit|moz|ms|o)-/, '') : name;
-    unitless = UNITLESS.has(bare);
-  }
-  cached = [name, unitless];
-  if (stylePropCache.size < 512) stylePropCache.set(key, cached);
-  return cached;
+function cssName(key: string): string {
+  if (key.startsWith('--')) return key;
+  const name = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+  return name.startsWith('ms-') ? '-' + name : name;
 }
 
 const appliedStyles = /* @__PURE__ */ new WeakMap<Element, Set<string>>();
@@ -365,16 +348,17 @@ const appliedStyles = /* @__PURE__ */ new WeakMap<Element, Set<string>>();
 export function krateApplyStyle(el: Element, style: Record<string, unknown>): void {
   const decl = (el as HTMLElement).style;
   if (!decl) return;
-  const prev = appliedStyles.get(el);
   const next = new Set<string>();
-  for (const key of Object.keys(style)) {
+  for (const key in style) {
     const v = style[key];
     if (v == null || typeof v === 'boolean' || v === '') continue;
-    const [name, unitless] = resolveStyleProp(key);
-    const text = typeof v === 'number' && v !== 0 && !unitless ? v + 'px' : String(v);
+    const name = cssName(key);
+    const bare = name.replace(/^-(webkit|moz|ms|o)-/, '');
+    const text = typeof v === 'number' && v !== 0 && !name.startsWith('--') && !UNITLESS.has(bare) ? v + 'px' : String(v);
     decl.setProperty(name, text);
     next.add(name);
   }
+  const prev = appliedStyles.get(el);
   if (prev) {
     for (const name of prev) {
       if (!next.has(name)) decl.removeProperty(name);
@@ -391,7 +375,7 @@ export function krateApplyStyle(el: Element, style: Record<string, unknown>): vo
  * accessor is not shadowed by the early own property.
  */
 export function krateCustomProp(el: Element, key: string, value: unknown): boolean {
-  if (/^on[a-z]/i.test(key)) {
+  if (ON_RE.test(key)) {
     krateOn(el, key, value as Parameters<typeof krateOn>[2]);
     return true;
   }
@@ -416,7 +400,7 @@ function setAttr(el: Element, key: string, value: unknown): void {
   }
   if (key === 'class' || key === 'className') {
     // Guard against false/null/undefined before String() conversion.
-    const next = value === false || value === null || value === undefined ? '' : String(value);
+    const next = value == null || value === false ? '' : String(value);
     if (el.getAttribute('class') !== next) {
       // className="" renders class="" (as in React); a missing class stays
       // missing.
@@ -431,7 +415,7 @@ function setAttr(el: Element, key: string, value: unknown): void {
     } else if (value == null || value === false) {
       el.removeAttribute('style');
     }
-  } else if (/^on[a-z]/i.test(key)) {
+  } else if (ON_RE.test(key)) {
     krateOn(el, key, value as Parameters<typeof krateOn>[2]);
   } else if (key === 'value' || key === 'checked' || key === 'selected' || key === 'defaultValue' || key === 'defaultChecked') {
     // Form-control state is a DOM property, not an attribute: setting the
@@ -448,13 +432,13 @@ function setAttr(el: Element, key: string, value: unknown): void {
   } else if (key === 'key' || key === 'children' || key === 'dangerouslySetInnerHTML') {
     // key is reconciliation metadata; children are appended separately.
   } else {
-    const name = ATTR_ALIASES[key] || key;
+    const name = key === 'htmlFor' ? 'for' : key;
     // aria-* and data-* stringify booleans (aria-selected={false} renders
     // "false"), as in React.
     const stringly = /^(aria|data)-/.test(name);
     // A function (or symbol) is not an attribute value: React drops it rather
     // than writing its source, e.g. a signal getter inside a spread object.
-    if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol' || (value === false && !stringly)) {
+    if (value == null || typeof value === 'function' || typeof value === 'symbol' || (value === false && !stringly)) {
       if (el.hasAttribute(name)) el.removeAttribute(name);
     } else {
       const next = value === true && !stringly ? '' : krateSanitizeAttr(name, String(value));
@@ -496,7 +480,7 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean,
     const set = link && 'data-krate-link' in props ? (v: unknown) => setLinkHref(el, v) : (v: unknown) => setAttr(el, key, v);
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
-    } else if (typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref') {
+    } else if (typeof value === 'function' && !ON_RE.test(key) && key !== 'ref') {
       trackEffect(el, createEffect(() => set((value as () => unknown)())));
     } else {
       set(value);
@@ -632,18 +616,16 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // Tags that only exist in SVG. Ambiguous names (a, script, style, title) stay
 // HTML here and are re-created in the SVG namespace when appended to an SVG
 // parent (see adoptSvgChild).
-const SVG_TAGS = /* @__PURE__ */ new Set(
-  (
-    'svg g defs symbol use switch desc metadata path circle ellipse line ' +
-    'polygon polyline rect text tspan textPath image foreignObject marker mask ' +
-    'pattern clipPath linearGradient radialGradient stop filter feBlend feColorMatrix ' +
-    'feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap ' +
-    'feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR ' +
-    'feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight ' +
-    'feSpecularLighting feSpotLight feTile feTurbulence animate animateMotion ' +
-    'animateTransform set mpath view'
-  ).split(' '),
-);
+const SVG_TAGS = /* @__PURE__ */ new Set([
+  'svg', 'g', 'defs', 'symbol', 'use', 'switch', 'desc', 'metadata', 'path', 'circle', 'ellipse', 'line',
+  'polygon', 'polyline', 'rect', 'text', 'tspan', 'textPath', 'image', 'foreignObject', 'marker', 'mask',
+  'pattern', 'clipPath', 'linearGradient', 'radialGradient', 'stop', 'filter', 'feBlend', 'feColorMatrix',
+  'feComponentTransfer', 'feComposite', 'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap',
+  'feDistantLight', 'feDropShadow', 'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR',
+  'feGaussianBlur', 'feImage', 'feMerge', 'feMergeNode', 'feMorphology', 'feOffset', 'fePointLight',
+  'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence', 'animate', 'animateMotion',
+  'animateTransform', 'set', 'mpath', 'view',
+]);
 
 /** Creates an element in the namespace its tag belongs to. */
 function createTagElement(tag: string): Element {
@@ -692,7 +674,7 @@ function textOf(v: unknown): string {
 
 /** Append any renderable value (node, text, array, reactive function) to parent. */
 export function appendChild(parent: Node, child: unknown, context: Node = parent): void {
-  if (child == null || child === false || child === true) return;
+  if (child == null || typeof child === 'boolean') return;
 
   if (Array.isArray(child)) {
     for (const c of child) appendChild(parent, c, context);
@@ -738,16 +720,7 @@ function retrack(from: Node, to: Node): void {
 }
 
 /** Remove (and dispose) every node strictly between start and end. */
-export function clearBetween(start: Node, end: Node): void {
-  const parent = start.parentNode;
-  if (!parent) return;
-  let node = start.nextSibling;
-  while (node && node !== end) {
-    const next = node.nextSibling;
-    krateRemoveNode(parent, node);
-    node = next;
-  }
-}
+export const clearBetween = clearNodes;
 
 function regionToMarkers(r: Region): void {
   if (!r.text) return;
@@ -780,16 +753,23 @@ function updateRegion(r: Region, v: unknown): void {
   (r.end as Node).parentNode!.insertBefore(frag, r.end);
 }
 
-function createRegion(parent: Node, fn: () => unknown, before: Node | null): void {
+function mountRegion(fn: () => unknown, init: (r: Region) => void): void {
   const r: Region = { text: null, start: null, end: null };
   let first = true;
   const dispose = createEffect(() => {
-    const v = fn();
     if (!first) {
-      updateRegion(r, v);
+      updateRegion(r, fn());
       return;
     }
     first = false;
+    init(r);
+  });
+  trackEffect((r.text || r.start) as Node, dispose);
+}
+
+function createRegion(parent: Node, fn: () => unknown, before: Node | null): void {
+  mountRegion(fn, (r) => {
+    const v = fn();
     if (isTextLike(v)) {
       r.text = document.createTextNode(textOf(v));
       parent.insertBefore(r.text, before);
@@ -803,7 +783,6 @@ function createRegion(parent: Node, fn: () => unknown, before: Node | null): voi
     parent.insertBefore(frag, before);
     parent.insertBefore(r.end, before);
   });
-  trackEffect((r.text || r.start) as Node, dispose);
 }
 
 // Adoption (hydration without re-rendering)
@@ -877,7 +856,7 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
     const el = n as Element;
     for (let i = el.attributes.length - 1; i >= 0; i--) {
       const name = el.attributes[i].name;
-      if (/^on[a-z]/i.test(name)) el.removeAttribute(name);
+      if (ON_RE.test(name)) el.removeAttribute(name);
     }
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
@@ -898,14 +877,7 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
 }
 
 function adoptRegion(fn: () => unknown, c: AdoptCursor): void {
-  const r: Region = { text: null, start: null, end: null };
-  let first = true;
-  const dispose = createEffect(() => {
-    if (!first) {
-      updateRegion(r, fn());
-      return;
-    }
-    first = false;
+  mountRegion(fn, (r) => {
     const v = withVNodes(fn);
     if (isTextLike(v)) {
       r.text = claimText(c, textOf(v));
@@ -917,7 +889,6 @@ function adoptRegion(fn: () => unknown, c: AdoptCursor): void {
     r.end = document.createComment('');
     insertAt(c, r.end);
   });
-  trackEffect((r.text || r.start) as Node, dispose);
 }
 
 /** Adopt server-rendered DOM at the cursor for a rendered value. */

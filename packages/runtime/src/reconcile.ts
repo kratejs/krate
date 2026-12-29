@@ -181,25 +181,13 @@ function nodeKey(n: Node): string | null {
 }
 
 function syncAttributes(oldEl: Element, newEl: Element): void {
-  const newAttrs = newEl.attributes;
-  const oldAttrs = oldEl.attributes;
-  const newLen = newAttrs.length;
-  const oldLen = oldAttrs.length;
-  if (newLen === 0 && oldLen === 0) return;
-  // Pass 1: apply (or update) attributes present on the new element.
-  for (let i = 0; i < newLen; i++) {
-    const attr = newAttrs[i];
-    if (oldEl.getAttribute(attr.name) !== attr.value) {
-      oldEl.setAttribute(attr.name, attr.value);
-    }
+  for (let i = 0; i < newEl.attributes.length; i++) {
+    const a = newEl.attributes[i];
+    if (oldEl.getAttribute(a.name) !== a.value) oldEl.setAttribute(a.name, a.value);
   }
-  // Pass 2: remove attributes no longer present. Iterate backwards because
-  // removing an attribute shifts the live NamedNodeMap left.
   for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
     const name = oldEl.attributes[i].name;
-    if (!newEl.hasAttribute(name)) {
-      oldEl.removeAttribute(name);
-    }
+    if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
   }
 }
 
@@ -256,25 +244,17 @@ function reconcileNode(oldNode: Node, newNode: Node): Node {
 function reconcileChildren(parent: Node, newParent: Node): void {
   const oldNodes = parent.childNodes;
   const newNodes = newParent.childNodes;
-  const oldLen = oldNodes.length;
-  const newLen = newNodes.length;
-  if (oldLen === 0 && newLen === 0) return;
-
-  // Fast path: identical child counts and identical node keys in order. This
-  // is the common case for static navigation, and it avoids building the
-  // key maps, child arrays, and per-node bookkeeping entirely.
-  if (oldLen === newLen) {
+  const n = newNodes.length;
+  if (oldNodes.length === n) {
     let same = true;
-    for (let i = 0; i < newLen; i++) {
+    for (let i = 0; i < n; i++) {
       if (nodeKey(oldNodes[i]) !== nodeKey(newNodes[i])) {
         same = false;
         break;
       }
     }
     if (same) {
-      for (let i = 0; i < newLen; i++) {
-        reconcileNode(oldNodes[i], newNodes[i]);
-      }
+      for (let i = 0; i < n; i++) reconcileNode(oldNodes[i], newNodes[i]);
       return;
     }
   }

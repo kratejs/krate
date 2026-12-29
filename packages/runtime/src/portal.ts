@@ -121,9 +121,7 @@ export function krateMountPortals(root?: ParentNode): void {
 }
 
 /** Collects the portal anchors of nodes about to enter the document. */
-export function kratePortalsIn(nodes: ParentNode): Anchor[] {
-  return anchorsIn(nodes);
-}
+export const kratePortalsIn = anchorsIn;
 
 /** Mounts anchors collected by kratePortalsIn once they are in the document. */
 export function kratePortalsEnter(anchors: Anchor[]): void {

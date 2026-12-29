@@ -151,42 +151,42 @@ function arbitraryKind(value: string): ValueKind | null {
 const isNumeric = (v: string): boolean => /^[+-]?(\d+\.?\d*|\.\d+)$/.test(v) || /^\d+\/\d+$/.test(v);
 
 // Groups whose every value collapses into one group. Longest head wins.
-const SIMPLE = /* @__PURE__ */ new Set(
-  (
-    'p px py pt pr pb pl ps pe m mx my mt mr mb ml ms me gap gap-x gap-y space-x space-y ' +
-    'inset inset-x inset-y top right bottom left start end z order opacity duration delay ease animate ' +
-    'basis grow shrink w h size min-w max-w min-h max-h grid-cols grid-rows col-span col-start col-end ' +
-    'row-span row-start row-end leading tracking line-clamp columns aspect blur brightness contrast ' +
-    'grayscale hue-rotate invert saturate sepia backdrop-blur backdrop-brightness backdrop-contrast ' +
-    'backdrop-grayscale backdrop-hue-rotate backdrop-invert backdrop-opacity backdrop-saturate backdrop-sepia ' +
-    'scale scale-x scale-y rotate translate-x translate-y skew-x skew-y origin cursor select ' +
-    'underline-offset indent perspective will-change overflow overflow-x overflow-y overscroll ' +
-    'pointer-events resize whitespace rounded rounded-t rounded-r rounded-b rounded-l rounded-s rounded-e ' +
-    'rounded-tl rounded-tr rounded-br rounded-bl rounded-ss rounded-se rounded-ee rounded-es transition'
-  ).split(' '),
-);
+const SIMPLE = new Set([
+  'p', 'px', 'py', 'pt', 'pr', 'pb', 'pl', 'ps', 'pe',
+  'm', 'mx', 'my', 'mt', 'mr', 'mb', 'ml', 'ms', 'me',
+  'gap', 'gap-x', 'gap-y', 'space-x', 'space-y',
+  'inset', 'inset-x', 'inset-y', 'top', 'right', 'bottom', 'left', 'start', 'end',
+  'z', 'order', 'opacity', 'duration', 'delay', 'ease', 'animate',
+  'basis', 'grow', 'shrink', 'w', 'h', 'size', 'min-w', 'max-w', 'min-h', 'max-h',
+  'grid-cols', 'grid-rows', 'col-span', 'col-start', 'col-end', 'row-span', 'row-start', 'row-end',
+  'leading', 'tracking', 'line-clamp', 'columns', 'aspect',
+  'blur', 'brightness', 'contrast', 'grayscale', 'hue-rotate', 'invert', 'saturate', 'sepia',
+  'backdrop-blur', 'backdrop-brightness', 'backdrop-contrast', 'backdrop-grayscale',
+  'backdrop-hue-rotate', 'backdrop-invert', 'backdrop-opacity', 'backdrop-saturate', 'backdrop-sepia',
+  'scale', 'scale-x', 'scale-y', 'rotate', 'translate-x', 'translate-y', 'skew-x', 'skew-y',
+  'origin', 'cursor', 'select', 'underline-offset', 'indent', 'perspective', 'will-change',
+  'overflow', 'overflow-x', 'overflow-y', 'overscroll', 'pointer-events', 'resize', 'whitespace',
+  'rounded', 'rounded-t', 'rounded-r', 'rounded-b', 'rounded-l', 'rounded-s', 'rounded-e',
+  'rounded-tl', 'rounded-tr', 'rounded-br', 'rounded-bl', 'rounded-ss', 'rounded-se', 'rounded-ee', 'rounded-es',
+  'transition',
+]);
 
-const FONT_WEIGHTS = /* @__PURE__ */ new Set('thin extralight light normal medium semibold bold extrabold black'.split(' '));
+const FONT_WEIGHTS = new Set(['thin', 'extralight', 'light', 'normal', 'medium', 'semibold', 'bold', 'extrabold', 'black']);
 const TEXT_SIZES = /^(xs|sm|base|lg|xl|\d+xl)$/;
-const BORDER_STYLES = /* @__PURE__ */ new Set('solid dashed dotted double hidden none'.split(' '));
-const BG_POSITIONS = /* @__PURE__ */ new Set('bottom center left left-bottom left-top right right-bottom right-top top'.split(' '));
+const BORDER_STYLES = new Set(['solid', 'dashed', 'dotted', 'double', 'hidden', 'none']);
+const BG_POSITIONS = new Set(['bottom', 'center', 'left', 'left-bottom', 'left-top', 'right', 'right-bottom', 'right-top', 'top']);
 
 // Standalone (value-less) utilities mapped to a group.
-const STANDALONE: Record<string, string> = /* @__PURE__ */ (() => {
-  const m: Record<string, string> = { truncate: 'truncate' };
-  const groups: Array<[string, string]> = [
-    ['display', 'block inline-block inline flex inline-flex table inline-table table-caption table-cell table-column table-column-group table-footer-group table-header-group table-row-group table-row flow-root grid inline-grid contents list-item hidden'],
-    ['position', 'static fixed absolute relative sticky'],
-    ['visibility', 'visible invisible collapse'],
-    ['font-style', 'italic not-italic'],
-    ['text-transform', 'uppercase lowercase capitalize normal-case'],
-    ['text-decoration', 'underline overline line-through no-underline'],
-    ['flex-direction', 'flex-row flex-row-reverse flex-col flex-col-reverse'],
-    ['flex-wrap', 'flex-wrap flex-nowrap flex-wrap-reverse'],
-  ];
-  for (const [g, list] of groups) for (const d of list.split(' ')) m[d] = g;
-  return m;
-})();
+const STANDALONE: Record<string, string> = {};
+for (const d of ['block', 'inline-block', 'inline', 'flex', 'inline-flex', 'table', 'inline-table', 'table-caption', 'table-cell', 'table-column', 'table-column-group', 'table-footer-group', 'table-header-group', 'table-row-group', 'table-row', 'flow-root', 'grid', 'inline-grid', 'contents', 'list-item', 'hidden']) STANDALONE[d] = 'display';
+for (const d of ['static', 'fixed', 'absolute', 'relative', 'sticky']) STANDALONE[d] = 'position';
+for (const d of ['visible', 'invisible', 'collapse']) STANDALONE[d] = 'visibility';
+for (const d of ['italic', 'not-italic']) STANDALONE[d] = 'font-style';
+for (const d of ['uppercase', 'lowercase', 'capitalize', 'normal-case']) STANDALONE[d] = 'text-transform';
+for (const d of ['underline', 'overline', 'line-through', 'no-underline']) STANDALONE[d] = 'text-decoration';
+for (const d of ['flex-row', 'flex-row-reverse', 'flex-col', 'flex-col-reverse']) STANDALONE[d] = 'flex-direction';
+for (const d of ['flex-wrap', 'flex-nowrap', 'flex-wrap-reverse']) STANDALONE[d] = 'flex-wrap';
+STANDALONE['truncate'] = 'truncate';
 
 function classify(token: string): { scope: string; group: string | null } {
   const parts = splitTop(token, ':');
