@@ -42,11 +42,12 @@
 .docs-page-head { align-items: center; flex-wrap: wrap; gap: .55rem; }
 .docs-page-head .breadcrumbs { flex: 1 1 auto; min-width: 0; font-size: .8rem; }
 .docs-page-head .breadcrumbs .current { color: var(--color-text-link); }
-.docs-section-tabs {
-  position: sticky; top: 10px; z-index: 5;
-  margin-bottom: .75rem;
+.sidebar .docs-section-tabs {
+  position: sticky; top: 12px; z-index: 5;
+  margin: 12px .75rem 0;
   box-shadow: 0 -14px 0 6px var(--color-sidebar-bg);
 }
+.sidebar .sidebar-nav { padding-top: 12px; }
 .sidebar-nav .sidebar-section-link { font-size: .827rem; gap: .48rem; }
 .sidebar-nav .sidebar-section-link .sidebar-label { white-space: normal; }
 .sidebar-nav .sidebar-icon { display: inline-flex; color: var(--color-muted); }
