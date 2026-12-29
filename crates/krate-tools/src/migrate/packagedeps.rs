@@ -108,6 +108,15 @@ impl KrateSpecs {
         let rel = krate_release_for(name);
         if !self.dev() {
             return match rel {
+                // Source checkouts have an unstamped release table. Published
+                // tables can pin different versions for individual packages.
+                Some(r)
+                    if r.version == "0.1.0"
+                        && self.version == env!("CARGO_PKG_VERSION")
+                        && KRATE_RELEASES.iter().all(|row| row.version == "0.1.0") =>
+                {
+                    format!("^{}", self.version)
+                }
                 Some(r) => format!("^{}", r.version),
                 None => format!("^{}", self.version),
             };
@@ -719,6 +728,26 @@ pub(crate) fn package_plan(
     if get(&scripts, "serve").is_none() {
         set(&mut scripts, "serve", string("krate serve"));
         rewrites.push("scripts.serve: added \"krate serve\"".into());
+    }
+    for cli in ["contentlayer2", "contentlayer"] {
+        if pkg
+            .get("scripts")
+            .and_then(|s| s.get("build"))
+            .and_then(|b| b.as_str())
+            .is_some_and(|s| s.contains("next build"))
+            && has_dependency(&pkg, cli)
+            && has_dependency(&pkg, &format!("next-{cli}"))
+            && let Some(build) = get(&scripts, "build").and_then(|v| v.as_str())
+            && build.contains("krate build")
+            && !build.contains("contentlayer")
+        {
+            let command = format!("{cli} build && {build}");
+            set(&mut scripts, "build", string(&command));
+            rewrites.push(format!(
+                "scripts.build: generate content with {cli} before Krate"
+            ));
+            break;
+        }
     }
     set(&mut pkg, "scripts", scripts);
     let mut deps = match pkg.get("dependencies") {

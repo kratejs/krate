@@ -162,6 +162,19 @@ fn migrate_diff_autodetect_skip_libs_and_backup_lifecycle() {
     assert!(diff.contains("-import Link from \"next/link\";"), "{diff}");
     assert!(diff.contains("@krate/motion"), "{diff}");
 
+    let patch = root.join("plan.patch");
+    std::fs::write(&patch, &diff).unwrap();
+    let check = Command::new("git")
+        .current_dir(root)
+        .args(["apply", "--check", "plan.patch"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
     // --skip-libs leaves framer-motion untouched.
     let (code, diff_no_libs) =
         krate(&["migrate", "nextjs", r, "--diff", "--offline", "--skip-libs"]);
@@ -218,5 +231,69 @@ fn migrate_manual_items_include_oxc_line_numbers() {
     assert!(
         out.contains("! pages/posts.tsx:3:"),
         "expected line number in manual follow-up:\n{out}"
+    );
+}
+
+#[test]
+fn verify_requires_a_manifest_and_local_probe_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    for flag in ["--browser-check", "--generate-content", "--serve-check"] {
+        let (code, out) = krate(&["migrate", "verify", root, flag]);
+        assert_ne!(code, 0);
+        assert!(out.contains("No saved migration plan"), "{out}");
+    }
+    for path in ["https://example.org", "//example.org", "/a\nb", "/[slug]"] {
+        let (code, out) = krate(&["migrate", "verify", root, "--probe", path]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--probe"), "{out}");
+    }
+}
+
+#[test]
+fn migration_distinguishes_documentation_from_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15","nextra":"2"}}"#,
+    );
+    write(
+        root,
+        "pages/index.mdx",
+        "# Docs\n\n```js\nexport function getStaticProps() {}\n```",
+    );
+    write(root, "pages/_meta.json", r#"{"index":"Docs"}"#);
+    write(
+        root,
+        "pages/demo.tsx",
+        "// getStaticProps\nexport default function Page(){return <p/>}",
+    );
+    let (code, out) = krate(&[
+        "migrate",
+        "nextjs",
+        root.to_str().unwrap(),
+        "--offline",
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        !report["plan"]["manual"]
+            .to_string()
+            .contains("getStaticProps"),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/pages/index.mdx"))
+            .unwrap()
+            .starts_with("---\ntitle:")
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/pages/_layout.tsx"))
+            .unwrap()
+            .contains("<nav")
     );
 }

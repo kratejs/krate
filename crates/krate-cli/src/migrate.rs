@@ -70,6 +70,11 @@ fn run_rollback(cli: &Cli) -> ExitCode {
         return ExitCode::FAILURE;
     }
     krate_diag::outln!("migrate: rolled back {dir}");
+    if Path::new(&dir).join("install/before.json").exists() {
+        krate_diag::outln!(
+            "Reinstall dependencies to synchronize node_modules with the restored lockfile."
+        );
+    }
     ExitCode::SUCCESS
 }
 
@@ -143,8 +148,17 @@ fn run_verify(cli: &Cli) -> ExitCode {
     } else if let Ok(latest) = migrate::latest_backup(root) {
         latest.routes
     } else {
-        Vec::new()
+        krate_diag::errln!(
+            "No saved migration plan. Supply --backup <dir> to verify the route inventory."
+        );
+        return ExitCode::FAILURE;
     };
+    if cli.flags.generate_content
+        && let Err(e) = generate_content(root)
+    {
+        krate_diag::errln!("Content generation error: {e}");
+        return ExitCode::FAILURE;
+    }
     let ver = match migrate::verify::verify_migration(root, &expected) {
         Ok(v) => v,
         Err(e) => {
@@ -154,7 +168,12 @@ fn run_verify(cli: &Cli) -> ExitCode {
     };
     let serve = if cli.flags.serve_check && ver.ok() {
         let routes = ver.actual_routes.clone().unwrap_or_default();
-        match run_serve_check(root, &routes) {
+        match run_serve_check(
+            root,
+            &routes,
+            cli.flags.browser_check,
+            &cli.flags.probe_paths,
+        ) {
             Ok(s) => Some(s),
             Err(e) => {
                 krate_diag::errln!("{C_RED}Serve check error:{C_RESET} {e}");
@@ -166,15 +185,12 @@ fn run_verify(cli: &Cli) -> ExitCode {
     };
     let all_ok = ver.ok() && serve.as_ref().is_none_or(|s| s.ok);
     if cli.flags.json {
+        let mut val = serde_json::json!(ver);
+        val["ok"] = serde_json::json!(all_ok);
         if let Some(s) = &serve {
-            let mut val = serde_json::to_value(&ver).unwrap_or(serde_json::Value::Null);
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("serveCheck".into(), s.to_json());
-            }
-            krate_diag::outln!("{}", go_json_indent(&val));
-        } else {
-            krate_diag::outln!("{}", go_json_indent(&ver));
+            val["serveCheck"] = s.to_json();
         }
+        krate_diag::outln!("{}", go_json_indent(&val));
         return if all_ok {
             ExitCode::SUCCESS
         } else {
@@ -195,6 +211,14 @@ fn run_verify(cli: &Cli) -> ExitCode {
 
 fn run_next(cli: &Cli, root: &str) -> ExitCode {
     let flags = &cli.flags;
+    if (flags.serve_check || flags.generate_content) && !(flags.apply && flags.verify)
+        || flags.install && !flags.apply
+    {
+        krate_diag::errln!(
+            "Use --apply for --install and --apply --verify for verification options."
+        );
+        return ExitCode::FAILURE;
+    }
     let abs = krate_config::paths::abs(root);
     if let Err(e) = krate_config::load::check_explicit_config(&abs, &flags.config_path) {
         krate_diag::errln!("{C_RED}Config error:{C_RESET} {e}");
@@ -204,6 +228,7 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         no_update_package: flags.no_update_package,
         krate_version: VERSION.to_string(),
         offline: flags.offline,
+        check_prerequisites: true,
         skip_libs: flags.skip_libs,
         ..Default::default()
     };
@@ -214,22 +239,35 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let plan_json = (flags.json || !flags.report.is_empty()).then(|| {
+        let mut plan = serde_json::json!(rep);
+        if !rep.manual.is_empty() {
+            plan["manual"] = serde_json::json!(migrate::enrich_manual_items(&rep));
+        }
+        plan
+    });
     if !flags.report.is_empty() {
-        if let Err(e) = write_report(&flags.report, &rep) {
+        if let Err(e) = write_report(&flags.report, plan_json.as_ref().unwrap()) {
             krate_diag::errln!("{C_RED}Report error:{C_RESET} {e}");
             return ExitCode::FAILURE;
         }
-        if !flags.json {
+        if !flags.json && !flags.diff {
             krate_diag::outln!("migration report: {}", flags.report);
         }
     }
     if !flags.apply {
         if flags.json {
-            krate_diag::outln!("{}", go_json_indent(&rep));
+            krate_diag::outln!("{}", go_json_indent(plan_json.as_ref().unwrap()));
             return ExitCode::SUCCESS;
         }
         if flags.diff {
-            let diff = migrate::format_plan_diff(&rep);
+            let diff = match migrate::format_plan_diff(&rep) {
+                Ok(d) => d,
+                Err(e) => {
+                    krate_diag::errln!("Diff error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             if diff.is_empty() {
                 krate_diag::outln!("No file diffs.");
             } else {
@@ -267,6 +305,12 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if flags.verify && !flags.install && krate_build::runtime_dist(Path::new(&rep.root)).is_none() {
+        krate_diag::errln!(
+            "Cannot verify: @krate/runtime is missing or incompatible (dist/krate-features.json is absent). Reinstall the planned version with --install. Nothing was written."
+        );
+        return ExitCode::FAILURE;
+    }
     let res = match migrate::apply(
         &rep,
         &ApplyOptions {
@@ -284,7 +328,9 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         }
     };
     if flags.install
-        && let Err(e) = install_dependencies(&rep.root, flags.json)
+        && let Err(e) = migrate::with_lockfile_backup(&rep.root, &res.backup_dir, || {
+            install_dependencies(&rep.root, flags.json)
+        })
     {
         krate_diag::errln!("{C_RED}Install error:{C_RESET} {e}");
         krate_diag::errln!(
@@ -294,6 +340,12 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if flags.verify {
+        if cli.flags.generate_content
+            && let Err(e) = generate_content(root)
+        {
+            krate_diag::errln!("Content generation error: {e}");
+            return ExitCode::FAILURE;
+        }
         let ver = match migrate::verify::verify_migration(root, &rep.routes) {
             Ok(v) => v,
             Err(e) => {
@@ -303,7 +355,12 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         };
         let serve = if flags.serve_check && ver.ok() {
             let routes = ver.actual_routes.clone().unwrap_or_default();
-            match run_serve_check(root, &routes) {
+            match run_serve_check(
+                root,
+                &routes,
+                cli.flags.browser_check,
+                &cli.flags.probe_paths,
+            ) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     krate_diag::errln!("{C_RED}Serve check error:{C_RESET} {e}");
@@ -315,7 +372,12 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         };
         let all_ok = ver.ok() && serve.as_ref().is_none_or(|s| s.ok);
         if flags.json {
-            krate_diag::outln!("{}", migrate::applied_json(&rep, &res, Some(&ver)));
+            let mut report =
+                serde_json::json!({"plan":plan_json,"result":res,"verification":ver,"ok":all_ok});
+            if let Some(s) = &serve {
+                report["verification"]["serveCheck"] = s.to_json();
+            }
+            krate_diag::outln!("{}", go_json_indent(&report));
             return if all_ok {
                 ExitCode::SUCCESS
             } else {
@@ -336,7 +398,10 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
         }
     }
     if flags.json {
-        krate_diag::outln!("{}", migrate::applied_json(&rep, &res, None));
+        krate_diag::outln!(
+            "{}",
+            go_json_indent(&serde_json::json!({"plan":plan_json,"result":res}))
+        );
         return ExitCode::SUCCESS;
     }
     krate_diag::outln!(
@@ -355,6 +420,108 @@ fn run_next(cli: &Cli, root: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn generate_content(root: &str) -> Result<(), String> {
+    let bytes = std::fs::read(Path::new(root).join("package.json")).map_err(|e| e.to_string())?;
+    let pkg: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    for name in ["contentlayer2", "contentlayer"] {
+        if !["dependencies", "devDependencies"]
+            .iter()
+            .any(|k| pkg[*k][name].is_string())
+        {
+            continue;
+        }
+        let path = Path::new(root)
+            .join("node_modules")
+            .join(name)
+            .join("bin/cli.cjs");
+        let out = Command::new("node")
+            .arg(std::path::absolute(path).map_err(|e| e.to_string())?)
+            .arg("build")
+            .current_dir(root)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let diagnostics = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !out.status.success() || !Path::new(root).join(".contentlayer/generated").is_dir() {
+            return Err(format!(
+                "{name} build failed: {} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        if diagnostics.contains("TypeError [ERR_") {
+            krate_diag::errln!(
+                "{name} reported a Node compatibility error despite a successful exit. Check the generated documents and upgrade the generator."
+            );
+        }
+        return migrate::normalize_contentlayer_index(root);
+    }
+    Err("No local contentlayer or contentlayer2 dependency in package.json".into())
+}
+
+fn check_browser(
+    root: &Path,
+    addr: std::net::SocketAddr,
+    rows: &mut [ServeRouteCheck],
+) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let routes: Vec<_> = rows
+        .iter()
+        .filter(|r| r.ok && r.status < 300)
+        .map(|r| r.route.clone())
+        .collect();
+    if routes.is_empty() {
+        return Ok(());
+    }
+    let mut child = Command::new("node")
+        .arg("-e")
+        .arg(include_str!("migrate-browser.cjs"))
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            serde_json::json!({"origin":format!("http://{addr}"),"routes":routes})
+                .to_string()
+                .as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "Browser verification needs project Playwright and Chromium: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let checks: Vec<Vec<String>> =
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    if checks.len() != routes.len() {
+        return Err("Incomplete browser results".into());
+    }
+    for (row, errors) in rows
+        .iter_mut()
+        .filter(|r| r.ok && r.status < 300)
+        .zip(checks)
+    {
+        row.browser_checked = true;
+        if !errors.is_empty() {
+            row.ok = false;
+            row.error = errors.join("; ");
+        }
+    }
+    Ok(())
+}
+
 fn install_dependencies(root: &str, quiet: bool) -> Result<(), String> {
     let (pm, args) = migrate::detect_package_manager(root);
     if !quiet {
@@ -369,11 +536,15 @@ fn install_dependencies(root: &str, quiet: bool) -> Result<(), String> {
         .output()
         .map_err(|e| format!("failed to run `{pm} {}`: {e}", args.join(" ")))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let tail: String = stderr
             .lines()
             .rev()
-            .take(8)
+            .take(32)
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -397,6 +568,7 @@ fn install_dependencies(root: &str, quiet: bool) -> Result<(), String> {
 struct ServeRouteCheck {
     route: String,
     status: u16,
+    browser_checked: bool,
     ok: bool,
     error: String,
 }
@@ -418,6 +590,14 @@ impl ServeCheckResult {
                 let mut m = serde_json::Map::new();
                 m.insert("route".into(), serde_json::json!(r.route));
                 m.insert("status".into(), serde_json::json!(r.status));
+                m.insert(
+                    "browserChecked".into(),
+                    serde_json::json!(r.browser_checked),
+                );
+                m.insert(
+                    "redirected".into(),
+                    serde_json::json!((300..400).contains(&r.status)),
+                );
                 m.insert("ok".into(), serde_json::json!(r.ok));
                 if !r.error.is_empty() {
                     m.insert("error".into(), serde_json::json!(r.error));
@@ -428,6 +608,8 @@ impl ServeCheckResult {
         serde_json::json!({
             "ok": self.ok,
             "checked": self.checked,
+            "redirected":self.routes.iter().filter(|r|r.status>=300 && r.status<400).count(),
+            "browserChecked":self.routes.iter().filter(|r|r.browser_checked).count(),
             "skipped": self.skipped,
             "routes": routes,
         })
@@ -438,7 +620,12 @@ fn is_concrete_route(route: &str) -> bool {
     !route.contains('[') && !route.contains(':') && !route.contains('*')
 }
 
-fn run_serve_check(root: &str, routes: &[String]) -> Result<ServeCheckResult, String> {
+fn run_serve_check(
+    root: &str,
+    routes: &[String],
+    browser: bool,
+    probes: &[String],
+) -> Result<ServeCheckResult, String> {
     let abs = krate_config::paths::abs(root);
     let config = krate_config::load::load_with(&abs, &Default::default())
         .0
@@ -459,9 +646,14 @@ fn run_serve_check(root: &str, routes: &[String]) -> Result<ServeCheckResult, St
             skipped += 1;
         }
     }
+    for probe in probes {
+        if !concrete.contains(probe) {
+            concrete.push(probe.clone());
+        }
+    }
     if concrete.is_empty() {
         return Ok(ServeCheckResult {
-            ok: true,
+            ok: false,
             checked: 0,
             skipped,
             routes: Vec::new(),
@@ -499,12 +691,19 @@ fn run_serve_check(root: &str, routes: &[String]) -> Result<ServeCheckResult, St
 
         let mut results = Vec::with_capacity(concrete.len());
         for route in concrete {
-            match http_get_status(addr, &route).await {
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                http_get_status(addr, &route),
+            )
+            .await
+            .unwrap_or_else(|_| Err("HTTP check timed out".into()))
+            {
                 Ok(status) => {
-                    let ok = (200..400).contains(&status);
+                    let ok = (200..400).contains(&status) && !(browser && status >= 300);
                     results.push(ServeRouteCheck {
                         route,
                         status,
+                        browser_checked: false,
                         ok,
                         error: if ok {
                             String::new()
@@ -517,15 +716,27 @@ fn run_serve_check(root: &str, routes: &[String]) -> Result<ServeCheckResult, St
                     results.push(ServeRouteCheck {
                         route,
                         status: 0,
+                        browser_checked: false,
                         ok: false,
                         error,
                     });
                 }
             }
         }
+        let outcome = if browser {
+            check_browser(Path::new(&abs), addr, &mut results)
+        } else {
+            Ok(())
+        };
         let _ = tx.send(());
         let _ = handle.await;
-        let all_ok = results.iter().all(|r| r.ok);
+        if let Err(message) = outcome {
+            for r in results.iter_mut().filter(|r| r.ok) {
+                r.ok = false;
+                r.error = message.clone();
+            }
+        }
+        let all_ok = results.iter().all(|r| r.ok) && results.iter().any(|r| r.status < 300);
         Ok(ServeCheckResult {
             ok: all_ok,
             checked: results.len(),
@@ -537,6 +748,9 @@ fn run_serve_check(root: &str, routes: &[String]) -> Result<ServeCheckResult, St
 
 async fn http_get_status(addr: std::net::SocketAddr, path: &str) -> Result<u16, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("Invalid route path".into());
+    }
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .map_err(|e| e.to_string())?;
@@ -560,6 +774,21 @@ async fn http_get_status(addr: std::net::SocketAddr, path: &str) -> Result<u16, 
 }
 
 fn print_serve_check(s: &ServeCheckResult) {
+    let redirects = s
+        .routes
+        .iter()
+        .filter(|r| (300..400).contains(&r.status))
+        .count();
+    let inspected = s.routes.iter().filter(|r| r.browser_checked).count();
+    if inspected > 0 {
+        krate_diag::outln!("  Chromium checked {inspected} route(s)");
+    }
+    if redirects > 0 {
+        krate_diag::outln!("  {redirects} redirect(s), destination content unverified");
+    }
+    if s.checked == 0 {
+        krate_diag::outln!("  No concrete route to check ({} skipped)", s.skipped);
+    }
     if s.ok {
         krate_diag::outln!(
             "  {C_GREEN}serve check:{C_RESET} {} route(s) responded OK{}",
@@ -648,7 +877,7 @@ fn print_manual(rep: &Report) {
     }
 }
 
-fn write_report(path: &str, rep: &Report) -> Result<(), String> {
+fn write_report(path: &str, rep: &serde_json::Value) -> Result<(), String> {
     let abs = krate_config::paths::abs(path);
     if let Some(dir) = std::path::Path::new(&abs).parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

@@ -37,7 +37,8 @@ pub fn needs_node(err: &str) -> bool {
     matches!(
         message.strip_prefix("ReferenceError: ").unwrap_or(message),
         "Response is not defined" | "Request is not defined" | "Headers is not defined"
-    ) || err.contains("fetch is not defined")
+    ) || message.contains("module 'fs/promises' does not provide an export named")
+        || err.contains("fetch is not defined")
         || err.contains("'fetch' is not defined")
         || err.contains("which the embedded config runtime does not provide")
         || err.contains("node:")
@@ -50,6 +51,12 @@ fn missing_node_globals_retry_only_recognized_references() {
         "ReferenceError: Response is not defined\n    at module.js:1"
     ));
     assert!(needs_node("Headers is not defined"));
+    assert!(needs_node(
+        "SyntaxError: The requested module 'fs/promises' does not provide an export named 'readFile'"
+    ));
+    assert!(!needs_node(
+        "SyntaxError: The requested module 'app' does not provide an export named 'readFile'"
+    ));
     assert!(!needs_node("ReferenceError: MyResponse is not defined"));
     assert!(!needs_node("TypeError: Request is not defined"));
 }

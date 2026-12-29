@@ -457,6 +457,7 @@ krate migrate ./my-site
 krate migrate nextjs --diff
 krate migrate nextjs --apply --install --verify
 krate migrate verify ./my-site --serve-check
+krate migrate verify ./my-site --browser-check --probe /posts/hello
 krate migrate backups ./my-site
 krate migrate rollback --latest ./my-site
 krate migrate rollback .krate/migrate/nextjs-20261027-190904
@@ -467,8 +468,11 @@ krate migrate rollback .krate/migrate/nextjs-20261027-190904
 | `--apply` | Write the plan atomically, then move the original Next route trees (`app/`, `src/app/`, `pages/`) into the backup; rollback moves them back |
 | `--install` | After `--apply`, run the detected package manager (`pnpm`/`yarn`/`bun`/`npm install`) before `--verify` |
 | `--verify` | After applying, build, run checks, and diff the route inventory. Without `--install`, stops before writing when `@krate/core` does not resolve from the project |
-| `--serve-check` | With `--verify` or `krate migrate verify`, boot the built site on a local ephemeral port and verify every concrete route responds 2xx/3xx |
-| `--diff` | On dry run, print a unified diff for every planned file |
+| `--serve-check` | With `--verify` or `krate migrate verify`, boot the built site on a local ephemeral port and probe concrete routes. Redirects are counted separately and at least one route must return 2xx |
+| `--probe <path>` | Add a concrete local URL path to HTTP verification. Repeat for more examples. Dynamic patterns remain listed as skipped |
+| `--browser-check` | Include HTTP checks and open successful pages in project-local Playwright Chromium. Fail on redirects, uncaught page errors, hydration errors and failed island markers |
+| `--generate-content` | Explicitly run the installed Contentlayer or Contentlayer2 generator before verification |
+| `--diff` | Use Git to print a patch including moved trees and binary files. Check against clean input with `git apply --check` |
 | `--offline` | Skip downloading Google Font files during planning |
 | `--skip-libs` | Skip optional third-party library swaps (`framer-motion`, `lenis`, `react-konva`, `@react-three/fiber`) |
 | `--backup-dir <dir>` / `--backup <dir>` | Override the backup directory on `--apply`, or select a backup manifest for `krate migrate verify` / `rollback` |
@@ -478,6 +482,21 @@ krate migrate rollback .krate/migrate/nextjs-20261027-190904
 | `--no-update-package` | Leave `package.json` alone. By default the migration rewrites its scripts, adds the `@krate/*` dependencies and removes `next`, `next-auth` and `@next/env` once nothing imports them (`--update-package` is accepted and does nothing) |
 | `--report <path>` | Write the plan as JSON before applying |
 | `--json` | Print the plan, apply result, verification, or backup list as JSON |
+
+Standalone verification uses the latest saved plan or an explicit backup.
+The JSON result includes `ok` and, when run, `serveCheck` (under
+`verification` for combined apply). A redirect does not exercise the destination.
+Browser checks use fresh contexts and block off-origin HTTP requests.
+Install `playwright` and its Chromium browser in the project first.
+These probes cover initial loading. Test sign-in, external integrations and
+interactions separately.
+
+Review the plan for environment variables and build prerequisites. Verification
+does not run arbitrary package build scripts. Install, generation and builds
+can execute project code, so use trusted inputs or an isolated environment.
+Rollback restores root lockfiles changed by the recorded install and stops
+if they were edited afterward. Reinstall dependencies after rollback to
+synchronize `node_modules`. Generated content and other script outputs remain.
 
 The Next.js migrator copies App Router and Pages Router pages, layouts, loading
 and 404 files, and API route handlers into `src/pages` and `src/api`. App-local

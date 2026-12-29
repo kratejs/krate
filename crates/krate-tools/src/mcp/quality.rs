@@ -619,6 +619,7 @@ impl Service {
             no_update_package: !arg_bool(a, "updatePackage", true),
             krate_version: env!("CARGO_PKG_VERSION").into(),
             offline: arg_bool(a, "offline", false),
+            check_prerequisites: true,
             skip_libs: arg_bool(a, "skipLibs", false),
             ..Default::default()
         };
@@ -705,6 +706,12 @@ impl Service {
         let root = self.root.to_string_lossy().into_owned();
         let backup_arg = arg_str(a, "backupDir");
         let (expected, backup_used) = if !backup_arg.is_empty() {
+            let (manifest, _) =
+                match self.resolve_project_path(&format!("{backup_arg}/manifest.json")) {
+                    Ok(v) => v,
+                    Err(e) => return error(e),
+                };
+            let backup_arg = manifest.parent().unwrap().to_string_lossy().into_owned();
             match crate::migrate::read_backup_routes(&backup_arg) {
                 Ok(r) => (r, Some(backup_arg)),
                 Err(e) => return error(format!("reading migration backup: {e}")),
@@ -712,7 +719,9 @@ impl Service {
         } else if let Ok(latest) = crate::migrate::latest_backup(&root) {
             (latest.routes, Some(latest.path))
         } else {
-            (Vec::new(), None)
+            return error(
+                "No saved migration plan. Supply backupDir to verify the route inventory.",
+            );
         };
         let ver = match crate::migrate::verify::verify_migration(&root, &expected) {
             Ok(v) => v,

@@ -300,6 +300,8 @@ pub struct ScanOptions {
     /// Skip optional third-party library swaps (framer-motion, lenis,
     /// react-konva, @react-three/fiber).
     pub skip_libs: bool,
+    /// Include build prerequisites and environment names in plan warnings.
+    pub check_prerequisites: bool,
 }
 
 /// Go's json.MarshalIndent(v, "", "  ") of a serde value, with Go's

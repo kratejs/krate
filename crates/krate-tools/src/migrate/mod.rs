@@ -8,6 +8,7 @@
 
 mod ast;
 mod buildtools;
+pub use buildtools::normalize_contentlayer_index;
 mod compat;
 mod configmerge;
 mod document;
@@ -20,7 +21,9 @@ mod gojson;
 mod json_imports;
 mod jsscan;
 mod libmigrate;
+mod loaders;
 mod localmodules;
+mod locks;
 mod metadata;
 mod middleware;
 mod nextauth;
@@ -28,13 +31,16 @@ mod nextauth_decl;
 mod nextconfig;
 mod nextconfig_code;
 mod nextglobals;
+mod nextra;
 mod nextroutes;
 mod nextscript;
 mod ops;
+pub use locks::with_lockfile_backup;
 mod packagedeps;
 mod page_alias;
 mod pages;
 mod preflight;
+mod prerequisites;
 mod relocated;
 mod rename;
 mod server_jsx;
@@ -227,6 +233,9 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
         rep.detected.push(format!("{pages_prefix}/"));
         scan_next_pages(&abs, &pages_dir, &pages_prefix, &mut rep);
     }
+    if has_pages {
+        nextra::adapt(&mut rep, &pages_prefix);
+    }
     middleware::plan_middleware(&abs, &mut rep);
     middleware::inject_middleware_redirects(&abs, &mut rep, &next_cfg.middleware_redirects);
     plan_instrumentation(&abs, &mut rep);
@@ -243,8 +252,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     fonts::migrate_next_fonts(&mut rep, &abs);
     nextroutes::rewrite_next_module_imports(&mut rep);
     nextroutes::migrate_next_router(&mut rep);
-    // Split only explicit App Router client entries after rewriting next/navigation.
-    // Server components and hybrid projects' Pages Router files stay as written.
+    // Split client entries after rewriting next/navigation.
     if has_app {
         pages::wrap_package_hook_pages(&mut rep, true);
     }
@@ -269,6 +277,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
         next_cfg.env_prefix = vec!["KRATE_PUBLIC_".into(), "NEXT_PUBLIC_".into()];
     }
     metadata::rewrite_metadata_types(&mut rep);
+    metadata::image_response_styles(&mut rep);
     rewrite_test_imports(&mut rep);
     flag_inline_use_server(&mut rep);
     flag_svg_component_imports(&mut rep);
@@ -277,6 +286,9 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
         note_default_title(&mut rep);
     }
     warn_unmigrated_sources(&abs, &mut rep);
+    if opts.check_prerequisites {
+        prerequisites::environment(&mut rep);
+    }
     prune_unchanged_modules(&mut rep);
     add_api_rewrites(&mut next_cfg, &rep);
     let head_links = rep.head_links.clone();
@@ -299,6 +311,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
         }
     }
     plan_move_aside(&abs, &trees, &mut rep);
+    prerequisites::inspect(&mut rep, opts.check_prerequisites);
     stranded::rewrite_stranded_imports(&abs, &mut rep);
     finish_package(&mut rep, &abs);
 
@@ -852,8 +865,25 @@ pub(crate) fn planned(
             return f;
         }
     };
+    let raw = String::from_utf8_lossy(&data);
+    let adapted = if kind == FileKind::Page
+        && (source.starts_with("pages/") || source.starts_with("src/pages/"))
+        && !source.ends_with(".mdx")
+        && !source.ends_with(".md")
+    {
+        loaders::adapt(&raw, source)
+    } else {
+        None
+    };
     let (mut body, mut rewrites, mut manual) =
-        rewrite_next_source(&String::from_utf8_lossy(&data), kind);
+        rewrite_next_source(adapted.as_deref().unwrap_or(&raw), kind);
+    if adapted.is_some() {
+        rewrites.push("adapted static data exports to an async Krate page".into());
+    }
+    if source.ends_with(".md") || source.ends_with(".mdx") {
+        manual
+            .retain(|m| !m.starts_with("getStaticProps ") && !m.starts_with("getServerSideProps "));
+    }
     if kind.is(&[FileKind::Page, FileKind::Layout]) {
         let (b, r, m) = shell::rewrite_catch_all_params(&body, target);
         body = b;
@@ -922,7 +952,10 @@ fn apply_manual(src: &str, kind: FileKind) -> Vec<String> {
         ),
     ];
     for (needle, reason) in checks {
-        if src.contains(needle) {
+        if src.contains(needle)
+            && (!matches!(needle, "getStaticProps" | "getServerSideProps")
+                || ast::locate_reason_in_source(src, "entry.tsx", reason).is_some())
+        {
             out.push(reason.to_string());
         }
     }
@@ -1850,7 +1883,7 @@ re!(
 /// Flags SVG default imports rendered as components.
 fn flag_svg_component_imports(rep: &mut Report) {
     let mut items = Vec::new();
-    for f in &rep.files {
+    for f in &mut rep.files {
         if !f.kind.is(&[
             FileKind::Page,
             FileKind::Layout,
@@ -1868,6 +1901,13 @@ fn flag_svg_component_imports(rep: &mut Report) {
         if !src.contains(".svg") {
             continue;
         }
+        let updated = prerequisites::decorative_svg(&src, &f.target);
+        if updated != src {
+            f.set_text(updated);
+            f.rewrites
+                .push("rendered decorative SVG imports as images".into());
+        }
+        let src = f.text();
         let source = if f.source.is_empty() {
             &f.target
         } else {
@@ -2260,6 +2300,7 @@ pub fn rollback(backup_dir: &str) -> Result<(), String> {
     let man: Manifest =
         serde_json::from_slice(&data).map_err(|e| format!("parse migration manifest: {e}"))?;
     let root = fp::clean(&man.root);
+    locks::restore(&root, backup_dir)?;
     let files = man.files.unwrap_or_default();
     for f in files.iter().filter(|f| f.kind == FileKind::Stub.as_str()) {
         // A failed write can trigger rollback before some or all of the

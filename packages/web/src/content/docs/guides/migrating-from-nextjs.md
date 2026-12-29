@@ -542,6 +542,25 @@ the plan adds to `package.json`, then re-run.
 krate migrate nextjs --apply --verify
 ```
 
+To install the planned dependencies as part of the migration, use
+`--apply --install --verify`. Rollback restores root lockfiles recorded
+during installation unless you edited them afterward. Reinstall after rollback
+to bring `node_modules` back in sync.
+
+For a second pass, keep the backup manifest and run the following from the
+project root with Playwright and Chromium installed. Substitute a real path
+for the dynamic route.
+
+```sh
+krate migrate verify . --browser-check --probe /posts/hello --json
+```
+
+This checks concrete routes and the supplied example for HTTP and browser
+startup failures. Off-origin requests are blocked. Redirects fail browser
+checks. For HTTP checks alone, use `--serve-check`. Verification skips project
+build scripts. Add `--generate-content` to run a local Contentlayer generator
+explicitly. Run other required generators separately in a trusted environment.
+
 Verification fails on a build error, failing quality gate, missing route, missing
 API target, or extra generated route. It leaves the backup in place so you can
 inspect the diff and roll back. The reference-app suite runs the same check for
@@ -564,16 +583,22 @@ initial HTML, interactive controls and links between translated pages.
 For pages that read cookies, exercise each language with a fresh request.
 A successful build alone cannot confirm that client components hydrate.
 
-The migrator intentionally reports manual work instead of guessing:
-async/class page defaults with `generateMetadata`, `getStaticProps`/
+For named Pages Router functions with destructured props, the migrator can
+move simple `getStaticProps` calls into async pages. It recognizes literal
+revalidation intervals and some paired `getStaticPaths` exports with
+`false` or `"blocking"` fallback. Check the generated parameters and test a
+real URL for every dynamic route. Review Nextra titles and local navigation
+separately from theme components. Open Graph images with simple static `tw`
+utilities use inline styles based on default spacing and colors.
+
+Review the manual items in the plan. These can include
+async/class page defaults with `generateMetadata`, remaining `getStaticProps`/
 `getServerSideProps`, middleware response rewrites, local font files with computed options, async
 layouts (move the data fetching into an async child component), `next/cache`
 exports without an equivalent (`updateTag`, `cacheLife`, `cacheTag`, `"use cache"`),
 `fetchCache` route segment config, a `default.tsx` outside a parallel-route slot, nested
 `not-found`, unresolved relative imports, and function/plugin
-`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), an SVG imported as a component (`import Logo from "./logo.svg"` then `<Logo />`: Next.js gets a component from SVGR, an SVG import is the file URL in Krate, so render it with `<img src={Logo} alt="" />` or inline the markup), a contentlayer setup (run
-`contentlayer2 build` before `krate build`) and next-intl hooks in modules without `"use client"`
-are not rewritten automatically. Resolve those before
+`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), an SVG imported as a component outside a recognized decorative use (`import Logo from "./logo.svg"` then `<Logo />`: Next.js gets a component from SVGR, an SVG import is the file URL in Krate, so render it with `<img src={Logo} alt="" />` or inline the markup), Contentlayer setup and next-intl hooks in modules without `"use client"`. Resolve those before
 running `krate build`: an import of `cacheLife`, `cacheTag`, `updateTag` or `refresh` from
 `next/cache` fails the build with KR8605 naming the file and the import, and a `"use cache"`
 directive is a KR8605 warning (the function runs on every render). `useSelectedLayoutSegment(s)` count from the layout whose

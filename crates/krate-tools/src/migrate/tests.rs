@@ -361,3 +361,45 @@ fn compat_scan_reports_unguarded_unsupported_globals() {
     assert!(got.iter().any(|g| g.starts_with("Buffer")), "{got:?}");
     assert!(!got.iter().any(|g| g == "WebSocket"), "{got:?}");
 }
+
+#[test]
+fn plans_generator_and_prerequisites_without_leaking_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("app")).unwrap();
+    std::fs::write(
+        root.join("app/page.tsx"),
+        "export default function Page(){return <p>{process.env.POSTGRES_URL}</p>}",
+    )
+    .unwrap();
+    std::fs::write(root.join(".env"), "POSTGRES_URL=private-fixture").unwrap();
+    std::fs::write(root.join("package.json"),r#"{"scripts":{"build":"next build"},"dependencies":{"next":"15","next-contentlayer2":"0.5","contentlayer2":"0.5","next-auth":"5"}}"#).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let rep = scan_next_with_options(
+        root.to_str().unwrap(),
+        &ScanOptions {
+            offline: true,
+            check_prerequisites: true,
+            krate_version: version.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let pkg = rep
+        .files
+        .iter()
+        .find(|f| f.target == "package.json")
+        .unwrap();
+    let v: Value = serde_json::from_slice(&pkg.content).unwrap();
+    assert_eq!(v["scripts"]["build"], "contentlayer2 build && krate build");
+    assert!(rep.warnings.iter().any(|w| w.contains("POSTGRES_URL")));
+    assert!(
+        !serde_json::to_string(&rep)
+            .unwrap()
+            .contains("private-fixture")
+    );
+    for key in ["@krate/runtime", "@krate/auth"] {
+        assert_ne!(v["dependencies"][key], "^0.1.0");
+        assert!(v["dependencies"][key].is_string());
+    }
+}

@@ -1,11 +1,164 @@
 # Krate JS reliability and performance register
 
-Updated 28 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 29 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Next.js migration CLI trial on ten public sites, 29 December 2026
+
+Tested the Linux debug CLI from e3ab73929, reporting v0.6.0, with Node
+24.22.2. The first five sources match the page-load benchmark pins. Started
+from upstream archives without the benchmark's hand edits. The other five
+extend coverage to store, docs, portfolio, landing and mixed-router projects.
+Counts below include both page and API routes where planned. The last column
+uses matching workspace Krate packages, with no edits to generated TSX.
+
+| Project and commit | Planned | Manual items | Result with local packages |
+| --- | ---: | ---: | --- |
+| timlrx/tailwind-nextjs-starter-blog b45bef66 | 10 | 11 | KR1006 on contentlayer/generated. Running contentlayer2 produced 13 documents, then Header.tsx:20 rendered an SVG URL as an element. The plan warns about both. |
+| vercel/next-learn bb255844, dashboard/final-example | 9 | 6 | Built. Six 503s without AUTH_SECRET. With test auth settings the home page returned 200, four protected pages redirected and login needed a native bcrypt binding. |
+| nextjs/saas-starter 6e33e58b | 12 | 3 | Built. Four 503s without POSTGRES_URL and four redirects. With placeholder configuration, three pages returned 200 and pricing needed Stripe. |
+| Skolaczk/next-starter a4d25f24 | 3 | 21 | KR7130 in robots.ts without application settings. With placeholders, sitemap.ts failed to resolve @opentelemetry/api through Next. |
+| vercel/virtual-event-starter-kit 52db0ef6 | 16 | 16 | Passed six HTTP checks, skipped four dynamic pages. Three broken islands in Chromium. |
+| web3templates/nextly-template 97b3fe2b | 1 | 3 | KR8013 on src/components/data.js. The page consumes data containing Heroicons JSX. No matching blocker in the plan. |
+| vercel/commerce f7521d57 | 6 | 11 | KR7130 in opengraph-image.tsx. The build evaluator lacks the named readFile export from fs/promises. |
+| vercel/nextjs-portfolio-starter 90cfee0f | 6 | 5 | Passed five HTTP checks, skipped one dynamic page. The retained RSS build command fails. |
+| shuding/nextra-docs-template 7178f367 | 5 | 2 | Passed five HTTP checks. Counter worked, but all titles were Krate App and the configured theme navigation was absent. |
+| shadcn-ui/taxonomy 298a8857 | 21 | 27 | KR1006 on contentlayer/generated. Contentlayer wrote 15 documents and logged an exitCode type error. Verification then failed on an unexpected assert token. |
+
+### Method and controls
+
+- On fresh copies, run `krate migrate . --offline --json`, then explicit
+  nextjs plans with --diff and --skip-libs. All ten plans preserved source
+  hashes. The library switch made no difference on this sample. Of 89 route
+  entries, 14 were marked manual. Apply needed --force on nine copies.
+  `migrate backups . --json` retained all route counts. After apply alone,
+  `migrate rollback --latest .` restored all ten source file sets and hashes
+  outside generated state. Removing /about from Nextra correctly failed
+  verification against the saved manifest. Without it, all four remaining
+  pages were reported as extra instead of explaining the missing baseline.
+- On separate copies, run `krate migrate nextjs . --apply --force --offline
+  --install --json`, then `krate migrate verify . --serve-check --json`.
+  Offline controls font downloads. Package installation used the network
+  with lifecycle scripts disabled. Used pnpm 10.33, Yarn 1.22 or 3.6.1 and
+  npm 11.19 according to lockfiles. Corrected an npm wrapper path and Yarn
+  environment options on fresh landing and blog copies. All builds ran
+  isolated from external networking. No live credentials or services.
+- The checkout version table wrote ^0.1.0 on all ten. Dashboard, landing
+  and Taxonomy could not install @krate/auth in that range. Seven installed
+  but failed with KR1004 against registry runtime 0.1.5. The identical
+  CLI passed portfolio and Nextra with public 0.6.0 Krate packages substituted
+  for the selected packages. This identifies a checkout versioning problem.
+  It does not establish that release-stamped binaries ship the same table.
+- For the local control, supply matching workspace packages in node_modules.
+  Reuse third-party installs or, where auth blocked installation, install
+  third-party dependencies separately with npm --legacy-peer-deps. Run
+  `migrate nextjs . --offline --apply --force --verify --serve-check --json`
+  and replay standalone verification. Five built and passed route and static
+  checks. Three passed HTTP probes. Probe all 16 concrete URLs from those
+  three builds using Chromium with local files and external requests blocked.
+  No original Next production build comparison, authenticated interaction,
+  deployment or pixel parity claim. Earlier setup runs with inaccessible
+  dependency mounts were discarded and repeated with the mounts corrected.
+  Native modules, third-party versions and missing services limit attribution.
+
+### Original findings in recommended order
+
+1. Test the final package ranges against a registry fixture before release.
+   Detect incompatible installed runtimes explicitly. Preserve package
+   manager stdout as well as stderr. For dashboard and Taxonomy the CLI
+   hid the pnpm no-matching-version message. Check the planned version of
+   auth before modifying the app.
+2. Back up lockfiles before installation. All seven successful installs
+   left changed lockfiles after a successful rollback (four pnpm, three
+   Yarn). Restore only if unchanged since install, otherwise report a
+   conflict. Explain that node_modules may need a fresh install.
+3. Include serveCheck in combined apply JSON. Dashboard and SaaS exited 1
+   while the JSON showed buildOk and checkOk true and no HTTP failures.
+   Standalone verification exposed them. Separate redirects, untested
+   routes, manual items and runtime failures. Support concrete fixtures.
+4. Add an opt-in browser check. The conference plan flags getStaticProps,
+   but /expo, /jobs and /schedule still passed HTTP 200. Two Chromium
+   probes confirmed undefined filter, reduce and map operands respectively.
+   A fresh replay waited for data-krate-island-error on each and found
+   "This component could not load." Detect that marker and report the
+   original data dependency. Avoid failing on arbitrary empty pages.
+5. Check project scripts for references to moved paths. The portfolio
+   script scripts/gen-rss.js succeeded before migration and failed with
+   ENOENT on pages/posts afterwards. Its package build still runs it before
+   krate build. Verification skips it. Taxonomy similarly retains its
+   content generation step. Report skipped prerequisites without silently
+   executing arbitrary project scripts.
+6. Replace substring checks in migrate/mod.rs with syntax-aware detection.
+   Portfolio pages/posts/pages.md is documentation. Prose and fenced examples
+   produced two blockers and a manual route. In the landing layout the
+   getLocale diagnostic pointed at next-intl on line 4 instead of the
+   next-intl/server import on line 5. Carry spans from the original match.
+7. Make --diff show target creation and moves even for identical content.
+   git apply --check rejected all ten previews against clean inputs. The
+   output compares old source to new target without complete move records.
+   Label it review-only or provide a separately tested patch format.
+
+### Follow-up on the migration branch
+
+The ten source archives above now have a repeatable control. Run
+`node scripts/migrate-sites.mjs /absolute/path/to/krate-rs /path/to/archives`
+in an isolated environment. The script expects the directories named in its
+project list. It copies them before planning and leaves the originals alone.
+It does not download sources, verify upstream revisions, install packages
+or execute a project build. Next configuration can execute during planning.
+
+- All ten dry runs preserved file hashes. All ten Git patches applied and
+  produced the same file sets and bytes as forced apply outside generated
+  state. The saved inventories covered 89 routes. Source rollback passed on
+  all ten. Git is now required for patch output only.
+- The checkout selected published 0.6.0 Krate packages. All ten installs
+  succeeded with lifecycle scripts disabled and previously populated
+  dependency caches. Includes six pnpm, three Yarn and one npm lockfile.
+  The install journal covers these root lockfiles, including new files and
+  failed installs. It does not roll back node_modules or generator outputs.
+- Combined apply and verify correctly returned failure with buildOk and
+  checkOk true on Dashboard (six 503s, no AUTH_SECRET) and Nextra (five
+  successes and an intentional missing URL). JSON includes the HTTP results.
+  A browser control caught both an uncaught exception and a failed island,
+  and accepted a healthy page. The repeatable control in
+  `node --test scripts/migrate-browser.test.mjs` also covers empty pages,
+  hydration errors and storage isolation.
+- On Portfolio the retained RSS command produced matching output before
+  and after migration except for lastBuildDate. The posts index lists both
+  articles. Prose no longer creates data export blockers. The next-intl
+  server diagnostic on the landing layout now points to line five.
+  Nextra produced a document title from the heading and navigation from
+  local metadata entries. Portfolio and Nextra each passed five Chromium
+  checks. The browser check tests initial loads in fresh contexts with
+  external HTTP requests blocked. It does not prove theme or interaction parity.
+- Dashboard and SaaS built with the published runtime using buffered
+  rendering where the streaming API is unavailable. SaaS still needs
+  POSTGRES_URL and payment credentials. Landing validates project settings
+  in robots.ts. No real credentials or external services were used.
+- Nextly passed its Chromium check with JSX in application .js files, a
+  client boundary around the component composition and Preact's store hook
+  as fallback for older runtime extras.
+- Blog reached Comments.tsx (KR7128, useState on the server) after content
+  generation and SVG handling. A layout chosen from a component map still
+  needs a client boundary. Taxonomy got past the generated JSON assertion
+  and empty optional slug. It reports missing environment variables and
+  fails on components/icons.tsx (KR8013, an icon registry crosses tiers).
+- Commerce progressed past fs/promises and the supported static tw values.
+  Its Open Graph logo uses inline SVG (KR7131). The published ImageResponse
+  tree omits SVG path data. A raster asset or a change to the runtime and
+  image renderer is required to preserve this image.
+- Conference initially returned HTTP 200 on six pages even when the islands
+  failed. With data loaders translated and the store hook preserved, all six
+  passed Chromium, including /expo, /jobs and /schedule. Four dynamic patterns
+  remained unprobed. The verifier also reported 52 non-blocking warnings.
+- In the install cohort, rollback restored package.json and the original
+  lockfile bytes or absence on all ten projects. Generated folders were set
+  aside for the comparison. The build and browser results above are from
+  successive fixes on the branch. They are separate from the archive control.
 
 ## Unified search and commands, 29 December 2026
 

@@ -2,7 +2,6 @@
 //! discovery/cleanup, package-manager detection, and Oxc-enriched manual items.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use serde::Serialize;
 
@@ -166,226 +165,76 @@ pub fn enrich_manual_items(rep: &Report) -> Vec<EnrichedManualItem> {
         .collect()
 }
 
-/// Formats a unified diff for every planned file in `rep`.
-pub fn format_plan_diff(rep: &Report) -> String {
-    let mut out = String::new();
-    for f in &rep.files {
-        let new_str = match std::str::from_utf8(&f.content) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = writeln!(
-                    out,
-                    "Binary file {} ({} bytes)\n",
-                    f.target,
-                    f.content.len()
-                );
-                continue;
+/// Ask Git to encode complete additions, deletions and binary changes.
+/// Neither the user's index nor the working tree is modified.
+pub fn format_plan_diff(rep: &Report) -> Result<String, String> {
+    use std::{fs, io, path::Path};
+    fn copy(src: &Path, dst: &Path) -> io::Result<()> {
+        let meta = src.symlink_metadata()?;
+        if meta.is_dir() {
+            for entry in fs::read_dir(src)? {
+                let entry = entry?;
+                copy(&entry.path(), &dst.join(entry.file_name()))?;
             }
-        };
-        let (old_label, old_bytes) = if f.overwrites {
-            let p = join(&rep.root, &f.target);
-            (
-                format!("a/{}", f.target),
-                std::fs::read(&p).unwrap_or_default(),
-            )
-        } else if !f.source.is_empty() {
-            let p = join(&rep.root, &f.source);
-            (
-                format!("a/{}", f.source),
-                std::fs::read(&p).unwrap_or_default(),
-            )
+        } else if meta.is_file() {
+            fs::create_dir_all(dst.parent().unwrap())?;
+            fs::copy(src, dst)?;
         } else {
-            ("/dev/null".to_string(), Vec::new())
-        };
-        let old_str = match std::str::from_utf8(&old_bytes) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = writeln!(
-                    out,
-                    "Binary file {} -> {} ({} bytes)\n",
-                    old_label,
-                    f.target,
-                    f.content.len()
-                );
-                continue;
-            }
-        };
-        let body = unified_diff(&old_label, &format!("b/{}", f.target), old_str, new_str, 3);
-        if !body.is_empty() {
-            out.push_str(&body);
-            out.push('\n');
+            return Err(io::Error::other(format!(
+                "cannot preview special file {}",
+                src.display()
+            )));
         }
+        Ok(())
     }
-    out
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DiffOp<'a> {
-    Equal(&'a str),
-    Delete(&'a str),
-    Insert(&'a str),
-}
-
-fn unified_diff(old_label: &str, new_label: &str, old: &str, new: &str, context: usize) -> String {
-    if old == new {
-        return String::new();
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let old = scratch.path().join("a");
+    let new = scratch.path().join("b");
+    for dir in [&old, &new] {
+        fs::create_dir(dir).map_err(|e| e.to_string())?;
     }
-    let a: Vec<&str> = old.lines().collect();
-    let b: Vec<&str> = new.lines().collect();
-    let ops = diff_lines(&a, &b);
-    let mut out = String::new();
-    let _ = writeln!(out, "--- {old_label}");
-    let _ = writeln!(out, "+++ {new_label}");
-
-    // Group changes into hunks with `context` surrounding unchanged lines.
-    let changed: Vec<usize> = ops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, op)| (!matches!(op, DiffOp::Equal(_))).then_some(i))
-        .collect();
-    if changed.is_empty() {
-        return String::new();
+    for tree in &rep.move_aside {
+        let src = super::target_path(&rep.root, tree)?;
+        copy(Path::new(&src), &old.join(tree)).map_err(|e| e.to_string())?;
     }
-    let mut hunks: Vec<(usize, usize)> = Vec::new();
-    for idx in changed {
-        let start = idx.saturating_sub(context);
-        let end = (idx + context + 1).min(ops.len());
-        if let Some(last) = hunks.last_mut()
-            && start <= last.1
-        {
-            last.1 = last.1.max(end);
-            continue;
+    for f in &rep.files {
+        let src = super::target_path(&rep.root, &f.target)?;
+        if Path::new(&src).is_file() {
+            copy(Path::new(&src), &old.join(&f.target)).map_err(|e| e.to_string())?;
         }
-        hunks.push((start, end));
+        let dst = new.join(&f.target);
+        fs::create_dir_all(dst.parent().unwrap())
+            .and_then(|_| fs::write(&dst, &f.content))
+            .map_err(|e| e.to_string())?;
     }
-
-    for (h_start, h_end) in hunks {
-        let mut old_line = 1usize;
-        let mut new_line = 1usize;
-        for op in &ops[..h_start] {
-            match op {
-                DiffOp::Equal(_) => {
-                    old_line += 1;
-                    new_line += 1;
-                }
-                DiffOp::Delete(_) => old_line += 1,
-                DiffOp::Insert(_) => new_line += 1,
-            }
-        }
-        let mut old_count = 0usize;
-        let mut new_count = 0usize;
-        for op in &ops[h_start..h_end] {
-            match op {
-                DiffOp::Equal(_) => {
-                    old_count += 1;
-                    new_count += 1;
-                }
-                DiffOp::Delete(_) => old_count += 1,
-                DiffOp::Insert(_) => new_count += 1,
-            }
-        }
-        let _ = writeln!(out, "@@ -{old_line},{old_count} +{new_line},{new_count} @@");
-        for op in &ops[h_start..h_end] {
-            match op {
-                DiffOp::Equal(l) => {
-                    let _ = writeln!(out, " {l}");
-                }
-                DiffOp::Delete(l) => {
-                    let _ = writeln!(out, "-{l}");
-                }
-                DiffOp::Insert(l) => {
-                    let _ = writeln!(out, "+{l}");
-                }
-            }
-        }
+    let output = std::process::Command::new("git")
+        .current_dir(scratch.path())
+        .args([
+            "-c",
+            "core.autocrlf=false",
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--binary",
+            "--no-renames",
+            "--no-prefix",
+            "--",
+            "a",
+            "b",
+        ])
+        .output()
+        .map_err(|e| format!("--diff requires Git: {e}"))?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
-    out
-}
-
-fn diff_lines<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<DiffOp<'a>> {
-    // Strip common prefix and suffix to keep the DP table tiny on large files.
-    let mut prefix = 0;
-    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < a.len() - prefix
-        && suffix < b.len() - prefix
-        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let mid_a = &a[prefix..a.len() - suffix];
-    let mid_b = &b[prefix..b.len() - suffix];
-
-    let mut ops = Vec::with_capacity(a.len() + b.len());
-    for &l in &a[..prefix] {
-        ops.push(DiffOp::Equal(l));
-    }
-    // Cap DP memory on huge generated files; fall back to full replace hunk.
-    if mid_a.len().saturating_mul(mid_b.len()) > 250_000 {
-        for &l in mid_a {
-            ops.push(DiffOp::Delete(l));
-        }
-        for &l in mid_b {
-            ops.push(DiffOp::Insert(l));
-        }
-    } else {
-        let (m, n) = (mid_a.len(), mid_b.len());
-        let mut dp = vec![vec![0u32; n + 1]; m + 1];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[i][j] = if mid_a[i] == mid_b[j] {
-                    dp[i + 1][j + 1] + 1
-                } else {
-                    dp[i + 1][j].max(dp[i][j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < m && j < n {
-            if mid_a[i] == mid_b[j] {
-                ops.push(DiffOp::Equal(mid_a[i]));
-                i += 1;
-                j += 1;
-            } else if dp[i + 1][j] >= dp[i][j + 1] {
-                ops.push(DiffOp::Delete(mid_a[i]));
-                i += 1;
-            } else {
-                ops.push(DiffOp::Insert(mid_b[j]));
-                j += 1;
-            }
-        }
-        while i < m {
-            ops.push(DiffOp::Delete(mid_a[i]));
-            i += 1;
-        }
-        while j < n {
-            ops.push(DiffOp::Insert(mid_b[j]));
-            j += 1;
-        }
-    }
-    for &l in &a[a.len() - suffix..] {
-        ops.push(DiffOp::Equal(l));
-    }
-    ops
+    String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unified_diff_renders_expected_hunk() {
-        let old = "import Link from \"next/link\";\nexport default function Home() {\n  return <Link href=\"/\">Hi</Link>;\n}\n";
-        let new = "export default function Home() {\n  return <Link href=\"/\">Hi</Link>;\n}\n";
-        let d = unified_diff("a/app/page.tsx", "b/src/pages/index.tsx", old, new, 3);
-        assert!(d.contains("--- a/app/page.tsx"));
-        assert!(d.contains("+++ b/src/pages/index.tsx"));
-        assert!(d.contains("-import Link from \"next/link\";"));
-        assert!(d.contains(" export default function Home() {"));
-    }
-
     #[test]
     fn detect_package_manager_checks_lockfiles() {
         let dir = tempfile::tempdir().unwrap();

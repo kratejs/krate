@@ -52,6 +52,9 @@ pub struct Flags {
     pub latest: bool,
     pub clean: bool,
     pub serve_check: bool,
+    pub probe_paths: Vec<String>,
+    pub browser_check: bool,
+    pub generate_content: bool,
     /// `--port`, checked to be 0 (any free one) to 65535.
     pub port: Option<u16>,
     pub host: String,
@@ -145,6 +148,7 @@ const VALUED_FLAGS: &[&str] = &[
     "--out-dir",
     "--target",
     "--mode",
+    "--probe",
     "--report",
     "--backup-dir",
     "--backup",
@@ -254,6 +258,19 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                     flags.native.targets.extend(comma_list(&val));
                     flags.target = val;
                 }
+                "--probe" => {
+                    if !val.starts_with('/')
+                        || val.starts_with("//")
+                        || val.contains(['#', '\\', '[', ']', '*'])
+                        || val.chars().any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        return Err(
+                            "--probe requires a concrete local path such as /posts/hello".into(),
+                        );
+                    }
+                    flags.serve_check = true;
+                    flags.probe_paths.push(val);
+                }
                 "--report" => flags.report = val,
                 "--backup-dir" | "--backup" => flags.backup_dir = val,
                 "--token" => flags.token = val,
@@ -353,6 +370,11 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--latest" => flags.latest = true,
             "--clean" => flags.clean = true,
             "--serve-check" => flags.serve_check = true,
+            "--browser-check" => {
+                flags.browser_check = true;
+                flags.serve_check = true;
+            }
+            "--generate-content" => flags.generate_content = true,
             "--no-build" => flags.no_build = true,
             "--dist" => flags.dist = true,
             "--cache" => flags.cache = true,

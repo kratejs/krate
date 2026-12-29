@@ -4078,7 +4078,13 @@ pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
         // and form-action hooks on Preact's options.vnode are always installed.
         s.push_str("const __x = __mk(__cns, __opts);\n");
         for n in names {
-            s.push_str(&format!("export const {n} = __x.{n};\n"));
+            // Older runtime extras omit this hook. Preserve the compat export
+            // instead of shadowing it with an undefined property.
+            if *n == "useSyncExternalStore" {
+                s.push_str("export const useSyncExternalStore = __x.useSyncExternalStore ?? __cns.useSyncExternalStore;\n");
+            } else {
+                s.push_str(&format!("export const {n} = __x.{n};\n"));
+            }
         }
         s.push_str(&format!(
             "export default {{ ...__compat, {} }};\n",
@@ -4111,6 +4117,17 @@ pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
             ),
         ),
     ]
+}
+
+#[test]
+fn migrate_older_extras_keep_preact_store_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let modules = preact_compat_modules(dir.path());
+    assert!(
+        modules[0]
+            .1
+            .contains("__x.useSyncExternalStore ?? __cns.useSyncExternalStore")
+    );
 }
 
 /// React resolves to Preact's compat layer in Preact islands.

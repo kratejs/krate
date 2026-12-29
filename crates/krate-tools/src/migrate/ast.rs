@@ -278,7 +278,7 @@ impl<'a> Visit<'a> for ReasonLocator<'_> {
         }
         if let Some(ident) = self.target_ident {
             for s in &it.specifiers {
-                if s.exported.name().as_str() == ident || s.local.name().as_str() == ident {
+                if s.exported.name().as_str() == ident {
                     self.record(it.span.start);
                 }
             }
@@ -311,7 +311,7 @@ impl<'a> Visit<'a> for ReasonLocator<'_> {
     fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
         if let Some(ident) = self.target_ident {
             for s in &it.specifiers {
-                if s.exported.name().as_str() == ident || s.local.name().as_str() == ident {
+                if s.exported.name().as_str() == ident {
                     self.record(it.span.start);
                 }
             }
@@ -320,8 +320,11 @@ impl<'a> Visit<'a> for ReasonLocator<'_> {
 
     fn visit_jsx_opening_element(&mut self, it: &JSXOpeningElement<'a>) {
         if let Some(tag) = self.target_jsx
-            && let oxc_ast::ast::JSXElementName::Identifier(id) = &it.name
-            && id.name.as_str() == tag
+            && match &it.name {
+                oxc_ast::ast::JSXElementName::Identifier(id) => id.name.as_str() == tag,
+                oxc_ast::ast::JSXElementName::IdentifierReference(id) => id.name.as_str() == tag,
+                _ => false,
+            }
         {
             self.record(it.span().start);
         }
@@ -348,6 +351,7 @@ pub(crate) fn locate_reason_in_source(
         "next/image",
         "next/font",
         "next/root-params",
+        "next-intl/server",
         "next-intl",
         "next-auth",
         "framer-motion",

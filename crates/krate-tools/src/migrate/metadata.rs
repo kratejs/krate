@@ -407,3 +407,218 @@ pub(crate) fn rewrite_metadata_types(rep: &mut Report) {
         }
     }
 }
+
+// ImageResponse accepts inline styles. Keep the whole attribute when any
+// utility is unknown, conditional, or would overwrite an existing style.
+fn image_style(classes: &str) -> Option<String> {
+    let mut props = std::collections::BTreeMap::new();
+    for token in classes.split_ascii_whitespace() {
+        let (key, value) = match token {
+            "flex" => ("display", "'flex'"),
+            "flex-col" => ("flexDirection", "'column'"),
+            "flex-row" => ("flexDirection", "'row'"),
+            "flex-none" => {
+                props.insert("flexGrow", "0".to_owned());
+                ("flexShrink", "0")
+            }
+            "items-center" => ("alignItems", "'center'"),
+            "justify-center" => ("justifyContent", "'center'"),
+            "justify-between" => ("justifyContent", "'space-between'"),
+            "h-full" => ("height", "'100%'"),
+            "w-full" => ("width", "'100%'"),
+            "bg-black" => ("backgroundColor", "'#000000'"),
+            "bg-white" => ("backgroundColor", "'#ffffff'"),
+            "text-black" => ("color", "'#000000'"),
+            "text-white" => ("color", "'#ffffff'"),
+            "border" => ("borderWidth", "1"),
+            "border-neutral-700" => ("borderColor", "'#404040'"),
+            "rounded-3xl" => ("borderRadius", "24"),
+            "font-bold" => ("fontWeight", "700"),
+            "text-6xl" => ("fontSize", "60"),
+            _ => {
+                let (prefix, dimension) = token.split_once('-')?;
+                let key = match prefix {
+                    "w" => "width",
+                    "h" => "height",
+                    "mt" => "marginTop",
+                    "mb" => "marginBottom",
+                    "p" => "padding",
+                    "gap" => "gap",
+                    _ => return None,
+                };
+                let number = if let Some(px) = dimension
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix("px]"))
+                {
+                    px.parse::<u16>().ok()?
+                } else {
+                    dimension.parse::<u16>().ok()?.checked_mul(4)?
+                };
+                if props.insert(key, number.to_string()).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        };
+        if props.insert(key, value.to_owned()).is_some() {
+            return None;
+        }
+    }
+    let body = props
+        .into_iter()
+        .map(|(k, v)| format!("{k}: {v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("style={{{{{body}}}}}"))
+}
+
+pub(super) fn image_response_styles(rep: &mut Report) {
+    use oxc_ast::{
+        AstKind,
+        ast::{JSXAttributeItem, JSXAttributeName, JSXAttributeValue},
+    };
+    let mut manual = Vec::new();
+    for file in &mut rep.files {
+        if !matches!(
+            file.kind,
+            FileKind::Module | FileKind::MetadataRoute | FileKind::Api
+        ) {
+            continue;
+        }
+        let src = file.text();
+        if !src.contains("@krate/runtime/og") || !src.contains("tw=") {
+            continue;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let parsed =
+            oxc_parser::Parser::new(&alloc, &src, super::ast::source_type_for(&file.target))
+                .parse();
+        if parsed.diagnostics.has_errors() {
+            continue;
+        }
+        let semantic = oxc_semantic::SemanticBuilder::new()
+            .with_build_nodes(true)
+            .build(&parsed.program)
+            .semantic;
+        let mut edits = vec![];
+        let mut unsupported = false;
+        let mut constructors = Vec::new();
+        for stmt in &parsed.program.body {
+            if let Statement::ImportDeclaration(import) = stmt
+                && import.source.value.as_str() == Some("@krate/runtime/og")
+                && import.import_kind.is_value()
+            {
+                for spec in import.specifiers.iter().flatten() {
+                    if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(i) = spec
+                        && i.imported.name() == "ImageResponse"
+                        && i.import_kind.is_value()
+                        && let Some(symbol) = i.local.symbol_id.get()
+                    {
+                        constructors.push(symbol);
+                    }
+                }
+            }
+        }
+        for (id, node) in semantic.nodes().iter_enumerated() {
+            let AstKind::JSXOpeningElement(el) = node.kind() else {
+                continue;
+            };
+            if !matches!(&el.name, oxc_ast::ast::JSXElementName::Identifier(_)) {
+                continue;
+            }
+            let mut tw = None;
+            let mut conflict = false;
+            for item in &el.attributes {
+                let JSXAttributeItem::Attribute(a) = item else {
+                    conflict = true;
+                    continue;
+                };
+                let JSXAttributeName::Identifier(n) = &a.name else {
+                    continue;
+                };
+                match n.name.as_str() {
+                    "tw" => tw = Some(a),
+                    "style" => conflict = true,
+                    _ => {}
+                }
+            }
+            let Some(a) = tw else { continue };
+            let in_image = semantic.nodes().ancestor_kinds(id).any(|ancestor| {
+                use oxc_span::GetSpan;
+                let AstKind::NewExpression(call) = ancestor else {
+                    return false;
+                };
+                let Expression::Identifier(name) = &call.callee else {
+                    return false;
+                };
+                call.arguments
+                    .first()
+                    .is_some_and(|arg| arg.span().contains_inclusive(el.span))
+                    && name
+                        .reference_id
+                        .get()
+                        .and_then(|r| semantic.scoping().get_reference(r).symbol_id())
+                        .is_some_and(|s| constructors.contains(&s))
+            });
+            if in_image {
+                if !conflict
+                    && let Some(JSXAttributeValue::StringLiteral(lit)) = &a.value
+                    && let Some(style) = lit.value.as_str().and_then(image_style)
+                {
+                    edits.push((a.span, style));
+                } else {
+                    unsupported = true;
+                }
+            }
+        }
+        if !edits.is_empty() {
+            let mut body = src.to_string();
+            for (span, style) in edits.into_iter().rev() {
+                body.replace_range(span.start as usize..span.end as usize, &style);
+            }
+            file.set_text(body);
+            file.rewrites.push("converted ImageResponse tw utilities to inline styles with default spacing and colors".into());
+        }
+        if unsupported {
+            manual.push(file.source.clone());
+        }
+    }
+    for source in manual {
+        rep.manual(
+            &source,
+            "ImageResponse does not support this tw attribute",
+            "Replace the utilities with an inline style object and review the generated image.",
+        );
+    }
+}
+
+#[test]
+fn image_styles_are_all_or_nothing() {
+    assert_eq!(
+        image_style("flex h-[160px] mt-12").unwrap(),
+        "style={{display: 'flex', height: 160, marginTop: 48}}"
+    );
+    assert!(image_style("flex dark:bg-white").is_none());
+    assert!(image_style("h-full h-32").is_none());
+}
+
+#[test]
+fn migrate_styles_only_inside_imported_image_constructor() {
+    use super::types::PlannedFile;
+    let src = r#"import { ImageResponse as Image } from '@krate/runtime/og';
+const header = <div tw="flex"/>;
+function other(Image) { return new Image(<div tw="flex"/>) }
+const image = new Image((<div tw="flex"/>), { other: <div tw="flex"/> });"#;
+    let mut report = Report {
+        files: vec![PlannedFile::new(FileKind::Module, "og.tsx", "og.tsx").with_content(src)],
+        ..Default::default()
+    };
+    image_response_styles(&mut report);
+    assert_eq!(
+        report.files[0].text(),
+        src.replace(
+            r#"((<div tw="flex"/>)"#,
+            "((<div style={{display: 'flex'}}/>)"
+        )
+    );
+}

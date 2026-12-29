@@ -362,8 +362,52 @@ pub fn build_server_routes(
     Ok(built)
 }
 
+// Published 0.6.0 predates streaming and table host exports. Use buffered
+// rendering for that runtime and the same table transform as current builds.
+fn render_helpers(dist: &Path) -> String {
+    let modern = "export { renderToStreamAsync, tableHosts } from '@krate/runtime/server';";
+    if dist.join("table-hosts.js").is_file() {
+        return modern.into();
+    }
+    let Ok(source) = std::fs::read_to_string(dist.join("server.js")) else {
+        return modern.into();
+    };
+    let mut helpers = String::new();
+    if source.contains("renderToStreamAsync") {
+        helpers.push_str("export { renderToStreamAsync } from '@krate/runtime/server';\n");
+    } else {
+        helpers.push_str(
+            "export { renderToStringAsync as renderToStreamAsync } from '@krate/runtime/server';\n",
+        );
+    }
+    if source.contains("tableHosts") {
+        helpers.push_str("export { tableHosts } from '@krate/runtime/server';");
+    } else {
+        helpers.push_str(include_str!("../../../packages/runtime/src/table-hosts.ts"));
+    }
+    helpers
+}
+
+#[test]
+fn migrate_legacy_runtime_buffers_streams_and_keeps_table_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.js");
+    std::fs::write(&path, "export function renderToStringAsync(){}").unwrap();
+    let legacy = render_helpers(dir.path());
+    assert!(legacy.contains("renderToStringAsync as renderToStreamAsync"));
+    assert!(legacy.contains("export function tableHosts"));
+    std::fs::write(path, "export {tableHosts, renderToStreamAsync}").unwrap();
+    let modern = render_helpers(dir.path());
+    assert!(!modern.contains("renderToStringAsync as"));
+    assert!(modern.contains("export { tableHosts }"));
+}
+
 pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
+    req.virtual_modules.insert(
+        "krate:render-helpers.ts".into(),
+        render_helpers(&cfg.runtime_dist),
+    );
     req.minify = false;
     req.entry_names = "[name].server.mjs".into();
     req.chunk_names = "chunks/[name]-[hash].mjs".into();
@@ -417,7 +461,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         .and_then(crate::server_islands::AsyncIslands::krate_page_host);
     let rendered = host.as_deref().unwrap_or(&page);
     let mut out = format!(
-        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync, tableHosts }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\nconst __krateDone = (html) => (globalThis.__kratePrerender ? html : tableHosts(html));\n"
+        "import Page from {rendered:?};\nimport {{ jsx, renderToStringAsync }} from \"@krate/runtime/server\";\nimport {{ renderToStreamAsync, tableHosts }} from \"krate:render-helpers.ts\";\nexport * from {page:?};\nexport {{ Page as default }};\nconst __krateDone = (html) => (globalThis.__kratePrerender ? html : tableHosts(html));\n"
     );
     // The metadata of the layouts and the page (outermost first), resolved
     // per request with the runtime's rules.
