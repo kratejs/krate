@@ -148,6 +148,8 @@
   }
   async function articleTools(main, slug) {
     const head = $(".docs-page-head", main);
+    if (!head) return;
+    $(".reader-tools", head)?.remove();
     const platform = slug.startsWith("native/") || slug === "native" ? "Native" : "Web";
     const home = platform === "Native" ? "/docs/native/" : "/docs/";
     const crumb = $(".breadcrumbs", head) || el("nav", "breadcrumbs");
@@ -254,6 +256,8 @@
   }
   function codeBlocks(main) {
     for (const block of all(".krate-code-block",main)) {
+      if (block.dataset.readerEnhanced) continue;
+      block.dataset.readerEnhanced = "true";
       const code = $("pre code",block), header = $(".krate-code-header",block);
       if (!code || !header) continue;
       const source = code.textContent;
@@ -377,9 +381,11 @@
   }
   function init() {
     const main = $(".docs-main");
-    if (!main || main.dataset.enhanced) return;
-    main.dataset.enhanced = "true";
+    if (!main) return;
     const slug = location.pathname.replace(/^\/docs\/?/,"").replace(/\/$/,"") || "index";
+    if (main.dataset.enhanced === slug && $(".reader-tools", main)) return;
+    main.dataset.enhanced = slug;
+    main.classList.remove("reader-home");
     articleTools(main,slug);
     codeBlocks(main);
     explore(main,slug);
@@ -398,8 +404,10 @@
     const anchor = e.key==="ArrowLeft" ? $(".docs-nav .nav-prev") : e.key==="ArrowRight" ? $(".docs-nav .nav-next") : null;
     if (anchor) { e.preventDefault(); anchor.click(); }
   });
-  document.addEventListener("krate:navigate",()=>requestAnimationFrame(init));
-  window.addEventListener("pageshow",init);
+  const scheduleInit = () => requestAnimationFrame(init);
+  window.addEventListener("krate:navigate", scheduleInit);
+  window.addEventListener("krate:navigate-end", scheduleInit);
+  window.addEventListener("pageshow", init);
   if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",init);
   else init();
 })();

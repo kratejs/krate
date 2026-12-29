@@ -33,6 +33,15 @@ try {
   assert.match(await page.locator("pre code").first().textContent(), /pnpm dlx create-krate-app/);
   await pickCustomSelect("Example syntax", "Krate");
 
+  // SPA navigation via sidebar link must preserve Wide, Page, and code-block controls.
+  await page.locator('.sidebar-nav a[href="/docs/installation/"]').click();
+  await page.waitForURL("**/docs/installation/");
+  await page.locator(".reader-tools .reader-width").waitFor();
+  await page.locator(".reader-tools .reader-menu summary").waitFor();
+  assert.equal(await page.locator(".reader-tools .reader-width").count(), 1);
+  assert.equal(await page.locator(".reader-tools .reader-menu").count(), 1);
+  assert.match(await page.locator("pre code").first().textContent(), /pnpm dlx create-krate-app/);
+
   await open("/docs/first-page/");
   assert.equal(
     await page.locator('button.reader-select-trigger[aria-label="Example syntax"]').first().getAttribute("data-value"),
