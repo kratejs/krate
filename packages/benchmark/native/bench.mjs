@@ -288,9 +288,11 @@ async function runOnce(app, tools, opts, workDir, index) {
   const args = wrap.length ? [...wrap.slice(1), app.exe, ...app.args] : app.args;
   const logFile = fs.openSync(path.join(workDir, `${app.kind}-${index}.log`), 'w');
   const t0 = Date.now();
+  const spawnEnv = { ...process.env, ...app.env, BENCH_REPORT: report };
+  delete spawnEnv.ELECTRON_RUN_AS_NODE;
   const child = spawn(cmd, args, {
     cwd: app.cwd,
-    env: { ...process.env, ...app.env, BENCH_REPORT: report },
+    env: spawnEnv,
     stdio: ['ignore', logFile, logFile],
     detached: !isWin,
   });
@@ -338,7 +340,11 @@ function buildTools(work) {
   const bin = path.join(work, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   const t = { krate: path.join(bin, `krate${exeExt}`), memtree: path.join(bin, `krate-memtree${exeExt}`) };
-  run('go', ['build', '-o', t.krate, './cmd/krate'], { cwd: path.join(repo, 'packages', 'compiler') });
+  if (process.env.KRATE_BIN) t.krate = path.resolve(process.env.KRATE_BIN);
+  else {
+    run('cargo', ['build', '--release', '-p', 'krate-cli', '-p', 'krate-shell'], { cwd: repo });
+    t.krate = path.resolve(repo, process.env.CARGO_TARGET_DIR || 'target', 'release', 'krate-rs' + exeExt);
+  }
   run('go', ['build', '-o', t.memtree, './cmd/krate-memtree'], { cwd: path.join(repo, 'packages', 'native') });
   return t;
 }
@@ -362,7 +368,7 @@ function buildKrate(tools, opts, work) {
     fs.rmSync(out, { recursive: true, force: true });
     const formats = { linux: ['deb'], darwin: ['dmg'], windows: ['nsis'] }[goos];
     if (goos === 'linux' && which('appimagetool')) formats.push('appimage');
-    if (goos === 'windows' && !which('makensis')) {
+    if (opts.package && goos === 'windows' && !which('makensis')) {
       formats.pop();
       notes.push('makensis not found: no NSIS installer for Krate');
     }
@@ -497,7 +503,7 @@ function buildTauri(opts, _work) {
     }
   }
   if (!fs.existsSync(exe)) throw new Error(`tauri build produced no ${exe}`);
-  const cargoLock = fs.readFileSync(path.join(rust, 'Cargo.lock'), 'utf8');
+  const cargoLock = fs.readFileSync(path.join(rust, 'Cargo.lock'), 'utf8').replaceAll('\r', '');
   const crate = (n) => new RegExp(`name = "${n}"\\nversion = "([^"]+)"`).exec(cargoLock)?.[1] || '';
   return {
     kind: 'tauri',
@@ -584,7 +590,7 @@ async function main() {
       idleSeconds: opts.idle,
       node: process.version,
       go: version('go', ['version']),
-      display: goos === 'linux' ? `Display ${process.env.DISPLAY || 'unset'} (Xvfb: software rendering).` : 'Hosted runner session.',
+      display: goos === 'linux' ? `Display ${process.env.DISPLAY || 'unset'} (Xvfb: software rendering).` : 'Desktop session.',
       date: new Date().toISOString(),
     },
     apps: {},

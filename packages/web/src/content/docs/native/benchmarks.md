@@ -1,14 +1,12 @@
 ---
 title: Benchmarks
 order: 22
-description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Linux numbers.
+description: Krate Native against Electron and Tauri on one small app - cold start, idle memory, installer and disk size, with Windows and historical Linux results.
 ---
 
 # Benchmarks
 
-> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). These Linux
-> measurements used the pre-0.7 Go shell on a shared machine. They do not
-> measure the Rust shell. See [Caveats](#caveats).
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). The current run uses the Rust desktop shell on Windows. The older Linux comparison used the Go shell. The platforms measure memory differently. See [Caveats](#caveats).
 
 The same small app is built three ways: a Krate Native app (TSX page plus a Go
 host function), an Electron app (the same page as HTML and JavaScript,
@@ -40,7 +38,30 @@ all three apps are read the same way:
 The JSON also holds every run, the process names and `krate native profile
 --memory` for the Krate app, as a cross-check.
 
+## Windows results
+
+Measured on 29 December 2026 with the Rust CLI and desktop shell built in
+release mode from `60dcb7f36` (and Tauri 2.12.5 / `wry` 0.57.2 / `rustc` 1.99.1).
+Windows build 26300, Intel Core i5-12450H, 12 logical CPUs, 16 GB RAM,
+WebView2 159. Five launches per app, with private working set sampled five
+seconds after first paint. No installers were built.
+
+| App | Cold start, median (range) | Idle memory, median (range) | Processes | On disk |
+| --- | ---: | ---: | ---: | ---: |
+| Krate Native | 429 ms (403–2,059) | 92.0 MiB (91.4–127.3) | 9 | 22.4 MiB |
+| Tauri v2 | 363 ms (349–951) | 89.2 MiB (85.7–92.9) | 7 | 3.0 MiB |
+| Electron | not measured here | | | |
+
+The first Krate Native launch took 2,059 ms; the other four took 403–431 ms.
+The first Tauri launch took 951 ms; the other four took 349–364 ms. All five
+runs count toward each median. The Krate app exercises the Rust shell with a
+Go host function (it does not measure TypeScript host function performance).
+Electron did not reliably report first contentful paint across all five
+background desktop runs on this machine and is omitted from the Windows table.
+
 ## Linux numbers
+
+**Historical run with the Go shell.**
 
 Measured on **Debian 13 (Linux 6.12), AMD EPYC-Rome, 12 vCPUs, 31 GB RAM**, a
 shared machine with other builds running. Display: Xvfb with openbox, so
@@ -95,8 +116,7 @@ What this does and does not say:
   page's own clock; both are wall clocks on one machine.
 - **Same page, different toolkits.** The Krate page is TSX compiled to HTML and
   a small hydration script; Electron and Tauri load a static HTML file and a
-  script that builds the list. The Krate host function is Go, linked into the
-  shell executable; the Electron one runs in the main process (Node) and the
+  script that builds the list. The Go host ran inside the older Linux shell. On Windows the Rust shell launches a Go child process. The Electron one runs in the main process (Node) and the
   Tauri one in Rust.
 - **Tauri release profile.** The Tauri crate builds with `lto`, `opt-level = "s"`,
   `panic = "abort"` and `strip`, the settings its own documentation recommends
@@ -108,15 +128,15 @@ What this does and does not say:
 
 ```sh
 # from the repository root, after pnpm install and pnpm build
-node packages/benchmark/native/bench.mjs --runs 5 --idle 5
+node packages/benchmark/native/bench.mjs --runs 5 --idle 5 --no-package
 ```
 
-The historical harness builds the Go CLI and `krate-memtree`, then builds, packages and runs
+The current harness builds the Rust CLI, Rust desktop shell and Go `krate-memtree`, then builds, packages and runs
 each app, and writes `results/native-bench-<os>-<arch>.json` and `.md`. Useful
 flags: `--apps krate,electron,tauri`, `--out <dir>`, `--skip-build`,
 `--no-package`.
 
-Requirements: Go and Node 22; Rust for Tauri (and on Linux the WebKitGTK 4.1,
+Requirements: Go and Node 22; Rust for Krate and Tauri (and on Linux the WebKitGTK 4.1,
 GTK 3 and libsoup 3 development packages); `makensis` on Windows for the Krate
 NSIS installer; `appimagetool` on Linux for a Krate AppImage. On Linux run it
 under a display (`xvfb-run -a node ...`). The Electron and Tauri dependencies are

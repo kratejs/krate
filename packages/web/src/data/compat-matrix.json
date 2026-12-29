@@ -781,7 +781,7 @@
       "islands": "n/a",
       "ssr": "supported",
       "target": "Vercel, Netlify, Cloudflare and Node hosting",
-      "summary": "krate deploy bundles the portable server handler (SSR, ISR, streaming, async server components, JS/TS API routes, server actions, middleware, redirects, rewrites, headers) into one self-contained module for --target node, vercel, netlify and cloudflare. Per-segment not-found and error pages and middleware on prerendered pages work on every target. A request matrix gives the same status, security and cache headers, redirects and bodies as krate start; Go API routes, Go components and sidecars are refused at deploy time.",
+      "summary": "krate deploy bundles the portable server handler (SSR, ISR, streaming, async server components, JS/TS API routes, server actions, middleware, redirects, rewrites, headers) into one self-contained module for --target node, vercel, netlify and cloudflare. Per-segment not-found and error pages and middleware on prerendered pages work on every target. A request matrix gives the same status, security and cache headers, redirects and bodies as krate start; Go API routes and custom sidecars are refused at deploy time.",
       "tests": [
         "TestServerlessNodeParity",
         "TestVercelServerOutput",

@@ -56,9 +56,7 @@ The same commands exist as package scripts: `bench` (all), `bench:build`,
    p50/p99 latency are reported.
 
 3. **SSR page throughput** - a streaming page whose only dynamic content is one
-   **runtime-tier component**, rendered two ways: **TSX** on the Node SSR sidecar
-   (with the sidecar runtime set to `node` and `bun`, clustered across cores) and
-   **Go** on the compiled Go host (no Node renderer in the path). A
+   **runtime-tier component**, rendered in process with Opon or on a clustered Node or Bun sidecar. A
    `--connections` sweep (e.g. `16,64,256`) reports requests/sec per level so
    scaling is visible.
 
@@ -78,11 +76,31 @@ The same commands exist as package scripts: `bench` (all), `bench:build`,
 ## Prerequisites
 
 - **Node.js 20+** (runs the harness and the JS fixtures)
-- **Go** (the version in `packages/compiler/go.mod`; builds the Krate CLI, the Go API sidecar, and the Go baseline)
+- **Rust and Cargo** (release build of krate-cli)
+- **Go** (the Go API sidecar and baseline)
 - **bun** (optional) - required only for the `krate-ssr-tsx-bun` SSR target
 - Network access on the first run (dependencies for every fixture are installed
   automatically). The SSR fixtures link the monorepo `@krate/runtime`, so run
   `pnpm build` at the repo root once before benchmarking.
+
+## Browser measurements
+
+After the full framework run, use its existing production builds for a mobile
+counter comparison. The separate 3D test uses Chromium with SwiftShader.
+Run these commands in `packages/benchmark` with the Rust CLI built in release mode.
+Use the .exe suffix on Windows.
+
+```sh
+node src/counter-load.mjs
+node 3d/run.mjs run --runs 3 --warmup 15 --frames 60 --krate "$PWD/../../target/release/krate-rs"
+node 3d/run.mjs report
+node src/save-browser-results.mjs
+node ../../scripts/sync-benchmarks.mjs
+```
+
+The counter uses five cold loads of each server with a throttled mobile
+profile. These fixtures are separate from the historical migrations. The
+3D report omits process memory where Linux /proc counters are unavailable.
 
 ## Publishing scores
 
@@ -92,14 +110,14 @@ After a full, unfiltered `node src/run.mjs all` on a quiet machine, run
 `scripts/sync-benchmarks.mjs` turns it into
 `packages/web/src/content/docs/guides/benchmarks.md`). It refuses filtered or
 partial runs. CI fails when the docs page no longer matches the data file. The
-results meta records the commit and whether `packages/compiler`, `runtime` or
+results meta records the commit and whether `crates`, `packages/compiler`, `runtime` or
 `benchmark` had local changes (`-dirty`).
 
 ## Options
 
 | Flag | Description |
 |------|-------------|
-| `--filter <id>` | Run one target: `krate`, `nextjs`, `vite`, `astro`, `sveltekit`, `remix`, `krate-go`, `krate-go-serve`, `krate-ts`, `krate-ts-node`, `krate-ts-node-8`, `krate-ts-scriptc` (experimental, needs scriptc and clang; skipped with a warning without them), `node-http`, `go-nethttp`, `krate-ssr-tsx-node`, `krate-ssr-tsx-bun`, `krate-ssr-go` |
+| `--filter <id>` | Run one target: `krate`, `nextjs`, `vite`, `astro`, `sveltekit`, `remix`, `krate-go`, `krate-go-serve`, `krate-ts`, `krate-ts-node`, `krate-ts-node-8`, `krate-ts-scriptc` (experimental, needs scriptc and clang; skipped with a warning without them), `node-http`, `go-nethttp`, `krate-ssr-tsx-node`, `krate-ssr-tsx-bun`, `krate-ssr-tsx-opon` |
 | `--runs N` | Build timing runs (default `3`) |
 | `--duration ms` | Load-test duration (default `5000`) |
 | `--connections N` | Load-test concurrency; a comma list sweeps the SSR test (e.g. `16,64,256`) |
@@ -109,10 +127,7 @@ results meta records the commit and whether `packages/compiler`, `runtime` or
 ## Methodology
 
 - **Fair comparison** - the Krate CLI is rebuilt at the start of every run
-  (into `.krate-bench/`; `go build` is incremental) so the benchmark never
-  measures a stale compiler, and reused for every timed run, so its own Go
-  compilation is excluded from build times, just like the preinstalled binaries
-  of the other frameworks.
+  with Cargo in release mode unless you set KRATE_BIN. The compiler build is excluded from fixture times.
 - **Source runtime** - the Krate fixtures link this checkout's `@krate/runtime`
   (build it first with `pnpm build`) rather than an npm release, and their
   config needs no `@krate/core`. The Go API fixture resolves the Go helper
@@ -145,7 +160,6 @@ fixtures/
   krate/        Krate site with a signal counter + a TypeScript API route
   krate-go/     Krate site with a Go API route (for the API throughput benchmark)
   krate-ssr-tsx/ Krate streaming page with a runtime-tier TSX component (SSR benchmark)
-  krate-ssr-go/  Krate streaming page with a runtime-tier Go component (SSR benchmark)
   next/         Next.js app router with a client counter + a route handler
   vite/         Vite + React SPA
   astro/        Astro static site

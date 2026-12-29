@@ -111,7 +111,7 @@ export const API_FRAMEWORKS = [
     install: false,
     async prepare(ctx) {
       await prepareKrateApp(ctx);
-      const res = await run(ctx.krateBin, ['build'], { cwd: ctx.workDir });
+      const res = await run(ctx.krateBin, ['build', '--replace-out-dir'], { cwd: ctx.workDir });
       if (res.code !== 0) throw new Error(res.stderr || 'krate build failed');
       ctx.bin = join(ctx.workDir, '.krate', exeName('goapi-server'));
     },
@@ -174,7 +174,7 @@ export const API_FRAMEWORKS = [
     async prepare(ctx) {
       await prepareKrateApp(ctx);
       const cfgPath = await writeScriptcConfig(ctx, 0);
-      const res = await run(ctx.krateBin, ['build', '--config', cfgPath], { cwd: ctx.workDir });
+      const res = await run(ctx.krateBin, ['build', '--replace-out-dir', '--config', cfgPath], { cwd: ctx.workDir });
       if (res.code !== 0) throw new Error(res.stderr || res.stdout || 'krate build failed');
     },
     async start(ctx, port) {
@@ -242,7 +242,7 @@ export const API_FRAMEWORKS = [
 async function prepareKrateBuilt(ctx, ssr) {
   await prepareKrateApp(ctx);
   const config = ssr ? ['--config', await writeKrateConfig(ctx, 0, 'bench-build-config.ts', ssr), '.'] : [];
-  const res = await run(ctx.krateBin, ['build', ...config], { cwd: ctx.workDir });
+  const res = await run(ctx.krateBin, ['build', '--replace-out-dir', ...config], { cwd: ctx.workDir });
   if (res.code !== 0) throw new Error(res.stderr || 'krate build failed');
 }
 
@@ -314,8 +314,7 @@ export function ensureLocalRuntimeDist() {
 }
 
 // linkLocalRuntime installs the monorepo @krate/runtime into a fixture's
-// node_modules so SSR pages use the same runtime as this checkout (the npm
-// "latest" runtime predates Go-component SSR support). Only package.json + dist
+// node_modules so SSR pages use the same runtime as this checkout. Only package.json + dist
 // are needed at build/serve time.
 export function linkLocalRuntime(workDir) {
   const dest = join(workDir, 'node_modules', '@krate', 'runtime');
@@ -335,10 +334,7 @@ async function prepareKrateApp(ctx) {
 
 /**
  * SSR page-throughput target: a streaming page whose only dynamic content is one
- * runtime-tier component. `impl` selects the component language. For `tsx` the
- * `sidecar` runtime (node/bun) renders it; for `go` the component renders on the
- * compiled Go host, so `sidecar` is null (no Node renderer is involved). Both
- * fixtures render the same shape so they are directly comparable.
+ * runtime-tier TSX component. Build and serve with the same renderer.
  */
 function krateSsrTarget({ id, name, fixture, impl, sidecar }) {
   return {
@@ -349,10 +345,7 @@ function krateSsrTarget({ id, name, fixture, impl, sidecar }) {
     impl,
     sidecar,
     async prepare(ctx) {
-      ensureLocalRuntimeDist();
-      linkLocalRuntime(ctx.workDir);
-      const res = await run(ctx.krateBin, ['build'], { cwd: ctx.workDir });
-      if (res.code !== 0) throw new Error(res.stderr || 'krate build failed');
+      await prepareKrateBuilt(ctx, `{ ssrRuntime: '${sidecar}' }`);
     },
     async start(ctx, port) {
       const cfgPath = join(ctx.workDir, '.krate', `bench-ssr-${id}.ts`);
@@ -365,8 +358,7 @@ function krateSsrTarget({ id, name, fixture, impl, sidecar }) {
         `  devServer: { port: ${port}, open: false },`,
       ];
       if (sidecar) {
-        // TSX runtime components render on the Node SSR sidecar; cluster it
-        // across cores so the benchmark reflects multi-core scaling.
+        // Cluster external renderers. Opon runs inside the Rust process.
         const workers = parseInt(
           process.env.KRATE_BENCH_RENDERER_WORKERS || String(Math.min(os.cpus().length, 8)),
           10,
@@ -383,9 +375,10 @@ function krateSsrTarget({ id, name, fixture, impl, sidecar }) {
 
 /**
  * SSR page-throughput targets: a streaming page rendering one runtime-tier
- * TSX component on the Node or Bun SSR sidecar.
+ * TSX component in Opon or on the Node or Bun SSR sidecar.
  */
 export const SSR_FRAMEWORKS = [
+  krateSsrTarget({ id: 'krate-ssr-tsx-opon', name: 'Krate - runtime TSX / Opon', fixture: 'krate-ssr-tsx', impl: 'tsx', sidecar: 'opon' }),
   krateSsrTarget({ id: 'krate-ssr-tsx-node', name: 'Krate - runtime TSX / node', fixture: 'krate-ssr-tsx', impl: 'tsx', sidecar: 'node' }),
   krateSsrTarget({ id: 'krate-ssr-tsx-bun', name: 'Krate - runtime TSX / bun', fixture: 'krate-ssr-tsx', impl: 'tsx', sidecar: 'bun' }),
 ];

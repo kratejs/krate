@@ -547,3 +547,48 @@ import type {
   RefCallback, Context, ResourceReturn, ResourceActions,
 } from '@krate/runtime'
 ```
+
+## Runtime integration helpers
+
+These exports support generated code, renderers and adapters. For application
+components, prefer the documented primitives above. In particular, calling
+lifecycle helpers yourself can run cleanup twice.
+
+### Scheduling and state
+
+| Export | Behaviour |
+| --- | --- |
+| `afterFlush(fn)` | Schedule a callback after pending reactive writes and flush hooks settle. |
+| `untrack(fn)` | Read values without adding dependencies to the current observer. |
+| `sameValue(a, b)` | Compare with `Object.is`, including the distinction between positive and negative zero. |
+| `krateFlushSync()` | Flush queued reactive work synchronously. |
+| `flushPassive()` | Drain pending passive effects. |
+| `isDerivedGetter(fn)` | Test whether a function is a runtime-derived getter. |
+| `krateHook(value)` and `krateParam(value)` | Normalise a hook result to a getter and read a derived parameter respectively. |
+| `readPersisted(options)` and `writePersisted(options, value)` | Restore or save a value using resolved signal persistence options. |
+
+### Ownership and errors
+
+`getOwner()` returns the current owner or null. `createOwner(name, parent)`
+creates an owner. `runWithOwner(owner, fn)` runs work in its scope.
+Register disposal with `onOwnerCleanup(owner, fn)`. `setBoundary(owner, handler)`
+sets or clears its error handler and `handleError(error, source)` dispatches
+a failure through the owner chain.
+
+`mountOwner` and `unmountOwner` manage the owner lifecycle.
+`unmountChildren` and `remountChildren` operate below an owner.
+`resetContexts()` clears context state during teardown.
+
+### DOM and navigation
+
+| Export | Role |
+| --- | --- |
+| `disposeNode` | Release bindings for a DOM subtree. |
+| `krateApplyStyle` | Apply dynamic style values and remove obsolete properties. |
+| `krateBindList` | Bind a compiled list to its starting marker. |
+| `krateCondDetached` and `krateCondReset` | List hidden conditional fragments and discard stale ones on a slot rescan. |
+| `krateSanitizeAttr` and `BLOCKED_URL` | Check URL-bearing attributes and supply the replacement value used for blocked URLs. |
+| `krateCurrentRoute()` | Read the current pathname, query string and route parameters. |
+| `destroyRouter()` | Tear down the client router. |
+| `getFormStatus(form)` | Read the form's action status. |
+| `isServerAction(value)` | Identify a generated server action proxy. |

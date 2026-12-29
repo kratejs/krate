@@ -6,7 +6,7 @@
 // Krate: scaffolded by this checkout's create-krate-app (react template), with
 // @krate/{core,runtime,components} symlinked to the checkout's built packages.
 // `npx --no krate` in the scaffold's .mcp.json resolves, through
-// node_modules/.bin/krate and packages/core/bin/krate.js, to the Go binary in
+// node_modules/.bin/krate and packages/core/bin/krate.js, to the Rust binary in
 // packages/core/bin/krate, which is a source build and so wins over any
 // platform package. Build it first (README).
 //
@@ -43,7 +43,7 @@ export async function buildKrateTemplate({ force = false } = {}) {
   const cli = path.join(repoRoot, 'packages/create-krate-app/dist/index.js');
   if (!fs.existsSync(cli)) throw new Error('build create-krate-app first: pnpm --filter create-krate-app run build');
   const bin = path.join(repoRoot, 'packages/core/bin/krate');
-  if (!fs.existsSync(bin)) throw new Error('build the compiler first: (cd packages/compiler && go build -o ../core/bin/krate ./cmd/krate)');
+  if (!fs.existsSync(bin)) throw new Error('build the compiler first: cargo build --release -p krate-cli && cp target/release/krate-rs packages/core/bin/krate');
   const scratch = path.join(templatesDir(), '_scaffold');
   fs.rmSync(scratch, { recursive: true, force: true });
   fs.mkdirSync(scratch, { recursive: true });

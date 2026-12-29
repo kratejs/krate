@@ -57,7 +57,7 @@ async function serveStatic(dir) {
   return { port, stop: () => new Promise((resolve) => server.close(() => resolve())) };
 }
 
-async function startTarget(serve, workDir) {
+export async function startTarget(serve, workDir) {
   if (serve.static) return serveStatic(join(workDir, serve.static));
   const port = await freePort();
   const s = serve.command(port);

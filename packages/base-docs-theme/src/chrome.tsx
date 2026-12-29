@@ -99,6 +99,7 @@ function SidebarSection(props: SidebarSectionProps) {
 }
 
 interface SidebarNavProps {
+  storageScope?: string;
   items: SidebarItem[];
   currentPath: string;
   onNavigate?: () => void;
@@ -218,7 +219,7 @@ export function SidebarNav(props: SidebarNavProps) {
   return (
     <div class="sidebar-nav" ref={rootRef}>
       {items.map((item) => (
-        <SidebarSection item={item} currentPath={currentPath} />
+        <SidebarSection item={item} currentPath={currentPath} parentKey={props.storageScope} />
       ))}
     </div>
   );

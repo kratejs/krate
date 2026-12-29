@@ -13,6 +13,8 @@ production build and by the app after `krate migrate nextjs`, loaded in a
 throttled browser. Every cell below is **Next.js / Krate**. These are the
 figures behind [Why use Krate?](/why/).
 
+> **Historical comparison.** These migrations used the versions below. See [Framework benchmarks](/docs/guides/benchmarks/) for the current compiler and Opon measurements.
+
 Measured 2026-12-21 with Krate 0.6.0 (rust) (the apps were migrated with 0.5.0-rc.20 and rebuilt with 0.6.0 (rust)) on Linux 6.12.118+deb13-amd64 x64, 12 CPUs (AMD EPYC-Rome Processor); Node v24.22.2, Chromium 156.0.8078.4; median of 3 loads.
 
 ## The apps

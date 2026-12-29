@@ -1,5 +1,6 @@
 import { defineConfig, defineContent, docs, sitemap } from '@krate/core';
 import { baseDocsTheme } from '@krate/base-docs-theme';
+import { docsSidebar } from './docs-sidebar';
 
 export default defineConfig({
   entry: "src/pages/index.tsx",
@@ -27,7 +28,8 @@ export default defineConfig({
   site: {
     url: "https://krate.js.org",
     name: "Krate",
-    description: "Write React and Next.js. Ship no React. A Go-native, static-first web framework with SSR, ISR, streaming and PPR per route.",
+    icon: "/logo.svg",
+    description: "Write React and Next.js. Ship no React. A Rust-based, static-first web framework with SSR, ISR, streaming and PPR per route.",
     image: "https://krate.js.org/og.png",
     titleTemplate: "%s | Krate",
     twitter: "kratejs",
@@ -84,7 +86,7 @@ export default defineConfig({
       options: {
         baseUrl: "https://krate.js.org",
         title: "Krate Docs",
-        description: "Guides and reference for the Krate Go-native web framework.",
+        description: "Guides and reference for the Krate Rust-based web framework.",
       },
     },
     {
@@ -93,17 +95,24 @@ export default defineConfig({
         baseUrl: "https://krate.js.org",
         contentDir: "src/content/docs",
         title: "Krate",
-        description: "Krate is a Go-native web framework: write React or Krate TSX and ship static HTML with a small hydration runtime, plus SSR, ISR and streaming per route. These are the framework docs.",
+        description: "Krate is a Rust-based web framework: write React or Krate TSX and ship static HTML with a small hydration runtime, plus SSR, ISR and streaming per route. These are the framework docs.",
       },
     },
     docs({
       contentDir: "src/content/docs",
       title: "Krate Docs",
       theme: baseDocsTheme({
+        readerAssets: {
+          script: "/docs-reader.js",
+          style: "/docs-reader.css",
+          signalExamples: ["core-concepts/reactivity", "core-concepts/rendering", "core-concepts/component-tiers"],
+        },
+        wordmark: { light: "/wordmark-light.svg", dark: "/wordmark-dark.svg", label: "Docs", homeLabel: "Krate home" },
+        sectionTabs: { rootLabel: "Web", sectionLabel: "Native", slug: "native" },
         feedback: { repo: "kratejs/krate", label: "Was this page helpful?" },
       }),
       editLink: { pattern: "https://github.com/kratejs/krate/blob/main/packages/web/:path" },
-      sidebar: "auto",
+      sidebar: docsSidebar,
       toc: true,
       pagination: true,
       search: {

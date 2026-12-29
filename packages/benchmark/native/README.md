@@ -20,7 +20,9 @@ Options:
 | `--skip-build` | Reuse the apps built by an earlier run |
 | `--no-package` | Skip building installers (no installer sizes) |
 
-Needs Node.js, Go and the Krate Native toolchain for the host OS, plus
+The harness builds the Rust CLI and desktop shell in release mode. Set `KRATE_BIN` to use an existing CLI with a matching shell alongside it.
+
+Needs Cargo, Node.js, Go and the Krate Native toolchain for the host OS, plus
 Electron's and Tauri's own prerequisites (for Tauri, a Rust toolchain). Memory
 is read with `packages/native/cmd/krate-memtree`.
 

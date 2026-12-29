@@ -1,19 +1,15 @@
 ---
 title: Welcome to Krate
-order: 1
-description: "Write React and Next.js. Ship no React. Krate prerenders pages by default; any route can switch to SSR, ISR, streaming SSR or partial prerendering."
-sidebar:
-  label: Overview
-  order: 1
+description: Start a web project with React or Krate signals, explore the compiler and migrate an existing app.
 template: hero
 hero:
-  title: Write React and Next.js. Ship no React.
-  tagline: "Static-first: pages prerender to HTML by default, and any route can switch to SSR, ISR, streaming SSR or partial prerendering."
+  title: Build for the web
+  tagline: Write React or Krate TSX. Ship static HTML, then add server rendering and interactivity where you need them.
   actions:
-    - link: /docs/getting-started/
+    - link: /docs/installation/
       text: Get started
-    - link: https://github.com/kratejs/krate
-      text: GitHub
+    - link: /playground/
+      text: Open Playground
       variant: secondary
 tags:
   - homepage
@@ -22,61 +18,45 @@ categories:
   - general
 ---
 
-:::warning Active development
-Krate is under **active development** and is not yet stable. APIs, generated
-output, and configuration may change between releases.
-:::
-
-**Krate** is a static-first web framework, not a static-only one. It compiles
-TSX/JSX pages into static HTML at build time and generates a small hydration
-bundle for interactive pages. A route can also use SSR, ISR or streaming.
-
-The Rust compiler runs config files and `generateStaticParams` on Opon.
-Node runs the npm wrapper and is the default for server JavaScript.
-See [Upgrading](/docs/guides/upgrading/#from-06-to-07) for the 0.7 alpha.
+```sh
+npx create-krate-app@latest my-app
+```
 
 ## Highlights
 
-- **Static by default** - every page is pre-rendered to static HTML; hydration binds signals to the DOM via `data-k`/`data-kh` markers only where needed.
-- **Fine-grained signals** - `createSignal` / `createEffect` / `createMemo`, with no virtual DOM.
-- **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
-- **Component tiers** - static, client, server (`@server`), and runtime (`@runtime`, rendered at request time by the renderer) components in one page.
-- **Full CSS pipeline** - CSS Modules (FNV-32a scoping), built-in Tailwind, minification, and `@import` inlining.
-- **SSR, ISR & streaming** - every page is a static shell; ISR revalidates cached page bodies and streaming resolves dynamic regions per request.
-- **SPA router** - client-side navigation with DOM tree reconciliation; state, focus, and scroll survive transitions.
-- **Plugin system** - plugins written in JavaScript or TypeScript, run by the engine inside Krate and typed with `@krate/plugin`.
-- **Docs search** - use the built-in JSON index or enable [Pagefind](/docs/features/search/) for chunked search.
+- [Build your first page](/docs/first-page/) · Add a button and update its state.
+- [Connect an API](/docs/features/api-routes/) · Serve data from TypeScript, Go or Rust.
+- [Choose a rendering mode](/docs/core-concepts/rendering/) · Compare static, server and streaming routes.
+- [Deploy your site](/docs/guides/deployment/) · Pick a host and prepare the build.
 
 ## A taste
 
 ```tsx
-import { createSignal } from '@krate/runtime';
+// src/pages/index.tsx
+import { useState } from "react";
 
 export default function Counter() {
-  const [count, setCount] = createSignal(0);
-  return (
-    <div>
-      <span>{count()}</span>
-      <button onClick={() => setCount(c => c + 1)}>+</button>
-    </div>
-  );
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(n => n + 1)}>Count: {count}</button>;
 }
 ```
 
-The `<span>{count()}</span>` becomes server-rendered HTML at build time, and the
-hydration bundle registers an effect that updates just that text node when
-`setCount` is called.
+Krate turns `useState` into a signal. The initial count is in the HTML.
+A click updates the text inside the button. [Inspect the compiled output](/demos/compiled/).
 
-Curious how the compiler turns that source into HTML? See
-[Contributing -> Architecture](/docs/contributing/architecture/).
+## Moving an existing project
+
+[React compatibility](/docs/guides/react-compatibility/) ·
+[Next.js migration](/docs/guides/migrating-from-nextjs/) ·
+[Vite migration](/docs/guides/migrating-from-vite/)
 
 ## Where to go next
 
-| Goal | Page |
-|------|------|
-| Install and scaffold | [Getting Started](/docs/getting-started/) |
-| Configuration options | [Configuration](/docs/configuration/) |
-| Every CLI command | [CLI Reference](/docs/cli/) |
-| Signals and effects | [Reactivity](/docs/core-concepts/reactivity/) |
-| Routing and layouts | [Routing & Layouts](/docs/core-concepts/routing/) |
-| Coming from React | [React Compatibility](/docs/guides/react-compatibility/) |
+The `@latest` command installs the stable channel. These docs cover **0.7 alpha**.
+Follow [Upgrading](/docs/guides/upgrading/#from-06-to-07) for the Rust prerelease.
+Opon runs config, plugins and build functions. Node remains the default for server JavaScript.
+
+- [0.7 alpha.8 · Experimental scriptc API routes](/docs/guides/releases/#scriptc)
+- [0.7 alpha.7 · Opon for builds and server code](/docs/guides/releases/#opon)
+- [CLI reference](/docs/cli/) · [Configuration](/docs/configuration/) · [Runtime API](/docs/reference/runtime-api/)
+- [How these docs work](/docs/contributing/docs-site/) · [Architecture](/docs/contributing/architecture/)

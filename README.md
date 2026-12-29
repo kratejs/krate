@@ -53,34 +53,35 @@ can also write [signals](https://krate.js.org/docs/core-concepts/reactivity/) di
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/benchmarks-dark.svg">
-  <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: Krate 137 ms, Vite + React 2.25 s, Remix 3.65 s, Astro 3.69 s, SvelteKit 5.47 s, Next.js 7.80 s">
+  <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: Krate 468 ms, Vite + React 1.31 s, Remix 2.38 s, Astro 2.53 s, SvelteKit 3.83 s, Next.js 4.04 s">
 </picture>
 
-Measured 2026-12-21 on 12 CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
+Measured 2026-12-29 on Windows_NT 10.0.26300 x64 with 12 CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
 
 <details>
 <summary><b>The numbers, and server speed</b></summary>
 
 | Cold build, counter page | Median | JS loaded by the page (gzip) |
 |---|---:|---:|
-| Krate | 137 ms | 14.4 KB |
-| Vite + React 6.4.3 | 2.25 s | 59.4 KB |
-| Remix 2.17.5 | 3.65 s | 84.0 KB |
-| Astro 5.18.2 | 3.69 s | 46.3 KB |
-| SvelteKit 2.70.4 | 5.47 s | 37.1 KB |
-| Next.js 16.5.1 | 7.80 s | 134 KB |
+| Krate | 468 ms | 16.2 KB |
+| Vite + React 6.4.3 | 1.31 s | 59.4 KB |
+| Remix 2.17.5 | 2.38 s | 84.0 KB |
+| Astro 5.18.2 | 2.53 s | 46.3 KB |
+| SvelteKit 2.70.4 | 3.83 s | 37.1 KB |
+| Next.js 16.5.1 | 4.04 s | 134 KB |
 
 | `GET /api/json`, 32 connections | Requests/s |
 |---|---:|
-| Krate - Go API route via krate serve | 14,907 |
-| Krate - TS API route (node, 8 workers) | 12,879 |
-| Krate - TS API route (node, 1 worker, default) | 4,372 |
-| Next.js - route handler (1 next start process) | 955 |
+| Krate - Go API route via krate serve | 46,787 |
+| Krate - TS API route (node, 8 workers) | 17,458 |
+| Krate - TS API route (node, 1 worker, default) | 15,513 |
+| Next.js - route handler (1 next start process) | 2,395 |
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|
-| Krate - runtime TSX / node | 9,088 |
-| Krate - runtime TSX / bun | 3,927 |
+| Krate - runtime TSX / Opon | 18,651 |
+| Krate - runtime TSX / node | 15,098 |
+| Krate - runtime TSX / bun | 7,184 |
 
 </details>
 <!-- benchmarks:end -->
