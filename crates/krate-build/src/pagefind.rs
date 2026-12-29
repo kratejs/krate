@@ -39,6 +39,11 @@ pub fn index(out: &Path, html_files: &[String], opts: &Options) -> Result<usize,
     write(out, opts, &files).map(|written| written.len())
 }
 
+pub(crate) fn publish(out: &Path, pages: Vec<(String, String)>) -> Result<Vec<PathBuf>, String> {
+    let opts = Options::default();
+    write(out, &opts, &build(pages, &opts)?)
+}
+
 /// An index being built on a thread of its own, from pages that are
 /// final, while the build goes on. Only [`Pending::write`] touches the
 /// output. Dropping it waits for the thread.
@@ -54,18 +59,17 @@ impl Pending {
     /// when no page changed.
     pub(crate) fn start(
         out: &Path,
-        html_files: Vec<String>,
+        pages: Vec<(String, String)>,
         opts: Options,
         cache: Option<PathBuf>,
     ) -> Self {
-        let (dir, o) = (out.to_path_buf(), opts.clone());
+        let o = opts.clone();
         let doing = krate_diag::progress::phase("search index", None);
         Pending {
             out: out.to_path_buf(),
             opts,
             thread: Some(std::thread::spawn(move || {
                 let _doing = doing;
-                let pages = read_pages(&dir, &html_files);
                 let Some(cache) = cache else {
                     return build(pages, &o);
                 };
@@ -247,7 +251,12 @@ mod tests {
         };
         let run = || {
             let pages = vec!["index.html".to_owned()];
-            let p = Pending::start(&out, pages, Options::default(), Some(cache.clone()));
+            let p = Pending::start(
+                &out,
+                read_pages(&out, &pages),
+                Options::default(),
+                Some(cache.clone()),
+            );
             let mut files = p.write().unwrap();
             files.sort();
             let read = |f: PathBuf| (f.clone(), std::fs::read(f).unwrap());

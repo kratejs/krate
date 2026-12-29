@@ -1,9 +1,10 @@
 import { createEffect, createSignal, onCleanup, onMount } from '@krate/runtime';
 import { useId } from 'react';
-import { Command, type CommandItem } from './command';
+import { Command, type CommandItem, type CommandSource } from './command';
 
 export interface CommandDialogProps {
   items: CommandItem[];
+  source?: CommandSource;
   /** Runs with the item's value, for link items too, after the palette closed. */
   onSelect?: (value: string) => void;
   placeholder?: string;
@@ -75,7 +76,7 @@ export function CommandDialog(props: CommandDialogProps) {
   onMount(() => {
     setMac(/Mac|iP(hone|ad|od)/.test(navigator.platform));
     const onKey = (e: KeyboardEvent) => {
-      if (!key || e.key.toLowerCase() !== key || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (e.isComposing || !key || e.key.toLowerCase() !== key || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.defaultPrevented) return;
       // Another modal is open.
       if (!dialog || dialog.closest('[inert]')) return;
       e.preventDefault();
@@ -114,7 +115,7 @@ export function CommandDialog(props: CommandDialogProps) {
         ref={(el: Element) => { dialog = el as HTMLDialogElement; }}
         onClick={(e: any) => { if (e.target === dialog) hide(); }}
       >
-        {open() ? <Command items={items} placeholder={placeholder} emptyText={emptyText} label={name} grouped autoFocus onSelect={chosen} /> : null}
+        {open() ? <Command source={props.source} items={items} placeholder={placeholder} emptyText={emptyText} label={name} grouped autoFocus onSelect={chosen} /> : null}
       </dialog>
     </>
   );

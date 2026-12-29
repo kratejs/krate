@@ -1149,6 +1149,8 @@ export interface KrateConfig {
   publicDir?: string;
   minify?: boolean;
   minifyHTML?: boolean;
+  /** Index explicitly public static page bodies with Pagefind and JSON. */
+  search?: boolean;
   minifyCSS?: boolean;
   minifyJS?: boolean;
   sourcemap?: boolean;

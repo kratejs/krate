@@ -23,6 +23,7 @@ use crate::site::UrlStyle;
 /// The site-wide inputs of every document, read once from the config.
 #[derive(Clone, Debug, Default)]
 pub struct Shell {
+    search: Option<&'static str>,
     lang: String,
     seo: krate_config::SeoConfig,
     head: krate_config::HeadConfig,
@@ -56,6 +57,7 @@ impl Shell {
         let mut html_attrs = attrs(&cfg.site.html_attributes);
         html_attrs.retain(|(k, _)| k != "lang");
         Shell {
+            search: crate::search::engine(cfg),
             lang: if cfg.seo.locale.is_empty() {
                 "en".into()
             } else {
@@ -173,6 +175,13 @@ impl Shell {
         }
         dedupe_first(&mut tags);
         let mut out = String::new();
+        if let Some(engine) = self.search {
+            let base = escape::html_attr(&self.url.base_path);
+            let _ = writeln!(
+                out,
+                r#"<meta name="krate-search" content="{base}/docs/data/search-index.json" data-engine="{engine}">"#
+            );
+        }
         let mut has_title = false;
         for t in &tags {
             if t.key.as_deref() == Some("title") {

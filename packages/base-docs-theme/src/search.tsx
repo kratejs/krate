@@ -1,18 +1,9 @@
+import { search } from "@krate/search";
 import { createSignal, onMount, onCleanup, useRef } from "@krate/runtime";
 import { PLATFORM_PREPAINT } from "./platform";
 import "./search.css";
 
-/**
- * Docs search: a button that opens a modal search dialog. The plugin only
- * provides the index and the `window.__krateSearch` API
- * ({ search(query, { limit }) => Promise<Hit[]> }, with
- * Hit = { href, title, body, category }); this component renders the UI and
- * styles it with the `krate-docs-search*` classes in search.css.
- *
- * It works on any page of the site, not only docs pages: when the page does
- * not advertise the search module, the component reads its URL from the docs
- * index page (`docsUrl`).
- */
+/** Docs-specific presentation of the public search client. */
 export interface DocsSearchProps {
   /** Text on the button, e.g. "Search docs". */
   placeholder?: string;
@@ -24,10 +15,7 @@ export interface DocsSearchProps {
    * to disable it.
    */
   hotkey?: string;
-  /**
-   * A docs page that advertises the search module, read when the current
-   * page does not (a marketing home page, a blog). Default "/docs/".
-   */
+  /** @deprecated The page advertises its index directly. */
   docsUrl?: string;
 }
 
@@ -36,15 +24,6 @@ export function resolveSearchHotkey(hotkey: string | undefined): string | undefi
   if (hotkey === undefined) return "mod+k";
   const h = hotkey.trim().toLowerCase();
   return h === "" || h === "off" || h === "none" || h === "false" ? undefined : hotkey;
-}
-
-interface Hit {
-  href?: string;
-  path?: string;
-  title?: string;
-  body?: string;
-  content?: string;
-  category?: string;
 }
 
 /** A result as the dialog shows it. */
@@ -57,73 +36,6 @@ interface Row {
 
 const RECENT_KEY = "krate-docs-search-recent";
 const RECENT_MAX = 5;
-
-function injectSearchScript(src: string): void {
-  const w = window as any;
-  const el = document.createElement("script");
-  el.src = src;
-  el.async = true;
-  el.onerror = () => {
-    // Allow a retry on the next search intent.
-    w.__krateSearchLoading = false;
-  };
-  document.head.appendChild(el);
-}
-
-/** The search module URL a page's markup advertises, if any. */
-function searchSrcIn(root: Document): string | null {
-  const meta = root.querySelector('meta[name="krate-search-src"]');
-  const content = meta && meta.getAttribute("content");
-  if (content) return content;
-  const script = root.querySelector('script[src*="/search/search."]');
-  return script ? script.getAttribute("src") : null;
-}
-
-/**
- * Load the search module. The docs plugin advertises it in
- * `<meta name="krate-search-src">` on docs pages; elsewhere the URL is read
- * from the docs index page. A no-op when the module is loaded or loading.
- */
-function loadSearchModule(docsUrl: string): void {
-  const w = window as any;
-  if (w.__krateSearch || w.__krateSearchLoading) return;
-  w.__krateSearchLoading = true;
-  const own = document.querySelector('meta[name="krate-search-src"]');
-  const ownSrc = own && own.getAttribute("content");
-  if (ownSrc) {
-    injectSearchScript(ownSrc);
-    return;
-  }
-  if (document.querySelector('script[src*="/search/search."]')) {
-    // Loaded eagerly by the page; it announces itself with krate:search-ready.
-    return;
-  }
-  fetch(docsUrl, { credentials: "same-origin" })
-    .then((r) => (r.ok ? r.text() : ""))
-    .then((html) => {
-      const src = html ? searchSrcIn(new DOMParser().parseFromString(html, "text/html")) : null;
-      if (src) injectSearchScript(src);
-      else w.__krateSearchLoading = false;
-    })
-    .catch(() => {
-      w.__krateSearchLoading = false;
-    });
-}
-
-function searchAPI(docsUrl: string): Promise<any> {
-  const w = window as any;
-  if (w.__krateSearch) return Promise.resolve(w.__krateSearch);
-  return new Promise((resolve) => {
-    const done = () => resolve((window as any).__krateSearch);
-    w.addEventListener("krate:search-ready", done, { once: true });
-    loadSearchModule(docsUrl);
-    // In case the module loaded between the check and the listener.
-    if ((window as any).__krateSearch) {
-      w.removeEventListener("krate:search-ready", done);
-      resolve((window as any).__krateSearch);
-    }
-  });
-}
 
 interface HotkeyCombo {
   key: string;
@@ -305,7 +217,7 @@ export function DocsSearch(props: DocsSearchProps) {
   const limit = props.maxResults || 8;
   const label = props.label || "Search documentation";
   const hotkey = resolveSearchHotkey(props.hotkey);
-  const docsUrl = props.docsUrl || "/docs/";
+
 
   const [rows, setRows] = createSignal<Row[]>([]);
   const [terms, setTerms] = createSignal<string[]>([]);
@@ -339,20 +251,19 @@ export function DocsSearch(props: DocsSearchProps) {
       return;
     }
     setLoading(true);
-    searchAPI(docsUrl)
-      .then((api) => api.search(q, { limit }))
-      .then((hits: Hit[]) => {
+    search.query(q, { limit })
+      .then((hits) => {
         if (mine !== seq) return;
         const t = queryTerms(q);
         setTerms(t);
         setRows(
-          (hits || []).map((hit) => {
-            const href = hit.href || hit.path || "/";
+          hits.filter(hit => hit.kind === "link").map((hit) => {
+            const href = hit.href;
             return {
               href,
-              title: decodeEntities(hit.title || "Untitled"),
-              crumb: crumbFor(href, hit.category),
-              snippet: snippetAround(decodeEntities(hit.body || hit.content || ""), t, 150),
+              title: hit.section || hit.title,
+              crumb: crumbFor(href, hit.section ? hit.title : undefined),
+              snippet: snippetAround(hit.excerpt || "", t, 150),
             };
           }),
         );
@@ -373,7 +284,7 @@ export function DocsSearch(props: DocsSearchProps) {
   }
 
   function warm() {
-    loadSearchModule(docsUrl);
+    void search.preload().catch(() => {});
   }
 
   function openDialog() {
@@ -393,7 +304,7 @@ export function DocsSearch(props: DocsSearchProps) {
       input.select();
     }
     // Start the engine (and the index download) while the user types.
-    searchAPI(docsUrl).then((api) => api && api.ready && api.ready());
+    warm();
   }
 
   function closeDialog(animate: boolean) {

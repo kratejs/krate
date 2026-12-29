@@ -11,7 +11,19 @@ export interface CommandItem {
   href?: string;
 }
 
+/** Externally ranked results for asynchronous providers. */
+export interface CommandSource {
+  items: () => CommandItem[];
+  input: (query: string) => void;
+  selected: () => string;
+  select: (id: string) => void;
+  status: () => string;
+  retry?: () => void;
+  failed?: () => boolean;
+}
+
 export interface CommandProps {
+  source?: CommandSource;
   items: CommandItem[];
   placeholder?: string;
   emptyText?: string;
@@ -67,7 +79,15 @@ export function Command(props: CommandProps) {
   var generatedId = useId();
   var listId = props.id || "krate-command-" + generatedId;
   var [query, setQuery] = createSignal('');
-  var [active, setActive] = createSignal(0);
+  var [position, setPosition] = createSignal(0);
+  const source = props.source;
+  function active() {
+    return source ? Math.max(0, visible().findIndex(item => item.value === source.selected())) : position();
+  }
+  function setActive(index: number) {
+    if (source) source.select(visible()[index]?.value || "");
+    else setPosition(index);
+  }
   var className = "krate-command";
   if (props.class) className += " " + props.class;
   var items = props.items || [];
@@ -75,6 +95,7 @@ export function Command(props: CommandProps) {
   // Pure on purpose: the markup calls it as matchItems(items, query()) so the
   // compiler sees the query signal being read and re-renders the list with it.
   function matchItems(list: CommandItem[], q: string): CommandItem[] {
+    if (source) return source.items();
     q = q.toLowerCase();
     if (q === "") return list;
     var out: CommandItem[] = [];
@@ -110,7 +131,9 @@ export function Command(props: CommandProps) {
 
   function handleInput(e: Event) {
     var t = e.target as HTMLInputElement;
+    if ((e as InputEvent).isComposing) return;
     setQuery(t.value);
+    source?.input(t.value);
     setActive(0);
   }
 
@@ -173,6 +196,7 @@ export function Command(props: CommandProps) {
         placeholder={props.placeholder || "Type to search..."}
         autoFocus={props.autoFocus}
         onInput={handleInput}
+        onCompositionEnd={(e: Event) => { if ((e.target as HTMLInputElement).value !== query()) handleInput(e); }}
         onKeyDown={handleKeyDown}
       />
       {props.grouped ? (
@@ -193,8 +217,11 @@ export function Command(props: CommandProps) {
           ))}
         </div>
       )}
-      {matchItems(items, query()).length === 0 ? <div class="krate-command-empty">{props.emptyText || "No results."}</div> : null}
-      <span class="krate-visually-hidden" role="status">{query() !== "" && matchItems(items, query()).length === 0 ? props.emptyText || "No results." : ""}</span>
+      {source ? <div class="krate-command-empty" role="status">{source.status()}
+        {source.failed?.() ? <button type="button" onClick={source.retry}>Retry</button> : null}
+      </div> : null}
+      {!source && matchItems(items, query()).length === 0 ? <div class="krate-command-empty">{props.emptyText || "No results."}</div> : null}
+      <span class="krate-visually-hidden" role="status">{!source && query() !== "" && matchItems(items, query()).length === 0 ? props.emptyText || "No results." : ""}</span>
     </div>
   );
 }

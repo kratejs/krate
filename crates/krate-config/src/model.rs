@@ -1175,6 +1175,7 @@ go_struct! {
         pub public_dir: String => "publicDir";
         pub extends: StringList => "extends", omitempty;
         pub minify: bool => "minify";
+        pub search: bool => "search", omitempty;
         pub minify_html: bool => "minifyHTML", omitempty;
         pub minify_css: bool => "minifyCSS", omitempty;
         pub minify_js: bool => "minifyJS", omitempty;

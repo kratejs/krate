@@ -30,6 +30,7 @@
     "NOTICE"
   ],
   "dependencies": {
+    "@krate/search": "workspace:*",
     "@krate/plugin": "workspace:*",
     "@krate/runtime": "workspace:*"
   }

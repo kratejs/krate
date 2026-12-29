@@ -1526,10 +1526,6 @@ impl DevSession {
                         .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
                 };
                 write("docs/data/sidebar.json", &site.sidebar_json())?;
-                write(
-                    "docs/data/search-index.json",
-                    &site.search_index(&crate::site::base_url_path(&b.config)),
-                )?;
                 if let Some((js, url)) = search_js {
                     let name = url.rsplit('/').next().unwrap_or("search.js");
                     write(&format!("docs/search/{name}"), js)?;
@@ -1593,17 +1589,31 @@ impl DevSession {
         published.map(|()| diagnostics)
     }
 
-    /// Whether the docs plugin asks for a Pagefind index.
-    pub fn wants_pagefind(&self) -> bool {
-        docs::DocsOptions::from_config(&self.builder.config)
-            .is_some_and(|o| o.search.enabled && o.search.engine == "pagefind")
+    pub fn wants_search(&self) -> bool {
+        crate::search::engine(&self.builder.config).is_some()
     }
 
-    /// Indexes built documents with Pagefind into the output.
-    pub fn pagefind(&self, html_files: &[String]) -> Result<(), String> {
-        crate::pagefind::index(&self.out, html_files, &crate::pagefind::Options::default())
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+    pub fn pagefind(&self, routes: &[(String, String)]) -> Result<HashSet<PathBuf>, String> {
+        let shared = self
+            .shared()
+            .map_err(|_| "could not load search configuration")?;
+        let cfg = &self.builder.config;
+        let files = crate::search::publish(
+            cfg,
+            shared.docs.as_ref().map(|d| &d.0),
+            &self.out,
+            routes
+                .iter()
+                .map(|(url, file)| (url.as_str(), file.as_str())),
+        )?;
+        let mut written = HashSet::from([self.out.join("docs/data/search-index.json")]);
+        if crate::search::engine(cfg) == Some("pagefind") {
+            match crate::pagefind::publish(&self.out, files) {
+                Ok(paths) => written.extend(paths),
+                Err(e) => krate_diag::errln!("search: {e}. Falling back to JSON."),
+            }
+        }
+        Ok(written)
     }
 
     /// The pages directory's and the project's paths relative to the root.

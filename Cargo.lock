@@ -3470,6 +3470,7 @@ dependencies = [
  "pagefind",
  "png",
  "rayon",
+ "regex",
  "roxmltree",
  "rustix 1.1.6",
  "rustls",
