@@ -24,7 +24,7 @@ browser overlay of `krate dev` shows the same code, hint and link:
       2 │  import { Badge } from '../lib/badge';
 
     hint  no file matches that path; check the spelling and the file extension
-    docs  https://krate.js.org/docs/reference/diagnostics/#kr1002
+    docs  https://kratejs.com/docs/reference/diagnostics/#kr1002
 ```
 
 A code such as `KR1002` never changes its meaning. `krate explain KR1002` prints

@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> krate.js.org
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> kratejs.com
 
 The website and docs of Krate, built with Krate. Private, never published.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[The site](https://krate.js.org) · [Writing docs](https://krate.js.org/docs/contributing/docs/)
+[The site](https://kratejs.com) · [Writing docs](https://kratejs.com/docs/contributing/docs/)
 
 <details>
 <summary><b>Layout</b></summary>
@@ -86,5 +86,5 @@ Some docs and data are generated from other places in the repo. Run
 
 Docs search defaults to **Pagefind** in production (a post-build pass over the
 built HTML) and **docfind** (WASM) during `krate dev`, with a JSON index as the
-fallback. See the [search docs](https://krate.js.org/docs/features/search/)
+fallback. See the [search docs](https://kratejs.com/docs/features/search/)
 for the engine matrix.

@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> The Go compiler
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> The Go compiler
 
 The compiler of Krate up to 0.6. Krate 0.7 is written in Rust, in [`crates/`](../../crates).
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Contributing](https://krate.js.org/docs/contributing/)
+[Contributing](https://kratejs.com/docs/contributing/)
 
 > **Deprecated.** This is not released any more, and CI does not run its tests. New work goes to
 > [`crates/`](../../crates). To build a site, install [`@krate/core`](../core).

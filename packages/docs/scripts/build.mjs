@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { docsSource, frameworkDocs, frontmatter, listMarkdown } from '../../../scripts/krate-docs-files.mjs';
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const siteURL = 'https://krate.js.org';
+const siteURL = 'https://kratejs.com';
 
 /** Group heading for a page: its top-level directory, or "Overview". */
 function section(rel) {
@@ -36,7 +36,7 @@ export function renderIndexes(pages, version) {
   }
   const line = (href, p) => `- [${p.title}](${href})${p.description ? `: ${p.description}` : ''}`;
   let index = `# Krate docs (@krate/docs ${version})\n\n`;
-  index += 'The Krate framework docs as Markdown, copied from https://krate.js.org/docs/. ';
+  index += 'The Krate framework docs as Markdown, copied from https://kratejs.com/docs/. ';
   index += `Every page is listed below with its title and description. ${pages.length} pages.\n`;
   let llms = `# Krate docs\n\n> The Krate framework docs, version ${version}, as shipped in @krate/docs. Paths are relative to this file; the same pages are online at ${siteURL}/docs/.\n`;
   for (const [name, list] of groups) {

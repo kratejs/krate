@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/eslint-plugin
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/eslint-plugin
 
 ESLint rules for common mistakes with signals.
 
 [![npm](https://img.shields.io/npm/v/@krate/eslint-plugin?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/eslint-plugin) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Linting](https://krate.js.org/docs/guides/testing/#linting)
+[Linting](https://kratejs.com/docs/guides/testing/#linting)
 
 ## Install
 
@@ -37,4 +37,4 @@ The rules look only at functions imported from `@krate/runtime`. Passing a gette
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

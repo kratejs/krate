@@ -3,7 +3,7 @@
 A reproducible eval of how well coding agents complete the same web tasks in a
 Krate app and in a Next.js 16 app, each with its own official agent setup. The
 published results table is
-[Agent eval](https://krate.js.org/docs/guides/agent-eval/), generated from
+[Agent eval](https://kratejs.com/docs/guides/agent-eval/), generated from
 `packages/web/src/data/agent-eval.json`.
 
 30 framework-neutral tasks x 2 frameworks x 2 agents (Claude Code with

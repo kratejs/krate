@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/3d
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/3d
 
 Physically based 3D in JSX, on Google's Filament engine.
 
-[![npm](https://img.shields.io/npm/v/@krate/3d?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/3d) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+[![npm](https://img.shields.io/npm/v/@krate/3d?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/3d) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://kratejs.com/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Docs](https://krate.js.org/docs/features/3d/) · [Design](https://github.com/kratejs/krate/blob/main/packages/3d/DESIGN.md)
+[Docs](https://kratejs.com/docs/features/3d/) · [Design](https://github.com/kratejs/krate/blob/main/packages/3d/DESIGN.md)
 
 ## Install
 
@@ -61,4 +61,4 @@ version only. The build warns (KR8702) when they differ.
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

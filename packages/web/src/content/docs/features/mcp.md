@@ -432,7 +432,7 @@ Markdown in `node_modules/@krate/docs/docs/`, with an index of every page at
 `node_modules/@krate/docs/INDEX.md`. Install it with `npm i -D @krate/docs`, at
 the same version as `@krate/core`. No scaffold or other package depends on it,
 and the scaffolded `AGENTS.md` tells agents to use `search_docs` first, then this
-folder, then https://krate.js.org/llms.txt.
+folder, then https://kratejs.com/llms.txt.
 
 - `limit` caps the number of hits (default 8).
 - `maxChars` sizes the `excerpt` window (default 240); it only affects the

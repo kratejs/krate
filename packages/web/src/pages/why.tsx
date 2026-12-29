@@ -8,7 +8,7 @@ import "../styles/why.css";
 
 const COMMAND = "npx -p @krate/core krate migrate nextjs .";
 const NOTE =
-  "Could you compare our most important page on a separate copy with Krate? Please check what has to be edited by hand, how fast the page is on a phone, and that people can still do what they came for, before we decide. https://krate.js.org/docs/guides/migrating-from-nextjs/";
+  "Could you compare our most important page on a separate copy with Krate? Please check what has to be edited by hand, how fast the page is on a phone, and that people can still do what they came for, before we decide. https://kratejs.com/docs/guides/migrating-from-nextjs/";
 
 const time = (ms: number) => (ms / 1000).toFixed(2) + " s";
 const width = (ms: number) => "width: " + ((ms / longestFrozen) * 78).toFixed(1) + "%";

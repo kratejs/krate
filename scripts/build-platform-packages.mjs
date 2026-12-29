@@ -142,7 +142,7 @@ function writePackage(target) {
   writeFileSync(join(dir, 'NOTICE'), packageNotice(`@krate/${target.pkg}`) + dataNotice(readFileSync(join(root, 'NOTICE'), 'utf8')));
   writeFileSync(
     join(dir, 'README.md'),
-    `# @krate/${target.pkg}\n\nThe [Krate](https://krate.js.org) programs for one platform: \`krate\`, and the shells of its desktop apps (\`${programs.slice(1).join('`, `')}\`).\n\nDo not install this yourself. [\`@krate/core\`](https://www.npmjs.com/package/@krate/core) picks the package of your machine.\n`,
+    `# @krate/${target.pkg}\n\nThe [Krate](https://kratejs.com) programs for one platform: \`krate\`, and the shells of its desktop apps (\`${programs.slice(1).join('`, `')}\`).\n\nDo not install this yourself. [\`@krate/core\`](https://www.npmjs.com/package/@krate/core) picks the package of your machine.\n`,
   );
 }
 

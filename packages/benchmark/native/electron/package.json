@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "description": "Electron side of the native benchmark: the same page as the Krate and Tauri apps.",
-  "author": "Krate <noreply@krate.js.org>",
-  "homepage": "https://krate.js.org",
+  "author": "Krate <noreply@kratejs.com>",
+  "homepage": "https://kratejs.com",
   "license": "Apache-2.0",
   "main": "main.js",
   "devDependencies": {
@@ -19,6 +19,6 @@
     "asar": true,
     "mac": { "target": ["dmg"], "identity": null },
     "win": { "target": ["nsis"], "signAndEditExecutable": false },
-    "linux": { "target": ["deb", "AppImage"], "executableName": "electron-bench", "category": "Utility", "maintainer": "Krate <noreply@krate.js.org>" }
+    "linux": { "target": ["deb", "AppImage"], "executableName": "electron-bench", "category": "Utility", "maintainer": "Krate <noreply@kratejs.com>" }
   }
 }

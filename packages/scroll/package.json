@@ -4,7 +4,7 @@
   "description": "Smooth scrolling for Krate with the API of Lenis (lenis, lenis/react, lenis/snap), SSR-safe and wired into the SPA router.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org/docs/features/smooth-scroll/",
+  "homepage": "https://kratejs.com/docs/features/smooth-scroll/",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

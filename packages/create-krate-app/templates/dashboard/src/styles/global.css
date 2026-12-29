@@ -1,7 +1,7 @@
 @import "./app.css";
 
 /* One accent colour changes every component; see
-   https://krate.js.org/docs/guides/theming/ for the other variables. */
+   https://kratejs.com/docs/guides/theming/ for the other variables. */
 :root {
   --krate-primary: #4f46e5;
   --chart: #4f46e5;

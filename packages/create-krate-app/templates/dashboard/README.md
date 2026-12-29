@@ -1,6 +1,6 @@
 # __PROJECT_DISPLAY_NAME__
 
-A dashboard made with [Krate](https://krate.js.org).
+A dashboard made with [Krate](https://kratejs.com).
 
 ## Start
 
@@ -75,7 +75,7 @@ Then link to it from `src/pages/index.tsx`:
 </form>
 ```
 
-The [authentication guide](https://krate.js.org/docs/features/authentication/)
+The [authentication guide](https://kratejs.com/docs/features/authentication/)
 lists the other providers, passkeys and two-factor sign-in.
 
 ## Data
@@ -94,9 +94,9 @@ node dist/.krate/server/server.mjs
 
 Set the variables above in the environment of the server, with an `AUTH_SECRET` and
 a password of its own, and keep `data/` on a disk that survives a new release. The
-[deployment guide](https://krate.js.org/docs/guides/deployment/) has the other
+[deployment guide](https://kratejs.com/docs/guides/deployment/) has the other
 targets.
 
 ## Learn more
 
-[Docs](https://krate.js.org/docs/) · [Sign-in](https://krate.js.org/docs/features/authentication/) · [Troubleshooting](https://krate.js.org/docs/guides/troubleshooting/)
+[Docs](https://kratejs.com/docs/) · [Sign-in](https://kratejs.com/docs/features/authentication/) · [Troubleshooting](https://kratejs.com/docs/guides/troubleshooting/)

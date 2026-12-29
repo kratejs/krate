@@ -4,7 +4,7 @@
   "description": "Google Filament 3D for Krate: build physically based scenes with JSX, compiled ahead of time into direct engine calls.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org/docs/features/3d/",
+  "homepage": "https://kratejs.com/docs/features/3d/",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

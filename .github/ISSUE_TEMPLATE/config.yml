@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/kratejs/krate/blob/main/SECURITY.md
     about: Please do not open an issue. This page says how to report it privately.
   - name: Docs
-    url: https://krate.js.org/docs/
+    url: https://kratejs.com/docs/
     about: Guides, the config reference and every diagnostic code.

@@ -91,7 +91,7 @@ fn card() -> Spec {
                         el(
                             "div",
                             json!({"padding": "10 20", "borderRadius": 999, "border": "2px solid rgba(255,255,255,0.6)"}),
-                            vec![txt("krate.js.org")],
+                            vec![txt("kratejs.com")],
                         ),
                         el(
                             "div",

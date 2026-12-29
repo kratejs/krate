@@ -44,7 +44,7 @@ own, see [Markdown pages](/docs/guides/customizing-docs/#markdown-pages).
 
 ## Krate's own docs
 
-krate.js.org publishes `/llms.txt` and `/llms-full.txt` for the framework docs
+kratejs.com publishes `/llms.txt` and `/llms-full.txt` for the framework docs
 with this plugin. For agents that read files instead of fetching URLs, the
 optional `@krate/docs` package (`npm i -D @krate/docs`, same version as
 `@krate/core`) ships the same pages as Markdown under `node_modules/@krate/docs`,

@@ -1,6 +1,6 @@
 # __PROJECT_DISPLAY_NAME__
 
-A documentation site made with [Krate](https://krate.js.org).
+A documentation site made with [Krate](https://kratejs.com).
 
 ## Start
 
@@ -50,8 +50,8 @@ npx krate deploy --target vercel   # or netlify, cloudflare, gh-pages, docker, n
 ```
 
 Set your own address in `krate.config.ts` first. The
-[deployment guide](https://krate.js.org/docs/guides/deployment/) has the next steps for each host.
+[deployment guide](https://kratejs.com/docs/guides/deployment/) has the next steps for each host.
 
 ## Learn more
 
-[Docs](https://krate.js.org/docs/) · [Customizing the docs site](https://krate.js.org/docs/guides/customizing-docs/) · [Troubleshooting](https://krate.js.org/docs/guides/troubleshooting/)
+[Docs](https://kratejs.com/docs/) · [Customizing the docs site](https://kratejs.com/docs/guides/customizing-docs/) · [Troubleshooting](https://kratejs.com/docs/guides/troubleshooting/)

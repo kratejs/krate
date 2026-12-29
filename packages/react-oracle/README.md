@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> React oracle
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> React oracle
 
 The real React 19 and zod 4 that tests compare Krate with. Private, never published.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Version matrix](https://krate.js.org/docs/guides/version-matrix/)
+[Version matrix](https://kratejs.com/docs/guides/version-matrix/)
 
 ## What uses it
 

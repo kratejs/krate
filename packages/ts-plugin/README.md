@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/ts-plugin
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/ts-plugin
 
 Stops editors from marking `@server` and the other tier decorators as errors.
 
 [![npm](https://img.shields.io/npm/v/@krate/ts-plugin?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/ts-plugin) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[TypeScript setup](https://krate.js.org/docs/guides/typescript-setup/) · [Component tiers](https://krate.js.org/docs/core-concepts/component-tiers/)
+[TypeScript setup](https://kratejs.com/docs/guides/typescript-setup/) · [Component tiers](https://kratejs.com/docs/core-concepts/component-tiers/)
 
 ## Install
 
@@ -48,4 +48,4 @@ On the command line, use `krate typecheck` instead of `tsc`, which ignores edito
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

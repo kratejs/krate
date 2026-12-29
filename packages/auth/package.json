@@ -4,7 +4,7 @@
   "description": "Authentication for Krate: OAuth providers, credentials, magic links, Drizzle adapters, two-factor authentication, passkeys, signed tokens and optional post-quantum cryptography.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org",
+  "homepage": "https://kratejs.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

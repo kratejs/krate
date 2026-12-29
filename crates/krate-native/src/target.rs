@@ -69,7 +69,7 @@ pub fn check(project: &Project<'_>) -> Vec<Diagnostic> {
     let native = config.native.as_ref();
     if native.is_some_and(|n| !n.plugins.is_empty()) {
         let message = "native.plugins is set, but native plugins are Go packages that were linked into the shell, and this version compiles its shells ahead";
-        let hint = "move the Go code of the plugin into host code of the app (src/lib/*.go) and remove native.plugins; see https://krate.js.org/docs/native/plugins/";
+        let hint = "move the Go code of the plugin into host code of the app (src/lib/*.go) and remove native.plugins; see https://kratejs.com/docs/native/plugins/";
         out.push(project.in_config(PLUGINS, message, hint));
     }
     for name in [

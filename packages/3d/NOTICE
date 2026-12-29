@@ -2,7 +2,7 @@
 Copyright 2026 The Krate Authors
 
 This package is part of Krate (https://github.com/kratejs/krate,
-https://krate.js.org), licensed under the Apache License, Version 2.0.
+https://kratejs.com), licensed under the Apache License, Version 2.0.
 
 This package renders with Filament (https://github.com/google/filament),
 Copyright Google LLC, licensed under the Apache License 2.0. Filament is not

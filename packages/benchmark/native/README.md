@@ -28,7 +28,7 @@ is read with `packages/native/cmd/krate-memtree`.
 
 Results go to `results/native-bench-<os>-<arch>.{json,md}` (gitignored).
 Method, caveats and numbers are in the
-[Native benchmarks](https://krate.js.org/docs/native/benchmarks/) docs page.
+[Native benchmarks](https://kratejs.com/docs/native/benchmarks/) docs page.
 CI does not run it.
 
 The three apps are standalone, not pnpm workspace packages: `krate/` links

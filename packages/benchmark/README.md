@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> Benchmarks
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> Benchmarks
 
 Build time, page size and server speed of Krate and other frameworks. Private, never published.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Results](https://krate.js.org/docs/guides/benchmarks/) · [Page load of migrated apps](https://krate.js.org/docs/guides/migration-page-load/)
+[Results](https://kratejs.com/docs/guides/benchmarks/) · [Page load of migrated apps](https://kratejs.com/docs/guides/migration-page-load/)
 
 ## Quick start
 
@@ -231,5 +231,5 @@ What the numbers are, and are not:
 - Both servers run on the machine that runs the browser. A CDN in front of
   either would shorten the trip for static pages.
 
-The run the docs site shows on [Why use Krate?](https://krate.js.org/why/) is
+The run the docs site shows on [Why use Krate?](https://kratejs.com/why/) is
 published in `packages/web/src/data/migration-pageload.json`.

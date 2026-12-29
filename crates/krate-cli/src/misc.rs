@@ -10,7 +10,7 @@ use crate::cli::{
 };
 use crate::{pkgmgr, proc, upgrade, versions};
 
-const DIAGNOSTICS_DOCS: &str = "https://krate.js.org/docs/reference/diagnostics/";
+const DIAGNOSTICS_DOCS: &str = "https://kratejs.com/docs/reference/diagnostics/";
 
 /// "kr7110", "KR-7110" or "7110" as "KR7110".
 fn normalize_code(arg: &str) -> Option<String> {

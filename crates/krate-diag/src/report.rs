@@ -11,7 +11,7 @@
 //!       13 |    return <h1>{plan.name}</h1>;
 //!
 //!     hint  Hooks of React packages run inside islands only.
-//!     docs  https://krate.js.org/docs/reference/diagnostics/#kr8013
+//!     docs  https://kratejs.com/docs/reference/diagnostics/#kr8013
 //! ```
 //!
 //! The text is coloured; [`crate::console`] removes that where it has to.
@@ -26,7 +26,7 @@ use crate::text::{char_width, cut, width, wrap};
 use crate::{Diagnostic, Severity, lookup};
 
 /// Where the codes are explained, before the anchor.
-pub const DOCS: &str = "https://krate.js.org/docs/reference/diagnostics/";
+pub const DOCS: &str = "https://kratejs.com/docs/reference/diagnostics/";
 
 const RED: &str = "\x1b[31m";
 const BOLD_RED: &str = "\x1b[1;31m";
@@ -402,7 +402,7 @@ mod tests {
 
     hint  Hooks of React packages run inside islands only. Move this
           into a component and render it as a tag.
-    docs  https://krate.js.org/docs/reference/diagnostics/#kr8013
+    docs  https://kratejs.com/docs/reference/diagnostics/#kr8013
 
 "
             )

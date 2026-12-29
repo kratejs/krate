@@ -263,7 +263,7 @@ const block = `${START}
   <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: ${cold.map((r) => `${r.name} ${ms(r.medianMs)}`).join(", ")}">
 </picture>
 
-Measured ${date} on ${m.os} ${m.arch} with ${m.cpus} CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
+Measured ${date} on ${m.os} ${m.arch} with ${m.cpus} CPUs. [Method and full tables](https://kratejs.com/docs/guides/benchmarks/)
 
 <details>
 <summary><b>The numbers, and server speed</b></summary>

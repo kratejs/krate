@@ -120,7 +120,7 @@ export function renderNotes({ release, version, tag, body, previous, packages, s
   if (commits.length > 0) {
     out.push(folded(`${commits.length} commit${commits.length === 1 ? '' : 's'}`, commits.map((c) => `- ${c.subject} ([${c.sha.slice(0, 7)}](${repository}/commit/${c.sha}))`)));
   }
-  const links = [`[Upgrading](https://krate.js.org/docs/guides/upgrading/)`];
+  const links = [`[Upgrading](https://kratejs.com/docs/guides/upgrading/)`];
   if (previous) links.unshift(`[Full diff](${repository}/compare/${previous}...v${release})`);
   out.push(links.join(' · '));
   return `${out.join('\n\n')}\n`;

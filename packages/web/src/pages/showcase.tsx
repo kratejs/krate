@@ -11,7 +11,7 @@ const PROJECTS = [
   },
   {
     name: "Krate docs",
-    url: "https://krate.js.org/docs/",
+    url: "https://kratejs.com/docs/",
     detail: "This documentation site - built with Krate itself (docs plugin, Pagefind search, versioned pages).",
   },
   {

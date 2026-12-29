@@ -1,4 +1,4 @@
-// Progressive enhancements for krate.js.org. All links and articles work without JS.
+// Progressive enhancements for kratejs.com. All links and articles work without JS.
 (() => {
   if (window.krateDocsReader) return;
   window.krateDocsReader = true;

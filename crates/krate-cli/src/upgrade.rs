@@ -253,7 +253,7 @@ pub fn execute(w: &mut dyn Write, o: &Upgrade) -> Result<(), String> {
         }
     }
     say(
-        "  Done. Read https://krate.js.org/docs/guides/upgrading/ for changes between versions."
+        "  Done. Read https://kratejs.com/docs/guides/upgrading/ for changes between versions."
             .into(),
     )
 }

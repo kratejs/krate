@@ -13,7 +13,7 @@ use super::types::{FileKind, ManualItem, PlannedFile, Report};
 use super::util::{fp, go_re, is_ident_byte, join, quote_meta, re};
 use super::{is_module_source, skip_dir};
 
-pub(crate) const AUTH_DOCS: &str = "https://krate.js.org/docs/features/authentication/";
+pub(crate) const AUTH_DOCS: &str = "https://kratejs.com/docs/features/authentication/";
 
 re!(NEXT_AUTH_SPECIFIER, r#"["']next-auth(?:/[^"']*)?["']"#);
 re!(

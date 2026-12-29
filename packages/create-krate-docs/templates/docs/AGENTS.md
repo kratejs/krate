@@ -84,7 +84,7 @@ order: 1
   `@types/react` plus `import "@krate/runtime/react-types";` in an ambient
   `.d.ts` if you run `tsc` on `"react"` imports). Native `@krate/runtime`
   signals (`createSignal`) and `class=` also work. See
-  https://krate.js.org/docs/guides/compatibility/ for supported APIs and KR
+  https://kratejs.com/docs/guides/compatibility/ for supported APIs and KR
   diagnostics.
 
 ## Gotchas
@@ -97,11 +97,11 @@ order: 1
 
 ## Docs
 
-- Krate docs: https://krate.js.org/docs/
-- Customizing the docs site: https://krate.js.org/docs/guides/customizing-docs/
+- Krate docs: https://kratejs.com/docs/
+- Customizing the docs site: https://kratejs.com/docs/guides/customizing-docs/
 
 ## Krate docs
 
 - With the Krate MCP server, use `search_docs`.
 - Without it, read the docs on disk if `node_modules/@krate/docs` exists. Start at `node_modules/@krate/docs/INDEX.md`.
-- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://krate.js.org/llms.txt.
+- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://kratejs.com/llms.txt.

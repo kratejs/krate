@@ -26,11 +26,11 @@ export default defineConfig({
 
   // Canonical site metadata (supersedes `seo`).
   site: {
-    url: "https://krate.js.org",
+    url: "https://kratejs.com",
     name: "Krate",
     icon: "/logo.svg",
     description: "Write React and Next.js. Ship no React. A Rust-based, static-first web framework with SSR, ISR, streaming and PPR per route.",
-    image: "https://krate.js.org/og.png",
+    image: "https://kratejs.com/og.png",
     titleTemplate: "%s | Krate",
     twitter: "kratejs",
     themeColor: "#0a0a0a",
@@ -79,12 +79,12 @@ export default defineConfig({
   },
 
   plugins: [
-    sitemap({ baseUrl: "https://krate.js.org", changeFreq: "daily", priority: "0.8" }),
+    sitemap({ baseUrl: "https://kratejs.com", changeFreq: "daily", priority: "0.8" }),
     { name: "robots", options: { allow: "/" } },
     {
       name: "feed",
       options: {
-        baseUrl: "https://krate.js.org",
+        baseUrl: "https://kratejs.com",
         title: "Krate Docs",
         description: "Guides and reference for the Krate Rust-based web framework.",
       },
@@ -92,7 +92,7 @@ export default defineConfig({
     {
       name: "llms",
       options: {
-        baseUrl: "https://krate.js.org",
+        baseUrl: "https://kratejs.com",
         contentDir: "src/content/docs",
         title: "Krate",
         description: "Krate is a Rust-based web framework: write React or Krate TSX and ship static HTML with a small hydration runtime, plus SSR, ISR and streaming per route. These are the framework docs.",

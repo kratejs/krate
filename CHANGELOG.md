@@ -3,7 +3,7 @@
 Krate uses [GitHub Releases](https://github.com/kratejs/krate/releases) for the
 detailed changelog. This file records the release train at a glance: each release
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
-from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
+from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to-05).
 
 ## Unreleased
 
@@ -41,7 +41,7 @@ A security fix for pages cached with `revalidate`, API routes on scriptc, and fi
   TypeScript routes that [scriptc](https://scriptc.dev) accepts into one native server. The others run on Node, with a
   warning that says why. The 0.7 alphas read the setting and ran every route on Node.
 - **Docs for 0.7.** The docs describe the Rust compiler, with a guide for
-  [upgrading from 0.6](https://krate.js.org/docs/guides/upgrading/#from-06-to-07). Every README is new.
+  [upgrading from 0.6](https://kratejs.com/docs/guides/upgrading/#from-06-to-07). Every README is new.
 
 ### Changed
 
@@ -63,7 +63,7 @@ A security fix for pages cached with `revalidate`, API routes on scriptc, and fi
 - **First paint.** Large pages paint sooner: only the first six modules are preloaded in the head, so they no longer hold
   back the stylesheets. Over HTTP/2 the first modules are not downloaded twice.
 - **Fonts.** Pages preload their web fonts again, and an `@font-face` without a `font-display` gets `swap`. The 0.7 alphas
-  ignored the [`fonts` config](https://krate.js.org/docs/reference/config/#fonts). A font your own `<Head>` preloads gets
+  ignored the [`fonts` config](https://kratejs.com/docs/reference/config/#fonts). A font your own `<Head>` preloads gets
   no second link, and `preloadLimit` counts the fonts of a page, not of each stylesheet.
 - **Error pages.** Each route group can have its own `error.tsx`, `404.tsx` or other status page.
 - **Hydration.** `useSyncExternalStore` uses its server snapshot on the server and for the first render, as React does.
@@ -83,7 +83,7 @@ prerelease: install it with `npm install @krate/core@alpha`.
   machine then needs no Node, Bun or Deno. `Intl` has the data of common locales. Packages are bundled, and what
   needs Node is a build error with its place; `export const runtime = "nodejs"` in a file leaves it to Node, which
   starts only then. Node stays the default. See
-  [API routes](https://krate.js.org/docs/features/api-routes/#running-routes-inside-the-server-opon).
+  [API routes](https://kratejs.com/docs/features/api-routes/#running-routes-inside-the-server-opon).
 
 ### Changed
 
@@ -135,7 +135,7 @@ types of Go and Rust host code.
 
 - Krate Native: host code in Rust. The UI imports functions, streams and signals of a `.rs` file, with types for
   the editor, crates from the project's `Cargo.toml` and the native API as `krate::sdk`
-  ([Rust host code](https://krate.js.org/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
+  ([Rust host code](https://kratejs.com/docs/native/rust-host/)). `krate native init --rust` makes a starter app.
 - `@krate/tsconfig` and `@krate/eslint-plugin`: shared TypeScript settings, and rules for common signal mistakes.
 - `create-krate-app --ci` adds a GitHub Actions workflow. Both scaffolders check the Node version first.
 - Components: `EmptyState` and `CopyButton`.
@@ -234,7 +234,7 @@ on a page stay at their first value.
 - `@krate/docs`, a separate optional package that ships the framework docs as Markdown (the same pages the
   compiler embeds) with an `INDEX.md` and an `llms.txt`, so coding agents without the MCP server can read
   current docs from `node_modules/@krate/docs`. No scaffold depends on it; the scaffolded `AGENTS.md` files
-  point at it. It is generated at release time and joins the release list. krate.js.org now publishes
+  point at it. It is generated at release time and joins the release list. kratejs.com now publishes
   `/llms.txt` and `/llms-full.txt` for the docs.
 - `krate mcp install --client` takes a name, a comma list or `all`, and supports Gemini CLI
   (`.gemini/settings.json`), opencode (`opencode.json`), OpenAI Codex CLI (`.codex/config.toml`) and Windsurf
@@ -281,38 +281,38 @@ switch to SSR, ISR, streaming SSR or partial prerendering (PPR).
 
 - **Next.js migration.** `krate migrate nextjs` maps App Router routing, server components, client
   boundaries, caching and revalidation, `next.config`, fonts and next-auth to Krate (since 0.5.0-alpha.4;
-  [guide](https://krate.js.org/docs/guides/migrating-from-nextjs/)).
+  [guide](https://kratejs.com/docs/guides/migrating-from-nextjs/)).
 - **React libraries work.** Compiled React packages run as Preact islands, with React SSR, hooks of npm
   React libraries, CSS-in-JS and Radix/shadcn primitives; a browser differential suite runs against React 19
-  ([compatibility](https://krate.js.org/docs/guides/react-compatibility/)).
+  ([compatibility](https://kratejs.com/docs/guides/react-compatibility/)).
 - **Server features.** Server actions with React 19 action hooks, async pages and layouts, ISR and
   `revalidatePath`/`revalidateTag`, per-route SSR and streaming, middleware, `after()`, and shared caches such
-  as Redis ([server actions](https://krate.js.org/docs/guides/server-actions/),
-  [caching](https://krate.js.org/docs/guides/caching-and-revalidation/)).
+  as Redis ([server actions](https://kratejs.com/docs/guides/server-actions/),
+  [caching](https://kratejs.com/docs/guides/caching-and-revalidation/)).
 - **Smaller client JavaScript.** Production builds ship only the runtime features a site references and no
   runtime chunk on static-only pages. The SPA router is its own chunk that loads once the page has settled,
   so the runtime a counter page loads before hydrating went from 21 KB to 12 KB gzipped (about 22 KB in all
   once the router arrives).
 - **Stricter, clearer builds.** Stable `KRxxxx` diagnostic codes, `krate explain <code>`, and errors with a
   file and a fix for output that used to ship broken
-  ([diagnostics](https://krate.js.org/docs/reference/diagnostics/)).
+  ([diagnostics](https://kratejs.com/docs/reference/diagnostics/)).
 - **Tailwind v4 output.** oklch palette, v4 scale names, Preflight on by default and layered CSS.
 - **New packages.** `@krate/auth` (NextAuth-style, from the `auth` config key),
   `@krate/motion` (Framer Motion API,
-  [docs](https://krate.js.org/docs/features/motion/)), `@krate/scroll` (Lenis API,
-  [docs](https://krate.js.org/docs/features/smooth-scroll/)) and `@krate/three` with drei.
+  [docs](https://kratejs.com/docs/features/motion/)), `@krate/scroll` (Lenis API,
+  [docs](https://kratejs.com/docs/features/smooth-scroll/)) and `@krate/three` with drei.
 - **Deploy targets.** `krate deploy` adds a portable server handler for Node, Vercel, Netlify and
   Cloudflare, a multi-stage Docker target, and `krate build` prints a per-route gzip size table
-  ([deployment](https://krate.js.org/docs/guides/deployment/)).
+  ([deployment](https://kratejs.com/docs/guides/deployment/)).
 - **Tooling for agents and editors.** `krate mcp` with a core profile of 50 tools and
-  `krate mcp install` for project configs ([MCP](https://krate.js.org/docs/features/mcp/)), `krate typecheck`,
+  `krate mcp install` for project configs ([MCP](https://kratejs.com/docs/features/mcp/)), `krate typecheck`,
   `krate fix`, `krate upgrade`, `krate doctor --fix` and `@krate/ts-plugin`.
 - **Krate Native (experimental).** `krate native` builds desktop apps from the same pages, with host code in
-  Go or TypeScript, an SDK, and packaging and signing ([docs](https://krate.js.org/docs/native/)). It is
+  Go or TypeScript, an SDK, and packaging and signing ([docs](https://kratejs.com/docs/native/)). It is
   experimental and its API can change.
 
 Upgrading from 0.4: see the Breaking list below and
-[From 0.4 to 0.5](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
+[From 0.4 to 0.5](https://kratejs.com/docs/guides/upgrading/#from-04-to-05).
 
 ### Compiler
 
@@ -550,7 +550,7 @@ Upgrading from 0.4: see the Breaking list below and
   working), a PNG capture of a view, downloads the page starts (`@krate/app/downloads`: a save
   dialog or a configured folder, progress, completion and cancel events) and cookies and site data
   (`@krate/app/cookies`). New permissions `page`, `downloads` and `cookies`; see [Web
-  contents](https://krate.js.org/docs/native/webcontents/). WebKit keeps no cookies for the app's
+  contents](https://kratejs.com/docs/native/webcontents/). WebKit keeps no cookies for the app's
   custom scheme, so the cookie calls take an http(s) URL on Linux and macOS.
 - Electron's advanced process features, where the system webviews allow them (docs native/processes):
   worker processes (`native.workers`, `@krate/app/worker`, Go `sdk/worker`: a TypeScript module on Node, Bun

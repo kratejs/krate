@@ -23,7 +23,7 @@ The root entry point also exports the primitives by name. Krate compiles
 these TSX sources directly. Some controls use structural CSS for visibility,
 positioning and scrolling. No colour tokens or theme are imported.
 
-See the [component reference](https://krate.js.org/docs/reference/component-library/)
+See the [component reference](https://kratejs.com/docs/reference/component-library/)
 for the controls and utility APIs.
 
 ## Checking behaviour and payload

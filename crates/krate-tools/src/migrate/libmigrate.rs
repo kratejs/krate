@@ -366,7 +366,7 @@ pub(crate) fn migrate_react_konva(rep: &mut Report, root: &str) {
             "react-konva",
             KRATE_KONVA,
             "react-konva stays (a real-React island that ships React and react-dom)",
-            "replace that API (konva's own classes work through refs in @krate/konva), then re-run the migration to move the canvas modules to @krate/konva; see https://krate.js.org/docs/features/konva/",
+            "replace that API (konva's own classes work through refs in @krate/konva), then re-run the migration to move the canvas modules to @krate/konva; see https://kratejs.com/docs/features/konva/",
         );
         return;
     }
@@ -504,7 +504,7 @@ pub(crate) fn migrate_framer_motion(rep: &mut Report, root: &str) {
             "framer-motion",
             KRATE_MOTION,
             "framer-motion stays (its components run as islands with motion's React code)",
-            "replace that API, then re-run the migration to move the animated modules to @krate/motion; see https://krate.js.org/docs/features/motion/",
+            "replace that API, then re-run the migration to move the animated modules to @krate/motion; see https://kratejs.com/docs/features/motion/",
         );
         return;
     }
@@ -699,7 +699,7 @@ pub(crate) fn migrate_lenis(rep: &mut Report, root: &str) {
             items.push(ManualItem::new(
                 &label,
                 format!("lenis: this module {b}"),
-                "use the @krate/scroll API; see https://krate.js.org/docs/features/smooth-scroll/",
+                "use the @krate/scroll API; see https://kratejs.com/docs/features/smooth-scroll/",
             ));
         }
         if !changed {
@@ -868,7 +868,7 @@ pub(crate) fn migrate_react_three(rep: &mut Report, root: &str) {
                 rep.manual.push(ManualItem {
                     source: label.clone(),
                     reason: format!("@react-three/fiber stays (a real-React island that ships React and react-dom): this module {bl}"),
-                    hint: "replace that API (three.js classes work with extend() in @krate/three), then re-run the migration to move the 3D modules to @krate/three; see https://krate.js.org/docs/features/three/".into(),
+                    hint: "replace that API (three.js classes work with extend() in @krate/three), then re-run the migration to move the 3D modules to @krate/three; see https://kratejs.com/docs/features/three/".into(),
                     severity: Severity::Advisory,
                 });
             }
