@@ -28,6 +28,7 @@ export default defineConfig({
   site: {
     url: "https://krate.js.org",
     name: "Krate",
+    icon: "/logo.svg",
     description: "Write React and Next.js. Ship no React. A Go-native, static-first web framework with SSR, ISR, streaming and PPR per route.",
     image: "https://krate.js.org/og.png",
     titleTemplate: "%s | Krate",
