@@ -1,4 +1,3 @@
-import { resetContexts } from './context.js';
 import {
   resolvePersist,
   readDurableState,
@@ -8,6 +7,13 @@ import {
   type PersistSpec,
   type ResolvedPersist,
 } from './storage.js';
+
+let contextResetHook: (() => void) | null = null;
+
+/** Registers the context reset callback (internal, called lazily by context.ts). */
+export function krateSetContextReset(fn: () => void): void {
+  contextResetHook = fn;
+}
 
 /** Options accepted by createSignal. */
 export interface SignalOptions<T> {
@@ -31,8 +37,21 @@ export interface SignalOptions<T> {
 export const krateHookState: { readonly react: true } = { react: true };
 
 // A null entry is an untracked scope (see untrack): reads inside it subscribe
-// nothing.
+// nothing. currentObserver mirrors the top frame when it is an active
+// (non-disposed) observer so signal reads need only a single null check.
 const context: Array<EffectState | null> = [];
+let currentObserver: EffectState | null = null;
+
+function pushContext(e: EffectState | null): void {
+  context.push(e);
+  currentObserver = e !== null && !e.disposed ? e : null;
+}
+
+function popContext(): void {
+  context.pop();
+  const top = context.length > 0 ? context[context.length - 1] : null;
+  currentObserver = top !== null && !top.disposed ? top : null;
+}
 // Each queued mount callback remembers the owner (effect or root) that was
 // current when it was registered, so an onCleanup inside the callback belongs
 // to that owner instead of the page root, and the error-boundary owner its
@@ -83,7 +102,7 @@ export function setOwnerHooks(hooks: OwnerHooks | null): void {
 
 // Callbacks that run once the effect queue has fully drained (see afterFlush).
 const afterQueue: Array<() => void> = [];
-const allEffects = new Set<EffectState>();
+const allEffects = /* @__PURE__ */ new Set<EffectState>();
 // Top-level onCleanup registrations (called outside an effect body) are scoped
 // to the page/root and run when disposeAll() executes on route change. This
 // gives component-level cleanup semantics: a component's top-level onCleanup
@@ -97,9 +116,9 @@ const rootCleanups: Array<{ fn: () => void; scope: string | null }> = [];
 // except the kept scopes (krateDisposeExcept) and the new page's hydration
 // script skips the kept layouts' code (krateEnterScope returns false).
 let routeScope: string | null = null;
-let keptScopes = new Set<string>();
+let keptScopes = /* @__PURE__ */ new Set<string>();
 // Scope of each owner key used by ownerEffects/ownerCleanups.
-const ownerScopes = new Map<unknown, string | null>();
+const ownerScopes = /* @__PURE__ */ new Map<unknown, string | null>();
 
 /**
  * Enters the route scope `id` for the hydration code that follows. Returns
@@ -166,16 +185,22 @@ interface EffectState {
   host: EffectState | null;
   /** The clock when settleSources last looked at the sources. */
   checked: number;
-  cleanups: Array<() => void>;
+  cleanups: Array<() => void> | null;
   disposed: boolean;
-  /** Subscriber Sets this effect is registered in, so dispose() can remove it. */
-  sources: Set<Subs>;
+  /** First tracked source (avoids Set allocation for single-source effects). */
+  s1: Subs | null;
+  /** Overflow subscriber Sets when an effect tracks 2+ distinct sources. */
+  sources: Set<Subs> | null;
   /** True while this effect's fn is executing (guards re-entrant writes). */
   running: boolean;
   /** Set when a write dirtied this effect while it was already running. */
   rerun: boolean;
   /** Set while the effect waits to run, or a memo's value is out of date. */
   queued: boolean;
+  /** True for a createMemo node (single-node memo without a separate checker). */
+  memo?: boolean;
+  /** Set while a memo node is in the pending queue. */
+  inQueue?: boolean;
   /** Component owner current when the effect was created (see krateOwnerScope). */
   owner: unknown;
   /** Error-boundary owner current when the effect was created (see OwnerHooks), or null. */
@@ -228,7 +253,7 @@ function newEffectState(fn: () => void): EffectState {
   const scope = krateCurrentScope();
   // Code that runs later under a component owner belongs where it was placed.
   const at = host || ((currentOwner as { host?: EffectState } | null)?.host ?? null);
-  const effect: EffectState = { fn, host: at, checked: -1, cleanups: [], disposed: false, sources: new Set(), running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
+  const effect: EffectState = { fn, host: at, checked: -1, cleanups: null, disposed: false, s1: null, sources: null, running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
   if (currentOwner !== null) {
     krateTagOwner(currentOwner, scope);
     let set = ownerEffects.get(currentOwner);
@@ -240,8 +265,8 @@ function newEffectState(fn: () => void): EffectState {
 
 // Effects and top-level cleanups created while an owner was current, so the
 // owner can be unmounted on its own (a component removed by a conditional).
-const ownerEffects = new Map<unknown, Set<EffectState>>();
-const ownerCleanups = new Map<unknown, Array<() => void>>();
+const ownerEffects = /* @__PURE__ */ new Map<unknown, Set<EffectState>>();
+const ownerCleanups = /* @__PURE__ */ new Map<unknown, Array<() => void>>();
 
 /**
  * Disposes every effect created under `owner` and runs its top-level
@@ -285,8 +310,8 @@ interface ReactCell {
   commit(e: number): void;
   prune(min: number): boolean;
 }
-const changedCells = new Set<ReactCell>();
-const historyCells = new Set<ReactCell>();
+const changedCells = /* @__PURE__ */ new Set<ReactCell>();
+const historyCells = /* @__PURE__ */ new Set<ReactCell>();
 
 /**
  * Runs fn as render work: React state reads see the latest values rather than
@@ -340,7 +365,7 @@ export function kratePruneSnapshots(min: number): void {
 // effects at the end of its commit, like React's SyncLane. A React state
 // write anywhere else (timeouts, promises) flushes in a later task, after
 // the microtasks that code queued, like React's DefaultLane.
-const DISCRETE = new Set(
+const DISCRETE = /* @__PURE__ */ new Set(
   ('auxclick beforeinput blur cancel change click close compositionend compositionstart compositionupdate ' +
     'contextmenu copy cut dblclick dragend dragstart drop focusin focusout input invalid keydown keypress keyup ' +
     'mousedown mouseup paste pause play pointercancel pointerdown pointerup ratechange reset resize seeked ' +
@@ -477,11 +502,11 @@ export function kratePendingFlush(): boolean {
  * Runs fn without subscribing the surrounding effect to the signals it reads.
  */
 export function untrack<T>(fn: () => T): T {
-  context.push(null);
+  pushContext(null);
   try {
     return fn();
   } finally {
-    context.pop();
+    popContext();
   }
 }
 
@@ -518,7 +543,8 @@ export function sameValue(a: unknown, b: unknown): boolean {
  * cannot strand the listeners and timers registered after it; the first error
  * is rethrown once all have run, the others are logged.
  */
-function runCleanups(list: Array<() => void>): void {
+function runCleanups(list: Array<() => void> | null): void {
+  if (!list || list.length === 0) return;
   let failed = false;
   let first: unknown;
   for (const cleanup of list.splice(0)) {
@@ -538,14 +564,21 @@ function runCleanups(list: Array<() => void>): void {
 
 /** Takes the effect out of the subscribers of everything it read. */
 function unsubscribe(effect: EffectState): void {
-  for (const set of effect.sources) set.delete(effect);
-  effect.sources.clear();
+  if (effect.sources !== null) {
+    for (const set of effect.sources) set.delete(effect);
+    effect.sources.clear();
+    effect.sources = null;
+  } else if (effect.s1 !== null) {
+    effect.s1.delete(effect);
+  }
+  effect.s1 = null;
 }
 
 function disposeEffect(effect: EffectState): void {
   if (!effect.disposed) {
     effect.disposed = true;
     effect.queued = false;
+    effect.inQueue = false;
     if (effect.owner !== null) ownerEffects.get(effect.owner)?.delete(effect);
     // A long-lived signal must not retain a disposed effect and its closures.
     unsubscribe(effect);
@@ -640,7 +673,7 @@ function disposeMatching(gone: (scope: string | null) => boolean, pageTeardown: 
     }
   }
   routeScope = null;
-  resetContexts();
+  if (contextResetHook) contextResetHook();
 }
 
 export function disposeAll(): void {
@@ -693,7 +726,7 @@ export function disposeAll(): void {
   syncLane = false;
   // Reset every context stack to its default so provider values from the page
   // being torn down cannot leak into the next SPA navigation.
-  resetContexts();
+  if (contextResetHook) contextResetHook();
 }
 
 /** ARIA role presets and raw overrides accepted by every CSS primitive. */
@@ -799,22 +832,20 @@ export type CSSFlagsScope<K extends string> = [
   is: (flag: K) => boolean;
 };
 
+function cssScopeAttrs(target: Record<string, unknown>): void {
+  target.trigger = (value?: unknown) => ({ 'data-krate-scope': 'trigger', value });
+  target.panel = (value?: unknown) => ({ 'data-krate-scope': 'panel', value });
+  target.close = () => ({ 'data-krate-scope': 'close' });
+}
+
 export function createCSSFlags<K extends string>(
   flags: readonly K[],
   _options?: CSSARIAOptions & { vars?: Record<string, Partial<Record<K, string>>> },
 ): CSSFlagsScope<K> {
   const getters = {} as Record<K, () => boolean>;
-  for (const flag of flags) {
-    const [get] = createSignal(false);
-    getters[flag] = get;
-  }
-  // No-op: the compiler compiles flags to checkboxes, so this body is only a
-  // type-checking/server-evaluation shim.
-  const set = (_flag: K, _value: boolean): void => {};
-  const scope = [getters, set] as CSSFlagsScope<K>;
-  scope.trigger = (flag: K) => ({ 'data-krate-scope': 'trigger', value: flag });
-  scope.panel = (flag: K) => ({ 'data-krate-scope': 'panel', value: flag });
-  scope.close = () => ({ 'data-krate-scope': 'close' });
+  for (const flag of flags) getters[flag] = createSignal(false)[0];
+  const scope = [getters, () => {}] as unknown as CSSFlagsScope<K>;
+  cssScopeAttrs(scope as unknown as Record<string, unknown>);
   scope.is = (flag: K) => getters[flag]?.() ?? false;
   return scope;
 }
@@ -878,9 +909,7 @@ export type CSSScope<T> = [() => T, (next: T) => void] & {
 
 function withScopeHelpers<T>(result: [() => T, (next: T) => void]): CSSScope<T> {
   const scope = result as CSSScope<T>;
-  scope.trigger = (value?: T) => ({ 'data-krate-scope': 'trigger', value });
-  scope.panel = (value?: T) => ({ 'data-krate-scope': 'panel', value });
-  scope.close = () => ({ 'data-krate-scope': 'close' });
+  cssScopeAttrs(scope as unknown as Record<string, unknown>);
   scope.current = () => result[0]();
   scope.is = (value: T) => result[0]() === value;
   scope.on = () => Boolean(result[0]());
@@ -906,17 +935,9 @@ export function createCSSStack<K extends string>(
   _options?: CSSARIAOptions,
 ): [CSSStackHandle<K>, CSSStackActions<K>] {
   const top = (): K => _nodes[0];
-  return [
-    {
-      top,
-      peek: top,
-      trigger: (node: K) => ({ 'data-krate-scope': 'trigger', value: node }),
-      panel: (node: K) => ({ 'data-krate-scope': 'panel', value: node }),
-      close: () => ({ 'data-krate-scope': 'close' }),
-      current: top,
-    },
-    { push: (_node: K): void => {}, pop: (): void => {}, clear: (): void => {} },
-  ];
+  const handle = { top, peek: top, current: top } as CSSStackHandle<K>;
+  cssScopeAttrs(handle as unknown as Record<string, unknown>);
+  return [handle, { push: () => {}, pop: () => {}, clear: () => {} }];
 }
 
 /**
@@ -938,12 +959,32 @@ export function createSignal<T>(
   initial: T,
   options?: SignalOptions<T>,
 ): [() => T, (next: T | ((prev: T) => T)) => void] {
+  // Fast path for plain signals (no persist, no react snapshot history):
+  // minimal closure footprint and lazy subscriber Set allocation.
+  if (!options || (!options.persist && !options.react)) {
+    let value = initial;
+    let subs: Subs | null = null;
+    const read = (): T => {
+      if (currentObserver !== null) track(subs || (subs = new Set()));
+      return value;
+    };
+    const write = (next: T | ((prev: T) => T)): void => {
+      const resolved = typeof next === 'function' ? (next as (prev: T) => T)(value) : next;
+      if (!Object.is(resolved, value)) {
+        value = resolved;
+        if (subs !== null && subs.size > 0) notifySubs(subs, false);
+      }
+    };
+    signalGetters.add(read);
+    return [read, write];
+  }
+
   let value = initial;
 
   // Resolve persistence up front. The server-chosen durable state wins over
   // browser storage so hydration matches the server-rendered value.
   let persist: ResolvedPersist<T> | null = null;
-  if (options?.persist) {
+  if (options.persist) {
     persist = resolvePersist(options.persist);
     const durable = readDurableState<T>(persist.key, persist.deserialize);
     if (durable.found) {
@@ -956,10 +997,10 @@ export function createSignal<T>(
     }
   }
 
-  const subs: Subs = new Set();
+  let subs: Subs | null = null;
 
   // React state: the committed value and its per-commit history.
-  const react = !!options?.react;
+  const react = !!options.react;
   let committed = value;
   let history: Array<[number, T]> | null = null;
   const cell: ReactCell | null = react
@@ -982,24 +1023,21 @@ export function createSignal<T>(
         },
       }
     : null;
-  const valueAt = (at: number): T => {
-    if (!history) return committed;
-    for (let i = history.length - 1; i >= 0; i--) {
-      if (history[i][0] <= at) return history[i][1];
-    }
-    return history[0][1];
-  };
 
   const read = (): T => {
-    track(subs);
+    if (currentObserver !== null) track(subs || (subs = new Set()));
     if (react) {
-      if (snapshotEpoch !== null) return valueAt(snapshotEpoch);
+      if (snapshotEpoch !== null) {
+        if (!history) return committed;
+        for (let i = history.length - 1; i >= 0; i--) {
+          if (history[i][0] <= snapshotEpoch) return history[i][1];
+        }
+        return history[0][1];
+      }
       if (renderDepth === 0) return committed;
     }
     return value;
   };
-
-  const notify = (reactWrite = false): void => notifySubs(subs, reactWrite);
 
   const write = (next: T | ((prev: T) => T)): void => {
     const resolved = typeof next === 'function' ? (next as (prev: T) => T)(value) : next;
@@ -1011,7 +1049,8 @@ export function createSignal<T>(
         writePersisted(persist, value);
       }
       if (cell) changedCells.add(cell);
-      notify(react);
+      if (subs !== null && subs.size > 0) notifySubs(subs, react);
+      else if (react) scheduleFlush(true);
     }
   };
 
@@ -1019,19 +1058,19 @@ export function createSignal<T>(
   // signal's value (without re-persisting). Unsubscribed on page teardown.
   if (persist && persist.sync) {
     const p = persist;
-    const unsubscribe = subscribePersist<T>(p, (raw) => {
+    const unsubscribePersist = subscribePersist<T>(p, (raw) => {
       if (raw === null) return;
       try {
         const incoming = p.deserialize(raw);
         if (!Object.is(incoming, value)) {
           value = incoming;
-          notify();
+          if (subs !== null && subs.size > 0) notifySubs(subs, false);
         }
       } catch {
         // Ignore malformed external updates.
       }
     });
-    onCleanup(unsubscribe);
+    onCleanup(unsubscribePersist);
   }
 
   signalGetters.add(read);
@@ -1040,10 +1079,20 @@ export function createSignal<T>(
 
 /** Subscribes the running effect to a source. */
 function track(subs: Subs): void {
-  const current = context[context.length - 1];
-  if (current && !current.disposed) {
+  const current = currentObserver;
+  if (current !== null) {
     subs.add(current);
-    current.sources.add(subs);
+    if (current.s1 === null) {
+      current.s1 = subs;
+    } else if (current.s1 !== subs) {
+      let set = current.sources;
+      if (!set) {
+        set = new Set();
+        set.add(current.s1);
+        current.sources = set;
+      }
+      set.add(subs);
+    }
   }
 }
 
@@ -1055,9 +1104,13 @@ function track(subs: Subs): void {
 function settleSources(node: EffectState): void {
   if (node.checked === clock) return;
   node.checked = clock;
-  for (const source of node.sources) {
-    if (node.queued) return;
-    if (source.pull) source.pull();
+  if (node.sources !== null) {
+    for (const source of node.sources) {
+      if (node.queued) return;
+      if (source.pull) source.pull();
+    }
+  } else if (node.s1 !== null) {
+    if (!node.queued && node.s1.pull) node.s1.pull();
   }
 }
 
@@ -1066,8 +1119,7 @@ function settleSources(node: EffectState): void {
 // their own subscribers), so anything that re-runs in the flush reads a
 // recomputed value.
 function notifySubs(subs: Subs, reactWrite = false): void {
-  const list = Array.from(subs);
-  for (const effect of list) {
+  for (const effect of subs) {
     if (effect.disposed) {
       // Lazy cleanup for effects that were disposed without unsubscribing.
       subs.delete(effect);
@@ -1089,10 +1141,10 @@ function notifySubs(subs: Subs, reactWrite = false): void {
       pending.push(effect);
     }
   }
-  scheduleFlush(reactWrite);
+  if (pending.length > 0 || reactWrite) scheduleFlush(reactWrite);
 }
 
-const derivedGetters = new WeakSet<object>();
+const derivedGetters = /* @__PURE__ */ new WeakSet<object>();
 
 /**
  * During setup a derived value or effect can request the component's render
@@ -1113,11 +1165,11 @@ export function krateRenderDeps(read: () => unknown[]) {
     if (!readers) return;
     for (const observer of readers) {
       if (observer.disposed) continue;
-      context.push(observer);
+      pushContext(observer);
       try {
         read();
       } finally {
-        context.pop();
+        popContext();
       }
     }
   };
@@ -1135,7 +1187,7 @@ export function krateRenderDeps(read: () => unknown[]) {
  */
 export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T {
   let value: T;
-  const subs: Subs = new Set();
+  let subs: Subs | null = null;
   // Queued while its value is out of date; it is never in the pending queue.
   const node = newEffectState(() => {});
   node.queued = true;
@@ -1143,10 +1195,9 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
     if (!node.queued) {
       node.queued = true;
       clock++;
-      notifySubs(subs, reactWrite);
+      if (subs !== null && subs.size > 0) notifySubs(subs, reactWrite);
     }
   };
-  subs.pull = () => settleSources(node);
   allEffects.add(node);
 
   const read = (): T => {
@@ -1155,7 +1206,13 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
     try {
       settleSources(node);
     } finally {
-      track(subs);
+      if (currentObserver !== null) {
+        if (subs === null) {
+          subs = new Set();
+          subs.pull = () => settleSources(node);
+        }
+        track(subs);
+      }
     }
     // Outside render (an event handler, an effect setup) React state reads
     // see a committed snapshot. When that snapshot can differ from the latest
@@ -1175,7 +1232,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
       node.queued = false;
       const prev = host;
       host = node;
-      context.push(node);
+      pushContext(node);
       try {
         // Extra sources (a render literal's state and props) only subscribe.
         if (triggers) triggers();
@@ -1184,7 +1241,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
         node.queued = true;
         throw err;
       } finally {
-        context.pop();
+        popContext();
         host = prev;
       }
     }
@@ -1194,7 +1251,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
   // Disposed with the binding (or component) that created it.
   const parent = context[context.length - 1];
   if (parent) {
-    parent.cleanups.push(() => {
+    (parent.cleanups || (parent.cleanups = [])).push(() => {
       disposeEffect(node);
       allEffects.delete(node);
     });
@@ -1222,7 +1279,7 @@ export function krateHook<T>(value: T | (() => T)): () => T {
 
 // Getters returned by createSignal, so the React compatibility hooks can read
 // a dependency that is a signal getter instead of comparing the function.
-const signalGetters = new WeakSet<object>();
+const signalGetters = /* @__PURE__ */ new WeakSet<object>();
 
 /** Reports whether fn is a getter returned by createSignal. */
 export function isSignalGetter(fn: unknown): boolean {
@@ -1304,6 +1361,18 @@ function flushEffectsInner(): void {
     if (!outer.mark) run(outer);
   };
   const run = (effect: EffectState): void => {
+    if (effect.memo) {
+      effect.inQueue = false;
+      if (effect.disposed) return;
+      settleHosts(effect);
+      if (effect.disposed) return;
+      try {
+        effect.fn();
+      } catch (err) {
+        if (!routeOwnerError(effect, err)) fail(err);
+      }
+      return;
+    }
     // An effect that writes what it reads runs once more, no further.
     for (let again = false; effect.queued; again = true) {
       settleHosts(effect);
@@ -1332,7 +1401,9 @@ function flushEffectsInner(): void {
     lastPassEffects = effects;
     // Memos brought up to date here read the latest React state, as the
     // effects do.
-    krateRenderPhase(() => effects.forEach(run));
+    krateRenderPhase(() => {
+      for (let i = 0; i < effects.length; i++) run(effects[i]);
+    });
   }
   if (pending.length > 0) {
     try {
@@ -1394,7 +1465,10 @@ let lastPassEffects: EffectState[] = [];
 // stays responsive instead of re-flushing forever.
 function abortUpdateLoop(): void {
   const looping = pending.splice(0);
-  for (const effect of looping) effect.queued = false;
+  for (const effect of looping) {
+    effect.queued = false;
+    effect.inQueue = false;
+  }
   flushMode = 0;
   flushToken++;
   const culprits = looping.length > 0 ? looping : lastPassEffects;
@@ -1484,7 +1558,7 @@ function runEffect(effect: EffectState): void {
     // Re-track from scratch so a dependency the last run did not read stops
     // re-running the effect.
     unsubscribe(effect);
-    context.push(effect);
+    pushContext(effect);
     pushed = true;
     // Support Solid-style `return () => {...}` cleanup functions. Many
     // components (Slider, Dropdown, Dialog, Tooltip) register their document
@@ -1493,7 +1567,7 @@ function runEffect(effect: EffectState): void {
     // "unsubscribes" (e.g. a slider that can't stop dragging).
     const ret = effect.fn();
     if (typeof ret === 'function') {
-      effect.cleanups.push(ret as () => void);
+      (effect.cleanups || (effect.cleanups = [])).push(ret as () => void);
     }
   } catch (err) {
     // An owned effect reports to its owner (error boundaries); unowned
@@ -1504,7 +1578,7 @@ function runEffect(effect: EffectState): void {
     renderDepth--;
     currentOwner = prevOwner;
     host = prevHost;
-    if (pushed) context.pop();
+    if (pushed) popContext();
     effect.running = false;
   }
 }
@@ -1526,7 +1600,7 @@ export function createEffect(fn: () => void): () => void {
   runEffect(effect);
   // A nested effect belongs to the running parent: it is disposed when the
   // parent re-runs or is disposed.
-  if (owner && !owner.disposed) owner.cleanups.push(dispose);
+  if (owner && !owner.disposed) (owner.cleanups || (owner.cleanups = [])).push(dispose);
   else if (owner && owner.root) addOwnerCleanup(owner, dispose);
   return dispose;
 }
@@ -1564,7 +1638,7 @@ function addOwnerCleanup(owner: EffectState, fn: () => void): void {
     fn();
     return;
   }
-  owner.cleanups.push(fn);
+  (owner.cleanups || (owner.cleanups = [])).push(fn);
 }
 
 /**
@@ -1586,21 +1660,23 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
     root.dead = true;
     // Made under a component, it is listed with that owner's effects.
     if (root.owner !== null) ownerEffects.get(root.owner)?.delete(root);
-    const cleanups = root.cleanups.splice(0);
-    for (const cleanup of cleanups) {
-      try {
-        cleanup();
-      } catch (err) {
-        console.error(err);
+    if (root.cleanups !== null && root.cleanups.length > 0) {
+      const cleanups = root.cleanups.splice(0);
+      for (const cleanup of cleanups) {
+        try {
+          cleanup();
+        } catch (err) {
+          console.error(err);
+        }
       }
     }
   };
   // A root never runs, so it is nobody's host.
-  context.push(root);
+  pushContext(root);
   try {
     return fn(dispose);
   } finally {
-    context.pop();
+    popContext();
   }
 }
 
@@ -1653,13 +1729,15 @@ function flushMounts(): void {
       // Collect cleanups registered by the callback without tracking its reads.
       const collector = newEffectState(() => {});
       collector.disposed = true;
-      context.push(collector);
+      pushContext(collector);
       try {
         fn();
       } finally {
-        context.pop();
+        popContext();
       }
-      for (const cleanup of collector.cleanups) addOwnerCleanup(owner, cleanup);
+      if (collector.cleanups !== null) {
+        for (const cleanup of collector.cleanups) addOwnerCleanup(owner, cleanup);
+      }
     };
     const go = (): void => {
       if (boundary && ownerHooks) ownerHooks.run(boundary, run);
@@ -1676,12 +1754,13 @@ function flushMounts(): void {
 // when the recomputed value is unchanged, avoiding thundering re-renders.
 export function createMemo<T>(fn: () => T): () => T {
   let value: T;
-  const subs: Subs = new Set();
+  let subs: Subs | null = null;
 
   // The node tracks fn's sources and only marks the memo out of date (queued);
   // the value is recomputed on read, so a read right after a write is current.
   const node = newEffectState(() => {});
   node.queued = true;
+  node.memo = true;
   allEffects.add(node);
   const pull = (): void => {
     // Memos it reads may have changed without it knowing yet.
@@ -1691,8 +1770,10 @@ export function createMemo<T>(fn: () => T): () => T {
     unsubscribe(node);
     node.queued = false;
     const prev = host;
+    const prevOwner = currentOwner;
     host = node;
-    context.push(node);
+    currentOwner = node.owner;
+    pushContext(node);
     let next: T;
     try {
       next = fn();
@@ -1700,33 +1781,48 @@ export function createMemo<T>(fn: () => T): () => T {
       node.queued = true;
       throw err;
     } finally {
-      context.pop();
+      popContext();
       host = prev;
+      currentOwner = prevOwner;
     }
     if (!Object.is(next, value)) {
       value = next;
-      notifySubs(subs);
+      if (subs !== null && subs.size > 0) notifySubs(subs);
     }
   };
-  subs.pull = node.fn = pull;
-  // Settles the memo in the next flush even when nothing reads it, so
-  // subscribers of an unread memo still hear about a changed value.
-  const checker = newEffectState(pull);
-  allEffects.add(checker);
+  node.fn = pull;
   node.mark = () => {
-    if (!node.queued) clock++;
-    node.queued = true;
-    if (!checker.queued && !checker.disposed) {
-      checker.queued = true;
-      pending.push(checker);
+    if (!node.queued) {
+      clock++;
+      node.queued = true;
+    }
+    if (!node.inQueue && !node.disposed) {
+      node.inQueue = true;
+      pending.push(node);
     }
   };
 
-  runEffect(checker);
+  renderDepth++;
+  const prevEpoch = snapshotEpoch;
+  snapshotEpoch = null;
+  try {
+    pull();
+  } catch (err) {
+    if (!routeOwnerError(node, err)) throw err;
+  } finally {
+    snapshotEpoch = prevEpoch;
+    renderDepth--;
+  }
 
   const read = (): T => {
     pull();
-    track(subs);
+    if (currentObserver !== null) {
+      if (subs === null) {
+        subs = new Set();
+        subs.pull = pull;
+      }
+      track(subs);
+    }
     return value;
   };
 
@@ -1737,14 +1833,12 @@ export function createMemo<T>(fn: () => T): () => T {
     if (!node.disposed) {
       disposeEffect(node);
       allEffects.delete(node);
-      disposeEffect(checker);
-      allEffects.delete(checker);
     }
   };
   if (parent) {
-    parent.cleanups.push(disposeMemo);
-  } else if (checker.boundaryOwner && ownerHooks) {
-    ownerHooks.cleanup(checker.boundaryOwner, disposeMemo);
+    (parent.cleanups || (parent.cleanups = [])).push(disposeMemo);
+  } else if (node.boundaryOwner && ownerHooks) {
+    ownerHooks.cleanup(node.boundaryOwner, disposeMemo);
   }
 
   return read;

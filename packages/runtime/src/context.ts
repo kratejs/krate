@@ -1,4 +1,5 @@
 import type { CSSScope, CSSFlagsScope } from './signal.js';
+import { krateSetContextReset } from './signal.js';
 
 let contextId = 0;
 
@@ -42,7 +43,8 @@ function toNode(v: unknown): Node {
   return frag;
 }
 
-const contextStack: Map<number, unknown[]> = new Map();
+const contextStack: Map<number, unknown[]> = /* @__PURE__ */ new Map();
+let contextResetRegistered = false;
 
 // Reset all context stacks to their default values.
 // Called during SPA navigation to prevent stale context leaking across pages.
@@ -76,6 +78,10 @@ export function createScopeFlags<K extends string>(): Context<CSSFlagsScope<K>> 
 }
 
 export function createContext<T>(defaultValue: T): Context<T> {
+  if (!contextResetRegistered) {
+    contextResetRegistered = true;
+    krateSetContextReset(resetContexts);
+  }
   const id = contextId++;
   contextStack.set(id, [defaultValue]);
 

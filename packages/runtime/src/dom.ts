@@ -31,7 +31,7 @@ export type ComponentProps<C> = C extends Component<infer P> ? P : never;
 // removed from the DOM (list items, conditional branches, SPA reconciliation).
 // Without this, effects and their closures accumulate for the page's lifetime.
 
-const effectsByNode = new WeakMap<Node, Array<() => void>>();
+const effectsByNode = /* @__PURE__ */ new WeakMap<Node, Array<() => void>>();
 
 /** Register a disposer that runs when `node` (or an ancestor) is disposed. */
 export function trackEffect(node: Node, dispose: () => void): void {
@@ -148,11 +148,11 @@ export function krateBindRef(el: Element, get: (() => KrateRef) | null, assign?:
 export function disposeNode(node: Node): void {
   const arr = effectsByNode.get(node);
   if (arr) {
-    for (const dispose of arr) dispose();
+    for (let i = 0; i < arr.length; i++) arr[i]();
     arr.length = 0;
   }
-  for (let i = 0; i < node.childNodes.length; i++) {
-    disposeNode(node.childNodes[i]);
+  for (let c = node.firstChild; c; c = c.nextSibling) {
+    disposeNode(c);
   }
 }
 
@@ -202,7 +202,7 @@ interface KeptForExit {
   done: boolean;
 }
 
-const keptByPlaceholder = new WeakMap<Comment, KeptForExit>();
+const keptByPlaceholder = /* @__PURE__ */ new WeakMap<Comment, KeptForExit>();
 
 /**
  * For a conditional branch swapped out of the document: when the exit hook
@@ -320,24 +320,41 @@ const ATTR_ALIASES: Record<string, string> = { htmlFor: 'for' };
 // CSS properties (hyphenated, vendor prefix removed) whose numeric values
 // take no px unit; mirrors the compiler's htmlspec table (React's
 // isUnitlessNumber).
-const UNITLESS = new Set([
-  'animation-iteration-count', 'aspect-ratio', 'border-image-outset', 'border-image-slice',
-  'border-image-width', 'box-flex', 'box-flex-group', 'box-ordinal-group', 'column-count',
-  'columns', 'flex', 'flex-grow', 'flex-positive', 'flex-shrink', 'flex-negative', 'flex-order',
-  'grid-area', 'grid-row', 'grid-row-end', 'grid-row-span', 'grid-row-start', 'grid-column',
-  'grid-column-end', 'grid-column-span', 'grid-column-start', 'font-weight', 'line-clamp',
-  'line-height', 'opacity', 'order', 'orphans', 'scale', 'tab-size', 'widows', 'z-index', 'zoom',
-  'fill-opacity', 'flood-opacity', 'stop-opacity', 'stroke-dasharray', 'stroke-dashoffset',
-  'stroke-miterlimit', 'stroke-opacity', 'stroke-width',
-]);
+const UNITLESS = /* @__PURE__ */ new Set(
+  (
+    'animation-iteration-count aspect-ratio border-image-outset border-image-slice ' +
+    'border-image-width box-flex box-flex-group box-ordinal-group column-count ' +
+    'columns flex flex-grow flex-positive flex-shrink flex-negative flex-order ' +
+    'grid-area grid-row grid-row-end grid-row-span grid-row-start grid-column ' +
+    'grid-column-end grid-column-span grid-column-start font-weight line-clamp ' +
+    'line-height opacity order orphans scale tab-size widows z-index zoom ' +
+    'fill-opacity flood-opacity stop-opacity stroke-dasharray stroke-dashoffset ' +
+    'stroke-miterlimit stroke-opacity stroke-width'
+  ).split(' '),
+);
 
-function cssName(key: string): string {
-  if (key.startsWith('--')) return key;
-  const name = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-  return name.startsWith('ms-') ? '-' + name : name;
+const stylePropCache = /* @__PURE__ */ new Map<string, [string, boolean]>();
+
+function resolveStyleProp(key: string): [string, boolean] {
+  let cached = stylePropCache.get(key);
+  if (cached) return cached;
+  let name: string;
+  let unitless: boolean;
+  if (key.charCodeAt(0) === 45 && key.charCodeAt(1) === 45) {
+    name = key;
+    unitless = true;
+  } else {
+    name = key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    if (name.startsWith('ms-')) name = '-' + name;
+    const bare = name.charCodeAt(0) === 45 ? name.replace(/^-(webkit|moz|ms|o)-/, '') : name;
+    unitless = UNITLESS.has(bare);
+  }
+  cached = [name, unitless];
+  if (stylePropCache.size < 512) stylePropCache.set(key, cached);
+  return cached;
 }
 
-const appliedStyles = new WeakMap<Element, Set<string>>();
+const appliedStyles = /* @__PURE__ */ new WeakMap<Element, Set<string>>();
 
 /**
  * Applies a React style object to el: camelCase keys are hyphenated, numbers
@@ -348,17 +365,16 @@ const appliedStyles = new WeakMap<Element, Set<string>>();
 export function krateApplyStyle(el: Element, style: Record<string, unknown>): void {
   const decl = (el as HTMLElement).style;
   if (!decl) return;
+  const prev = appliedStyles.get(el);
   const next = new Set<string>();
   for (const key of Object.keys(style)) {
     const v = style[key];
     if (v == null || typeof v === 'boolean' || v === '') continue;
-    const name = cssName(key);
-    const bare = name.replace(/^-(webkit|moz|ms|o)-/, '');
-    const text = typeof v === 'number' && v !== 0 && !name.startsWith('--') && !UNITLESS.has(bare) ? v + 'px' : String(v);
+    const [name, unitless] = resolveStyleProp(key);
+    const text = typeof v === 'number' && v !== 0 && !unitless ? v + 'px' : String(v);
     decl.setProperty(name, text);
     next.add(name);
   }
-  const prev = appliedStyles.get(el);
   if (prev) {
     for (const name of prev) {
       if (!next.has(name)) decl.removeProperty(name);
@@ -497,7 +513,7 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean,
   }
 }
 
-const spreadKeys = new WeakMap<Element, Set<string>>();
+const spreadKeys = /* @__PURE__ */ new WeakMap<Element, Set<string>>();
 
 /**
  * Applies a spread props object (`<input {...field} />`) to el and re-applies
@@ -616,16 +632,18 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // Tags that only exist in SVG. Ambiguous names (a, script, style, title) stay
 // HTML here and are re-created in the SVG namespace when appended to an SVG
 // parent (see adoptSvgChild).
-const SVG_TAGS = new Set([
-  'svg', 'g', 'defs', 'symbol', 'use', 'switch', 'desc', 'metadata', 'path', 'circle', 'ellipse', 'line',
-  'polygon', 'polyline', 'rect', 'text', 'tspan', 'textPath', 'image', 'foreignObject', 'marker', 'mask',
-  'pattern', 'clipPath', 'linearGradient', 'radialGradient', 'stop', 'filter', 'feBlend', 'feColorMatrix',
-  'feComponentTransfer', 'feComposite', 'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap',
-  'feDistantLight', 'feDropShadow', 'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR',
-  'feGaussianBlur', 'feImage', 'feMerge', 'feMergeNode', 'feMorphology', 'feOffset', 'fePointLight',
-  'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence', 'animate', 'animateMotion',
-  'animateTransform', 'set', 'mpath', 'view',
-]);
+const SVG_TAGS = /* @__PURE__ */ new Set(
+  (
+    'svg g defs symbol use switch desc metadata path circle ellipse line ' +
+    'polygon polyline rect text tspan textPath image foreignObject marker mask ' +
+    'pattern clipPath linearGradient radialGradient stop filter feBlend feColorMatrix ' +
+    'feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap ' +
+    'feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR ' +
+    'feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight ' +
+    'feSpecularLighting feSpotLight feTile feTurbulence animate animateMotion ' +
+    'animateTransform set mpath view'
+  ).split(' '),
+);
 
 /** Creates an element in the namespace its tag belongs to. */
 function createTagElement(tag: string): Element {
