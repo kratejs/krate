@@ -1,5 +1,5 @@
-import { onCleanup, onMount } from '@krate/runtime';
-import { composeRefs, Primitive, type PartProps } from '../foundation/core';
+import { onCleanup, onMount, Slot } from '@krate/runtime';
+import { composeRefs, type PartProps } from '../foundation/core';
 
 export interface DismissableLayerProps extends PartProps {
   children?: any;
@@ -124,6 +124,7 @@ export function DismissableLayer(props: DismissableLayerProps) {
     onInteractOutside,
     ref,
     children,
+    asChild,
     ...rest
   } = props;
   let element: HTMLElement | null = null;
@@ -141,34 +142,24 @@ export function DismissableLayer(props: DismissableLayerProps) {
       );
     }
   });
-  return (
-    <Primitive
-      {...rest}
-      ref={composeRefs(ref, (node: Element | null) => {
-        element = node as HTMLElement | null;
-      })}
-    >
-      {children}
-    </Primitive>
-  );
+  const attach = composeRefs(ref, (node: Element | null) => {
+    element = node as HTMLElement | null;
+  });
+  if (asChild) return <Slot {...rest} ref={attach}>{children}</Slot>;
+  return <div {...rest} ref={attach}>{children}</div>;
 }
 
 export function DismissableLayerBranch(props: PartProps) {
-  const { ref, children, ...rest } = props;
+  const { ref, children, asChild, ...rest } = props;
   let element: HTMLElement | null = null;
   onMount(() => {
     if (element) onCleanup(registerBranch(element));
   });
-  return (
-    <Primitive
-      {...rest}
-      ref={composeRefs(ref, (node: Element | null) => {
-        element = node as HTMLElement | null;
-      })}
-    >
-      {children}
-    </Primitive>
-  );
+  const attach = composeRefs(ref, (node: Element | null) => {
+    element = node as HTMLElement | null;
+  });
+  if (asChild) return <Slot {...rest} ref={attach}>{children}</Slot>;
+  return <div {...rest} ref={attach}>{children}</div>;
 }
 
 DismissableLayer.Root = DismissableLayer;

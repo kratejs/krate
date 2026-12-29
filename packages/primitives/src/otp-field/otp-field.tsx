@@ -256,7 +256,7 @@ export function OTPField(props: OTPFieldProps) {
         type="text"
         inputMode={validationType === 'numeric' ? "numeric" : "text"}
         autoComplete={i === 0 ? "one-time-code" : "off"}
-        value={initial[i] || ""}
+        defaultValue={initial[i] || ""}
         data-prev={initial[i] || ""}
         autoFocus={autoFocus && i === 0 ? true : undefined}
         aria-label={label + " digit " + (i + 1) + " of " + length}
@@ -301,7 +301,7 @@ export function OTPFieldInput(props: OTPFieldInputProps) {
     'aria-label': (ctx?.label || "Verification code") + " digit " + (idx + 1),
     ...rest,
     class: fullClass,
-    value: initialChar,
+    defaultValue: initialChar,
     'data-prev': initialChar,
     'data-otp-index': String(idx),
     'data-disabled': isDisabled ? '' : undefined,
