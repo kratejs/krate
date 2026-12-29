@@ -128,10 +128,11 @@
         return import(PAGE_FIND_BASE + "pagefind.js").then(function (mod) {
             pagefind = mod;
             if (typeof pagefind.options === "function") {
-                return pagefind.options({ basePath: PAGE_FIND_BASE });
+                return pagefind.options({ basePath: PAGE_FIND_BASE, baseUrl: BASE_PATH + "/" });
             }
         }).then(function () {
-            if (typeof pagefind.init === "function") pagefind.init();
+            if (typeof pagefind.init === "function") return pagefind.init();
+        }).then(function () {
             mode = "pagefind";
         });
     }
@@ -181,7 +182,16 @@
         return pagefind.search(query).then(function (res) {
             var top = (res.results || []).slice(0, max);
             return Promise.all(top.map(function (r) { return r.data(); })).then(function (docs) {
-                return docs.map(toHit);
+                return docs.flatMap(function (doc) {
+                    var matches = doc.sub_results && doc.sub_results.length ? doc.sub_results : [doc];
+                    return matches.map(function (match) {
+                        var hit = toHit(doc);
+                        hit.href = match.url || hit.href;
+                        hit.body = decodeEntities(match.plain_excerpt || (match.excerpt || "").replace(/<\/?mark>/g, "") || doc.plain_excerpt || "");
+                        if (match.title) hit.title = decodeEntities(match.title);
+                        return hit;
+                    });
+                }).slice(0, max);
             });
         });
     }
@@ -207,7 +217,10 @@
             .filter(function (s) { return s.score > 0; })
             .sort(function (a, b) { return b.score - a.score; })
             .slice(0, max)
-            .map(function (s) { return s.entry; });
+            .map(function (s) {
+                var e = s.entry;
+                return Object.assign({}, e, { href: e.path, body: e.content, title: e.section || e.title });
+            });
     }
 
     function highlight() {

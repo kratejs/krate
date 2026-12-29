@@ -7,6 +7,40 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Unified search and commands, 29 December 2026
+
+The production and development builds use one eligibility check for Pagefind
+and JSON. Standalone pages opt in. Docs retain their plugin settings. The
+server resolves policies per request. Applications still enforce record and
+destination access and signal changes made outside the Krate auth client.
+
+Two Rust search tests and nine client/server tests passed. Chromium, Firefox
+and WebKit found a late heading and exercised the palette, session changes,
+IME and focus return. Chromium also checked removal of the previous fragment
+on revocation and no index with search disabled. A dev write changed the JSON
+title and a file replacement with private content emptied the index. A local
+serve check returned no guest matches and the authorised invoice. A separate
+/site/ docs fixture excluded protected and draft pages. Assistive technology
+and production network behaviour remain unmeasured.
+
+Run `node packages/search/browser.mjs target/debug/krate-rs` after building.
+One three-page debug build took 11.5 s on a busy Linux host. Chromium loaded
+76,297 external script bytes initially, including the runtime. No index
+requests preceded intent. The first query used 150,463 raw Pagefind bytes.
+These are fixture file sizes before transport compression.
+
+`pnpm exec tsx packages/search/benchmark.ts` used 1,000 synthetic rows
+(95,694 JSON bytes, 8,355 gzip) and 70 in-memory queries per condition.
+Krate found 7 of 7 expected titles in the top three. The substring control
+found 2. Cold p50/p95 in ms were 8.14/19.41 for Krate and 1.54/31.89 for
+the control. Warm values were 0.30/0.63 and 0.35/1.42 respectively. Preparing
+tokens adds cold work. This small corpus cannot establish production latency
+or justify replacing Pagefind.
+
+The primitives base fixed OTP initial value and dismissable layer adoption.
+The Chromium smoke probes verified hydration and the expanded Go rename
+fixture compared 244 files and 264 sites without lowering the threshold.
+
 ## Native CI after branch consolidation · 28 December 2026
 
 The QA branch rehearsals depended on pinned, temporary artifacts. Their workflows,

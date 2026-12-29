@@ -254,6 +254,7 @@ pub(crate) fn apply_config_prop(cfg: &mut Config, key: &str, val: &SVal) -> Resu
         "pagesDir" => set_str(&mut cfg.pages_dir, val)?,
         "publicDir" => set_str(&mut cfg.public_dir, val)?,
         "minify" => set_bool(&mut cfg.minify, val)?,
+        "search" => set_bool(&mut cfg.search, val)?,
         "minifyHTML" => set_bool(&mut cfg.minify_html, val)?,
         "minifyCSS" => set_bool(&mut cfg.minify_css, val)?,
         "minifyJS" => set_bool(&mut cfg.minify_js, val)?,

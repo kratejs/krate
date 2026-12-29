@@ -35,7 +35,6 @@ use crate::text_patch;
 
 const C_RED: &str = "\x1b[31m";
 const C_GREEN: &str = "\x1b[32m";
-const C_YELLOW: &str = "\x1b[33m";
 const C_DIM: &str = "\x1b[2m";
 const C_RESET: &str = "\x1b[0m";
 
@@ -204,7 +203,7 @@ pub struct Inner {
     /// Bumped when site files go stale: a write that started before keeps
     /// them stale.
     site_seq: AtomicU64,
-    pagefind: Mutex<bool>,
+    search_files: tokio::sync::Mutex<(u64, HashSet<PathBuf>)>,
     pub verbose: bool,
     /// Unix milliseconds when the server started (`/__krate/dev/info`).
     pub started_at: u64,
@@ -259,7 +258,7 @@ impl DevSite {
             written: Mutex::default(),
             site_files: Mutex::new(false),
             site_seq: AtomicU64::new(0),
-            pagefind: Mutex::new(false),
+            search_files: tokio::sync::Mutex::new((u64::MAX, HashSet::new())),
             edited: Mutex::default(),
             broken: Mutex::default(),
             prepared: Mutex::default(),
@@ -873,7 +872,6 @@ impl Inner {
             c.retain(|(s, _)| *s >= oldest);
         }
         self.site_files_stale();
-        *self.pagefind.lock().expect("pagefind") = false;
 
         let pages_dir = self.session.pages_dir();
         // Every page bundle takes the actions' proxies: a changed set of
@@ -953,7 +951,6 @@ impl Inner {
             // Site files written while the routes were scanned again list
             // the old ones.
             self.site_files_stale();
-            *self.pagefind.lock().expect("pagefind") = false;
             let keys: Vec<String> = self
                 .entries
                 .lock()
@@ -1031,7 +1028,6 @@ impl Inner {
             .ok()
             .flatten();
         self.site_files_stale();
-        *self.pagefind.lock().expect("pagefind") = false;
         let stale: Vec<String> = self
             .entries
             .lock()
@@ -1091,7 +1087,6 @@ impl Inner {
         }
         self.forget_resolved();
         self.site_files_stale();
-        *self.pagefind.lock().expect("pagefind") = false;
         let ready: Vec<(String, Arc<Ready>)> = self
             .entries
             .lock()
@@ -1701,8 +1696,19 @@ impl Inner {
                 Ok(None) => {}
             }
         }
-        if is_site_file(path) || (path.starts_with("/pagefind/") && self.session.wants_pagefind()) {
-            self.site_files(path.starts_with("/pagefind/")).await;
+        if (path.starts_with("/pagefind/") || path == "/docs/data/search-index.json")
+            && self.session.wants_search()
+        {
+            if !self.search_file(path).await {
+                return Some(body::text(
+                    StatusCode::NOT_FOUND,
+                    "Search asset unavailable",
+                ));
+            }
+            return None;
+        }
+        if is_site_file(path) {
+            self.site_files().await;
             return None;
         }
         if krate_serve::url::is_file_like(path) || path.starts_with("/api/") || path == "/api" {
@@ -1807,11 +1813,10 @@ impl Inner {
         })
     }
 
-    /// Writes the site files (and the Pagefind index) for the current
-    /// state, once per change.
-    async fn site_files(self: &Arc<Self>, pagefind: bool) {
-        if pagefind && !*self.pagefind.lock().expect("pagefind") {
-            // Pagefind indexes the docs pages: build every page first.
+    async fn search_file(self: &Arc<Self>, path: &str) -> bool {
+        let mut current = self.search_files.lock().await;
+        let seq = self.site_seq.load(Ordering::SeqCst);
+        if current.0 != seq {
             let session = self.session.clone();
             let targets = tokio::task::spawn_blocking(move || session.all_targets())
                 .await
@@ -1823,18 +1828,32 @@ impl Inner {
                     let me = self.clone();
                     async move { me.ensure(t, HIGH).await }
                 });
-            let files: Vec<String> = join_all(builds)
+            let files: Vec<_> = join_all(builds)
                 .await
                 .into_iter()
-                .filter_map(|r| r.ok().map(|r| r.built.html_file.clone()))
+                .filter_map(|r| {
+                    r.ok()
+                        .filter(|r| !r.built.template && r.built.mode == "ssg")
+                        .map(|r| (r.built.path.clone(), r.built.html_file.clone()))
+                })
                 .collect();
             let session = self.session.clone();
-            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || session.pagefind(&files)).await
-            {
-                krate_diag::errln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
+            match tokio::task::spawn_blocking(move || session.pagefind(&files)).await {
+                Ok(Ok(written)) => *current = (seq, written),
+                Ok(Err(e)) => {
+                    krate_diag::errln!("search: {e}");
+                    return false;
+                }
+                Err(_) => return false,
             }
-            *self.pagefind.lock().expect("pagefind") = true;
         }
+        self.site_seq.load(Ordering::SeqCst) == seq
+            && current
+                .1
+                .contains(&self.out.join(path.trim_start_matches('/')))
+    }
+
+    async fn site_files(self: &Arc<Self>) {
         if *self.site_files.lock().expect("site files") {
             return;
         }

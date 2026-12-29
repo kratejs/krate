@@ -818,6 +818,7 @@ jobs:
         run: |
           cargo build -p krate-cli
           node packages/primitives/browser/check.mjs target/debug/krate-rs
+          node packages/search/browser.mjs target/debug/krate-rs
           cargo test -p krate-bundler --test it -- hydrate_in_the_browser island_browser::
           cargo test -p krate-build --test it -- hydration::
         env:

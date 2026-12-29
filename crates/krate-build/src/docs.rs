@@ -1147,51 +1147,6 @@ impl DocsSite {
         }
     }
 
-    /// The search index (`docs/data/search-index.json`).
-    pub fn search_index(&self, base: &str) -> String {
-        #[derive(Serialize)]
-        struct Item<'a> {
-            title: &'a str,
-            path: String,
-            content: String,
-            #[serde(skip_serializing_if = "<[String]>::is_empty")]
-            tags: &'a [String],
-            #[serde(skip_serializing_if = "<[String]>::is_empty")]
-            categories: &'a [String],
-        }
-        let items: Vec<Item<'_>> = self
-            .pages
-            .iter()
-            .map(|p| {
-                let mut text = krate_markdown::escape::unescape_html(&strip_html(&p.entry.html));
-                if let Some((i, _)) = text.char_indices().nth(500) {
-                    text.truncate(i);
-                }
-                let mut extra: Vec<String> = Vec::new();
-                for t in p.tags.iter().chain(&p.categories) {
-                    let t = t.trim();
-                    if !t.is_empty() && !extra.iter().any(|e| e == t) {
-                        extra.push(t.to_owned());
-                    }
-                }
-                if !extra.is_empty() {
-                    text = std::iter::once(text)
-                        .chain(extra)
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                }
-                Item {
-                    title: &p.title,
-                    path: format!("{base}{}", p.url),
-                    content: text,
-                    tags: &p.tags,
-                    categories: &p.categories,
-                }
-            })
-            .collect();
-        serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
-    }
-
     /// The sidebar (`docs/data/sidebar.json`).
     pub fn sidebar_json(&self) -> String {
         serde_json::to_string(&self.sidebar).unwrap_or_else(|_| "[]".into())

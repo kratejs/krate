@@ -1,0 +1,46 @@
+{
+  "name": "@krate/search",
+  "version": "0.1.0",
+  "description": "Public indexes, command palettes and request-scoped search for Krate.",
+  "license": "Apache-2.0",
+  "homepage": "https://krate.js.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kratejs/krate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kratejs/krate/issues"
+  },
+  "keywords": [
+    "krate",
+    "search",
+    "pagefind"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./src/index.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server.ts"
+  },
+  "files": [
+    "src",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@krate/runtime": "^0.1.0"
+  },
+  "devDependencies": {
+    "@krate/runtime": "workspace:*",
+    "happy-dom": "^20.14.5",
+    "typescript": "^5.5.0",
+    "vitest": "^5.0.3"
+  },
+  "type": "module"
+}

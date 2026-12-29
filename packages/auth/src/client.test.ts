@@ -150,11 +150,16 @@ describe("signIn and signOut", () => {
   });
 
   it("signs out and updates the session", async () => {
+    const target = Object.assign(new EventTarget(), { location: { href: ORIGIN } });
+    vi.stubGlobal("window", target);
+    const changed = vi.fn();
+    target.addEventListener("krate:session-change", changed);
     const { adapter } = base({ callbacks: { jwt: ({ token, trigger, session }) => (trigger === "update" ? { ...token, nick: (session as any).nick } : token), session: ({ session, token }) => ({ ...session, nick: token?.nick }) } });
     await adapter.createUser({ email: "ada@example.com", emailVerified: null });
     await signIn("credentials", { email: "ada@example.com", password: "pw", redirect: false });
     expect((await updateSession({ nick: "countess" }))?.nick).toBe("countess");
     const out = await signOut({ callbackUrl: "/bye" });
+    expect(changed).toHaveBeenCalledTimes(3);
     expect(out.url).toBe(`${ORIGIN}/bye`);
     expect(navigated.at(-1)).toBe(`${ORIGIN}/bye`);
     expect(await getSession()).toBeNull();

@@ -23,6 +23,21 @@ function http(): typeof fetch {
   return settings.fetch ?? ((input, init) => globalThis.fetch(input, init));
 }
 
+// Do not put session data on the event or the cross-tab channel.
+function sessionChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event("krate:session-change"));
+  if (typeof window.BroadcastChannel === "function") {
+    try {
+      const channel = new window.BroadcastChannel("krate:session-change");
+      channel.postMessage(null);
+      channel.close();
+    } catch {
+      // Storage partitioning can disable the channel.
+    }
+  }
+}
+
 function go(url: string): void {
   if (settings.navigate) settings.navigate(url);
   else if (typeof window !== "undefined") window.location.href = url;
@@ -101,12 +116,14 @@ export async function signIn(provider: string, options: SignInOptions = {}): Pro
   const path = known.type === "credentials" ? `/callback/${provider}` : `/signin/${provider}`;
   const res = await post(path, { ...fields, callbackUrl: callbackUrl ?? currentUrl() });
   const result = readResult(res, await json(res));
+  if (result.ok && !result.twoFactorRequired) sessionChanged();
   if (redirect && result.url && (!result.error || result.twoFactorRequired)) go(result.url);
   return result;
 }
 
 export async function signOut(options: { callbackUrl?: string; redirect?: boolean } = {}): Promise<{ url: string | null }> {
   const res = await post("/signout", { callbackUrl: options.callbackUrl ?? currentUrl() });
+  if (res.ok) sessionChanged();
   const body = await json<{ url?: string }>(res);
   if ((options.redirect ?? true) && body.url) go(body.url);
   return { url: body.url ?? null };
@@ -120,6 +137,7 @@ export async function updateSession<T = any>(data: unknown): Promise<T | null> {
     headers: { "content-type": "application/json", accept: "application/json" },
     body: JSON.stringify({ csrfToken, data }),
   });
+  if (res.ok) sessionChanged();
   return res.ok ? json<T | null>(res) : null;
 }
 
@@ -167,6 +185,7 @@ export const twoFactor = {
   async verify(code: string, options: { callbackUrl?: string; redirect?: boolean } = {}): Promise<SignInResult> {
     const res = await post("/2fa/verify", { code, callbackUrl: options.callbackUrl });
     const result = readResult(res, await json(res));
+    if (result.ok) sessionChanged();
     if ((options.redirect ?? true) && result.ok && result.url) go(result.url);
     return result;
   },
@@ -292,6 +311,7 @@ export async function signInWithPasskey(options: { callbackUrl?: string; redirec
   });
   const body = await json<any>(res);
   if (!res.ok) return { ok: false, error: String(body?.error ?? "Error") };
+  if (!body.twoFactorRequired) sessionChanged();
   if ((options.redirect ?? true) && body.url) go(body.url);
   return { ok: true, error: null, url: body.url ?? null, twoFactorRequired: Boolean(body.twoFactorRequired) };
 }

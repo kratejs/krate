@@ -53,6 +53,7 @@ pub mod routes;
 pub mod rustapi;
 pub mod scriptc;
 pub mod scriptcapi;
+mod search;
 pub mod site;
 mod static_params;
 mod static_routes;
@@ -1172,19 +1173,31 @@ impl Builder {
 
         // The pages are final: the search index is built beside the stages
         // up to the compression of everything else.
-        let mut search = docs_site
-            .as_ref()
-            .filter(|(site, _)| site.opts.search.enabled && site.opts.search.engine == "pagefind")
-            .map(|_| {
-                pagefind::Pending::start(
-                    &staging,
-                    routes.iter().map(|r| r.html_file.clone()).collect(),
-                    pagefind::Options::default(),
-                    build_cache
-                        .as_ref()
-                        .map(|_| self.root.join(".krate/cache/pagefind.bin")),
-                )
-            });
+        let engine = search::engine(&self.config);
+        let files = if engine.is_some() {
+            search::publish(
+                &self.config,
+                docs_site.as_ref().map(|d| &d.0),
+                &staging,
+                routes
+                    .iter()
+                    .filter(|r| r.kind == PageKind::Page && !r.template && r.mode == "ssg")
+                    .map(|r| (r.path.as_str(), r.html_file.as_str())),
+            )
+            .map_err(|e| vec![Diagnostic::error(format!("writing search index: {e}"))])?
+        } else {
+            Vec::new()
+        };
+        let mut search = (engine == Some("pagefind")).then(|| {
+            pagefind::Pending::start(
+                &staging,
+                files,
+                pagefind::Options::default(),
+                build_cache
+                    .as_ref()
+                    .map(|_| self.root.join(".krate/cache/pagefind.bin")),
+            )
+        });
         let write_search = |search: &mut Option<pagefind::Pending>,
                             diagnostics: &mut Vec<Diagnostic>| {
             search.take().map_or_else(Vec::new, |s| {
@@ -1227,10 +1240,6 @@ impl Builder {
                     .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
             };
             write("docs/data/sidebar.json", &site.sidebar_json())?;
-            write(
-                "docs/data/search-index.json",
-                &site.search_index(&site::base_url_path(&self.config)),
-            )?;
             if let Some((js, url)) = search_js {
                 let name = url.rsplit('/').next().unwrap_or("search.js");
                 write(&format!("docs/search/{name}"), js)?;

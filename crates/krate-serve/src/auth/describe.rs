@@ -82,7 +82,7 @@ impl Rule {
             Some(s) => Some(StatusCode::from_u16(s).ok()?),
         };
         Some(Rule {
-            pattern: compile(&p.source)?,
+            pattern: krate_config::routesource::auth_pattern(&p.source)?,
             roles: p.roles.unwrap_or_default(),
             redirect: p.redirect.filter(|r| !r.is_empty()),
             status,
@@ -95,52 +95,6 @@ impl Rule {
         let path = if trimmed.is_empty() { "/" } else { trimmed };
         self.pattern.as_ref().is_none_or(|re| re.is_match(path))
     }
-}
-
-/// `compilePattern()`. The outer None is a pattern that does not compile.
-#[allow(clippy::option_option)]
-fn compile(source: &str) -> Option<Option<Regex>> {
-    if source.is_empty() || source == "/" {
-        return Some(None);
-    }
-    let segs: Vec<&str> = source.split('/').filter(|s| !s.is_empty()).collect();
-    let is_name = |s: &str| {
-        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    let (mut re, mut open) = (String::new(), false);
-    for (i, seg) in segs.iter().enumerate() {
-        let last = i + 1 == segs.len();
-        let param = seg.strip_prefix(':');
-        let named = |suffix: &str| {
-            param
-                .and_then(|p| p.strip_suffix(suffix))
-                .is_some_and(is_name)
-        };
-        if *seg == "**" || named("*") {
-            re.push_str("(?:/.*)?");
-            open = true;
-            if !last {
-                break;
-            }
-        } else if *seg == "*" {
-            re.push_str("/[^/]+");
-            open |= last;
-        } else if named("") {
-            re.push_str("/[^/]+");
-        } else if named("+") {
-            re.push_str("/.+");
-            open = true;
-        } else if named("?") {
-            re.push_str("(?:/[^/]+)?");
-        } else {
-            re.push('/');
-            re.push_str(&regex::escape(seg));
-        }
-    }
-    let tail = if open { "" } else { "(?:/.*)?" };
-    // `s`: a decoded path may hold a line break.
-    Regex::new(&format!("(?s)^{re}{tail}/?$")).ok().map(Some)
 }
 
 impl Descriptor {
