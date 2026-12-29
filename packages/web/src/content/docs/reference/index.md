@@ -7,9 +7,6 @@ sidebar:
   order: 4
   collapsible: true
   defaultOpen: true
-next:
-  text: Overview
-  link: /docs/
 ---
 
 # Reference

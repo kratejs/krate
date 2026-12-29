@@ -10,7 +10,7 @@ hero:
   title: Write React and Next.js. Ship no React.
   tagline: "Static-first: pages prerender to HTML by default, and any route can switch to SSR, ISR, streaming SSR or partial prerendering."
   actions:
-    - link: /docs/getting-started/
+    - link: /docs/installation/
       text: Get started
     - link: https://github.com/kratejs/krate
       text: GitHub
@@ -74,7 +74,7 @@ Curious how the compiler turns that source into HTML? See
 
 | Goal | Page |
 |------|------|
-| Install and scaffold | [Getting Started](/docs/getting-started/) |
+| Install and scaffold | [Installation](/docs/installation/) |
 | Configuration options | [Configuration](/docs/configuration/) |
 | Every CLI command | [CLI Reference](/docs/cli/) |
 | Signals and effects | [Reactivity](/docs/core-concepts/reactivity/) |

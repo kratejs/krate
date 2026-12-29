@@ -1,5 +1,6 @@
 import { defineConfig, defineContent, docs, sitemap } from '@krate/core';
 import { baseDocsTheme } from '@krate/base-docs-theme';
+import { docsSidebar } from './docs-sidebar';
 
 export default defineConfig({
   entry: "src/pages/index.tsx",
@@ -100,10 +101,12 @@ export default defineConfig({
       contentDir: "src/content/docs",
       title: "Krate Docs",
       theme: baseDocsTheme({
+        wordmark: { light: "/wordmark-light.svg", dark: "/wordmark-dark.svg", label: "Docs" },
+        sectionTabs: { rootLabel: "Web", sectionLabel: "Native", slug: "native" },
         feedback: { repo: "kratejs/krate", label: "Was this page helpful?" },
       }),
       editLink: { pattern: "https://github.com/kratejs/krate/blob/main/packages/web/:path" },
-      sidebar: "auto",
+      sidebar: docsSidebar,
       toc: true,
       pagination: true,
       search: {

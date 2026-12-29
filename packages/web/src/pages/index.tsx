@@ -58,9 +58,9 @@ server components and API routes whenever you want.
           <h3>Static-first, not static-only</h3>
           <p>Every page pre-renders to static HTML by default. Switch a route to SSR, ISR or Suspense-based streaming, or add API routes and server actions, when it needs a server.</p>
         </a>
-        <a class="feature-card" href="/docs/features/go-components/">
-          <h3>Go components</h3>
-          <p>Author server and runtime components in Go, importing any Go package. They compile into the same host binary as your API routes.</p>
+        <a class="feature-card" href="/docs/features/server-components/">
+          <h3>Async server components</h3>
+          <p>Fetch data directly in an async TSX component and stream the result with Suspense.</p>
         </a>
         <a class="feature-card" href="/docs/features/api-routes/">
           <h3>JS &amp; Go API routes</h3>

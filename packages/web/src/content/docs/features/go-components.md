@@ -1,10 +1,8 @@
 ---
 title: Go Components
 description: Move Go components to TSX and keep Go logic in API routes.
-order: 6
-badge:
-  text: Removed in 0.7
-  variant: beta
+sidebar:
+  hidden: true
 ---
 
 # Go Components

@@ -110,6 +110,8 @@ interface BaseDocsLayoutProps {
   options?: {
     themeStorageKey?: string;
     copyPage?: boolean;
+    wordmark?: { light: string; dark: string; label: string };
+    sectionTabs?: { rootLabel: string; sectionLabel: string; slug: string };
     feedback?: { repo: string; discussions?: boolean; label?: string };
   };
 }
@@ -137,6 +139,26 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const themeKey = (props.colorMode && props.colorMode.storageKey) || themeOptions.themeStorageKey || "theme";
   const defaultTheme = props.colorMode && props.colorMode.default;
   const routeBase = props.routeBase || "/docs";
+  const tabs = themeOptions.sectionTabs;
+  const rootURL = routeBase.replace(/\/$/, "") + "/";
+  const sectionURL = tabs ? rootURL + tabs.slug + "/" : "";
+  const section = tabs && props.sidebarItems.find(item => item.indexURL === sectionURL);
+  const inSection = !!tabs && !!section && (props.currentPath === tabs.slug || props.currentPath.startsWith(tabs.slug + "/"));
+  const currentURL = props.currentPath ? rootURL + props.currentPath + "/" : rootURL;
+  const platformItems: SidebarItem[] = !section ? props.sidebarItems : inSection
+    ? [{ title: "Overview", url: sectionURL, badge: section.badge }, ...(section.children || [])]
+    : props.sidebarItems.filter(item => item.indexURL !== sectionURL);
+  // The docs plugin only marks groups with an index page as collapsible.
+  // On a platform landing page, reveal the first group as the starting point.
+  const firstGroup = platformItems.find(item => item.children?.length);
+  const sidebarItems = !section ? props.sidebarItems : platformItems.map(item =>
+    item.children?.length ? {
+      ...item,
+      collapsible: true,
+      expanded: item.expanded || (item === firstGroup && currentURL === (inSection ? sectionURL : rootURL)),
+    } : item
+  );
+  const sameSection = (url?: string) => !section || !url || url.startsWith(sectionURL) === inSection;
   const tocItems = props.tocItems || [];
   const showToc = !props.tocHidden && tocItems.length > 0;
   const tocHeading = props.tocLabel || "On this page";
@@ -262,6 +284,29 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     setSidebarOpen(false);
   }
 
+  // Slide the background in the live drawer. Independent view-transition
+  // snapshots of the two labels can briefly drop their text in Firefox.
+  function switchSection(event: MouseEvent) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const link = event.currentTarget as HTMLAnchorElement;
+    const indicator = link.parentElement?.querySelector(".docs-tab-indicator");
+    if (!indicator?.animate || link.hasAttribute("aria-current")) return;
+
+    event.preventDefault();
+    if (indicator.getAnimations().length) return;
+    const offset = link.getBoundingClientRect().left - indicator.getBoundingClientRect().left;
+    const slide = indicator.animate(
+      [{ translate: "0px" }, { translate: offset + "px" }],
+      { duration: 170, easing: "cubic-bezier(.22, 1, .36, 1)", fill: "forwards" },
+    );
+    slide.onfinish = () => {
+      // A page restored from the back/forward cache must show its own selection.
+      window.addEventListener("pageshow", () => slide.cancel(), { once: true });
+      window.location.assign(link.href);
+    };
+  }
+
   function toggleTheme() {
     var next = theme() === "dark" ? "light" : "dark";
     setTheme(next);
@@ -292,7 +337,15 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
       )}
 
       <header class="docs-navbar">
-            <Link className="navbar-title" href={routeBase + "/"}>{siteTitle}</Link>
+        <Link className="navbar-title" href={rootURL} aria-label={siteTitle}>
+          {themeOptions.wordmark ? (
+            <span class="docs-brand">
+              <img class="docs-brand-light" src={themeOptions.wordmark.light} alt="" width="408" height="112" />
+              <img class="docs-brand-dark" src={themeOptions.wordmark.dark} alt="" width="408" height="112" />
+              <span>{themeOptions.wordmark.label}</span>
+            </span>
+          ) : siteTitle}
+        </Link>
         <div class="navbar-actions">
           <div class="navbar-switchers">
             {versionLinks.length > 1 && (
@@ -389,6 +442,19 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           </div>
           )}
         </div>
+        {tabs && section && (
+          <div class="docs-section-tabs" role="group" aria-label="Documentation section">
+            <span class="docs-tab-indicator" aria-hidden="true"></span>
+            <a href={rootURL} onClick={switchSection} aria-current={!inSection ? "true" : undefined}>
+              <Icon name="tabler:world" width="16" height="16" />
+              {tabs.rootLabel}
+            </a>
+            <a href={sectionURL} onClick={switchSection} aria-current={inSection ? "true" : undefined}>
+              <Icon name="tabler:device-desktop" width="16" height="16" />
+              {tabs.sectionLabel}
+            </a>
+          </div>
+        )}
         {showToc && (
           <details class="sidebar-toc" ref={drawerTocRef}>
             <summary class="sidebar-toc-summary">
@@ -413,7 +479,12 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
             </nav>
           </details>
         )}
-        <SidebarNav items={props.sidebarItems} currentPath={props.currentPath} onNavigate={closeNav} />
+        <SidebarNav
+          items={sidebarItems}
+          storageScope={section ? (inSection ? sectionURL : rootURL) : undefined}
+          currentPath={section ? currentURL : props.currentPath}
+          onNavigate={closeNav}
+        />
       </nav>
 
       <div class="docs-body">
@@ -470,9 +541,9 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           )}
           <PrevNext
             prevTitle={props.prevTitle}
-            prevLink={props.prevLink}
+            prevLink={sameSection(props.prevLink) ? props.prevLink : undefined}
             nextTitle={props.nextTitle}
-            nextLink={props.nextLink}
+            nextLink={sameSection(props.nextLink) ? props.nextLink : undefined}
           />
           <div class="docs-page-footer">
             {editUrl && (
