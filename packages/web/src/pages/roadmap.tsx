@@ -194,9 +194,7 @@ export default function Roadmap() {
 
       <h1 class="section-title">Roadmap</h1>
       <p class="section-lede">
-        Krate is in public beta. This roadmap is outcome-based: scope and order can
-        change, but the v1 gate does not. Every claim below is tied to a test, a
-        matrix entry, or a migration report.
+        What needs to work before Krate 1.0, how we test it, and where you can follow progress.
       </p>
       <div class="roadmap-meta">
         <span class="roadmap-status roadmap-status-beta">Public beta</span>

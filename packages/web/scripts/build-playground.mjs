@@ -2,7 +2,7 @@
 //
 //   krate.wasm | krate.wasm.gz  the Krate compiler (GOOS=js GOARCH=wasm)
 //   wasm_exec.js                Go's wasm loader, matching the Go toolchain
-//   packages.json               @krate/runtime and @krate/components files for node_modules
+//   packages.json               Runtime and UI package files for node_modules
 //   manifest.json               what the engine should load
 //   examples.json              src/playground/examples.ts as JSON for the page
 //
@@ -156,19 +156,15 @@ function stampVersion() {
   return sha ? `${pkg}+${sha}` : pkg;
 }
 
-// The workspace package matches the compiler of the same commit; the npm
-// release the site depends on is the fallback.
+// Use the same pinned packages as the site. The playground uses the Go
+// compiler, which cannot lower every component written for the Rust compiler.
 function findPackage(dirName, probe, collect) {
-  const candidates = [
-    { dir: join(repoRoot, "packages", dirName), label: `packages/${dirName}` },
-    { dir: join(webDir, "node_modules/@krate", dirName), label: `node_modules/@krate/${dirName}` },
-  ];
-  for (const c of candidates) {
-    if (existsSync(join(c.dir, probe)) && existsSync(join(c.dir, "package.json"))) {
-      return { version: JSON.parse(readFileSync(join(c.dir, "package.json"), "utf8")).version, label: c.label, files: collect(c.dir) };
-    }
+  const label = `node_modules/@krate/${dirName}`;
+  const dir = join(webDir, label);
+  if (!existsSync(join(dir, probe))) {
+    skip(`@krate/${dirName} is not available. Install the web dependencies with pnpm install.`);
   }
-  skip(`@krate/${dirName} is not available: build the workspace packages (\`pnpm build\`) or install dependencies.`);
+  return { version: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version, label, files: collect(dir) };
 }
 
 // Every file under src (the package ships TSX and CSS sources).

@@ -17,10 +17,10 @@ const site = {
     { icon: "lucide:github", url: "https://github.com/kratejs/krate", name: "GitHub" },
   ],
   footerBrand: {
-    tagline: "Write React and Next.js. Ship no React.",
+    tagline: "Write React. Ship lighter pages.",
   },
-  footerNote: "(c) 2026 kratejs",
-  footerLicense: "Apache-2.0 - Built with Krate",
+  footerNote: "© 2026 kratejs",
+  footerLicense: "Apache-2.0 · Built with Krate",
   footerColumns: [
     {
       title: "Docs",

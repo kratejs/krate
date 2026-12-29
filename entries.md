@@ -7,6 +7,27 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Web homepage and non-docs layouts, 29 December 2026
+
+The homepage links a keyboard configurator to a packing desk using Krate
+signals. The desk is a browser demonstration. Orders last until reload and
+the downloaded slip uses the selected order. The comparison reads the
+published counter benchmark. The compiler examples and full tables remain
+available under the expandable summary.
+
+Chromium checked the finish change, price, slip contents, packed and reopened
+orders, empty queue, and the original demo suite. The marketing pages fit
+widths from 320 to 1440 CSS pixels. The reader test covered search, mobile
+docs and the expanded SSR chart. These checks do not exercise a native shell
+or a real checkout.
+
+A fresh playground build could not resolve the workspace primitives.
+Bundling them exposed a Slider guard unsupported by the Go WASM compiler.
+The playground now uses the site's pinned runtime and components. The
+smoke test built every example with and without minification, including
+the static Markdown example, and passed 20 rebuilds. Check these examples
+again when updating either package.
+
 ## Unified search and commands, 29 December 2026
 
 The production and development builds use one eligibility check for Pagefind

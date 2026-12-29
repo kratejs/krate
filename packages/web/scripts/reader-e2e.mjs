@@ -81,6 +81,7 @@ try {
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(base + "/");
+  await page.locator(".examples summary").click();
   await page.getByText("SSR requests/s", { exact: true }).click();
   await page.locator(".bc-table:visible").getByText(/TSX \/ Opon/).waitFor();
   assert.deepEqual(errors, []);

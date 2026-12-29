@@ -21,7 +21,7 @@
 .wy { overflow-x: clip; }
 .wy-wrap { max-width: var(--max-width); margin: 0 auto; padding-inline: 1.5rem; }
 .wy h1, .wy h2, .wy h3 { margin: 0; text-wrap: balance; }
-.wy h2 { max-width: 22ch; font-size: clamp(1.75rem, 1.2rem + 1.9vw, 2.6rem); line-height: 1.08; letter-spacing: -0.03em; font-weight: 640; }
+.wy h2 { max-width: 22ch; font-size: clamp(1.75rem, 1.2rem + 1.9vw, 2.6rem); line-height: 1.08; letter-spacing: -0.04em; font-weight: 740; }
 .wy p { margin: 0; }
 .wy button { font-family: inherit; }
 .wy-lead { max-width: 66ch; margin-top: 1rem !important; font-size: 1.12rem; line-height: 1.55; color: var(--wy-quiet); }
@@ -48,8 +48,8 @@
 @media (prefers-reduced-motion: reduce) { .wy-list, .wy-choice svg { transition: none; } }
 
 /* ---- Opening: the sentence, the globe and the two phones ---- */
-.wy-opening { padding-top: 1.5rem; }
-.wy-opening h1 { font-size: clamp(1.8rem, 0.75rem + 2.9vw, 2.875rem); line-height: 1.13; letter-spacing: -0.032em; font-weight: 620; font-variant-numeric: tabular-nums; }
+.wy-opening { padding-top: var(--page-space); }
+.wy-opening h1 { font-size: clamp(1.8rem, 0.75rem + 2.9vw, 2.875rem); line-height: 1.13; letter-spacing: -0.04em; font-weight: 740; font-variant-numeric: tabular-nums; }
 .wy-opening h1 em { font-style: normal; color: var(--color-link); }
 .wy-intro { display: flex; justify-content: space-between; align-items: end; gap: 3rem; margin: 0.75rem 0 1rem; }
 .wy-intro p { max-width: 720px; font-size: 1.12rem; line-height: 1.5; color: var(--wy-quiet); }
@@ -220,7 +220,6 @@
     .wy-frozen { width: 26%; }
 }
 @media (max-width: 850px) {
-    .wy-opening { padding-top: 1.25rem; }
     .wy-opening h1 { line-height: 1.2; }
     .wy-intro p, .wy-lead { font-size: 1rem; }
     .wy-scene > .wy-wrap { grid-template-columns: 1fr; height: auto; padding-bottom: 12px; }

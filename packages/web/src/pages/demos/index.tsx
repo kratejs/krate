@@ -12,9 +12,8 @@ export default function Demos() {
       <header class="demos-hero">
         <h1>Live demos</h1>
         <p>
-          Everything here runs in your browser from a static site: no server, no API. Each demo
-          shows its source and opens in the <a href="/playground/">playground</a>, where you can edit it and
-          see the HTML and JavaScript Krate generates.
+          Try any example in your browser. Open its source in the <a href="/playground/">playground</a>
+          to change the code and see the HTML and JavaScript Krate generates.
         </p>
       </header>
       <ul class="demos-grid">
