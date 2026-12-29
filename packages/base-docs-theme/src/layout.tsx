@@ -110,7 +110,7 @@ interface BaseDocsLayoutProps {
   options?: {
     themeStorageKey?: string;
     copyPage?: boolean;
-    wordmark?: { light: string; dark: string; label: string };
+    wordmark?: { light: string; dark: string; label: string; homeLabel?: string };
     sectionTabs?: { rootLabel: string; sectionLabel: string; slug: string };
     feedback?: { repo: string; discussions?: boolean; label?: string };
   };
@@ -337,15 +337,17 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
       )}
 
       <header class="docs-navbar">
-        <Link className="navbar-title" href={rootURL} aria-label={siteTitle}>
-          {themeOptions.wordmark ? (
-            <span class="docs-brand">
+        {themeOptions.wordmark ? (
+          <div class="docs-brand">
+            <a href="/" aria-label={themeOptions.wordmark.homeLabel || "Home"}>
               <img class="docs-brand-light" src={themeOptions.wordmark.light} alt="" width="408" height="112" />
               <img class="docs-brand-dark" src={themeOptions.wordmark.dark} alt="" width="408" height="112" />
-              <span>{themeOptions.wordmark.label}</span>
-            </span>
-          ) : siteTitle}
-        </Link>
+            </a>
+            <Link href={rootURL}><span>{themeOptions.wordmark.label}</span></Link>
+          </div>
+        ) : (
+          <Link className="navbar-title" href={rootURL}>{siteTitle}</Link>
+        )}
         <div class="navbar-actions">
           <div class="navbar-switchers">
             {versionLinks.length > 1 && (

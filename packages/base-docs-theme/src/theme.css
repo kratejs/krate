@@ -344,6 +344,17 @@ a:hover {
     font-weight: 500;
 }
 
+.docs-brand a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    color: inherit;
+}
+
+.docs-brand a:hover {
+    color: var(--color-primary);
+}
+
 .docs-brand img {
     height: 26px;
     width: auto;
@@ -370,7 +381,9 @@ a:hover {
 }
 
 @media (max-width: 380px) {
-    .docs-brand span { display: none; }
+    .docs-brand { gap: 8px; }
+    .docs-brand img { height: 22px; }
+    .docs-brand span { padding-left: 8px; }
 }
 
 .navbar-title:hover,

@@ -102,7 +102,7 @@ export default defineConfig({
       contentDir: "src/content/docs",
       title: "Krate Docs",
       theme: baseDocsTheme({
-        wordmark: { light: "/wordmark-light.svg", dark: "/wordmark-dark.svg", label: "Docs" },
+        wordmark: { light: "/wordmark-light.svg", dark: "/wordmark-dark.svg", label: "Docs", homeLabel: "Krate home" },
         sectionTabs: { rootLabel: "Web", sectionLabel: "Native", slug: "native" },
         feedback: { repo: "kratejs/krate", label: "Was this page helpful?" },
       }),
