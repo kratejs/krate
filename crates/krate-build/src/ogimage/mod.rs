@@ -11,6 +11,7 @@ mod color;
 mod layout;
 mod paint;
 mod style;
+mod svg;
 mod text;
 
 use base64::Engine;
@@ -53,6 +54,8 @@ pub struct SpecNode {
     pub kind: String,
     #[serde(default)]
     pub tag: String,
+    #[serde(default)]
+    pub attrs: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     pub style: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
@@ -171,7 +174,7 @@ pub fn render(spec: &Spec) -> Result<Vec<u8>, ImageError> {
 /// Decodes every `<img>` (data: URIs; the caller inlines files and remote
 /// images first).
 fn load_images(n: &mut layout::Node, is: &mut Issues) {
-    if n.tag == "img" {
+    if n.tag == "img" && n.img.is_none() {
         match decode_src(&n.src) {
             Ok(img) => n.img = Some(img),
             Err(e) => is.add(format!("{}: <img src>: {e}", n.path)),

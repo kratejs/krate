@@ -208,30 +208,45 @@ pub(super) fn wrap_package_hook_pages(rep: &mut Report, app_router: bool) {
             continue;
         }
         let src = f.text();
-        if !REACT_HOOK_CALL.is_match(&src) {
+        let original = join(&rep.root, &f.source);
+        let path = join(&rep.root, &f.target);
+        let implicit = app_router && !has_use_client_directive(&src);
+        if app_router && !(f.source.starts_with("app/") || f.source.starts_with("src/app/")) {
             continue;
         }
-        let original = join(&rep.root, &f.source);
-        if app_router
-            && (!(f.source.starts_with("app/") || f.source.starts_with("src/app/"))
-                || !has_use_client_directive(&src)
-                || !tiers
+        if implicit {
+            if !retains_preact_value(&original, &src, &tiers)
+                && !retains_preact_value(&path, &src, &tiers)
+            {
+                continue;
+            }
+            if !pure_markup_page(&src) || tiers.reaches_server_only(&original) {
+                rep.manual(
+                    &f.source.clone(),
+                    "a server page imports a value from a Preact module (KR8013)",
+                    "Move the value and the JSX that consumes it into a use client component.",
+                );
+                continue;
+            }
+        } else if !REACT_HOOK_CALL.is_match(&src)
+            || (app_router
+                && !tiers
                     .read_module(&original)
                     .is_ok_and(|s| has_use_client_directive(&s)))
         {
             continue;
         }
-        let path = join(&rep.root, &f.target);
         let extracted = islands::extract(&path, &src, &tiers);
         let package_hook = extracted
             .diagnostics
             .iter()
             .any(|d| d.code.as_str() == "KR8011");
-        if !(package_hook
+        if !(implicit
+            || package_hook
             || (app_router
                 && retains_preact_value(&path, extracted.code.as_deref().unwrap_or(&src), &tiers)))
             || tiers.reaches_server_only(&original)
-            || (app_router && tiers.module_tier(&original) != Tier::Preact)
+            || (app_router && !implicit && tiers.module_tier(&original) != Tier::Preact)
         {
             continue;
         }
@@ -241,6 +256,11 @@ pub(super) fn wrap_package_hook_pages(rep: &mut Report, app_router: bool) {
         if super::relocated::helper_path_taken(rep, &target) {
             continue;
         }
+        let src = if implicit {
+            insert_use_client(&src)
+        } else {
+            src
+        };
         let Some((body, head)) = split_package_page(&src, app_router) else {
             continue;
         };
@@ -269,6 +289,83 @@ pub(super) fn wrap_package_hook_pages(rep: &mut Report, app_router: bool) {
     }
 }
 
+// A server page may be lifted only when it is a static composition of
+// imported components and values. Never move data loading or local logic.
+fn pure_markup_page(src: &str) -> bool {
+    use oxc_ast::{AstKind, ast::*};
+    let alloc = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&alloc, src, oxc_span::SourceType::tsx()).parse();
+    if parsed.diagnostics.has_errors() || !parsed.program.directives.is_empty() {
+        return false;
+    }
+    let mut imports = std::collections::HashSet::new();
+    let mut page = false;
+    for stmt in &parsed.program.body {
+        match stmt {
+            Statement::ImportDeclaration(d) => {
+                let Some(specs) = &d.specifiers else {
+                    return false;
+                };
+                for s in specs {
+                    let ImportDeclarationSpecifier::ImportSpecifier(i) = s else {
+                        return false;
+                    };
+                    imports.insert(i.local.name.as_str());
+                }
+            }
+            Statement::ExportDefaultDeclaration(d) => {
+                let ExportDefaultDeclarationKind::FunctionDeclaration(f) = &d.declaration else {
+                    return false;
+                };
+                let Some(body) = &f.body else { return false };
+                let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+                    return false;
+                };
+                page = !f.r#async
+                    && !f.generator
+                    && f.params.items.is_empty()
+                    && f.params.rest.is_none()
+                    && body.directives.is_empty()
+                    && ret.argument.as_ref().is_some_and(|e| {
+                        matches!(
+                            e.without_parentheses(),
+                            Expression::JSXElement(_) | Expression::JSXFragment(_)
+                        )
+                    });
+            }
+            _ => return false,
+        }
+    }
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    page && semantic.nodes().iter().all(|n| match n.kind() {
+        AstKind::JSXExpressionContainer(c) => match &c.expression {
+            JSXExpression::Identifier(i) => imports.contains(i.name.as_str()),
+            JSXExpression::StringLiteral(_)
+            | JSXExpression::NumericLiteral(_)
+            | JSXExpression::BooleanLiteral(_) => true,
+            _ => false,
+        },
+        AstKind::JSXSpreadAttribute(_) | AstKind::JSXSpreadChild(_) => false,
+        _ => true,
+    })
+}
+
+#[test]
+fn implicit_client_page_requires_plain_markup() {
+    assert!(pure_markup_page(
+        "import {A, data} from './ui'; export default function Page(){return <A data={data}/>;}"
+    ));
+    assert!(!pure_markup_page(
+        "export default function Page(){return <div>{process.env.SECRET}</div>;}"
+    ));
+    assert!(!pure_markup_page(
+        "export default function Page(){log();return <div/>;}"
+    ));
+}
+
 // KR8013: a named value imported from a local Preact module (e.g. a
 // notification helper) may still be needed after JSX islands were removed.
 // Render-only imports are already pruned. Package and type imports stay out.
@@ -294,9 +391,40 @@ fn retains_preact_value(path: &str, source: &str, tiers: &krate_bundler::TierAna
                     && tiers.resolve(path, &edge.specifier).is_some_and(|target| {
                         !in_node_modules(&target)
                             && krate_bundler::tiers::is_script(&target)
-                            && tiers.module_tier(&target) == krate_bundler::Tier::Preact
+                            && (tiers.module_tier(&target) == krate_bundler::Tier::Preact
+                                || tiers
+                                    .read_module(&target)
+                                    .is_ok_and(|text| react_icon_data(&text, &target)))
                     })
             })
+}
+
+// A clean source archive has no installed package for tier analysis.
+fn react_icon_data(src: &str, path: &str) -> bool {
+    src.contains("@heroicons/react")
+        && JSX_MARKUP.is_match(src)
+        && super::ast::collect_module_imports(src, path).is_some_and(|imports| {
+            imports.iter().any(|i| {
+                !i.is_type_only
+                    && !i.is_export
+                    && i.specifier.starts_with("@heroicons/react/")
+                    && i.names
+                        .iter()
+                        .any(|name| name.ends_with("Icon") && src.contains(&format!("<{name}")))
+            })
+        })
+}
+
+#[test]
+fn detects_react_icon_values_before_install() {
+    assert!(react_icon_data(
+        "import {SunIcon} from '@heroicons/react/24/solid'; export const data={icon:<SunIcon/>}",
+        "data.js"
+    ));
+    assert!(!react_icon_data(
+        "// import {SunIcon} from '@heroicons/react/24/solid';\nexport const data={icon:<SunIcon/>}",
+        "data.js"
+    ));
 }
 
 // Leave prop forwarding, async components and extra exports to the author.

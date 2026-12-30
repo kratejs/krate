@@ -123,6 +123,7 @@ fn replay(fixture: &Path, scratch: &Path) -> Result<(), String> {
         krate_version: d["opts"]["krateVersion"].as_str().unwrap().to_string(),
         krate_root,
         offline: true,
+        ..Default::default()
     };
     let root = base.join(d["root"].as_str().unwrap());
     let got = scan_next_with_options(&root.to_string_lossy(), &opts);

@@ -183,17 +183,6 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     {
         return tier;
     }
-    // Lazy package imports stay in their own boundary. Only local
-    // dependencies can leak through the Krate client compiler.
-    let dependency = tiers
-        .import_targets(path)
-        .iter()
-        .filter(|target| {
-            !krate_frontend::resolve::in_node_modules(target) && crate::tiers::is_script(target)
-        })
-        .map(|target| tiers.tier_of_target(target))
-        .max()
-        .unwrap_or(Tier::Krate);
     let Ok(source) = tiers.read_module(path) else {
         return tier;
     };
@@ -210,6 +199,7 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
         {
             return tier;
         }
+        let dependency = tiers.client_dependency_tier(path);
         if dependency != Tier::Krate {
             return dependency;
         }
@@ -848,7 +838,8 @@ pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &s
             return false;
         }
     }
-    tiers.reaches_server_only(path) || !tiers.has_direct_client_package_import(path)
+    tiers.reaches_server_only(path)
+        || (!tiers.has_direct_client_package_import(path) && !tiers.selects_component(path))
 }
 
 fn is_server_only_component(tiers: &TierAnalyzer, path: &str, source: &str, name: &str) -> bool {
@@ -1269,7 +1260,17 @@ fn extract_in(
                     matches!(&a.name,JSXAttributeName::Identifier(n) if n.name=="key")
                         || match &a.value {
                             Some(JSXAttributeValue::ExpressionContainer(c)) => {
-                                c.expression.as_expression().is_some_and(has_jsx)
+                                c.expression.as_expression().is_some_and(|e| {
+                                    if has_jsx(e) {
+                                        return true;
+                                    }
+                                    // A component map cannot cross a serialized prop boundary.
+                                    let Expression::Identifier(id) = plain(e) else { return false };
+                                    matches!(&a.name, JSXAttributeName::Identifier(n) if n.name == "components")
+                                        && id.reference_id.get()
+                                            .and_then(|r| scoping.get_reference(r).symbol_id())
+                                            .is_some_and(|sym| imports.iter().any(|i| i.symbol == sym && i.tier != Tier::Krate && i.tier <= tier))
+                                })
                             }
                             Some(
                                 JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_),
@@ -2982,4 +2983,116 @@ fn extracted_server_layout_binds_only_implicit_head() {
             implicit
         );
     }
+}
+
+// Resolve the provenance of a tag such as const Icon = Icons[key] or
+// const Layout = layouts[key]. Follow const aliases by symbol, never by name.
+pub(crate) fn indirect_imports(program: &Program<'_>) -> BTreeSet<String> {
+    use std::collections::BTreeMap;
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    let scope = semantic.scoping();
+    let mut imports = BTreeMap::new();
+    let mut aliases = BTreeMap::<SymbolId, Vec<SymbolId>>::new();
+    let mut tags = Vec::new();
+    let symbol = |id: &IdentifierReference<'_>| {
+        id.reference_id
+            .get()
+            .and_then(|r| scope.get_reference(r).symbol_id())
+    };
+    let base = |e: &Expression<'_>| match plain(e) {
+        Expression::Identifier(id) => symbol(id),
+        Expression::StaticMemberExpression(m) => match plain(&m.object) {
+            Expression::Identifier(id) => symbol(id),
+            _ => None,
+        },
+        Expression::ComputedMemberExpression(m) => match plain(&m.object) {
+            Expression::Identifier(id) => symbol(id),
+            _ => None,
+        },
+        _ => None,
+    };
+    for node in semantic.nodes().iter() {
+        match node.kind() {
+            AstKind::ImportDeclaration(d) if d.import_kind.is_value() => {
+                if let Some(source) = d.source.value.as_str() {
+                    for spec in d.specifiers.iter().flatten() {
+                        if let Some(sym) = spec.local().symbol_id.get() {
+                            imports.insert(sym, source);
+                        }
+                    }
+                }
+            }
+            AstKind::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const => {
+                for decl in &v.declarations {
+                    let Some(init) = &decl.init else { continue };
+                    if let BindingPattern::ObjectPattern(o) = &decl.id
+                        && let Some(src) = base(init)
+                    {
+                        for prop in &o.properties {
+                            if let Some(sym) = prop
+                                .value
+                                .get_binding_identifier()
+                                .and_then(|id| id.symbol_id.get())
+                            {
+                                aliases.insert(sym, vec![src]);
+                            }
+                        }
+                    }
+                    let Some(sym) = decl
+                        .id
+                        .get_binding_identifier()
+                        .and_then(|id| id.symbol_id.get())
+                    else {
+                        continue;
+                    };
+                    let sources = match plain(init) {
+                        Expression::ObjectExpression(o) => o
+                            .properties
+                            .iter()
+                            .filter_map(|p| match p {
+                                ObjectPropertyKind::ObjectProperty(p) => base(&p.value),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => base(init).into_iter().collect(),
+                    };
+                    aliases.insert(sym, sources);
+                }
+            }
+            AstKind::JSXOpeningElement(el) => tags.extend(tag_symbol(scope, &el.name)),
+            _ => {}
+        }
+    }
+    let mut result = BTreeSet::new();
+    let mut pending: Vec<_> = tags
+        .into_iter()
+        .filter(|s| aliases.contains_key(s))
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(sym) = pending.pop() {
+        if !seen.insert(sym) {
+            continue;
+        }
+        if let Some(spec) = imports.get(&sym) {
+            result.insert((*spec).to_owned());
+        }
+        if let Some(deps) = aliases.get(&sym) {
+            pending.extend(deps)
+        }
+    }
+    result
+}
+
+#[test]
+fn migrate_indirect_jsx_provenance() {
+    let src = "import {Icons} from './icons'; import A from './a'; import B from './b'; import C from './c'; const map={A,B}; function Page(k){const X=map[k]; const Y=Icons[k]; return <><X/><Y/></>} function Other(C){const Z=C.icon;return <Z/>}";
+    let alloc = Allocator::default();
+    let program = Parser::new(&alloc, src, SourceType::tsx()).parse().program;
+    assert_eq!(
+        indirect_imports(&program),
+        BTreeSet::from(["./a".into(), "./b".into(), "./icons".into()])
+    );
 }

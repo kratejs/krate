@@ -108,6 +108,15 @@ impl KrateSpecs {
         let rel = krate_release_for(name);
         if !self.dev() {
             return match rel {
+                // Source checkouts have an unstamped release table. Published
+                // tables can pin different versions for individual packages.
+                Some(r)
+                    if r.version == "0.1.0"
+                        && self.version == env!("CARGO_PKG_VERSION")
+                        && KRATE_RELEASES.iter().all(|row| row.version == "0.1.0") =>
+                {
+                    format!("^{}", self.version)
+                }
                 Some(r) => format!("^{}", r.version),
                 None => format!("^{}", self.version),
             };
@@ -184,11 +193,20 @@ fn find_krate_checkout(root: &str) -> String {
     String::new()
 }
 
-const NEXT_PACKAGES: [&str; 3] = ["next", "next-auth", "@next/env"];
+const NEXT_PACKAGES: [&str; 8] = [
+    "next",
+    "next-auth",
+    "@next/env",
+    "next-contentlayer",
+    "next-contentlayer2",
+    "@next/bundle-analyzer",
+    "@next/mdx",
+    "next-transpile-modules",
+];
 
 re!(
     NEXT_PACKAGE_IMPORT,
-    r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bdeclare\s+module\s*)["'](next|next-auth|@next/env)(?:/[^"']*)?["']"#
+    r#"(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bdeclare\s+module\s*)["'](next|next-auth|@next/env|next-contentlayer2?|@next/bundle-analyzer|@next/mdx|next-transpile-modules)(?:/[^"']*)?["']"#
 );
 re!(
     NEXT_INVOCATION,
@@ -287,6 +305,7 @@ fn remaining_next_importers(root: &str, rep: &Report) -> BTreeMap<String, Vec<St
     }
     let moved: BTreeSet<&str> = rep.move_aside.iter().map(String::as_str).collect();
     let mut count = 0;
+    let mut incomplete = false;
     walk(root, &mut |rel, name, is_dir| {
         if is_dir {
             return if skip_dir(name) || moved.contains(rel) {
@@ -307,13 +326,25 @@ fn remaining_next_importers(root: &str, rep: &Report) -> BTreeMap<String, Vec<St
         }
         count += 1;
         if count > 20000 {
+            incomplete = true;
             return WalkStep::Stop;
         }
-        if let Ok(data) = std::fs::read(join(root, rel)) {
+        if let Ok(path) = super::target_path(root, rel)
+            && let Ok(data) = std::fs::read(path)
+        {
             note(rel, &String::from_utf8_lossy(&data));
+        } else {
+            incomplete = true;
         }
         WalkStep::Continue
     });
+    if incomplete {
+        for name in NEXT_PACKAGES {
+            out.entry(name.into())
+                .or_default()
+                .insert("incomplete project scan".into());
+        }
+    }
     out.into_iter()
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect()
@@ -720,6 +751,26 @@ pub(crate) fn package_plan(
         set(&mut scripts, "serve", string("krate serve"));
         rewrites.push("scripts.serve: added \"krate serve\"".into());
     }
+    for cli in ["contentlayer2", "contentlayer"] {
+        if pkg
+            .get("scripts")
+            .and_then(|s| s.get("build"))
+            .and_then(|b| b.as_str())
+            .is_some_and(|s| s.contains("next build"))
+            && has_dependency(&pkg, cli)
+            && has_dependency(&pkg, &format!("next-{cli}"))
+            && let Some(build) = get(&scripts, "build").and_then(|v| v.as_str())
+            && build.contains("krate build")
+            && !build.contains("contentlayer")
+        {
+            let command = format!("{cli} build && {build}");
+            set(&mut scripts, "build", string(&command));
+            rewrites.push(format!(
+                "scripts.build: generate content with {cli} before Krate"
+            ));
+            break;
+        }
+    }
     set(&mut pkg, "scripts", scripts);
     let mut deps = match pkg.get("dependencies") {
         Some(d @ Json::Object(_)) => d.clone(),
@@ -769,7 +820,7 @@ pub(super) fn planned_krate_imports(rep: &Report) -> BTreeSet<String> {
 }
 
 /// Completes the planned package.json once every other pass has run.
-pub(crate) fn finish_package(rep: &mut Report, root: &str) {
+pub(crate) fn finish_package(rep: &mut Report, root: &str, clean_plugins: bool) {
     let Some(idx) = rep.files.iter().rposition(|f| f.kind == FileKind::Package) else {
         return;
     };
@@ -799,10 +850,27 @@ pub(crate) fn finish_package(rep: &mut Report, root: &str) {
     // Go deletes from the decoded maps; the dependencies map written back is
     // the copy taken above, so a removal from it must happen on deps too.
     for name in NEXT_PACKAGES {
+        if !clean_plugins && !matches!(name, "next" | "next-auth" | "@next/env") {
+            continue;
+        }
         let present = ["dependencies", "devDependencies"]
             .iter()
             .any(|k| matches!(pkg.get(k), Some(m @ Json::Object(_)) if m.get(name).is_some()));
         if !present {
+            continue;
+        }
+        let script_reference = pkg
+            .get("scripts")
+            .and_then(gojson::obj)
+            .is_some_and(|scripts| {
+                scripts
+                    .iter()
+                    .any(|(_, v)| v.as_str().is_some_and(|cmd| cmd.contains(name)))
+            });
+        if name != "next" && script_reference {
+            rep.note(format!(
+                "kept {name} in package.json because a script references it"
+            ));
             continue;
         }
         if let Some(files) = importers.get(name).filter(|f| !f.is_empty()) {

@@ -1869,6 +1869,35 @@ fn opengraph_image_file_feeds_twitter() {
     assert!(root.join("dist/opengraph-image.png").is_file());
 }
 
+#[test]
+fn migrate_svg_in_node_metadata_fallback() {
+    if !runtime_built() || !krate_bundler::node_eval::available() {
+        require_e2e();
+        return;
+    }
+    let root = fixture_project("metaroutes/ogfile", "metaroutes-node-svg");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/icon.tsx",
+        r#"
+        import { ImageResponse } from "@krate/runtime/og";
+        import { readFile } from "fs/promises";
+        export default async function Icon() {
+            await readFile("src/pages/icon.tsx");
+            return new ImageResponse(<svg width="32" height="32" viewBox="0 0 32 32"><path fill="red" d="M0 0H32V32H0Z"/></svg>, {width:32,height:32});
+        }
+    "#,
+    );
+    Builder::for_project(&root, krate_config::Config::default_for(&root))
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert_eq!(
+        png_at(&root, "icon.png").get_pixel(16, 16).0,
+        [255, 0, 0, 255]
+    );
+}
+
 /// icon and apple-icon files (Next.js conventions) become `<link>` tags
 /// with their type and size, and metadata route modules read the
 /// project's environment.

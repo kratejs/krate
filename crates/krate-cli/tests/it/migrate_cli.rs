@@ -132,3 +132,200 @@ fn migrate_verify_stops_before_writing_when_packages_are_missing() {
     assert!(root.join("app/page.tsx").exists());
     assert!(!root.join(".krate").exists());
 }
+
+#[test]
+fn migrate_diff_autodetect_skip_libs_and_backup_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15.0.0","framer-motion":"11.0.0"}}"#,
+    );
+    write(
+        root,
+        "app/page.tsx",
+        "import Link from \"next/link\";\nimport { motion } from \"framer-motion\";\nexport default function Home() { return <motion.div><Link href=\"/\">Hi</Link></motion.div>; }\n",
+    );
+    let r = root.to_str().unwrap();
+
+    // Auto-detect Next.js without specifying `nextjs`.
+    let (code, out) = krate(&["migrate", r, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("Next.js migration plan:"), "{out}");
+
+    // --diff prints unified hunks.
+    let (code, diff) = krate(&["migrate", "nextjs", r, "--diff", "--offline"]);
+    assert_eq!(code, 0, "{diff}");
+    assert!(diff.contains("--- a/app/page.tsx"), "{diff}");
+    assert!(diff.contains("+++ b/src/pages/index.tsx"), "{diff}");
+    assert!(diff.contains("-import Link from \"next/link\";"), "{diff}");
+    assert!(diff.contains("@krate/motion"), "{diff}");
+
+    let patch = root.join("plan.patch");
+    std::fs::write(&patch, &diff).unwrap();
+    let check = Command::new("git")
+        .current_dir(root)
+        .args(["apply", "--check", "plan.patch"])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // --skip-libs leaves framer-motion untouched.
+    let (code, diff_no_libs) =
+        krate(&["migrate", "nextjs", r, "--diff", "--offline", "--skip-libs"]);
+    assert_eq!(code, 0, "{diff_no_libs}");
+    assert!(!diff_no_libs.contains("@krate/motion"), "{diff_no_libs}");
+
+    // Apply with --backup-dir and verify backup listing + manifest routes.
+    let (code, apply_out) = krate(&["migrate", "nextjs", r, "--apply", "--offline"]);
+    assert_eq!(code, 0, "{apply_out}");
+    assert!(root.join("src/pages/index.tsx").is_file());
+    assert!(!root.join("app").exists());
+
+    let (code, backups_json) = krate(&["migrate", "backups", r, "--json"]);
+    assert_eq!(code, 0, "{backups_json}");
+    let backups: serde_json::Value = serde_json::from_str(&backups_json).unwrap();
+    let arr = backups.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["framework"].as_str(), Some("nextjs"));
+    assert!(
+        arr[0]["routes"].as_array().is_some_and(|rs| !rs.is_empty()),
+        "manifest should record planned routes: {backups_json}"
+    );
+
+    // Roll back with --latest restores the original tree.
+    let (code, rb_out) = krate(&["migrate", "rollback", "--latest", r]);
+    assert_eq!(code, 0, "{rb_out}");
+    assert!(root.join("app/page.tsx").is_file());
+    assert!(!root.join("src/pages/index.tsx").exists());
+
+    // After rollback, backups list is empty.
+    let (code, backups_after) = krate(&["migrate", "backups", r, "--json"]);
+    assert_eq!(code, 0, "{backups_after}");
+    let arr_after: serde_json::Value = serde_json::from_str(&backups_after).unwrap();
+    assert_eq!(arr_after.as_array().map(Vec::len), Some(0));
+}
+
+#[test]
+fn migrate_manual_items_include_oxc_line_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15.0.0"}}"#,
+    );
+    write(
+        root,
+        "pages/posts.tsx",
+        "// comment\n\nexport async function getStaticProps() {\n  return { props: {} };\n}\nexport default function Posts() { return <main>Posts</main>; }\n",
+    );
+    let r = root.to_str().unwrap();
+    let (code, out) = krate(&["migrate", "nextjs", r, "--offline"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("! pages/posts.tsx:3:"),
+        "expected line number in manual follow-up:\n{out}"
+    );
+}
+
+#[test]
+fn verify_requires_a_manifest_and_local_probe_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    for flag in ["--browser-check", "--generate-content", "--serve-check"] {
+        let (code, out) = krate(&["migrate", "verify", root, flag]);
+        assert_ne!(code, 0);
+        assert!(out.contains("No saved migration plan"), "{out}");
+    }
+    for path in ["https://example.org", "//example.org", "/a\nb", "/[slug]"] {
+        let (code, out) = krate(&["migrate", "verify", root, "--probe", path]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--probe"), "{out}");
+    }
+}
+
+#[test]
+fn migration_distinguishes_documentation_from_exports() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"next":"15","nextra":"2"}}"#,
+    );
+    write(
+        root,
+        "pages/index.mdx",
+        "# Docs\n\n```js\nexport function getStaticProps() {}\n```",
+    );
+    write(root, "pages/_meta.json", r#"{"index":"Docs"}"#);
+    write(
+        root,
+        "pages/demo.tsx",
+        "// getStaticProps\nexport default function Page(){return <p/>}",
+    );
+    let (code, out) = krate(&[
+        "migrate",
+        "nextjs",
+        root.to_str().unwrap(),
+        "--offline",
+        "--apply",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        !report["plan"]["manual"]
+            .to_string()
+            .contains("getStaticProps"),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/pages/index.mdx"))
+            .unwrap()
+            .starts_with("---\ntitle:")
+    );
+    assert!(
+        std::fs::read_to_string(root.join("src/pages/_layout.tsx"))
+            .unwrap()
+            .contains("<nav")
+    );
+}
+
+#[test]
+fn migrate_comparison_only_accepts_local_origins_and_valid_thresholds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_str().unwrap();
+    for origin in [
+        "https://example.com",
+        "http://127.0.0.1:8000/path",
+        "http://localhost:0",
+        "http://localhost:8080@other",
+    ] {
+        let (code, out) = krate(&["migrate", "verify", root, "--compare-origin", origin]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--compare-origin"), "{out}");
+    }
+    for value in ["-1", "101", "1"] {
+        let (code, out) = krate(&["migrate", "verify", root, "--visual-threshold", value]);
+        assert_ne!(code, 0);
+        assert!(out.contains("--visual-threshold"), "{out}");
+    }
+    let (_, out) = krate(&[
+        "migrate",
+        "verify",
+        root,
+        "--compare-origin",
+        "http://127.0.0.1:8080",
+        "--visual-threshold",
+        "0",
+        "--responsive",
+    ]);
+    assert!(out.contains("No saved migration plan"), "{out}");
+}

@@ -232,6 +232,7 @@ gated tools for a session with `--allow-tasks`:
 | `typecheck` | `tsc --noEmit` after generating route types, as structured file:line diagnostics (needs `typecheck` in `allowTasks`) |
 | `run_task` | Run an allowlisted task: build, check, test, or typecheck |
 | `upgrade` | Guided 0.4 to 0.5 upgrade: version check, `krate fix` codemods, script/Dockerfile/CI scan, build errors; dry-run by default |
+| `migrate_verify` | Build and check against the latest saved migration plan or a project-relative `backupDir`. Missing plans fail verification |
 | `migrate_nextjs` | Plan a Next.js to Krate migration: files, route inventory, conflicts, manual decisions; writes nothing |
 | `page_check` | Open a route in headless Chromium: console, page errors, failed requests, timing, accessibility tree, screenshot |
 | `browser_eval` | `page_check` plus an expression evaluated in the page |
