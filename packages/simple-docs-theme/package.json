@@ -4,7 +4,7 @@
   "description": "A zero-JS Krate docs theme built on CSS signals and native HTML disclosures.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org",
+  "homepage": "https://kratejs.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

@@ -4,7 +4,7 @@
   "description": "A Konva 2D canvas renderer for Krate: build stages with JSX, with the react-konva API.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org/docs/features/konva/",
+  "homepage": "https://kratejs.com/docs/features/konva/",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

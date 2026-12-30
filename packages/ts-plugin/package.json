@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "TypeScript language service plugin for Krate: editors accept tier decorators such as @server.",
   "license": "Apache-2.0",
-  "homepage": "https://krate.js.org",
+  "homepage": "https://kratejs.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

@@ -116,14 +116,14 @@ describe('issues', () => {
 
   it('takes the frame and docs link the terminal shows', () => {
     const i = issueFromDiagnostic(
-      { message: 'm', code: 'KR1002', file: 'src/a.tsx', line: 2, col: 1, docs: 'https://krate.js.org/docs/x/#kr1002', frame: { start: 1, lines: ['<b>', 'import y'], line: 2, col: 1, len: 6 } },
+      { message: 'm', code: 'KR1002', file: 'src/a.tsx', line: 2, col: 1, docs: 'https://kratejs.com/docs/x/#kr1002', frame: { start: 1, lines: ['<b>', 'import y'], line: 2, col: 1, len: 6 } },
       0,
       0,
     );
     expect(i.frame).toEqual({ file: 'src/a.tsx', lang: 'tsx', start: 1, lines: ['<b>', 'import y'] });
     expect(codeFrameHTML(i.frame!, i)).toContain('&lt;');
     expect(codeFrameHTML(i.frame!, i)).not.toContain('<b>');
-    expect(docsLinkHTML(i.docs!)).toContain('>krate.js.org/docs/x/#kr1002');
+    expect(docsLinkHTML(i.docs!)).toContain('>kratejs.com/docs/x/#kr1002');
     expect(docsLinkHTML('https://a/"><script>')).not.toContain('<script>');
     expect(docsLinkHTML('javascript:alert(1)')).toBe('');
   });

@@ -31,8 +31,14 @@ export interface SignalOptions<T> {
 export const krateHookState: { readonly react: true } = { react: true };
 
 // A null entry is an untracked scope (see untrack): reads inside it subscribe
-// nothing.
+// nothing. currentObserver mirrors the top frame when it is an active
+// (non-disposed) observer so signal reads need only a single null check.
 const context: Array<EffectState | null> = [];
+let currentObserver: EffectState | null = null;
+
+function addCleanup(e: EffectState, fn: () => void): void {
+  (e.cleanups || (e.cleanups = [])).push(fn);
+}
 // Each queued mount callback remembers the owner (effect or root) that was
 // current when it was registered, so an onCleanup inside the callback belongs
 // to that owner instead of the page root, and the error-boundary owner its
@@ -83,7 +89,7 @@ export function setOwnerHooks(hooks: OwnerHooks | null): void {
 
 // Callbacks that run once the effect queue has fully drained (see afterFlush).
 const afterQueue: Array<() => void> = [];
-const allEffects = new Set<EffectState>();
+const allEffects = /* @__PURE__ */ new Set<EffectState>();
 // Top-level onCleanup registrations (called outside an effect body) are scoped
 // to the page/root and run when disposeAll() executes on route change. This
 // gives component-level cleanup semantics: a component's top-level onCleanup
@@ -97,9 +103,9 @@ const rootCleanups: Array<{ fn: () => void; scope: string | null }> = [];
 // except the kept scopes (krateDisposeExcept) and the new page's hydration
 // script skips the kept layouts' code (krateEnterScope returns false).
 let routeScope: string | null = null;
-let keptScopes = new Set<string>();
+let keptScopes = /* @__PURE__ */ new Set<string>();
 // Scope of each owner key used by ownerEffects/ownerCleanups.
-const ownerScopes = new Map<unknown, string | null>();
+const ownerScopes = /* @__PURE__ */ new Map<unknown, string | null>();
 
 /**
  * Enters the route scope `id` for the hydration code that follows. Returns
@@ -129,8 +135,7 @@ export function krateCurrentScope(): string | null {
   const top = context[context.length - 1];
   if (top) return top.scope;
   if (routeScope !== null) return routeScope;
-  if (currentOwner !== null && ownerScopes.has(currentOwner)) return ownerScopes.get(currentOwner) ?? null;
-  return null;
+  return (currentOwner !== null && ownerScopes.get(currentOwner)) || null;
 }
 
 /** Sets the layout scopes the router kept mounted for the next hydration (internal). */
@@ -166,13 +171,13 @@ interface EffectState {
   host: EffectState | null;
   /** The clock when settleSources last looked at the sources. */
   checked: number;
-  cleanups: Array<() => void>;
+  cleanups: Array<() => void> | null;
   disposed: boolean;
-  /** Subscriber Sets this effect is registered in, so dispose() can remove it. */
-  sources: Set<Subs>;
+  /** Subscriber Sets this effect is registered in (allocated lazily on first read). */
+  sources: Set<Subs> | null;
   /** True while this effect's fn is executing (guards re-entrant writes). */
   running: boolean;
-  /** Set when a write dirtied this effect while it was already running. */
+  /** Set when a write dirtied this effect while it was already running (or a memo is queued in pending). */
   rerun: boolean;
   /** Set while the effect waits to run, or a memo's value is out of date. */
   queued: boolean;
@@ -228,7 +233,7 @@ function newEffectState(fn: () => void): EffectState {
   const scope = krateCurrentScope();
   // Code that runs later under a component owner belongs where it was placed.
   const at = host || ((currentOwner as { host?: EffectState } | null)?.host ?? null);
-  const effect: EffectState = { fn, host: at, checked: -1, cleanups: [], disposed: false, sources: new Set(), running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
+  const effect: EffectState = { fn, host: at, checked: -1, cleanups: null, disposed: false, sources: null, running: false, rerun: false, queued: false, owner: currentOwner, boundaryOwner: ownerHooks ? ownerHooks.current() : null, scope };
   if (currentOwner !== null) {
     krateTagOwner(currentOwner, scope);
     let set = ownerEffects.get(currentOwner);
@@ -240,8 +245,8 @@ function newEffectState(fn: () => void): EffectState {
 
 // Effects and top-level cleanups created while an owner was current, so the
 // owner can be unmounted on its own (a component removed by a conditional).
-const ownerEffects = new Map<unknown, Set<EffectState>>();
-const ownerCleanups = new Map<unknown, Array<() => void>>();
+const ownerEffects = /* @__PURE__ */ new Map<unknown, Set<EffectState>>();
+const ownerCleanups = /* @__PURE__ */ new Map<unknown, Array<() => void>>();
 
 /**
  * Disposes every effect created under `owner` and runs its top-level
@@ -285,8 +290,8 @@ interface ReactCell {
   commit(e: number): void;
   prune(min: number): boolean;
 }
-const changedCells = new Set<ReactCell>();
-const historyCells = new Set<ReactCell>();
+const changedCells = /* @__PURE__ */ new Set<ReactCell>();
+const historyCells = /* @__PURE__ */ new Set<ReactCell>();
 
 /**
  * Runs fn as render work: React state reads see the latest values rather than
@@ -340,7 +345,7 @@ export function kratePruneSnapshots(min: number): void {
 // effects at the end of its commit, like React's SyncLane. A React state
 // write anywhere else (timeouts, promises) flushes in a later task, after
 // the microtasks that code queued, like React's DefaultLane.
-const DISCRETE = new Set(
+const DISCRETE = /* @__PURE__ */ new Set(
   ('auxclick beforeinput blur cancel change click close compositionend compositionstart compositionupdate ' +
     'contextmenu copy cut dblclick dragend dragstart drop focusin focusout input invalid keydown keypress keyup ' +
     'mousedown mouseup paste pause play pointercancel pointerdown pointerup ratechange reset resize seeked ' +
@@ -476,12 +481,19 @@ export function kratePendingFlush(): boolean {
 /**
  * Runs fn without subscribing the surrounding effect to the signals it reads.
  */
+function setContext(e?: EffectState | null): void {
+  if (e !== undefined) context.push(e);
+  else context.pop();
+  const top = context[context.length - 1];
+  currentObserver = top && !top.disposed ? top : null;
+}
+
 export function untrack<T>(fn: () => T): T {
-  context.push(null);
+  setContext(null);
   try {
     return fn();
   } finally {
-    context.pop();
+    setContext();
   }
 }
 
@@ -518,7 +530,8 @@ export function sameValue(a: unknown, b: unknown): boolean {
  * cannot strand the listeners and timers registered after it; the first error
  * is rethrown once all have run, the others are logged.
  */
-function runCleanups(list: Array<() => void>): void {
+function runCleanups(list: Array<() => void> | null): void {
+  if (!list || list.length === 0) return;
   let failed = false;
   let first: unknown;
   for (const cleanup of list.splice(0)) {
@@ -538,6 +551,7 @@ function runCleanups(list: Array<() => void>): void {
 
 /** Takes the effect out of the subscribers of everything it read. */
 function unsubscribe(effect: EffectState): void {
+  if (!effect.sources) return;
   for (const set of effect.sources) set.delete(effect);
   effect.sources.clear();
 }
@@ -545,12 +559,17 @@ function unsubscribe(effect: EffectState): void {
 function disposeEffect(effect: EffectState): void {
   if (!effect.disposed) {
     effect.disposed = true;
-    effect.queued = false;
+    effect.queued = effect.rerun = false;
     if (effect.owner !== null) ownerEffects.get(effect.owner)?.delete(effect);
     // A long-lived signal must not retain a disposed effect and its closures.
     unsubscribe(effect);
     runCleanups(effect.cleanups);
   }
+}
+
+function removeEffect(effect: EffectState): void {
+  disposeEffect(effect);
+  allEffects.delete(effect);
 }
 
 /** Teardown disposal: a failing cleanup is logged and never stops the sweep. */
@@ -593,15 +612,33 @@ export function krateScopeOfId(id: string): string | null {
   return end > 0 ? id.slice(0, end + 1) : null;
 }
 
-function disposeMatching(gone: (scope: string | null) => boolean, pageTeardown: boolean): void {
+function runDisposeHooks(gone: ((scope: string | null) => boolean) | null): void {
   for (const hook of disposeHooks) {
     try {
       hook(gone);
     } catch (err) {
-      // Unmount errors must not prevent the rest of the teardown.
       if (typeof console !== 'undefined') console.error(err);
     }
   }
+}
+
+function unmountIslands(): void {
+  const g = globalThis as { __krate_island_cleanups?: Array<() => void> };
+  const islands = g.__krate_island_cleanups;
+  if (Array.isArray(islands)) {
+    g.__krate_island_cleanups = [];
+    for (const cleanup of islands) {
+      try {
+        cleanup();
+      } catch {
+        // Island unmount errors must not prevent the SPA swap.
+      }
+    }
+  }
+}
+
+function disposeMatching(gone: (scope: string | null) => boolean, pageTeardown: boolean): void {
+  runDisposeHooks(gone);
   for (const effect of Array.from(allEffects)) {
     if (gone(effect.scope)) {
       disposeEffectQuietly(effect);
@@ -626,33 +663,14 @@ function disposeMatching(gone: (scope: string | null) => boolean, pageTeardown: 
     if (gone(ownerScopes.get(owner) ?? null)) krateDisposeOwner(owner);
   }
   if (!pageTeardown) return;
-  // Islands are only mounted by page code (layouts with islands are never kept).
-  const g = globalThis as { __krate_island_cleanups?: Array<() => void> };
-  const islands = g.__krate_island_cleanups;
-  if (Array.isArray(islands)) {
-    g.__krate_island_cleanups = [];
-    for (const cleanup of islands) {
-      try {
-        cleanup();
-      } catch {
-        // Island unmount errors must not prevent the SPA swap.
-      }
-    }
-  }
+  unmountIslands();
   routeScope = null;
   resetContexts();
 }
 
 export function disposeAll(): void {
   routeScope = null;
-  for (const hook of disposeHooks) {
-    try {
-      hook(null);
-    } catch (err) {
-      // Unmount errors must not prevent the rest of the teardown.
-      if (typeof console !== 'undefined') console.error(err);
-    }
-  }
+  runDisposeHooks(null);
   for (const effect of allEffects) {
     disposeEffectQuietly(effect);
   }
@@ -673,19 +691,7 @@ export function disposeAll(): void {
   changedCells.clear();
   historyCells.clear();
   snapshotEpoch = null;
-  // Unmount external Preact islands mounted by the page before the DOM swap.
-  const g = globalThis as { __krate_island_cleanups?: Array<() => void> };
-  const islands = g.__krate_island_cleanups;
-  if (Array.isArray(islands)) {
-    g.__krate_island_cleanups = [];
-    for (const cleanup of islands) {
-      try {
-        cleanup();
-      } catch {
-        // Island unmount errors must not prevent the SPA swap.
-      }
-    }
-  }
+  unmountIslands();
   pending.length = 0;
   afterQueue.length = 0;
   flushMode = 0;
@@ -799,22 +805,20 @@ export type CSSFlagsScope<K extends string> = [
   is: (flag: K) => boolean;
 };
 
+function cssScopeAttrs(target: Record<string, unknown>): void {
+  target.trigger = (value?: unknown) => ({ 'data-krate-scope': 'trigger', value });
+  target.panel = (value?: unknown) => ({ 'data-krate-scope': 'panel', value });
+  target.close = () => ({ 'data-krate-scope': 'close' });
+}
+
 export function createCSSFlags<K extends string>(
   flags: readonly K[],
   _options?: CSSARIAOptions & { vars?: Record<string, Partial<Record<K, string>>> },
 ): CSSFlagsScope<K> {
   const getters = {} as Record<K, () => boolean>;
-  for (const flag of flags) {
-    const [get] = createSignal(false);
-    getters[flag] = get;
-  }
-  // No-op: the compiler compiles flags to checkboxes, so this body is only a
-  // type-checking/server-evaluation shim.
-  const set = (_flag: K, _value: boolean): void => {};
-  const scope = [getters, set] as CSSFlagsScope<K>;
-  scope.trigger = (flag: K) => ({ 'data-krate-scope': 'trigger', value: flag });
-  scope.panel = (flag: K) => ({ 'data-krate-scope': 'panel', value: flag });
-  scope.close = () => ({ 'data-krate-scope': 'close' });
+  for (const flag of flags) getters[flag] = createSignal(false)[0];
+  const scope = [getters, () => {}] as unknown as CSSFlagsScope<K>;
+  cssScopeAttrs(scope as unknown as Record<string, unknown>);
   scope.is = (flag: K) => getters[flag]?.() ?? false;
   return scope;
 }
@@ -878,9 +882,7 @@ export type CSSScope<T> = [() => T, (next: T) => void] & {
 
 function withScopeHelpers<T>(result: [() => T, (next: T) => void]): CSSScope<T> {
   const scope = result as CSSScope<T>;
-  scope.trigger = (value?: T) => ({ 'data-krate-scope': 'trigger', value });
-  scope.panel = (value?: T) => ({ 'data-krate-scope': 'panel', value });
-  scope.close = () => ({ 'data-krate-scope': 'close' });
+  cssScopeAttrs(scope as unknown as Record<string, unknown>);
   scope.current = () => result[0]();
   scope.is = (value: T) => result[0]() === value;
   scope.on = () => Boolean(result[0]());
@@ -906,17 +908,9 @@ export function createCSSStack<K extends string>(
   _options?: CSSARIAOptions,
 ): [CSSStackHandle<K>, CSSStackActions<K>] {
   const top = (): K => _nodes[0];
-  return [
-    {
-      top,
-      peek: top,
-      trigger: (node: K) => ({ 'data-krate-scope': 'trigger', value: node }),
-      panel: (node: K) => ({ 'data-krate-scope': 'panel', value: node }),
-      close: () => ({ 'data-krate-scope': 'close' }),
-      current: top,
-    },
-    { push: (_node: K): void => {}, pop: (): void => {}, clear: (): void => {} },
-  ];
+  const handle = { top, peek: top, current: top } as CSSStackHandle<K>;
+  cssScopeAttrs(handle as unknown as Record<string, unknown>);
+  return [handle, { push: () => {}, pop: () => {}, clear: () => {} }];
 }
 
 /**
@@ -939,24 +933,17 @@ export function createSignal<T>(
   options?: SignalOptions<T>,
 ): [() => T, (next: T | ((prev: T) => T)) => void] {
   let value = initial;
+  let subs: Subs | null = null;
 
   // Resolve persistence up front. The server-chosen durable state wins over
   // browser storage so hydration matches the server-rendered value.
   let persist: ResolvedPersist<T> | null = null;
   if (options?.persist) {
     persist = resolvePersist(options.persist);
-    const durable = readDurableState<T>(persist.key, persist.deserialize);
-    if (durable.found) {
-      value = durable.value as T;
-    } else {
-      const stored = readPersisted<T>(persist);
-      if (stored.found) {
-        value = stored.value as T;
-      }
-    }
+    const d = readDurableState<T>(persist.key, persist.deserialize);
+    const s = d.found ? d : readPersisted<T>(persist);
+    if (s.found) value = s.value as T;
   }
-
-  const subs: Subs = new Set();
 
   // React state: the committed value and its per-commit history.
   const react = !!options?.react;
@@ -982,24 +969,19 @@ export function createSignal<T>(
         },
       }
     : null;
-  const valueAt = (at: number): T => {
-    if (!history) return committed;
-    for (let i = history.length - 1; i >= 0; i--) {
-      if (history[i][0] <= at) return history[i][1];
-    }
-    return history[0][1];
-  };
 
   const read = (): T => {
-    track(subs);
-    if (react) {
-      if (snapshotEpoch !== null) return valueAt(snapshotEpoch);
-      if (renderDepth === 0) return committed;
+    if (currentObserver) subs = track(subs);
+    if (!react) return value;
+    if (snapshotEpoch !== null) {
+      if (!history) return committed;
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i][0] <= snapshotEpoch) return history[i][1];
+      }
+      return history[0][1];
     }
-    return value;
+    return renderDepth === 0 ? committed : value;
   };
-
-  const notify = (reactWrite = false): void => notifySubs(subs, reactWrite);
 
   const write = (next: T | ((prev: T) => T)): void => {
     const resolved = typeof next === 'function' ? (next as (prev: T) => T)(value) : next;
@@ -1007,11 +989,10 @@ export function createSignal<T>(
     // nothing, and NaN written over NaN is "the same value".
     if (!Object.is(resolved, value)) {
       value = resolved;
-      if (persist) {
-        writePersisted(persist, value);
-      }
+      if (persist) writePersisted(persist, value);
       if (cell) changedCells.add(cell);
-      notify(react);
+      if (subs && subs.size) notifySubs(subs, react);
+      else if (react) scheduleFlush(true);
     }
   };
 
@@ -1019,32 +1000,36 @@ export function createSignal<T>(
   // signal's value (without re-persisting). Unsubscribed on page teardown.
   if (persist && persist.sync) {
     const p = persist;
-    const unsubscribe = subscribePersist<T>(p, (raw) => {
-      if (raw === null) return;
-      try {
-        const incoming = p.deserialize(raw);
-        if (!Object.is(incoming, value)) {
-          value = incoming;
-          notify();
+    onCleanup(
+      subscribePersist<T>(p, (raw) => {
+        if (raw === null) return;
+        try {
+          const incoming = p.deserialize(raw);
+          if (!Object.is(incoming, value)) {
+            value = incoming;
+            if (subs && subs.size) notifySubs(subs, false);
+          }
+        } catch {
+          // Ignore malformed external updates.
         }
-      } catch {
-        // Ignore malformed external updates.
-      }
-    });
-    onCleanup(unsubscribe);
+      }),
+    );
   }
 
   signalGetters.add(read);
   return [read, write];
 }
 
-/** Subscribes the running effect to a source. */
-function track(subs: Subs): void {
-  const current = context[context.length - 1];
-  if (current && !current.disposed) {
-    subs.add(current);
-    current.sources.add(subs);
+/** Subscribes the running effect to a source (allocating subs lazily). */
+function track(subs: Subs | null, pull?: () => void): Subs | null {
+  if (!currentObserver) return subs;
+  if (!subs) {
+    subs = new Set();
+    if (pull) subs.pull = pull;
   }
+  subs.add(currentObserver);
+  (currentObserver.sources || (currentObserver.sources = new Set())).add(subs);
+  return subs;
 }
 
 /**
@@ -1053,7 +1038,7 @@ function track(subs: Subs): void {
  * after that it may not read again.
  */
 function settleSources(node: EffectState): void {
-  if (node.checked === clock) return;
+  if (node.checked === clock || !node.sources) return;
   node.checked = clock;
   for (const source of node.sources) {
     if (node.queued) return;
@@ -1066,8 +1051,7 @@ function settleSources(node: EffectState): void {
 // their own subscribers), so anything that re-runs in the flush reads a
 // recomputed value.
 function notifySubs(subs: Subs, reactWrite = false): void {
-  const list = Array.from(subs);
-  for (const effect of list) {
+  for (const effect of subs) {
     if (effect.disposed) {
       // Lazy cleanup for effects that were disposed without unsubscribing.
       subs.delete(effect);
@@ -1089,10 +1073,10 @@ function notifySubs(subs: Subs, reactWrite = false): void {
       pending.push(effect);
     }
   }
-  scheduleFlush(reactWrite);
+  if (pending.length > 0 || reactWrite) scheduleFlush(reactWrite);
 }
 
-const derivedGetters = new WeakSet<object>();
+const derivedGetters = /* @__PURE__ */ new WeakSet<object>();
 
 /**
  * During setup a derived value or effect can request the component's render
@@ -1113,11 +1097,11 @@ export function krateRenderDeps(read: () => unknown[]) {
     if (!readers) return;
     for (const observer of readers) {
       if (observer.disposed) continue;
-      context.push(observer);
+      setContext(observer);
       try {
         read();
       } finally {
-        context.pop();
+        setContext();
       }
     }
   };
@@ -1135,7 +1119,7 @@ export function krateRenderDeps(read: () => unknown[]) {
  */
 export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T {
   let value: T;
-  const subs: Subs = new Set();
+  let subs: Subs | null = null;
   // Queued while its value is out of date; it is never in the pending queue.
   const node = newEffectState(() => {});
   node.queued = true;
@@ -1143,10 +1127,9 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
     if (!node.queued) {
       node.queued = true;
       clock++;
-      notifySubs(subs, reactWrite);
+      if (subs !== null && subs.size > 0) notifySubs(subs, reactWrite);
     }
   };
-  subs.pull = () => settleSources(node);
   allEffects.add(node);
 
   const read = (): T => {
@@ -1155,7 +1138,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
     try {
       settleSources(node);
     } finally {
-      track(subs);
+      if (currentObserver) subs = track(subs, () => settleSources(node));
     }
     // Outside render (an event handler, an effect setup) React state reads
     // see a committed snapshot. When that snapshot can differ from the latest
@@ -1175,7 +1158,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
       node.queued = false;
       const prev = host;
       host = node;
-      context.push(node);
+      setContext(node);
       try {
         // Extra sources (a render literal's state and props) only subscribe.
         if (triggers) triggers();
@@ -1184,7 +1167,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
         node.queued = true;
         throw err;
       } finally {
-        context.pop();
+        setContext();
         host = prev;
       }
     }
@@ -1193,12 +1176,7 @@ export function krateDerived<T>(fn: () => T, triggers?: () => unknown): () => T 
 
   // Disposed with the binding (or component) that created it.
   const parent = context[context.length - 1];
-  if (parent) {
-    parent.cleanups.push(() => {
-      disposeEffect(node);
-      allEffects.delete(node);
-    });
-  }
+  if (parent) addCleanup(parent, () => removeEffect(node));
   derivedGetters.add(read);
   signalGetters.add(read);
   return read;
@@ -1222,7 +1200,7 @@ export function krateHook<T>(value: T | (() => T)): () => T {
 
 // Getters returned by createSignal, so the React compatibility hooks can read
 // a dependency that is a signal getter instead of comparing the function.
-const signalGetters = new WeakSet<object>();
+const signalGetters = /* @__PURE__ */ new WeakSet<object>();
 
 /** Reports whether fn is a getter returned by createSignal. */
 export function isSignalGetter(fn: unknown): boolean {
@@ -1305,16 +1283,23 @@ function flushEffectsInner(): void {
   };
   const run = (effect: EffectState): void => {
     // An effect that writes what it reads runs once more, no further.
-    for (let again = false; effect.queued; again = true) {
+    for (let again = false; effect.mark ? effect.rerun : effect.queued; again = true) {
       settleHosts(effect);
-      if (!effect.queued) return;
-      effect.queued = effect.rerun = false;
-      try {
-        runEffect(effect);
-      } catch (err) {
-        fail(err);
+      if (effect.mark) {
+        effect.rerun = false;
+        if (effect.disposed) return;
+      } else if (!effect.queued) {
+        return;
+      } else {
+        effect.queued = effect.rerun = false;
       }
-      if (again) return;
+      try {
+        if (effect.mark) effect.fn();
+        else runEffect(effect);
+      } catch (err) {
+        if (!effect.mark || !routeOwnerError(effect, err)) fail(err);
+      }
+      if (again || effect.mark) return;
       if (effect.rerun && !effect.disposed) effect.queued = true;
     }
   };
@@ -1332,7 +1317,9 @@ function flushEffectsInner(): void {
     lastPassEffects = effects;
     // Memos brought up to date here read the latest React state, as the
     // effects do.
-    krateRenderPhase(() => effects.forEach(run));
+    krateRenderPhase(() => {
+      for (let i = 0; i < effects.length; i++) run(effects[i]);
+    });
   }
   if (pending.length > 0) {
     try {
@@ -1394,7 +1381,7 @@ let lastPassEffects: EffectState[] = [];
 // stays responsive instead of re-flushing forever.
 function abortUpdateLoop(): void {
   const looping = pending.splice(0);
-  for (const effect of looping) effect.queued = false;
+  for (const effect of looping) effect.queued = effect.rerun = false;
   flushMode = 0;
   flushToken++;
   const culprits = looping.length > 0 ? looping : lastPassEffects;
@@ -1484,7 +1471,7 @@ function runEffect(effect: EffectState): void {
     // Re-track from scratch so a dependency the last run did not read stops
     // re-running the effect.
     unsubscribe(effect);
-    context.push(effect);
+    setContext(effect);
     pushed = true;
     // Support Solid-style `return () => {...}` cleanup functions. Many
     // components (Slider, Dropdown, Dialog, Tooltip) register their document
@@ -1492,9 +1479,7 @@ function runEffect(effect: EffectState): void {
     // capturing the return value those listeners leak and the component never
     // "unsubscribes" (e.g. a slider that can't stop dragging).
     const ret = effect.fn();
-    if (typeof ret === 'function') {
-      effect.cleanups.push(ret as () => void);
-    }
+    if (typeof ret === 'function') addCleanup(effect, ret as () => void);
   } catch (err) {
     // An owned effect reports to its owner (error boundaries); unowned
     // effects keep the previous behavior and throw.
@@ -1504,7 +1489,7 @@ function runEffect(effect: EffectState): void {
     renderDepth--;
     currentOwner = prevOwner;
     host = prevHost;
-    if (pushed) context.pop();
+    if (pushed) setContext();
     effect.running = false;
   }
 }
@@ -1516,17 +1501,14 @@ export function createEffect(fn: () => void): () => void {
   // and an effect created under a component owner is disposed when that
   // component unmounts.
   const owner = context[context.length - 1];
-  const dispose = (): void => {
-    disposeEffect(effect);
-    allEffects.delete(effect);
-  };
+  const dispose = (): void => removeEffect(effect);
   if (effect.boundaryOwner && ownerHooks) {
     ownerHooks.cleanup(effect.boundaryOwner, dispose);
   }
   runEffect(effect);
   // A nested effect belongs to the running parent: it is disposed when the
   // parent re-runs or is disposed.
-  if (owner && !owner.disposed) owner.cleanups.push(dispose);
+  if (owner && !owner.disposed) addCleanup(owner, dispose);
   else if (owner && owner.root) addOwnerCleanup(owner, dispose);
   return dispose;
 }
@@ -1564,7 +1546,7 @@ function addOwnerCleanup(owner: EffectState, fn: () => void): void {
     fn();
     return;
   }
-  owner.cleanups.push(fn);
+  addCleanup(owner, fn);
 }
 
 /**
@@ -1586,21 +1568,22 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
     root.dead = true;
     // Made under a component, it is listed with that owner's effects.
     if (root.owner !== null) ownerEffects.get(root.owner)?.delete(root);
-    const cleanups = root.cleanups.splice(0);
-    for (const cleanup of cleanups) {
-      try {
-        cleanup();
-      } catch (err) {
-        console.error(err);
+    if (root.cleanups) {
+      for (const cleanup of root.cleanups.splice(0)) {
+        try {
+          cleanup();
+        } catch (err) {
+          console.error(err);
+        }
       }
     }
   };
   // A root never runs, so it is nobody's host.
-  context.push(root);
+  setContext(root);
   try {
     return fn(dispose);
   } finally {
-    context.pop();
+    setContext();
   }
 }
 
@@ -1653,13 +1636,15 @@ function flushMounts(): void {
       // Collect cleanups registered by the callback without tracking its reads.
       const collector = newEffectState(() => {});
       collector.disposed = true;
-      context.push(collector);
+      setContext(collector);
       try {
         fn();
       } finally {
-        context.pop();
+        setContext();
       }
-      for (const cleanup of collector.cleanups) addOwnerCleanup(owner, cleanup);
+      if (collector.cleanups !== null) {
+        for (const cleanup of collector.cleanups) addOwnerCleanup(owner, cleanup);
+      }
     };
     const go = (): void => {
       if (boundary && ownerHooks) ownerHooks.run(boundary, run);
@@ -1676,7 +1661,7 @@ function flushMounts(): void {
 // when the recomputed value is unchanged, avoiding thundering re-renders.
 export function createMemo<T>(fn: () => T): () => T {
   let value: T;
-  const subs: Subs = new Set();
+  let subs: Subs | null = null;
 
   // The node tracks fn's sources and only marks the memo out of date (queued);
   // the value is recomputed on read, so a read right after a write is current.
@@ -1692,7 +1677,7 @@ export function createMemo<T>(fn: () => T): () => T {
     node.queued = false;
     const prev = host;
     host = node;
-    context.push(node);
+    setContext(node);
     let next: T;
     try {
       next = fn();
@@ -1700,33 +1685,35 @@ export function createMemo<T>(fn: () => T): () => T {
       node.queued = true;
       throw err;
     } finally {
-      context.pop();
+      setContext();
       host = prev;
     }
     if (!Object.is(next, value)) {
       value = next;
-      notifySubs(subs);
+      if (subs !== null && subs.size > 0) notifySubs(subs);
     }
   };
-  subs.pull = node.fn = pull;
-  // Settles the memo in the next flush even when nothing reads it, so
-  // subscribers of an unread memo still hear about a changed value.
-  const checker = newEffectState(pull);
-  allEffects.add(checker);
+  node.fn = pull;
   node.mark = () => {
-    if (!node.queued) clock++;
-    node.queued = true;
-    if (!checker.queued && !checker.disposed) {
-      checker.queued = true;
-      pending.push(checker);
+    if (!node.queued) {
+      clock++;
+      node.queued = true;
+    }
+    if (!node.rerun && !node.disposed) {
+      node.rerun = true;
+      pending.push(node);
     }
   };
 
-  runEffect(checker);
+  try {
+    krateRenderPhase(pull);
+  } catch (err) {
+    if (!routeOwnerError(node, err)) throw err;
+  }
 
   const read = (): T => {
     pull();
-    track(subs);
+    if (currentObserver) subs = track(subs, pull);
     return value;
   };
 
@@ -1734,18 +1721,10 @@ export function createMemo<T>(fn: () => T): () => T {
   // re-runs or is disposed.
   const parent = currentEffect();
   const disposeMemo = (): void => {
-    if (!node.disposed) {
-      disposeEffect(node);
-      allEffects.delete(node);
-      disposeEffect(checker);
-      allEffects.delete(checker);
-    }
+    if (!node.disposed) removeEffect(node);
   };
-  if (parent) {
-    parent.cleanups.push(disposeMemo);
-  } else if (checker.boundaryOwner && ownerHooks) {
-    ownerHooks.cleanup(checker.boundaryOwner, disposeMemo);
-  }
+  if (parent) addCleanup(parent, disposeMemo);
+  else if (node.boundaryOwner && ownerHooks) ownerHooks.cleanup(node.boundaryOwner, disposeMemo);
 
   return read;
 }

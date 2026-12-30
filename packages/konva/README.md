@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/konva
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/konva
 
 2D canvas in JSX, with the react-konva API. No React on the page.
 
-[![npm](https://img.shields.io/npm/v/@krate/konva?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/konva) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+[![npm](https://img.shields.io/npm/v/@krate/konva?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/konva) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://kratejs.com/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Docs](https://krate.js.org/docs/features/konva/)
+[Docs](https://kratejs.com/docs/features/konva/)
 
 ## Install
 
@@ -75,4 +75,4 @@ Has code from [react-konva](https://github.com/konvajs/react-konva) under the MI
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

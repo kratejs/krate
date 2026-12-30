@@ -1,0 +1,49 @@
+---
+title: Release notes
+description: Changes in Krate 0.7 and the migration steps for Web and Native projects.
+---
+
+# Release notes
+
+The 0.7 series is a prerelease. Check your project with `krate version` and
+[upgrade related packages together](/docs/guides/upgrading/).
+
+## scriptc
+
+**0.7.0-alpha.8 · 26 December 2026** · Experimental
+
+API handlers can use [scriptc](/docs/features/api-routes/). This release also
+fixes a cache isolation issue in the 0.7 alphas. If a page reads cookies or
+headers inside Suspense after streaming starts, Krate renders it per visitor.
+Upgrade before serving those pages with `krate start` or `krate serve`.
+
+## Opon
+
+**0.7.0-alpha.7 · 25 December 2026**
+
+Opon runs build scripts and embedded TypeScript host code. To run API handlers
+in the server process, [choose Opon](/docs/features/api-routes/#running-routes-inside-the-server-opon).
+Node remains the default for API routes, middleware and SSR.
+
+## Development builds
+
+**0.7.0-alpha.6 · 24 December 2026**
+
+Faster incremental builds and fixes for visual editors that change files while
+`krate dev` is running. See the [CLI guide](/docs/cli/).
+
+## Rust host code
+
+**0.7.0-alpha.5 · 23 December 2026** · Labs
+
+Native apps can call [Rust functions](/docs/native/rust-host/) alongside
+Go and TypeScript. Add `".krate/native/types"` to the project's TypeScript
+`rootDirs` alongside `"."` to resolve generated imports.
+
+## Breaking changes
+
+- **Removed in 0.7** · [Go components](/docs/features/go-components/) and [Go build plugins](/docs/features/plugins/#go-plugins) were deprecated in 0.6. Go API routes remain available.
+- **Labs** · [Native](/docs/native/), [3D and canvas packages](/docs/guides/labs/) have a separate stability policy.
+
+[Full changelog](https://github.com/kratejs/krate/blob/dev/CHANGELOG.md) ·
+[Releases and downloads](/changelog/) · [Version matrix](/docs/guides/version-matrix/)

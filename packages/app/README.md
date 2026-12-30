@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/app
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/app
 
 What the UI of a Krate desktop app uses to talk to the system and to your host code.
 
-[![npm](https://img.shields.io/npm/v/@krate/app?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/app) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://krate.js.org/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
+[![npm](https://img.shields.io/npm/v/@krate/app?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/app) [![Labs: may change in minor releases](https://img.shields.io/badge/Labs-may_change_in_minor_releases-57606a)](https://kratejs.com/docs/guides/labs/) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Krate Native](https://krate.js.org/docs/native/) · [Data and system](https://krate.js.org/docs/native/sdk/) · [Windows and dialogs](https://krate.js.org/docs/native/sdk-ui/) · [Testing](https://krate.js.org/docs/native/testing/)
+[Krate Native](https://kratejs.com/docs/native/) · [Data and system](https://kratejs.com/docs/native/sdk/) · [Windows and dialogs](https://kratejs.com/docs/native/sdk-ui/) · [Testing](https://kratejs.com/docs/native/testing/)
 
 ## Install
 
@@ -62,7 +62,7 @@ These wrap the Go SDK (`packages/native/sdk`). Each call is a host id
 permission and types, and a Go test checks these files against it. The app's
 `permissions` list in `app.json` decides which ids work; a call without its
 permission rejects with `KrateError` code `permission_denied` and
-`data.permission`. See [Native SDK: data and system](https://krate.js.org/docs/native/sdk/) for the tables.
+`data.permission`. See [Native SDK: data and system](https://kratejs.com/docs/native/sdk/) for the tables.
 
 - `@krate/app/os`: `appDataDir`, `cacheDir`, `configDir`, `logDir`, `tempDir`,
   `info`, `openExternal`, `secretSet`, `secretGet`, `secretDelete`.
@@ -74,7 +74,7 @@ permission rejects with `KrateError` code `permission_denied` and
 - `@krate/app/permission`: `query`, `isPermissionDenied`, `deniedPermission`.
 - `@krate/app/badge`, `/screen`, `/power`, `/login`, `/theme` and `/crash`: badge and progress
   on the app icon, displays, power and idle state, launch at login, the system theme and
-  crash reports; see [OS integration](https://krate.js.org/docs/native/system/).
+  crash reports; see [OS integration](https://kratejs.com/docs/native/system/).
 
 ### The desktop
 
@@ -87,26 +87,26 @@ to the streams `krate/<area>.events` (`onMenu(id, fn)`, `onClick`, `onEvent`,
 `onCloseRequested`, `onAction`, `onSecondInstance`). Each id is gated by the
 same `permissions` list as the data modules (a missing permission rejects with
 `permission_denied`; `tray`, `shortcut` and `clipboard:read` are off unless
-listed); see [Windows, dialogs and the desktop](https://krate.js.org/docs/native/sdk-ui/).
+listed); see [Windows, dialogs and the desktop](https://kratejs.com/docs/native/sdk-ui/).
 
 `@krate/app/chrome` controls window chrome: title bar styles, backdrops and vibrancy, the
 Windows caption buttons, traffic lights, document state, sheets, native tabs, thumbnail buttons,
 jump lists, the share menu and the dock. Calls a platform lacks reject with `unsupported`; see
-[Window chrome](https://krate.js.org/docs/native/window-chrome/).
+[Window chrome](https://kratejs.com/docs/native/window-chrome/).
 
 `@krate/app/page` (print, `printToPdf`, `find`, `zoom`, `setZoom`, `capture`),
 `/downloads` (`configure`, `list`, `cancel`, `onEvent`, `onDone`) and `/cookies`
 (`list`, `get`, `set`, `delete`, `clearSiteData`) control the web contents of a view, the
 downloads the page starts and the cookies; they need the `page`, `downloads` and
 `cookies` permissions (off unless listed or derived). See [Web
-contents](https://krate.js.org/docs/native/webcontents/).
+contents](https://kratejs.com/docs/native/webcontents/).
 
 `@krate/app/window` also splits a window into several webviews: `main().addView({ path,
 side, size, minWidth, permissions })` returns a `View` (`remove`, `focus`, `navigate`,
 `post`), `window.setLayout(split(...))` and `window.layout()` set and read the pane
 tree (`pane(view, { height: 40 })` keeps a pane at a fixed size, for a custom title
 bar), `onViewEvent` reports added, navigated, removed and closed views, and
-`onViewMessage` receives what another view `post`ed. See [Views and split panes](https://krate.js.org/docs/native/views/).
+`onViewMessage` receives what another view `post`ed. See [Views and split panes](https://kratejs.com/docs/native/views/).
 
 `@krate/app/media` (camera, microphone, screen and location permission policy and
 requests), `/port` (message ports between views, windows and workers), `/worker` and
@@ -114,9 +114,9 @@ requests), `/port` (message ports between views, windows and workers), `/worker`
 uses), `/offscreen` (never-shown windows and frame snapshots), `/automation`
 (DevTools-protocol access, dev and `native.debug` only), `/extension` (browser
 extensions) and `/remote` (web pages that cannot reach the app) follow the same
-permission model. See [Camera, microphone and location](https://krate.js.org/docs/native/media/),
-[Workers, ports, offscreen and automation](https://krate.js.org/docs/native/processes/) and
-[Remote content](https://krate.js.org/docs/native/remote/).
+permission model. See [Camera, microphone and location](https://kratejs.com/docs/native/media/),
+[Workers, ports, offscreen and automation](https://kratejs.com/docs/native/processes/) and
+[Remote content](https://kratejs.com/docs/native/remote/).
 
 </details>
 
@@ -153,4 +153,4 @@ object, not a `Map`; a `Map` or `Set` argument is accepted by Go as an object
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

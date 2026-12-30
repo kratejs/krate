@@ -13,7 +13,7 @@ import (
 // so it cannot run under Krate. The migrator ports the config to @krate/auth
 // when its shape is supported and reports everything else as a manual item.
 
-const authDocs = "https://krate.js.org/docs/features/authentication/"
+const authDocs = "https://kratejs.com/docs/features/authentication/"
 
 var nextAuthSpecifier = regexp.MustCompile(`["']next-auth(?:/[^"']*)?["']`)
 

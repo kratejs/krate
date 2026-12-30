@@ -216,7 +216,7 @@ func executeUpgrade(w io.Writer, o upgradeOptions) error {
 			fmt.Fprintf(w, "    %-34s %s\n", p.Name, p.Version)
 		}
 	}
-	fmt.Fprintf(w, "  Done. Read https://krate.js.org/docs/guides/upgrading/ for changes between versions.\n")
+	fmt.Fprintf(w, "  Done. Read https://kratejs.com/docs/guides/upgrading/ for changes between versions.\n")
 	return nil
 }
 

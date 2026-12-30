@@ -10,7 +10,7 @@
 import { applyNodeProps, createNode, destroyNode, EVENTS_NAMESPACE, insertNode, updatePicture, type KonvaContainer, type KonvaNode } from './props.js';
 
 /** The namespace of stage elements: Preact creates them with createElementNS. */
-export const KONVA_NS = 'https://krate.js.org/ns/konva';
+export const KONVA_NS = 'https://kratejs.com/ns/konva';
 
 type Child = KonvaHostNode | { nodeType: number; parentNode?: unknown; data?: string };
 

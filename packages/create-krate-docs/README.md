@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> create-krate-docs
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> create-krate-docs
 
-Starts a documentation site that looks like krate.js.org.
+Starts a documentation site that looks like kratejs.com.
 
 [![npm](https://img.shields.io/npm/v/create-krate-docs?color=c2410c&label=npm)](https://www.npmjs.com/package/create-krate-docs) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) · [Search](https://krate.js.org/docs/features/search/)
+[Customizing docs](https://kratejs.com/docs/guides/customizing-docs/) · [Search](https://kratejs.com/docs/features/search/)
 
 ## Start
 
@@ -95,4 +95,4 @@ The theme is [`@krate/base-docs-theme`](https://www.npmjs.com/package/@krate/bas
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

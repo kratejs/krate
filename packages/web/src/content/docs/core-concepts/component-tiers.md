@@ -23,7 +23,7 @@ The tier is resolved in this order (highest wins):
 1. **Tier decorator** on the declaration, see [below](#tier-decorators):
    ```tsx
    @server
-   export default function Stats() { ... }
+   export default function Stats() { return <p>Ready</p>; }
    ```
 2. **Directive in source** (first non-comment line):
    ```tsx
@@ -173,7 +173,7 @@ the line above each decorator:
 ```tsx
 // @ts-expect-error tier decorator
 @server
-export default function Stats() { ... }
+export default function Stats() { return <p>Ready</p>; }
 ```
 
 A `// @server` comment or a `*.server.tsx` file name needs neither, and classifies

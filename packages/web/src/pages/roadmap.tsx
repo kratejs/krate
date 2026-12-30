@@ -194,9 +194,7 @@ export default function Roadmap() {
 
       <h1 class="section-title">Roadmap</h1>
       <p class="section-lede">
-        Krate is in public beta. This roadmap is outcome-based: scope and order can
-        change, but the v1 gate does not. Every claim below is tied to a test, a
-        matrix entry, or a migration report.
+        What needs to work before Krate 1.0, how we test it, and where you can follow progress.
       </p>
       <div class="roadmap-meta">
         <span class="roadmap-status roadmap-status-beta">Public beta</span>
@@ -442,7 +440,7 @@ krate migrate rollback .krate/migrate/nextjs-<timestamp>`}</code></pre>
         <ul class="roadmap-list">
           <li>Node (<code>krate deploy --target node</code>): SSR, ISR, streaming, API routes, actions, middleware. No Go binary needed.</li>
           <li>Vercel, Netlify, Cloudflare: the same features through one function or worker; caches are per instance.</li>
-          <li>Not on serverless: Go API routes, Go components, a custom API sidecar, community plugins with serve hooks. <code>krate deploy</code> refuses them and points at Docker.</li>
+          <li>Not on serverless: Go API routes, a custom API sidecar, community plugins with serve hooks. <code>krate deploy</code> refuses them and points at Docker.</li>
           <li>Planned: a shared cache store for ISR and revalidation across instances (the handler already takes an <code>isrStore</code>).</li>
         </ul>
       </section>

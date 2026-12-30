@@ -285,29 +285,30 @@ export function krateUnmount(value: unknown): void {
   }
 }
 
+function stopHook(hook: HookEffect, active: boolean, passive: Array<() => void>): void {
+  hook.stop();
+  dirty.delete(hook);
+  if (!active) {
+    if (hook.mounted) {
+      hook.mounted = false;
+      hook.cleanup = null;
+      releaseEpoch(hook.epoch);
+    }
+    return;
+  }
+  if (hook.phase === 'passive') {
+    const c = takePassiveCleanup(hook);
+    if (c) passive.push(c);
+  } else {
+    runCleanup(hook);
+  }
+}
+
 function disposeTree(owner: Owner, active: boolean, passive: Array<() => void>): void {
   // Disposed owners stay in byId so hydration scopes declared later inside
   // them resolve their (unmounted) parent instead of the root.
   owner.disposed = true;
-  for (const hook of owner.hooks) {
-    hook.stop();
-    dirty.delete(hook);
-    if (!active) {
-      // Hidden, so its cleanup already ran (or never will): just release it.
-      if (hook.mounted) {
-        hook.mounted = false;
-        hook.cleanup = null;
-        releaseEpoch(hook.epoch);
-      }
-      continue;
-    }
-    if (hook.phase === 'passive') {
-      const c = takePassiveCleanup(hook);
-      if (c) passive.push(c);
-    } else {
-      runCleanup(hook);
-    }
-  }
+  for (const hook of owner.hooks) stopHook(hook, active, passive);
   for (const fn of unmountHooks) fn(owner, owner.id);
   // Bindings, refs and top-level cleanups of the component go with it.
   krateDisposeOwner(owner);
@@ -916,6 +917,16 @@ export function krateDepsOf(value: unknown): unknown[] {
   return [value];
 }
 
+function drainCleanups(list: Array<() => void>): void {
+  for (const c of list) {
+    try {
+      untrack(c);
+    } catch {
+      // Keep tearing down.
+    }
+  }
+}
+
 // Partial teardown (soft navigation keeping layouts mounted): unmount every
 // component of a torn-down route scope and forget its slot state.
 function unmountExcept(gone: (scope: string | null) => boolean): void {
@@ -928,18 +939,8 @@ function unmountExcept(gone: (scope: string | null) => boolean): void {
   }
   const keptHooks: HookEffect[] = [];
   for (const hook of root.hooks) {
-    if (!gone(hook.scope)) {
-      keptHooks.push(hook);
-      continue;
-    }
-    hook.stop();
-    dirty.delete(hook);
-    if (hook.phase === 'passive') {
-      const c = takePassiveCleanup(hook);
-      if (c) passive.push(c);
-    } else {
-      runCleanup(hook);
-    }
+    if (!gone(hook.scope)) keptHooks.push(hook);
+    else stopHook(hook, true, passive);
   }
   root.hooks = keptHooks;
   for (const [id, owner] of Array.from(byId)) {
@@ -954,13 +955,7 @@ function unmountExcept(gone: (scope: string | null) => boolean): void {
   }
   for (const hook of Array.from(dirty)) if (hook.owner.disposed) dirty.delete(hook);
   passiveSetups = passiveSetups.filter(([h]) => !h.owner.disposed && !(h.owner === root && gone(h.scope)));
-  for (const c of passive) {
-    try {
-      untrack(c);
-    } catch {
-      // Keep tearing down.
-    }
-  }
+  drainCleanups(passive);
   krateSetOwner(null);
 }
 
@@ -974,15 +969,7 @@ function unmountAll(gone: ((scope: string | null) => boolean) | null): void {
   for (const child of root.children.slice()) {
     disposeTree(child, child.shown, passive);
   }
-  for (const hook of root.hooks) {
-    hook.stop();
-    if (hook.phase === 'passive') {
-      const c = takePassiveCleanup(hook);
-      if (c) passive.push(c);
-    } else {
-      runCleanup(hook);
-    }
-  }
+  for (const hook of root.hooks) stopHook(hook, true, passive);
   root.children.length = 0;
   root.hooks.length = 0;
   byId.clear();
@@ -996,13 +983,7 @@ function unmountAll(gone: ((scope: string | null) => boolean) | null): void {
     clearTimeout(passiveTimer);
     passiveTimer = null;
   }
-  for (const c of pendingCleanups) {
-    try {
-      untrack(c);
-    } catch {
-      // Keep tearing down.
-    }
-  }
+  drainCleanups(pendingCleanups);
   commitQueued = false;
   krateSetOwner(null);
 }

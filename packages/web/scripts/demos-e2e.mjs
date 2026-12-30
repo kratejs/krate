@@ -116,7 +116,7 @@ const tests = {
     assert.match(amount, /\$9/, "the live text follows the choice: " + amount);
     await page.locator(".cz-chips label", { hasText: /^CSS$/ }).click();
     assert.ok(await page.locator(".demo-stage li:visible", { hasText: "CSS Modules and Tailwind" }).isVisible());
-    assert.ok(!(await page.locator(".demo-stage li:visible", { hasText: "Go components and API routes" }).isVisible()));
+    assert.ok(!(await page.locator(".demo-stage li:visible", { hasText: "Go API routes and host functions" }).isVisible()));
     await page.locator(".cz-q:visible", { hasText: "Where does the state live" }).click();
     assert.ok(await page.locator(".demo-stage").getByText("In the DOM: a hidden radio").isVisible());
     await page.locator(".cz-q:visible", { hasText: "Where does the state live" }).click();
@@ -249,6 +249,34 @@ try {
   {
     const { page, errors } = await open(ctx, "/");
     assert.match(await page.title(), /Krate/);
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    assert.equal(await page.locator(".charts .bar").count(), 4);
+    const board = page.locator("#board");
+    await board.evaluate((img) => img.decode());
+    const chalk = await board.screenshot();
+    await button("Carbon").click();
+    await board.evaluate((img) => img.decode());
+    assert.ok(!chalk.equals(await board.screenshot()), "the keycaps change finish");
+    await button("Silent").click();
+    assert.equal(await page.locator("#board").getAttribute("src"), "/studio65.svg#Carbon");
+    assert.equal(await page.locator("#price").innerText(), "£165");
+    await page.locator(".submit").click();
+    await page.locator("#added a").click();
+    assert.match(await page.locator("#spec").innerText(), /#815 · Studio 65 · Carbon · Silent/);
+    const [download] = await Promise.all([page.waitForEvent("download"), button("Export slip").click()]);
+    assert.equal(download.suggestedFilename(), "studio-815.txt");
+    assert.match(readFileSync(await download.path(), "utf8"), /Finish: Carbon\nSwitches: Silent/);
+    await button("Mark packed").click();
+    await button("View packed").click();
+    assert.match(await page.locator("#spec").innerText(), /#815/);
+    await button("Reopen").click();
+    await button("View open").click();
+    await page.locator(".entry", { hasText: "#814" }).click();
+    assert.match(await page.locator("#spec").innerText(), /Sage · Tactile/);
+    for (let i = 0; i < 3; i++) await button("Mark packed").click();
+    assert.ok(await page.getByText(/All caught up/).isVisible());
+    assert.ok(await page.locator("#detail").isHidden());
+    await page.locator(".examples summary").click();
     assert.equal((await page.locator(".ht-panel:visible").count()), 1, "one hero example at a time");
     await page.getByRole("button", { name: "Increase" }).click();
     await page.getByRole("button", { name: "Increase" }).click();
@@ -264,12 +292,12 @@ try {
     await page.locator(".bc-tabs label", { hasText: "API requests" }).click();
     assert.ok(await page.locator(".bc-table:visible").getByText("Next.js - route handler").isVisible());
     assert.ok((await page.locator(".bc-table:visible tbody tr").count()) >= 5);
-    await page.locator(".bc-tabs label", { hasText: "Client JS" }).click();
+    await page.locator(".bc-tabs label", { hasText: "JS loaded by page" }).click();
     assert.ok(await page.locator(".bc-table:visible").getByRole("row", { name: /Krate/ }).first().isVisible());
     assert.ok((await page.locator(".home-demos a").count()) >= 6, "demo teasers");
     assert.ok(await page.getByRole("link", { name: "Demos", exact: true }).first().isVisible(), "header nav has Demos");
     noErrors("homepage", errors);
-    log("homepage: tabs, counter, resource, pipeline, benchmark chart and teasers work");
+    log("homepage: storefront, packing desk, slip, tabs, counter, resource, pipeline, benchmark chart and teasers work");
     await page.close();
   }
 
@@ -319,13 +347,16 @@ try {
     await page.locator(".cz-seg label", { hasText: "Yearly" }).click();
     assert.match(await page.locator(".cz-amount").evaluate((el) => getComputedStyle(el, "::after").content), /\$9/);
     await page.locator(".cz-chips label", { hasText: /^Go$/ }).click();
-    assert.ok(await page.locator(".demo-stage li:visible", { hasText: "Go components and API routes" }).isVisible());
+    assert.ok(await page.locator(".demo-stage li:visible", { hasText: "Go API routes and host functions" }).isVisible());
     await page.locator(".cz-q:visible", { hasText: "Can it be closed again" }).click();
     assert.ok(await page.locator(".demo-stage").getByText("Clicking an open question closes it.").isVisible());
     await page.locator(".cz-chips label", { hasText: /^2$/ }).click();
     assert.ok((await page.locator(".cz-fill").evaluate((el) => el.getBoundingClientRect().width)) > 20);
     await page.close();
     const home = await open(off, "/");
+    assert.ok(await home.page.locator("#board").isVisible());
+    assert.equal(await home.page.locator(".charts .bar:visible").count(), 4);
+    await home.page.locator(".examples summary").click();
     await home.page.locator(".ht-tabs label", { hasText: "CSS signals" }).click();
     await home.page.locator(".ts-seg label", { hasText: "Dark" }).click();
     assert.ok(await home.page.locator(".ts-dark").isVisible());
@@ -348,13 +379,33 @@ try {
     const m = await browser.newContext({ ...phone, colorScheme: "light" });
     for (const path of ["/", "/demos/", ...slugs.filter(wanted).map((s) => `/demos/${s}/`)]) {
       const { page } = await open(m, path);
-      await page.waitForTimeout(150);
+      await page.evaluate(() => document.fonts.ready);
       assert.ok(!(await hasHorizontalScroll(page)), `${path}: no horizontal scroll at 390px`);
       await page.close();
     }
     await m.close();
     log("no horizontal overflow at 390px on the homepage, the gallery and every demo");
   }
+
+  step = "responsive layouts";
+  for (const path of ["/", "/blog/", "/blog/why-krate/", "/showcase/", "/roadmap/", "/changelog/", "/why/", "/404.html", "/playground/"]) {
+    const { page } = await open(ctx, path);
+    await page.locator("main h1").first().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390, 671, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.ok(!(await hasHorizontalScroll(page)), path + ": overflow at " + width);
+      if (path === "/") {
+        assert.ok(await page.locator("#board").evaluate((img) => {
+          const board = img.getBoundingClientRect();
+          const stage = img.parentElement.getBoundingClientRect();
+          return board.left >= stage.left && board.right <= stage.right && board.top >= stage.top && board.bottom <= stage.bottom;
+        }), "keyboard fits the product image at " + width);
+      }
+    }
+    await page.close();
+  }
+  log("marketing pages fit phone, tablet and desktop widths");
 
   // ---- Screenshots ----
   step = "screenshots";
@@ -371,7 +422,7 @@ try {
     const c = await browser.newContext({ ...view, colorScheme: scheme });
     for (const [label, path] of wantShots) {
       const { page } = await open(c, path);
-      await page.waitForTimeout(400);
+      await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: SHOT(`${label}-${name}`), fullPage: true });
       await page.close();
     }

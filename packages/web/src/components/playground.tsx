@@ -154,7 +154,7 @@ export function Playground() {
                     <h2>The compiler is not available</h2>
                     <p>
                       This copy of the site was built without the WebAssembly compiler, so the playground cannot run here.
-                      Install Krate and run it locally instead, or visit krate.js.org.
+                      Install Krate and run it locally instead, or visit kratejs.com.
                     </p>
                     <p><a class="pg-link" href="/docs/getting-started/">Getting started with Krate</a></p>
                   </div>

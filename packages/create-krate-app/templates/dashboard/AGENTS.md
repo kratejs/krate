@@ -91,7 +91,7 @@ data/                # the customers, as JSON; git-ignored
   keys, `KR7110`/`KR7115` for client APIs in server/static tiers, `KR8xxx` for
   islands/compat). Run `krate explain <CODE>` (or MCP `explain_diagnostic`) for
   the rule. Compiled npm React packages run as Preact islands rather than source
-  lowering. See https://krate.js.org/docs/guides/compatibility/ for the full
+  lowering. See https://kratejs.com/docs/guides/compatibility/ for the full
   support matrix.
 - CSS modules: import `styles from './X.module.css'` for component-scoped styles;
   global styles live in `src/styles/global.css`, imported by
@@ -142,13 +142,13 @@ Krate docs.
 
 ## Docs
 
-- Krate docs: https://krate.js.org/docs/
-- Getting started: https://krate.js.org/docs/getting-started/
-- React compatibility: https://krate.js.org/docs/guides/react-compatibility/
-- Compatibility matrix: https://krate.js.org/docs/guides/compatibility/
+- Krate docs: https://kratejs.com/docs/
+- Getting started: https://kratejs.com/docs/getting-started/
+- React compatibility: https://kratejs.com/docs/guides/react-compatibility/
+- Compatibility matrix: https://kratejs.com/docs/guides/compatibility/
 
 ## Krate docs
 
 - With the Krate MCP server, use `search_docs`.
 - Without it, read the docs on disk if `node_modules/@krate/docs` exists. Start at `node_modules/@krate/docs/INDEX.md`.
-- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://krate.js.org/llms.txt.
+- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://kratejs.com/llms.txt.

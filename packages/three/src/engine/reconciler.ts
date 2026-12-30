@@ -180,7 +180,7 @@ export function validateInstance(type: string, props: Record<string, unknown>): 
   const target = resolveConstructor(name);
   if (type !== 'primitive' && !target) {
     throw new Error(
-      `@krate/three: ${name} is not part of the THREE namespace! Did you forget to extend? See: https://krate.js.org/docs/features/three/#extend`,
+      `@krate/three: ${name} is not part of the THREE namespace! Did you forget to extend? See: https://kratejs.com/docs/features/three/#extend`,
     );
   }
   if (type === 'primitive' && !props.object) throw new Error(`@krate/three: Primitives without 'object' are invalid!`);

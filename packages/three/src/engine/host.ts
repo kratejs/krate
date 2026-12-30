@@ -25,7 +25,7 @@ import type { RootStore } from './store.js';
 import { applyProps, diffProps, findInitialRoot, invalidateInstance, isObject3D, prepare } from './utils.js';
 
 /** The namespace of scene elements: Preact creates them with createElementNS. */
-export const SCENE_NS = 'https://krate.js.org/ns/three';
+export const SCENE_NS = 'https://kratejs.com/ns/three';
 
 type Child = SceneNode | { nodeType: number; parentNode?: unknown };
 

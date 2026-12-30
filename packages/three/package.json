@@ -4,7 +4,7 @@
   "description": "A three.js renderer for Krate: build scenes with JSX, hooks and pointer events, with the react-three-fiber API.",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org/docs/features/three/",
+  "homepage": "https://kratejs.com/docs/features/three/",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

@@ -38,10 +38,10 @@ export default function BlogPost(props: PostProps) {
       <p class="prose-back">
         <a href="/blog/">&#8592; All posts</a>
       </p>
-      <h1 class="section-title" style="text-align:left">
+      <h1 class="section-title">
         {post.data.title}
       </h1>
-      <p class="section-lede" style="text-align:left">
+      <p class="section-lede">
         {post.data.date}
       </p>
       <div dangerouslySetInnerHTML={{ __html: post.html }}></div>

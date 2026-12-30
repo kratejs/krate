@@ -4,7 +4,7 @@
   "description": "TypeScript types and helpers for writing Krate plugins (hooks, check rules and docs themes).",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://krate.js.org",
+  "homepage": "https://kratejs.com",
   "repository": {
     "type": "git",
     "url": "https://github.com/kratejs/krate.git"

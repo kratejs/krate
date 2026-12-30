@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://krate.js.org/docs/getting-started/">Get started</a> ·
-  <a href="https://krate.js.org/docs/">Docs</a> ·
-  <a href="https://krate.js.org/playground/">Playground</a> ·
-  <a href="https://krate.js.org/docs/guides/migrating-from-nextjs/">Move from Next.js</a> ·
-  <a href="https://krate.js.org/docs/guides/benchmarks/">Benchmarks</a>
+  <a href="https://kratejs.com/docs/getting-started/">Get started</a> ·
+  <a href="https://kratejs.com/docs/">Docs</a> ·
+  <a href="https://kratejs.com/playground/">Playground</a> ·
+  <a href="https://kratejs.com/docs/guides/migrating-from-nextjs/">Move from Next.js</a> ·
+  <a href="https://kratejs.com/docs/guides/benchmarks/">Benchmarks</a>
 </p>
 
 Krate compiles React-style TSX and Next.js-style pages to plain HTML and a small signal runtime. One
@@ -44,7 +44,7 @@ export default function Counter() {
 ```
 
 The page is HTML before any script runs. The browser gets the code for this button, and no React. You
-can also write [signals](https://krate.js.org/docs/core-concepts/reactivity/) directly.
+can also write [signals](https://kratejs.com/docs/core-concepts/reactivity/) directly.
 
 ## How fast
 
@@ -53,34 +53,35 @@ can also write [signals](https://krate.js.org/docs/core-concepts/reactivity/) di
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/benchmarks-dark.svg">
-  <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: Krate 137 ms, Vite + React 2.25 s, Remix 3.65 s, Astro 3.69 s, SvelteKit 5.47 s, Next.js 7.80 s">
+  <img src=".github/assets/benchmarks-light.svg" width="760" alt="Cold build of a counter page: Krate 468 ms, Vite + React 1.31 s, Remix 2.38 s, Astro 2.53 s, SvelteKit 3.83 s, Next.js 4.04 s">
 </picture>
 
-Measured 2026-12-21 on 12 CPUs. [Method and full tables](https://krate.js.org/docs/guides/benchmarks/)
+Measured 2026-12-29 on Windows_NT 10.0.26300 x64 with 12 CPUs. [Method and full tables](https://kratejs.com/docs/guides/benchmarks/)
 
 <details>
 <summary><b>The numbers, and server speed</b></summary>
 
 | Cold build, counter page | Median | JS loaded by the page (gzip) |
 |---|---:|---:|
-| Krate | 137 ms | 14.4 KB |
-| Vite + React 6.4.3 | 2.25 s | 59.4 KB |
-| Remix 2.17.5 | 3.65 s | 84.0 KB |
-| Astro 5.18.2 | 3.69 s | 46.3 KB |
-| SvelteKit 2.70.4 | 5.47 s | 37.1 KB |
-| Next.js 16.5.1 | 7.80 s | 134 KB |
+| Krate | 468 ms | 16.2 KB |
+| Vite + React 6.4.3 | 1.31 s | 59.4 KB |
+| Remix 2.17.5 | 2.38 s | 84.0 KB |
+| Astro 5.18.2 | 2.53 s | 46.3 KB |
+| SvelteKit 2.70.4 | 3.83 s | 37.1 KB |
+| Next.js 16.5.1 | 4.04 s | 134 KB |
 
 | `GET /api/json`, 32 connections | Requests/s |
 |---|---:|
-| Krate - Go API route via krate serve | 14,907 |
-| Krate - TS API route (node, 8 workers) | 12,879 |
-| Krate - TS API route (node, 1 worker, default) | 4,372 |
-| Next.js - route handler (1 next start process) | 955 |
+| Krate - Go API route via krate serve | 46,787 |
+| Krate - TS API route (node, 8 workers) | 17,458 |
+| Krate - TS API route (node, 1 worker, default) | 15,513 |
+| Next.js - route handler (1 next start process) | 2,395 |
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|
-| Krate - runtime TSX / node | 9,088 |
-| Krate - runtime TSX / bun | 3,927 |
+| Krate - runtime TSX / Opon | 18,651 |
+| Krate - runtime TSX / node | 15,098 |
+| Krate - runtime TSX / bun | 7,184 |
 
 </details>
 <!-- benchmarks:end -->
@@ -89,17 +90,17 @@ Measured 2026-12-21 on 12 CPUs. [Method and full tables](https://krate.js.org/do
 
 | Area | What there is |
 |---|---|
-| **Rendering** | Static, SSR, ISR, streaming and partial prerendering, [chosen per route](https://krate.js.org/docs/core-concepts/rendering/) |
-| **React code** | Hooks, context, refs, Suspense and class components. React packages run as small Preact islands. [What works, with its tests](https://krate.js.org/docs/guides/compatibility/) |
-| **Server** | [API routes](https://krate.js.org/docs/features/api-routes/) in TypeScript, Go or Rust, [server actions](https://krate.js.org/docs/guides/server-actions/), middleware and [caching](https://krate.js.org/docs/guides/caching-and-revalidation/). With Node, Bun or Deno, or on Krate's own engine [Opon](https://github.com/kratejs/opon) |
+| **Rendering** | Static, SSR, ISR, streaming and partial prerendering, [chosen per route](https://kratejs.com/docs/core-concepts/rendering/) |
+| **React code** | Hooks, context, refs, Suspense and class components. React packages run as small Preact islands. [What works, with its tests](https://kratejs.com/docs/guides/compatibility/) |
+| **Server** | [API routes](https://kratejs.com/docs/features/api-routes/) in TypeScript, Go or Rust, [server actions](https://kratejs.com/docs/guides/server-actions/), middleware and [caching](https://kratejs.com/docs/guides/caching-and-revalidation/). With Node, Bun or Deno, or on Krate's own engine [Opon](https://github.com/kratejs/opon) |
 | **Styling and assets** | Tailwind, CSS Modules, images, icons, fonts, sitemap and feeds |
-| **Sign-in** | OAuth, passwords, magic links, passkeys and two-factor with [`@krate/auth`](https://krate.js.org/docs/features/authentication/) |
-| **Animation** | [`@krate/motion`](https://krate.js.org/docs/features/motion/) has the Framer Motion API, [`@krate/scroll`](https://krate.js.org/docs/features/smooth-scroll/) the Lenis API |
+| **Sign-in** | OAuth, passwords, magic links, passkeys and two-factor with [`@krate/auth`](https://kratejs.com/docs/features/authentication/) |
+| **Animation** | [`@krate/motion`](https://kratejs.com/docs/features/motion/) has the Framer Motion API, [`@krate/scroll`](https://kratejs.com/docs/features/smooth-scroll/) the Lenis API |
 | **Docs sites** | Markdown pages, search and two themes |
 | **Hosting** | `krate deploy` for Vercel, Netlify, Cloudflare, GitHub Pages, Docker and plain Node |
-| **AI agents** | [`krate mcp`](https://krate.js.org/docs/features/mcp/) gives them the compiler, the dev server and the docs |
-| **2D and 3D** (Labs) | JSX for [Konva](https://krate.js.org/docs/features/konva/), [three.js](https://krate.js.org/docs/features/three/) and [Filament](https://krate.js.org/docs/features/3d/) |
-| **Desktop apps** (Labs) | The same TSX as a Windows, macOS or Linux app, with [Krate Native](https://krate.js.org/docs/native/) |
+| **AI agents** | [`krate mcp`](https://kratejs.com/docs/features/mcp/) gives them the compiler, the dev server and the docs |
+| **2D and 3D** (Labs) | JSX for [Konva](https://kratejs.com/docs/features/konva/), [three.js](https://kratejs.com/docs/features/three/) and [Filament](https://kratejs.com/docs/features/3d/) |
+| **Desktop apps** (Labs) | The same TSX as a Windows, macOS or Linux app, with [Krate Native](https://kratejs.com/docs/native/) |
 
 Libraries that need React's own reconciler, such as `@react-three/fiber`, still load React on the pages
 that use them.
@@ -116,7 +117,7 @@ that use them.
 | `krate migrate nextjs` | Plan a move from Next.js |
 | `krate deploy --target <name>` | Write the files a host needs |
 
-[Every command and flag](https://krate.js.org/docs/cli/)
+[Every command and flag](https://kratejs.com/docs/cli/)
 
 </details>
 
@@ -156,7 +157,7 @@ written in Rust: `npm install @krate/core@alpha`.
 
 Parts marked **Labs** work and are tested, but can change in any minor release: Krate Native, `@krate/3d`,
 `@krate/three`, `@krate/konva`, and the post-quantum options of `@krate/auth`.
-[What Labs means](https://krate.js.org/docs/guides/labs/) · [Roadmap](https://krate.js.org/roadmap/)
+[What Labs means](https://kratejs.com/docs/guides/labs/) · [Roadmap](https://kratejs.com/roadmap/)
 
 ## Contributing
 

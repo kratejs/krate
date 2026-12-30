@@ -20,13 +20,15 @@ Options:
 | `--skip-build` | Reuse the apps built by an earlier run |
 | `--no-package` | Skip building installers (no installer sizes) |
 
-Needs Node.js, Go and the Krate Native toolchain for the host OS, plus
+The harness builds the Rust CLI and desktop shell in release mode. Set `KRATE_BIN` to use an existing CLI with a matching shell alongside it.
+
+Needs Cargo, Node.js, Go and the Krate Native toolchain for the host OS, plus
 Electron's and Tauri's own prerequisites (for Tauri, a Rust toolchain). Memory
 is read with `packages/native/cmd/krate-memtree`.
 
 Results go to `results/native-bench-<os>-<arch>.{json,md}` (gitignored).
 Method, caveats and numbers are in the
-[Native benchmarks](https://krate.js.org/docs/native/benchmarks/) docs page.
+[Native benchmarks](https://kratejs.com/docs/native/benchmarks/) docs page.
 CI does not run it.
 
 The three apps are standalone, not pnpm workspace packages: `krate/` links

@@ -1,6 +1,6 @@
 # __PROJECT_DISPLAY_NAME__
 
-A [Krate](https://krate.js.org) app.
+A [Krate](https://kratejs.com) app.
 
 ## Start
 
@@ -36,8 +36,8 @@ npx krate deploy --target vercel   # or netlify, cloudflare, gh-pages, docker, n
 ```
 
 This builds the site and writes the files the host needs. The
-[deployment guide](https://krate.js.org/docs/guides/deployment/) has the next steps for each.
+[deployment guide](https://kratejs.com/docs/guides/deployment/) has the next steps for each.
 
 ## Learn more
 
-[Docs](https://krate.js.org/docs/) · [Add sign-in](https://krate.js.org/docs/features/authentication/) · [Troubleshooting](https://krate.js.org/docs/guides/troubleshooting/)
+[Docs](https://kratejs.com/docs/) · [Add sign-in](https://kratejs.com/docs/features/authentication/) · [Troubleshooting](https://kratejs.com/docs/guides/troubleshooting/)

@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/core
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/core
 
 The `krate` command, and typed config for `krate.config.ts`.
 
 [![npm](https://img.shields.io/npm/v/@krate/core?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/core) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Getting started](https://krate.js.org/docs/getting-started/) · [CLI reference](https://krate.js.org/docs/cli/) · [Config reference](https://krate.js.org/docs/reference/config/) · [Upgrading](https://krate.js.org/docs/guides/upgrading/)
+[Getting started](https://kratejs.com/docs/getting-started/) · [CLI reference](https://kratejs.com/docs/cli/) · [Config reference](https://kratejs.com/docs/reference/config/) · [Upgrading](https://kratejs.com/docs/guides/upgrading/)
 
 ## Install
 
@@ -85,4 +85,4 @@ Alpine x64, macOS on Intel and Apple silicon, Windows x64 and ARM64. If you inst
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

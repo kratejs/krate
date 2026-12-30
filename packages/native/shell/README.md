@@ -224,7 +224,7 @@ manifest's ids to it with `scheme.Remote`.
 
 ## JavaScript host children
 
-An app.json `hostchildren` entry (see the [app.json docs page](https://krate.js.org/docs/native/app-json/)) runs TypeScript
+An app.json `hostchildren` entry (see the [app.json docs page](https://kratejs.com/docs/native/app-json/)) runs TypeScript
 host code on Node, Bun or Deno (or a compiled scriptc executable) as a child
 process, the same way the Go host child runs. The shell starts it with
 `command` (`{entry}` is the script, `{sockdir}` the socket directory), sets

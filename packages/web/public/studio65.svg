@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 658 244">
+  <style>
+    svg { --body:#b2aaa1; --base:#c4bcb0; --face:#fcfaf2; --mod:#ddd8cd; --ink:#393536 }
+    #Carbon:target ~ g { --body:#232426; --base:#252525; --face:#525456; --mod:#3c3e40; --ink:#fcfcfc }
+    #Sage:target ~ g { --body:#687463; --base:#899681; --face:#e4e6d7; --mod:#adbda8; --ink:#323934 }
+    .accent { --base:#b24a09; --face:#ff7b26; --ink:#2b1707 }
+    .mod { --face:var(--mod); font-size:10px }
+    text { fill:var(--ink); text-anchor:middle }
+  </style>
+  <defs>
+    <g id="key0"><rect width="37.7" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="33.7" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key1"><rect width="77.4" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="73.4" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key2"><rect width="57.55" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="53.55" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key3"><rect width="67.475" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="63.475" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key4"><rect width="87.325" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="83.325" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key5"><rect width="47.625" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="43.625" height="34" rx="4" fill="var(--face)"/></g>
+    <g id="key6"><rect width="246.125" height="41" rx="5" fill="var(--base)"/><rect x="2" y="1" width="242.125" height="34" rx="4" fill="var(--face)"/></g>
+  </defs>
+  <g id="Chalk"/><g id="Carbon"/><g id="Sage"/>
+  <g font-family="sans-serif" font-size="12" font-weight="570">
+    <rect y="6" width="658" height="238" rx="14" fill="#141313"/>
+    <rect width="658" height="238" rx="14" fill="var(--body)"/>
+    <rect x="10" y="10" width="638" height="218" rx="7" fill="#242424"/>
+    <g transform="translate(12 12)" class="accent"><use href="#key0"/><text x="18.85" y="22">esc</text></g>
+    <g transform="translate(51.7 12)"><use href="#key0"/><text x="18.85" y="22">1</text></g>
+    <g transform="translate(91.4 12)"><use href="#key0"/><text x="18.85" y="22">2</text></g>
+    <g transform="translate(131.1 12)"><use href="#key0"/><text x="18.85" y="22">3</text></g>
+    <g transform="translate(170.8 12)"><use href="#key0"/><text x="18.85" y="22">4</text></g>
+    <g transform="translate(210.5 12)"><use href="#key0"/><text x="18.85" y="22">5</text></g>
+    <g transform="translate(250.2 12)"><use href="#key0"/><text x="18.85" y="22">6</text></g>
+    <g transform="translate(289.9 12)"><use href="#key0"/><text x="18.85" y="22">7</text></g>
+    <g transform="translate(329.6 12)"><use href="#key0"/><text x="18.85" y="22">8</text></g>
+    <g transform="translate(369.3 12)"><use href="#key0"/><text x="18.85" y="22">9</text></g>
+    <g transform="translate(409 12)"><use href="#key0"/><text x="18.85" y="22">0</text></g>
+    <g transform="translate(448.7 12)"><use href="#key0"/><text x="18.85" y="22">-</text></g>
+    <g transform="translate(488.4 12)"><use href="#key0"/><text x="18.85" y="22">=</text></g>
+    <g transform="translate(528.1 12)" class="mod"><use href="#key1"/><text x="38.7" y="22">back</text></g>
+    <g transform="translate(607.5 12)" class="mod"><use href="#key0"/><text x="18.85" y="22">del</text></g>
+    <g transform="translate(12 55)" class="mod"><use href="#key2"/><text x="28.775" y="22">tab</text></g>
+    <g transform="translate(71.55 55)"><use href="#key0"/><text x="18.85" y="22">Q</text></g>
+    <g transform="translate(111.25 55)"><use href="#key0"/><text x="18.85" y="22">W</text></g>
+    <g transform="translate(150.95 55)"><use href="#key0"/><text x="18.85" y="22">E</text></g>
+    <g transform="translate(190.65 55)"><use href="#key0"/><text x="18.85" y="22">R</text></g>
+    <g transform="translate(230.35 55)"><use href="#key0"/><text x="18.85" y="22">T</text></g>
+    <g transform="translate(270.05 55)"><use href="#key0"/><text x="18.85" y="22">Y</text></g>
+    <g transform="translate(309.75 55)"><use href="#key0"/><text x="18.85" y="22">U</text></g>
+    <g transform="translate(349.45 55)"><use href="#key0"/><text x="18.85" y="22">I</text></g>
+    <g transform="translate(389.15 55)"><use href="#key0"/><text x="18.85" y="22">O</text></g>
+    <g transform="translate(428.85 55)"><use href="#key0"/><text x="18.85" y="22">P</text></g>
+    <g transform="translate(468.55 55)"><use href="#key0"/><text x="18.85" y="22">[</text></g>
+    <g transform="translate(508.25 55)"><use href="#key0"/><text x="18.85" y="22">]</text></g>
+    <g transform="translate(547.95 55)"><use href="#key2"/><text x="28.775" y="22">|</text></g>
+    <g transform="translate(607.5 55)" class="mod"><use href="#key0"/><text x="18.85" y="22">home</text></g>
+    <g transform="translate(12 98)" class="mod"><use href="#key3"/><text x="33.7375" y="22">caps</text></g>
+    <g transform="translate(81.475 98)"><use href="#key0"/><text x="18.85" y="22">A</text></g>
+    <g transform="translate(121.175 98)"><use href="#key0"/><text x="18.85" y="22">S</text></g>
+    <g transform="translate(160.875 98)"><use href="#key0"/><text x="18.85" y="22">D</text></g>
+    <g transform="translate(200.575 98)"><use href="#key0"/><text x="18.85" y="22">F</text></g>
+    <g transform="translate(240.275 98)"><use href="#key0"/><text x="18.85" y="22">G</text></g>
+    <g transform="translate(279.975 98)"><use href="#key0"/><text x="18.85" y="22">H</text></g>
+    <g transform="translate(319.675 98)"><use href="#key0"/><text x="18.85" y="22">J</text></g>
+    <g transform="translate(359.375 98)"><use href="#key0"/><text x="18.85" y="22">K</text></g>
+    <g transform="translate(399.075 98)"><use href="#key0"/><text x="18.85" y="22">L</text></g>
+    <g transform="translate(438.775 98)"><use href="#key0"/><text x="18.85" y="22">;</text></g>
+    <g transform="translate(478.475 98)"><use href="#key0"/><text x="18.85" y="22">'</text></g>
+    <g transform="translate(518.175 98)" class="accent"><use href="#key4"/><text x="43.6625" y="22">enter</text></g>
+    <g transform="translate(607.5 98)" class="mod"><use href="#key0"/><text x="18.85" y="22">pgup</text></g>
+    <g transform="translate(12 141)" class="mod"><use href="#key4"/><text x="43.6625" y="22">shift</text></g>
+    <g transform="translate(101.325 141)"><use href="#key0"/><text x="18.85" y="22">Z</text></g>
+    <g transform="translate(141.025 141)"><use href="#key0"/><text x="18.85" y="22">X</text></g>
+    <g transform="translate(180.725 141)"><use href="#key0"/><text x="18.85" y="22">C</text></g>
+    <g transform="translate(220.425 141)"><use href="#key0"/><text x="18.85" y="22">V</text></g>
+    <g transform="translate(260.125 141)"><use href="#key0"/><text x="18.85" y="22">B</text></g>
+    <g transform="translate(299.825 141)"><use href="#key0"/><text x="18.85" y="22">N</text></g>
+    <g transform="translate(339.525 141)"><use href="#key0"/><text x="18.85" y="22">M</text></g>
+    <g transform="translate(379.225 141)"><use href="#key0"/><text x="18.85" y="22">,</text></g>
+    <g transform="translate(418.925 141)"><use href="#key0"/><text x="18.85" y="22">.</text></g>
+    <g transform="translate(458.625 141)"><use href="#key0"/><text x="18.85" y="22">/</text></g>
+    <g transform="translate(498.325 141)" class="mod"><use href="#key3"/><text x="33.7375" y="22">shift</text></g>
+    <g transform="translate(567.8 141)" class="mod"><use href="#key0"/><text x="18.85" y="22">↑</text></g>
+    <g transform="translate(607.5 141)" class="mod"><use href="#key0"/><text x="18.85" y="22">end</text></g>
+    <g transform="translate(12 184)" class="mod"><use href="#key5"/><text x="23.8125" y="22">ctrl</text></g>
+    <g transform="translate(61.625 184)" class="mod"><use href="#key5"/><text x="23.8125" y="22">alt</text></g>
+    <g transform="translate(111.25 184)" class="mod"><use href="#key5"/><text x="23.8125" y="22">cmd</text></g>
+    <g transform="translate(160.875 184)"><use href="#key6"/></g>
+    <g transform="translate(409 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">cmd</text></g>
+    <g transform="translate(448.7 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">alt</text></g>
+    <g transform="translate(488.4 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">fn</text></g>
+    <g transform="translate(528.1 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">←</text></g>
+    <g transform="translate(567.8 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">↓</text></g>
+    <g transform="translate(607.5 184)" class="mod"><use href="#key0"/><text x="18.85" y="22">→</text></g>
+  </g>
+</svg>

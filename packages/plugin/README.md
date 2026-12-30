@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/plugin
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/plugin
 
 Types and helpers for writing Krate plugins, check rules and docs themes.
 
 [![npm](https://img.shields.io/npm/v/@krate/plugin?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/plugin) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Creating plugins](https://krate.js.org/docs/guides/creating-plugins/) · [Quality checks](https://krate.js.org/docs/features/quality-checks/) · [Docs themes](https://krate.js.org/docs/guides/customizing-docs/)
+[Creating plugins](https://kratejs.com/docs/guides/creating-plugins/) · [Quality checks](https://kratejs.com/docs/features/quality-checks/) · [Docs themes](https://kratejs.com/docs/guides/customizing-docs/)
 
 ## Install
 
@@ -68,4 +68,4 @@ Krate 0.7 does not run Go plugins, so `defineGoPlugin` has no use there.
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

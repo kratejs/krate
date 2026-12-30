@@ -160,7 +160,7 @@ func migrateFramerMotion(rep *Report, root string) {
 				rep.Manual = append(rep.Manual, ManualItem{
 					Source:   fileLabel(s.file),
 					Reason:   "framer-motion stays (its components run as islands with motion's React code): this module " + b,
-					Hint:     "replace that API, then re-run the migration to move the animated modules to @krate/motion; see https://krate.js.org/docs/features/motion/",
+					Hint:     "replace that API, then re-run the migration to move the animated modules to @krate/motion; see https://kratejs.com/docs/features/motion/",
 					Severity: SeverityAdvisory,
 				})
 			}

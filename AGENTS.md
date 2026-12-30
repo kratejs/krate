@@ -195,4 +195,4 @@ slower, busy, or has another clock.
 
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
-- [Krate docs](https://krate.js.org/docs/)
+- [Krate docs](https://kratejs.com/docs/)

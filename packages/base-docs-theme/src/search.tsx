@@ -8,6 +8,7 @@ export interface DocsSearchProps {
   /** Text on the button, e.g. "Search docs". */
   placeholder?: string;
   maxResults?: number;
+  platformTabs?: { rootLabel: string; sectionLabel: string; slug: string };
   label?: string;
   /**
    * Keyboard shortcut that opens the dialog (e.g. "mod+k", "/"). Defaults to
@@ -251,22 +252,33 @@ export function DocsSearch(props: DocsSearchProps) {
       return;
     }
     setLoading(true);
-    search.query(q, { limit })
+    search.query(q, { limit: props.platformTabs ? limit * 4 : limit })
       .then((hits) => {
         if (mine !== seq) return;
         const t = queryTerms(q);
         setTerms(t);
-        setRows(
-          hits.filter(hit => hit.kind === "link").map((hit) => {
-            const href = hit.href;
-            return {
-              href,
-              title: hit.section || hit.title,
-              crumb: crumbFor(href, hit.section ? hit.title : undefined),
-              snippet: snippetAround(hit.excerpt || "", t, 150),
-            };
-          }),
-        );
+        const links = hits.filter(hit => hit.kind === "link");
+        const tabs = props.platformTabs;
+        const platform = (url: string) => !tabs ? "" : url.split("/").includes(tabs.slug) ? tabs.sectionLabel : tabs.rootLabel;
+        const current = platform(location.pathname);
+        if (tabs) links.sort((a, b) => Number(platform(b.href) === current) - Number(platform(a.href) === current));
+        const results = links.slice(0, limit).map(hit => {
+          const prefix = platform(hit.href);
+          const section = crumbFor(hit.href, hit.section ? hit.title : undefined);
+          const crumb = prefix && section !== prefix ? [prefix, section].filter(Boolean).join(" / ") : section;
+          return {
+            href: hit.href,
+            title: hit.section || hit.title,
+            crumb,
+            snippet: snippetAround(hit.excerpt || "", t, 150),
+          };
+        });
+        // Keep Pagefind's best section first, and keep its matches together.
+        if (tabs) {
+          const order = results.map(row => row.crumb);
+          results.sort((a, b) => order.indexOf(a.crumb) - order.indexOf(b.crumb));
+        }
+        setRows(results);
         setActive(0);
         setLoading(false);
       })

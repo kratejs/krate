@@ -30,9 +30,9 @@ path with a KR8701 warning). `@krate/three` uses the `.map()` form, which it opt
 
 ```sh
 pnpm install && pnpm build            # once, at the repo root (runtime dist, packages)
-cd packages/compiler && go build -o "$SCRATCH/krate" ./cmd/krate
-cd ../benchmark/3d
-node run.mjs run --work "$SCRATCH/work" --krate "$SCRATCH/krate" --shots "$SCRATCH/shots"
+cargo build --release -p krate-cli
+cd packages/benchmark/3d
+node run.mjs run --work "$SCRATCH/work" --krate "$PWD/../../../target/release/krate-rs" --shots "$SCRATCH/shots"
 node run.mjs report                    # regenerates RESULTS.md from the latest local results.json
 ```
 
@@ -57,12 +57,12 @@ Each variant app is built with `krate build` (production, minified), served from
    GPU to finish the previous frame) and records the time, so the rAF interval is the real frame cost
    and not how fast commands are queued. Reported: FPS, median and p95 interval, main-thread
    TaskDuration/ScriptDuration per frame (CDP `Performance.getMetrics`), and CPU time per frame of the
-   renderer and GPU processes (`/proc/<pid>/stat`).
+   renderer and GPU processes (`/proc/<pid>/stat` on Linux and CDP `SystemInfo.getProcessInfo` elsewhere).
 4. **Draw and GL calls per frame**: a separate instrumented run (all `WebGLRenderingContext` and
    `WebGL2RenderingContext` prototype functions are wrapped, identically for all variants), averaged over 60 frames.
 5. **Memory**: JS heap before and after `HeapProfiler.collectGarbage`, Filament's wasm heap
    (`Filament.HEAPU8.buffer.byteLength`), and RSS/PSS per process type (renderer, GPU, browser, other), found through the
-   browser process tree.
+   browser process tree on Linux. Other platforms leave RSS and PSS unavailable.
 6. Screenshots of each page at `__freeze(0.5)`.
 
 The runner writes local measurements to `results.json`. Run the report command

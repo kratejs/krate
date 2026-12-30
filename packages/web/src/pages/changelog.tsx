@@ -7,12 +7,11 @@ export default function Changelog() {
       </Head>
       <h1 class="section-title">Changelog</h1>
       <p class="section-lede">
-        Every release and its full notes are published on GitHub Releases.
-        Breaking changes will be documented here as they occur.
+        Read the release notes on GitHub or subscribe to get each new version in your feed reader.
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="https://github.com/kratejs/krate/releases">
-          GitHub Releases
+          Browse releases →
         </a>
         <a class="btn btn-secondary" href="https://github.com/kratejs/krate/releases.atom">
           Release feed (Atom)

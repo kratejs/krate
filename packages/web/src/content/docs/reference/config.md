@@ -1435,3 +1435,10 @@ module-free config, Krate falls back to a static reader for a plain
 ignored on that path. The static reader applies the same type rules as the
 evaluated path: a wrongly typed nested value (for example `server.port: "80"`)
 is an error, not silently skipped.
+
+## Legacy build settings
+
+| Key | Status | What to use |
+| --- | --- | --- |
+| `emitReact` | Deprecated boolean, accepted and ignored | React source compilation is always enabled. Remove this setting. |
+| `goApi` | Legacy Go API configuration | Use `go` for the API module, dependencies and replacements. It does not enable Go components. |

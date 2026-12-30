@@ -262,7 +262,7 @@ const DICT = {
   todos: [{ id: 1, text: 'Write', done: true }, { id: 2, text: 'Test', done: false }],
   posts: [{ title: 'Intro', slug: 'intro', date: '2024-03-05', tags: ['a', 'b'], draft: false }, { title: 'Next', slug: 'next', date: '2024-11-03', tags: [], draft: true }],
   tags: ['a', 'b', 'c'], links: [{ href: '/', label: 'Home' }, { href: '/docs', label: 'Docs' }],
-  theme: 'dark', lang: 'en', url: 'https://krate.js.org/docs', path: '/docs/intro', slug: 'intro',
+  theme: 'dark', lang: 'en', url: 'https://kratejs.com/docs', path: '/docs/intro', slug: 'intro',
   date: '2024-03-05T10:00:00Z', message: 'hi', error: null, loading: false, list: [1, 2, 3],
   rows: [[1, 2], [3, 4]], step: 1, total: 42, page: 2, pages: 10, data: { a: 1, b: [1, 2], c: { d: 'e' } },
   options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], selected: 'b', query: 'al', min: 0, max: 10,

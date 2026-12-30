@@ -52,7 +52,7 @@ func card() *Spec {
 			el("div", map[string]any{"fontSize": 30, "color": "rgba(255,255,255,0.75)"}, txt("A real PNG, drawn in Go from a JSX subset.")),
 		),
 		el("div", map[string]any{"display": "flex", "justifyContent": "space-between", "alignItems": "center", "fontSize": 24},
-			el("div", map[string]any{"padding": "10 20", "borderRadius": 999, "border": "2px solid rgba(255,255,255,0.6)"}, txt("krate.js.org")),
+			el("div", map[string]any{"padding": "10 20", "borderRadius": 999, "border": "2px solid rgba(255,255,255,0.6)"}, txt("kratejs.com")),
 			el("div", map[string]any{"width": 160, "height": 12, "borderRadius": 6, "backgroundImage": "linear-gradient(to right, #34d399, #3b82f6)", "boxShadow": "0 6px 18px rgba(0,0,0,0.5)"}),
 		),
 	)}

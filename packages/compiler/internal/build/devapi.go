@@ -28,7 +28,7 @@ const devAPIBase = "/__krate/dev"
 
 // devDocsURL is the diagnostics reference; the overlay appends the
 // lowercase code ("#kr5002").
-const devDocsURL = "https://krate.js.org/docs/reference/diagnostics/#"
+const devDocsURL = "https://kratejs.com/docs/reference/diagnostics/#"
 
 // devAPIBodyLimit caps the JSON body of a POST to the dev API.
 const devAPIBodyLimit = 64 << 10

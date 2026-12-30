@@ -92,17 +92,19 @@ export function Pipeline() {
 // Each metric is a panel of a CSS choice and every panel is a real table, so
 // the bars never hide data from assistive tech.
 export function BenchChart() {
-  const metric = createCSSChoice("build", { options: ["build", "js", "api"], label: "Metric" });
+  const metric = createCSSChoice("build", { options: ["build", "js", "api", "ssr"], label: "Metric" });
   return (
     <div class="bc">
       <div class="bc-tabs" role="group" aria-label="Benchmark metric">
         <button type="button" {...metric.trigger("build")}>Cold build time</button>
         <button type="button" {...metric.trigger("js")}>JS loaded by page (gzip)</button>
         <button type="button" {...metric.trigger("api")}>API requests/s</button>
+          <button type="button" {...metric.trigger("ssr")}>SSR requests/s</button>
       </div>
       <div {...metric.panel("build")}><BenchTable metric="build" /></div>
       <div {...metric.panel("js")}><BenchTable metric="js" /></div>
       <div {...metric.panel("api")}><BenchTable metric="api" /></div>
+        <div {...metric.panel("ssr")}><BenchTable metric="ssr" /></div>
       <BenchNote />
     </div>
   );

@@ -3,7 +3,7 @@
 Updated 29 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
-when updating a finding. The K01–K12 findings and the 80 coverage scenarios
+when updating a finding. The K01â€“K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
@@ -172,6 +172,26 @@ or execute a project build. Next configuration can execute during planning.
   lockfile bytes or absence on all ten projects. Generated folders were set
   aside for the comparison. The build and browser results above are from
   successive fixes on the branch. They are separate from the archive control.
+## Web homepage and non-docs layouts, 29 December 2026
+
+The homepage links a keyboard configurator to a packing desk using Krate
+signals. The desk is a browser demonstration. Orders last until reload and
+the downloaded slip uses the selected order. The comparison reads the
+published counter benchmark. The compiler examples and full tables remain
+available under the expandable summary.
+
+Chromium checked the finish change, price, slip contents, packed and reopened
+orders, empty queue, and the original demo suite. The marketing pages fit
+widths from 320 to 1440 CSS pixels. The reader test covered search, mobile
+docs and the expanded SSR chart. These checks do not exercise a native shell
+or a real checkout.
+
+A fresh playground build could not resolve the workspace primitives.
+Bundling them exposed a Slider guard unsupported by the Go WASM compiler.
+The playground now uses the site's pinned runtime and components. The
+smoke test built every example with and without minification, including
+the static Markdown example, and passed 20 rebuilds. Check these examples
+again when updating either package.
 
 ## Unified search and commands, 29 December 2026
 
@@ -207,7 +227,7 @@ The primitives base fixed OTP initial value and dismissable layer adoption.
 The Chromium smoke probes verified hydration and the expanded Go rename
 fixture compared 244 files and 264 sites without lowering the threshold.
 
-## Native CI after branch consolidation · 28 December 2026
+## Native CI after branch consolidation Â· 28 December 2026
 
 The QA branch rehearsals depended on pinned, temporary artifacts. Their workflows,
 unpacker and disposable signing harness remain in Git at `20d1c01b6`. Rust CI
@@ -219,7 +239,7 @@ The [Intel Mac runner](scripts/intel-mac/README.md) remains available.
 [Desktop reports](TESTING.md) label their source and separate display timing
 from app frame timing. CI tests filtering, blocked states and issue routing.
 
-## First paint of a migrated Pages Router site · 27 December 2026
+## First paint of a migrated Pages Router site Â· 27 December 2026
 
 The conference site of the page-load comparison (virtual-event-starter-kit)
 painted at 2.25 s on Krate 0.6.0 and at 0.66 s on Next.js. Its `/` had an
@@ -251,7 +271,7 @@ Preact island does not reach it at build time. The page links nine
 stylesheets (Next.js: two), more than the six connections a browser opens
 to a host: the last row is the same build with them joined by hand.
 
-## Intel Mac follow-up · 28 December 2026
+## Intel Mac follow-up Â· 28 December 2026
 
 A private source build of `6436a0ec4` used the current desktop benchmarks.
 The smoke test now includes a no-burst control and reports each missed
@@ -270,29 +290,29 @@ The browser test retains missing scripts and stylesheets as failures.
 Threshold checks also inspect browser failures on cached comparisons.
 Direct key posting to the release binary remains blocked by macOS.
 
-## Physical Intel smoke run · 28 December 2026
+## Physical Intel smoke run Â· 28 December 2026
 
 The physical 60 Hz Intel iMac ran candidate `089f782e4` against alpha
 `c0298889a`. Short samples measured 18.0 ms frame and 44.3 ms input p95.
 These samples do not establish the full paired limits. All six strict
 Chromium comparisons passed. Of 249 CSS cases, 114 matched exactly at
-1× and 115 at 2×. Two repeat 64 MiB bursts each missed one scroll slot,
+1Ã— and 115 at 2Ã—. Two repeat 64 MiB bursts each missed one scroll slot,
 compared with zero for the idle control. All 12 Chromium and in-process
 AppKit keyboard scenarios passed. macOS blocked direct event delivery to
 the release shell. See [the runner](scripts/intel-mac/README.md) for the
 full protocol. A later full run on this older candidate completed 60
 reopens and 1,200 view switches over two hours. The scroll check failed.
 
-## Wrapped link hit testing · 28 December 2026
+## Wrapped link hit testing Â· 28 December 2026
 
 The last collapsed space in a wrapped link extended its hit area past the
 painted text. Keep the cluster for caret layout and exclude it from link
-hits for normal and pre-line text. The new test failed at 1× before the
+hits for normal and pre-line text. The new test failed at 1Ã— before the
 fix and checks both scales and preserved spaces. All 387 krate-doc
 integration tests passed on macOS. Mixed-direction text and other inline
 edge cases still need separate comparison.
 
-## Intel Mac display cadence · 27 December 2026
+## Intel Mac display cadence Â· 27 December 2026
 
 The dry candidate measured 65.162 ms at frame p95 in the Intel
 [comparison](https://github.com/kratejs/krate/actions/runs/52144176599),
@@ -305,7 +325,7 @@ captures the independent AppKit timing after each Mac comparison.
 A 60 Hz physical Intel Mac should repeat the original workload before
 any performance approval. The proposed limit is unchanged.
 
-## Desktop capture clocks · 27 December 2026
+## Desktop capture clocks Â· 27 December 2026
 
 The [Apple silicon comparison](https://github.com/kratejs/krate/actions/runs/52144176599)
 contained 28 alpha and 29 candidate dispatch timestamps at or before the
@@ -318,7 +338,7 @@ zero-length interval. A fresh [macOS 26 run](https://github.com/kratejs/krate/ac
 on the same release artifacts passed the stricter clock checks with
 19.680 ms input and 23.912 ms frame p95. Ten updates missed their slots.
 
-## Windows native desktop follow-up � 28 December 2026
+## Windows native desktop follow-up · 28 December 2026
 
 Local agent work on `781b236d6` added WebView benchmark support, backend
 checks for GPUI reliability runs and target-specific native user agents.
@@ -379,7 +399,7 @@ qualification. The CLI and stripped control were from the original
 qualification at the same commit. Local edits were in the tested shell,
 SDK checkout and harnesses.
 
-## Native desktop two-hour runs · 27 December 2026
+## Native desktop two-hour runs Â· 27 December 2026
 
 The [Windows](https://github.com/kratejs/krate/actions/runs/52145180313),
 [Apple silicon and Intel Mac](https://github.com/kratejs/krate/actions/runs/52144354383)
@@ -393,7 +413,7 @@ increase was 1.78 MiB on Apple silicon and 2.94 MiB on Intel. On both,
 the third quarter remained within the baseline margin. Investigate both
 Mac trends when repeating the test with the Linux fixes below.
 
-## Native cleanup after a route change · 27 December 2026
+## Native cleanup after a route change Â· 27 December 2026
 
 The [Linux desktop loop](https://github.com/kratejs/krate/actions/runs/52139916114)
 preserved 60 saves. At the first and tenth idle positions, the medians
@@ -445,16 +465,16 @@ growth flag. The follow-up includes the busy-page guard.
 On a local Apple silicon Mac, both shells at 77393a95d and 81f8a1508
 scrolled 10,000 rows after four seconds idle with no skipped updates
 in two runs each. With a 64 MiB allocation burst the dry shell missed
-11–12 updates. The follow-up missed zero and its longest handoff gap
+11â€“12 updates. The follow-up missed zero and its longest handoff gap
 was 23.902 ms. After seven seconds at rest, the follow-up still held
-75–78 MiB above pre-scroll RSS versus 64–66 MiB for the dry shell.
+75â€“78 MiB above pre-scroll RSS versus 64â€“66 MiB for the dry shell.
 At 128 MiB, both builds missed 12 updates in a further run each. The
 tracked cycle disappeared at 52 MiB allocated on the original and
 86 MiB on the follow-up. Their longest gaps were 217.627 and 229.213 ms.
 The final tracked buffer cleared in both builds. This test predates
 the busy-page guard and does not qualify a release.
 
-## Native sustained scroll and idle cleanup · 27 December 2026
+## Native sustained scroll and idle cleanup Â· 27 December 2026
 
 At 84a921d59 a ten-second deadline could still interrupt a continuous
 scroll. An actively drawing window with its normal idle watcher armed
@@ -464,7 +484,7 @@ both watch states before, at and after the deadline.
 
 In five visible 11-second runs per build on macOS arm64, the 10,000-row
 CPU list went from 12 or 13 skipped updates to zero at 60 Hz. The largest
-handoff intervals went from 227–248 ms to 17–20 ms. The windows remained
+handoff intervals went from 227â€“248 ms to 17â€“20 ms. The windows remained
 unobscured at the checks. Activation changed in several runs, including
 all three continuously monitored baseline runs. In each patched run an
 unreachable cycle survived scrolling and cleared within seven seconds
@@ -485,7 +505,7 @@ load now gets a distinct document ID. The deterministic regression in
 scripts. The existing release-and-restore test also passed. The new
 test checks document identity without waiting for a timer.
 
-## Native initial cleanup during scroll · 27 December 2026
+## Native initial cleanup during scroll Â· 27 December 2026
 
 On macOS arm64 the 10,000-row CPU list paused about two seconds after
 document arrival. Main-thread samples showed QuickJS collection in the
@@ -503,7 +523,7 @@ the cap in an eleven-second control. Allocation retention and effects on
 other platforms remain unmeasured. These are local follow-up results on
 77393a95d, separate from the frozen candidate.
 
-## Native desktop release rehearsal · 27 December 2026
+## Native desktop release rehearsal Â· 27 December 2026
 
 Release workflow [52136137593](https://github.com/kratejs/krate/actions/runs/52136137593)
 uses the manual dry-run version `0.0.0-dry.2026122703`. Its product source
@@ -521,7 +541,7 @@ shutdown tests and the dispatch workflow. The comparison build uses
   distribution signature or notarization.
 - [Keyboard Note](scripts/native-keyboard-note.mjs) exercises an editor,
   validation error, modal and grid at 100% and 150%. A 3 CSS px outline at
-  1.5× snaps to four physical pixels. The initial X11 comparison kept the
+  1.5Ã— snaps to four physical pixels. The initial X11 comparison kept the
   reference at 3 CSS px. Applying the effective zoom to the Chromium root
   reproduced 2.66667 CSS px. All 12 cases passed on the
   [repeat](https://github.com/kratejs/krate/actions/runs/52140535705).
@@ -546,13 +566,13 @@ shutdown tests and the dispatch workflow. The comparison build uses
   each note revision across launches and checks process lifetimes and
   idle resident memory. A short rehearsal cannot qualify a desktop.
 
-## Native text wrapping · 27 December 2026
+## Native text wrapping Â· 27 December 2026
 
-At 120 CSS px, four repetitions of `ภาษาไทย` without spaces overflowed a
+At 120 CSS px, four repetitions of `à¸ à¸²à¸©à¸²à¹„à¸—à¸¢` without spaces overflowed a
 single line. Enabling the Parley segmentation dictionaries through Blitz
 restored the four lines seen in Chromium. The regression in
 `sprint_wrap_table.rs` checks word boundaries, missing glyphs and an
-unwrapped control on macOS at 1× and 2×.
+unwrapped control on macOS at 1Ã— and 2Ã—.
 
 On Apple silicon with macOS 27.2.1 and Chromium 161.0.8219.4, two strings,
 three font lists and ten widths per language gave the same totals at
@@ -586,12 +606,12 @@ Chinese stayed at 39 of 60 and Japanese at 60 of 60. On this Mac,
 Fontique excludes PingFang SC because its outlines use `hvgl`.
 The renderer still uses Heiti SC. The same six Han characters at 20 px
 measured 122.28125 CSS px in Chromium with PingFang SC and 120 px with
-Heiti SC. In a separate paint sample the Thai system-ui row at 2×
+Heiti SC. In a separate paint sample the Thai system-ui row at 2Ã—
 went from 10,498 unequal pixels to 165. Both named Thai controls and
 the Chinese row retained their previous native pixels. All 397 document
 tests and 17 renderer library tests without scripts passed locally.
 
-## Native renderer follow-up · 26 December 2026
+## Native renderer follow-up Â· 26 December 2026
 
 These local checks follow the alpha candidate on Apple silicon, macOS
 27.2.1, with Chromium 161.0.8219.4. Keep their results separate from
@@ -599,9 +619,9 @@ the hosted checks on the earlier revision.
 
 - Mixed-font case 2389 now breaks at the same word as Chromium at 253,
   254 and 255 CSS px. All 1,200 pretty, 1,200 balanced and 420 padded
-  samples agreed. Link hits rose from 124 to 154 of 156 at both 1× and
-  2× after accounting for the next fragment at a standalone space. The
-  two remaining queries start at x = −0.1, outside the native viewport.
+  samples agreed. Link hits rose from 124 to 154 of 156 at both 1Ã— and
+  2Ã— after accounting for the next fragment at a standalone space. The
+  two remaining queries start at x = âˆ’0.1, outside the native viewport.
   At each scale 3,949 of 52,224 additional probes changed to agree with
   Chromium. No earlier match was lost in these samples.
 - All 72 header rectangles and inner widths matched. The same set now
@@ -615,23 +635,23 @@ the hosted checks on the earlier revision.
   back faces no longer receive clicks. Oversized surfaces use a smaller
   raster. Six of 182 clicks still differ when a plane crosses the eye.
 - `tools/boxdiff/run.mjs --scale 2` sets both engines to two device
-  pixels per CSS px. The 1× grid retained 490 of 540 exact variable
+  pixels per CSS px. The 1Ã— grid retained 490 of 540 exact variable
   font tiles. Rounding ascent, descent and leading on the CSS grid
-  raised 2× matches from 194 to 486, retaining every prior match. All
+  raised 2Ã— matches from 194 to 486, retaining every prior match. All
   288 coverage samples agreed at both scales. The remaining variable
   font differences are in the system UI face.
 - The 47 gradient tiles and 144 ramps stayed within one channel level
-  at 1×. At 2×, two pixels differed by 255 on a repeating conic edge
+  at 1Ã—. At 2Ã—, two pixels differed by 255 on a repeating conic edge
   and nine by two on a transparent radial overlay. Phone transitions
   gradient interiors differed by at most one level at 0, 1, 127, 384
   and 700 CSS px of scroll in both schemes. Each engine preserved its
   own pattern at matching document coordinates.
 - Conic centres now resolve lengths and percentages in CSS pixels.
   The `chromium_css` test compares lengths, percentages and mixed
-  `calc()` positions at 1×, 1.5× and 2×. On 144 additional conic tiles
-  at 2×, pixels differing from Chromium by more than one channel level
+  `calc()` positions at 1Ã—, 1.5Ã— and 2Ã—. On 144 additional conic tiles
+  at 2Ã—, pixels differing from Chromium by more than one channel level
   fell from 4,816,470 to 12,319. Both original gradient grids stayed
-  byte-identical, including the two open 2× differences above.
+  byte-identical, including the two open 2Ã— differences above.
 - QuickJS and compiled editing each matched 247 of 252 unchanged
   recordings with Mac shortcuts. Measuring the interval from the last
   delivered press fixed duplicate selection during slow target lookup.
@@ -659,7 +679,7 @@ the hosted checks on the earlier revision.
   separate burst of 200. These timings exclude OS input delivery.
 - A Recharts page computed 16 px text and painted it like a 12 px
   control. Inline SVGs now preserve the page's font size. All seven
-  labels match the explicit 16 px control. The 450 × 280 chart differs
+  labels match the explicit 16 px control. The 450 Ã— 280 chart differs
   from Chromium at 812 pixels, down from 859. The 27 December follow-up
   projects the seven shaped text boxes into viewport coordinates on
   both engines. Five of 28 rounded fields still differ by a pixel. The
@@ -716,7 +736,7 @@ the hosted checks on the earlier revision.
   pixels, including 485,209 over 16. Of 249 CSS tiles, 108 were exact.
   None of these site views were pixel-identical to Chromium.
 
-## Native renderer internal alpha 1 · 26 December 2026
+## Native renderer internal alpha 1 Â· 26 December 2026
 
 The integration combines `rust-native` at `6c403f8fc` with `rust` at
 `111616011`. The build evaluator and TypeScript host use Opon. QuickJS
@@ -776,14 +796,14 @@ Physical qualification and signing remain open on
 [Apple silicon Mac](https://github.com/kratejs/krate/issues/174) and
 [Linux x64 X11](https://github.com/kratejs/krate/issues/175).
 
-## Native styling compared with Chromium · 26 December 2026
+## Native styling compared with Chromium Â· 26 December 2026
 
 The same Chromium 161.0.8219.4 screenshots were used to compare the original
 `rust-native` revision `d12b1c47b`, the fourth local styling pass and the
 current build. These were local tests on Apple silicon. The 150 static pages
-from `packages/web/dist` ran at 1280 × 800 and 390 × 844 in both themes with
+from `packages/web/dist` ran at 1280 Ã— 800 and 390 Ã— 844 in both themes with
 matched fonts. Chromium had page scripts disabled. A one-pixel scroll kept
-the screenshots to the viewport at 1×. Chromium recorded failed requests for
+the screenshots to the viewport at 1Ã—. Chromium recorded failed requests for
 scripts. No other resource failures or missing native files were reported.
 
 | Metric | Original | Previous | Current |
@@ -839,7 +859,7 @@ checks ran. Of the 365, 22 older tests returned early because Linux fonts
 were absent. Hydration, live windows, other operating systems and other
 device scales require separate verification. See [KNOWN.md](KNOWN.md).
 
-## Native CI follow-up · 24 December 2026
+## Native CI follow-up Â· 24 December 2026
 
 PR #168 at `51878d0c3` failed lint with 2,100 diagnostics, also reproducible
 on the base. The Linux smoke package linked against glibc 2.43, exceeding
@@ -855,7 +875,7 @@ mismatch. Cloning Object(1) returned a primitive because argument conversion
 cleared new.target. Number and String now retain the target across conversion.
 The added comparison covers plain calls, wrapper clones and subclasses.
 
-## Rust native renderer on macOS · 24 December 2026
+## Rust native renderer on macOS Â· 24 December 2026
 
 Apple silicon, macOS 27.2.1, Rust 1.100.1, Node 26.0.0, based on `728f51ddb`.
 The default locked workspace test run reported 2,478 passes, 0 failures and
@@ -935,7 +955,7 @@ input, the live date picker and the complete CI matrix remain unverified.
   webview support and 26,889,472 without either webview or page engine.
   All native variants retained SQLite and TypeScript host support.
 
-## Unstyled UI primitives · 28 December 2026
+## Unstyled UI primitives Â· 28 December 2026
 
 PR 185 exposed two install failures. A root-only pnpm install left
 the styled barrel without its workspace links and produced 38 export errors.
@@ -998,7 +1018,7 @@ These figures exclude later lazy loads and depend on the fixture set.
 Automated checks cannot certify a user's theme, actual screen reader output,
 physical touch devices or every Radix part combination.
 
-## Rust general build speed · 22 December 2026
+## Rust general build speed Â· 22 December 2026
 
 Release builds on 12 cores and ext4 with a 6 GB cgroup limit, medians
 of alternating runs of `ba8c297c` and this change (5, 5, 7 and 3 rounds).
@@ -1054,7 +1074,7 @@ Open findings, all also in `ba8c297c`:
 - `scan_matches_go` and `examples_matches_go` still fail as listed below.
   Clippy with `-D warnings` stops at older code in `krate-eval`.
 
-## Rust page-count scaling · 21 December 2026
+## Rust page-count scaling Â· 21 December 2026
 
 Cold `krate-rs build` of N Markdown pages under one `_layout.tsx`, 12 cores,
 ext4, cgroup limit 8 GB without swap. Before and after ran back to back on
@@ -1088,7 +1108,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   `small_forwarders_can_cross_the_ordinary_module_budget` in debug builds
   (stack overflow, passes with `RUST_MIN_STACK=8388608`).
 
-## Phase 2E integration · 22 December 2026
+## Phase 2E integration Â· 22 December 2026
 
 - Both CI workflows passed on `e86414c7` after rerunning the two macOS
   jobs that were cancelled before a runner picked them up.
@@ -1100,7 +1120,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   including the docs edit, scan and examples comparisons, forwarders,
   re-export tests, layout params and Chromium hydration.
 
-## Rust migration and runtime review · 21 December 2026
+## Rust migration and runtime review Â· 21 December 2026
 
 - Phase 2E found that a staged directory could replace an occupied file
   on Windows and an empty directory on macOS. Use exclusive renames for
@@ -1163,7 +1183,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   files on rollback. The six time-dependent comparisons below still
   need controlled clock and random inputs.
 
-## Authentication in the Rust server · 21 December 2026
+## Authentication in the Rust server Â· 21 December 2026
 
 - The Rust build ignored the `auth` block of krate.config.ts, so its
   `protect` rules reached no server bundle. Every server bundle now starts
@@ -1181,7 +1201,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   does, and was tested against a stub, not a live Redis. Native and
   JavaScript post-quantum speed has not been measured.
 
-## Rust Next.js migration follow-up on eleven sites · 21 December 2026
+## Rust Next.js migration follow-up on eleven sites Â· 21 December 2026
 
 - Repeated the seven-site cohort from `cb56c435` on macOS arm64 and
   added a research profile, a loan calculator, an Italian study app
@@ -1193,7 +1213,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   preserved the source file sets and hashes outside the backup directory.
 - The directory site now keeps its server data out of the browser
   dependency graph and emits two static GET responses. The conference
-  site builds both 1200 × 630 previews and supports motion hooks. The
+  site builds both 1200 Ã— 630 previews and supports motion hooks. The
   invitation keeps its async provider, lazy locale modules and cookie
   context. Probed the sidecar in-process with English, Indonesian and
   English requests. Two suspended islands still need JS for content.
@@ -1202,7 +1222,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   switch now opens the translated recipe. Three RSS feeds and both
   directory endpoints matched the Next.js bytes. Static handlers run
   once per generated path and again on matching development requests.
-- Offline Chromium checked 49 HTML routes at 1366 × 850 and 390 × 850.
+- Offline Chromium checked 49 HTML routes at 1366 Ã— 850 and 390 Ã— 850.
   Status, title, normalized visible text and ordered link destinations
   matched on 92/98 ordinary comparisons. The other six (TinyTinker home,
   timestamp and glitch text) matched in separate fixed clock and random
@@ -1220,7 +1240,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   installation. Site builds ran with denied networking and restricted
   file access. Keep external applications and scan data out of this tree.
 
-## Rust Next.js migrations on seven more sites · 21 December 2026
+## Rust Next.js migrations on seven more sites Â· 21 December 2026
 
 - Compared seven pinned projects on macOS arm64 with the built-in Next.js
   migrator, before local changes at `92cfbc91` and after rebasing onto
@@ -1254,7 +1274,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   coexist with client islands. This gives up per-hole caching on those
   mixed pages. Standalone holes still use the per-hole cache.
 
-## Rust PR verification · 21 December 2026
+## Rust PR verification Â· 21 December 2026
 
 - Release CLI checks covered eight operations each at 10, 1,000 and 10,000
   routes, including an invalid edit, damaged output repair, changing a
@@ -1272,7 +1292,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   the inert template becomes a comment. The graph parity suite uses pinned
   declaration inputs so local code generation cannot change the oracle.
 
-## Rust Next.js migration trial · 21 December 2026
+## Rust Next.js migration trial Â· 21 December 2026
 
 Four pinned GitHub projects ran on disposable copies after source and
 dependency scans. The local debug CLI used preinstalled packages. The
@@ -1296,7 +1316,7 @@ restricting helper extraction to avoid side effects and filename collisions.
 A separate apply and rollback restored all 364 tracked files byte for byte.
 The Phase 2D measurements below predate the migration changes.
 
-## Rust phase 2D · 21 December 2026
+## Rust phase 2D Â· 21 December 2026
 
 Rebased the local stack onto `cc7e9bbe`. On an 18-core M5 Pro with APFS,
 release code `50e6abb5` built 1,000,000 routes from one static template
@@ -1315,8 +1335,8 @@ margin on one host. No claim for arbitrary source trees or SSR.
 - Every expected body and both compressed copies passed, including the
   upstream boot style attribute. All three rebased builds matched on file
   hashes, manifest, change report, publication marker and the full CLI
-  size table. Two 12,000-route sweeps agreed on output across 1–18 workers.
-  At 16 workers the mean speedup was 2.71× over one, with no gain at 18.
+  size table. Two 12,000-route sweeps agreed on output across 1â€“18 workers.
+  At 16 workers the mean speedup was 2.71Ã— over one, with no gain at 18.
 - The first replacement hit the RSS guard during digest comparison.
   Stream the prior state, deserialize the marker into one set, and clean
   wide trees by subtree. A homepage edit took **479.75 s at 4.93 GiB**.
@@ -1331,7 +1351,7 @@ margin on one host. No claim for arbitrary source trees or SSR.
   The new-action regression passed 20 consecutive isolated runs. Other
   platforms and low-memory hosts remain untested.
 
-## Rust phase 2C · 20 December 2026
+## Rust phase 2C Â· 20 December 2026
 
 Local changes rebased onto `17eb2cc9`. The macOS arm64 release CLI built a
 million generated routes and a homepage in 267.19 s at 4.83 GiB peak RSS with
@@ -1356,7 +1376,7 @@ replacement builds remain unmeasured.
   while holding the changes lock. The forced race passed ten repeats.
 - Workspace tests passed with 951 successes and five ignored.
 
-## Rust phase 2B · 19 December 2026
+## Rust phase 2B Â· 19 December 2026
 
 On macOS arm64 the release CLI built one million parameterized static pages
 and a homepage in 695.28 seconds at 3.58 GiB peak RSS. Run from the fixture
@@ -1380,7 +1400,7 @@ Use a fresh output. Replacing an existing million-page build was not measured.
   the full pool passed the original two-worker check 12 times in a row.
   Workspace tests passed with 920 successes and five ignored.
 
-## Rust overload phases 1 and 2 · 19 December 2026
+## Rust overload phases 1 and 2 Â· 19 December 2026
 
 Local follow-up to the stress fixes on `ae83526c`, Apple M5 Pro, macOS
 arm64. Runs overlapped other local compilation and filesystem work.
@@ -1410,7 +1430,7 @@ Use these as correctness and capacity observations. Times are single runs.
   The sidecar test synchronizes 192 renders after connecting. A burst of
   new TCP connections can still exceed the operating system backlog.
 
-## Rust stress fixes · 19 December 2026
+## Rust stress fixes Â· 19 December 2026
 
 Local macOS arm64 release candidate based on `ae83526c`. The baseline
 includes the macOS notify dependency repair. Use Rust 1.98 or newer
@@ -1433,7 +1453,7 @@ for the locked dependencies. The local run used Rust 1.100.1.
   patched run. A shared edit took 11.82 s versus 12.13 s. All 20,000
   compressed files decoded to the edited HTML. These are single runs.
 
-## Rust hydration · 17 December 2026
+## Rust hydration Â· 17 December 2026
 
 Chromium adopted 37 of 37 built examples, up from 21. The benchmark
 counter and list passed the same mutation check. The React differential
@@ -1459,7 +1479,7 @@ The runtime checks passed in Chromium with the Go compiler. Its separate
 React comparison matched 173 of 181 fixtures with eight P2 differences
 and no P0 or P1 differences.
 
-## Rust serving and standalone builds · 20 December 2026
+## Rust serving and standalone builds Â· 20 December 2026
 
 The W5 Next Starter root and SaaS dashboard each returned 307 with one
 Location on both binaries, pointing to /en and /sign-in respectively.
@@ -1482,7 +1502,7 @@ passed all candidate clean checks, then failed on the first static stage.
 The HTML, CSS path, manifest, publication marker, change report and
 krate-env.d.ts differ. The CSS bytes match.
 
-## Rust warm builds and publication · 17 December 2026
+## Rust warm builds and publication Â· 17 December 2026
 
 The pipeline tests build twice with one cache, assert the hit count and
 inspect the output. They cover inserted routes, CSS fonts, runtime imports
@@ -1497,7 +1517,7 @@ recompression on the next build. An edit can still affect other readers
 of the same inode before that build. The cache retires abandoned objects
 by generation under the project lock.
 
-## Local P2 optimisation · keyed tables and navigation
+## Local P2 optimisation Â· keyed tables and navigation
 
 The first P2 pass uses the P1 closing runtime and the same compiler for both
 builds. In Chromium, 50 updates to 5,000 unchanged keyed rows took 30.8 ms
@@ -1524,7 +1544,7 @@ The closing pass compares the saved local P1 build with the current tree.
 Earlier P1 measurements compare against the local P0 binary. The deferred endurance IDs are separate
 from these priority levels.
 
-### 1. K09 · Readers stall during full development rebuilds
+### 1. K09 Â· Readers stall during full development rebuilds
 
 The closing pass reduced the time from the last of 24 alternating saves
 to fresh HTTP from 3,904 to 2,134 ms on Strata II Overload. The longest
@@ -1561,7 +1581,7 @@ run with independent module state. Five unique streams took 516 ms on P0,
 40,464 measured HTTP probes passed. Repeat concurrent streams and an unrelated
 echo request when changing worker allocation or deadlines.
 
-### 2. K07 · Collection scaling and repeated build work
+### 2. K07 Â· Collection scaling and repeated build work
 
 The [parameter path](packages/compiler/internal/build/generatestaticparams.go)
 now removes an unreferenced, direct slug enumerator before per-page content
@@ -1580,14 +1600,14 @@ Each run verified all 8 MiB. Keep `TestPublicCopyWholeDirectory`,
 `TestStagePreviousOutput` and the restored-timestamp, corruption and
 deletion controls. Windows continues to use ordinary atomic copies.
 
-### 3. K5 · Obsolete image variants reach the output
+### 3. K5 Â· Obsolete image variants reach the output
 
 Warm graphics output matched all 995 expected files with zero old variants
 (previously three). Only active variants and metadata are published.
 Layouts and cached pages contribute their image dependencies. Cache schema
 15 rebuilds old page records once. Unused private variants remain reusable.
 
-### 4. M2 · Recovery after interrupted publication
+### 4. M2 Â· Recovery after interrupted publication
 
 The next writer holding the page lock removes recognized temporary page,
 index and CSS files. The stage lock protects active output trees. Only
@@ -1611,7 +1631,7 @@ previously two. Keep
 
 The original investigation recorded 12 findings. See K09 and K07 above
 for the follow-up measurements. The separate coverage register reached
-75 of 80 bounded passes. P1–P5 remain deferred. The large run passed 49 groups.
+75 of 80 bounded passes. P1â€“P5 remain deferred. The large run passed 49 groups.
 The standalone and collection
 controls passed 12 and 13 stages respectively. These counts overlap.
 
@@ -1626,7 +1646,7 @@ comparison adapters and raw results are maintained outside this repository.
 | K03 | Resolve literal lazy package imports with aliases and browser conditions. Chromium loaded package and relative imports. | `TestImportChunkUsesBrowserPackageEntry` |
 | K04 | Preserve deep stylesheet order and restore minifier markers in one pass. An 80-level graph with 100,000 selectors passed. | `TestDeepStylesheetCascade`, `TestRestoreCSSMarkers`. Limits are 256 levels and 65,536 expansions. |
 | K05 | Include loading templates in runtime feature selection. Both transition settings passed in Chromium. | `TestRuntimeUsagePreservesLoadingTemplate` |
-| K06 | Limit renderer connections to 96 per host. Two 250-request waves had zero initial rejections, previously 50–74. | Queue time still consumes the request deadline. |
+| K06 | Limit renderer connections to 96 per host. Two 250-request waves had zero initial rejections, previously 50â€“74. | Queue time still consumes the request deadline. |
 | K07 | Enumerate simple slug projections directly, skip proven unused bindings and batch small public copies. The 12-collection run improved from 154.47 to 31.26 seconds cold and 66.45 to 14.73 after editing, including verification. | `TestCollectionSlugParams`, `TestPageBindingSources`. This run includes verification time. |
 | K08 | Narrow invalidation for proven literal cross-collection lookups. One edit fell from 103 misses to 3 with 1,202 hits. Deliberate fanout still missed 104. | `TestPageContentCrossCollectionLookup`. Preserve conservative fallback for unknown dependencies. |
 | K10 | Separate Brotli encoder state by size class and invalidate old cache tags. Seven paired builds matched byte for byte. | `TestPrecompressWorkerMixedSizeClasses` |

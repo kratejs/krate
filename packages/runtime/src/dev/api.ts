@@ -79,4 +79,4 @@ export interface FixChange {
   to: string;
 }
 
-export const DEFAULT_DOCS_URL = 'https://krate.js.org/docs/reference/diagnostics/#';
+export const DEFAULT_DOCS_URL = 'https://kratejs.com/docs/reference/diagnostics/#';

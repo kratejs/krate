@@ -282,7 +282,7 @@ func migrateReactThree(rep *Report, root string) {
 				rep.Manual = append(rep.Manual, ManualItem{
 					Source:   fileLabel(s.file),
 					Reason:   "@react-three/fiber stays (a real-React island that ships React and react-dom): this module " + b,
-					Hint:     "replace that API (three.js classes work with extend() in @krate/three), then re-run the migration to move the 3D modules to @krate/three; see https://krate.js.org/docs/features/three/",
+					Hint:     "replace that API (three.js classes work with extend() in @krate/three), then re-run the migration to move the 3D modules to @krate/three; see https://kratejs.com/docs/features/three/",
 					Severity: SeverityAdvisory,
 				})
 			}

@@ -52,7 +52,7 @@ fn add(cli: &Cli, spec: &str) -> ExitCode {
             "\n{C_RED}  {name} is a Go binary plugin (runtime: \"go\").{C_RESET} This version of Krate does not build or run those, so its hooks would never be called."
         );
         krate_diag::errln!(
-            "  Use a JavaScript or TypeScript plugin instead (see https://krate.js.org/docs/features/plugins/), and remove the package with `{pm} {} {name}`.",
+            "  Use a JavaScript or TypeScript plugin instead (see https://kratejs.com/docs/features/plugins/), and remove the package with `{pm} {} {name}`.",
             if pm == "npm" { "uninstall" } else { "remove" }
         );
         return ExitCode::FAILURE;

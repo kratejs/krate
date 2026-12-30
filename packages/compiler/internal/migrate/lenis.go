@@ -179,7 +179,7 @@ func migrateLenis(rep *Report, root string) {
 			rep.Manual = append(rep.Manual, ManualItem{
 				Source: fileLabel(f),
 				Reason: "lenis: this module " + b,
-				Hint:   "use the @krate/scroll API; see https://krate.js.org/docs/features/smooth-scroll/",
+				Hint:   "use the @krate/scroll API; see https://kratejs.com/docs/features/smooth-scroll/",
 			})
 		}
 		if !changed {

@@ -8,8 +8,11 @@ export default function NotFound() {
       </Head>
       <div class="not-found-code">404</div>
       <h1>Page not found</h1>
-      <p>That page doesn't exist. Try the docs home page instead.</p>
-      <a class="btn btn-primary" href="/docs/">Go to docs</a>
+      <p>The link may have changed. Start again from the homepage or search the docs.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/">Back home →</a>
+        <a class="btn btn-secondary" href="/docs/">Read the docs</a>
+      </div>
     </div>
   );
 }

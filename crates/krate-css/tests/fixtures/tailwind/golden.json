@@ -9235,13 +9235,13 @@
   "https://github.com/your-org/krate": {
    "u": true
   },
-  "https://krate.js.org/docs/guides/creating-plugins/": {
+  "https://kratejs.com/docs/guides/creating-plugins/": {
    "u": true
   },
-  "https://krate.js.org/docs/guides/customizing-docs/": {
+  "https://kratejs.com/docs/guides/customizing-docs/": {
    "u": true
   },
-  "https://krate.js.org/docs/native/from-electron/": {
+  "https://kratejs.com/docs/native/from-electron/": {
    "u": true
   },
   "https://modelcontextprotocol.io/specification/2025-06-18/basic/tools#tool-annotations": {
@@ -35821,12 +35821,12 @@
    "decls": [],
    "key": "examples/native-from-electron/electron/README.md",
    "names": [
-    "https://krate.js.org/docs/native/from-electron/",
+    "https://kratejs.com/docs/native/from-electron/",
     "examples/native-from-electron/electron"
    ],
    "refs": [],
    "tokens": [
-    "https://krate.js.org/docs/native/from-electron/",
+    "https://kratejs.com/docs/native/from-electron/",
     "examples/native-from-electron/electron"
    ]
   },
@@ -38872,8 +38872,8 @@
     "inline",
     "site-navbar*",
     "site-nav",
-    "https://krate.js.org/docs/guides/customizing-docs/",
-    "https://krate.js.org/docs/guides/creating-plugins/",
+    "https://kratejs.com/docs/guides/customizing-docs/",
+    "https://kratejs.com/docs/guides/creating-plugins/",
     "Apache-2.0"
    ],
    "refs": [],
@@ -38890,8 +38890,8 @@
     "inline",
     "site-navbar*",
     "site-nav",
-    "https://krate.js.org/docs/guides/customizing-docs/",
-    "https://krate.js.org/docs/guides/creating-plugins/",
+    "https://kratejs.com/docs/guides/customizing-docs/",
+    "https://kratejs.com/docs/guides/creating-plugins/",
     "Apache-2.0"
    ]
   },

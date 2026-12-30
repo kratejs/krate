@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> Krate Native, the Go module
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> Krate Native, the Go module
 
-What the Go host code of a Krate desktop app imports. In [Labs](https://krate.js.org/docs/guides/labs/): it may change in minor releases.
+What the Go host code of a Krate desktop app imports. In [Labs](https://kratejs.com/docs/guides/labs/): it may change in minor releases.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Krate Native](https://krate.js.org/docs/native/) · [Data and system](https://krate.js.org/docs/native/sdk/)
+[Krate Native](https://kratejs.com/docs/native/) · [Data and system](https://kratejs.com/docs/native/sdk/)
 
 ## Use it
 

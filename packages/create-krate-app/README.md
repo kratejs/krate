@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> create-krate-app
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> create-krate-app
 
 Starts a new Krate app.
 
 [![npm](https://img.shields.io/npm/v/create-krate-app?color=c2410c&label=npm)](https://www.npmjs.com/package/create-krate-app) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Getting started](https://krate.js.org/docs/getting-started/)
+[Getting started](https://kratejs.com/docs/getting-started/)
 
 ## Start
 
@@ -32,8 +32,8 @@ It asks which starter you want, whether to use Tailwind, and what to add. `pnpm 
 office from: sign-in, a sidebar, an overview with figures and a chart, a table with
 search, sorting and pages, forms checked on the server, deleting with undo, and a
 light and dark theme. It is written like the `react` starter, with
-[`@krate/components`](https://krate.js.org/docs/reference/component-library/) and
-[`@krate/auth`](https://krate.js.org/docs/features/authentication/).
+[`@krate/components`](https://kratejs.com/docs/reference/component-library/) and
+[`@krate/auth`](https://kratejs.com/docs/features/authentication/).
 
 ```sh
 npx create-krate-app@latest my-app --template dashboard
@@ -56,7 +56,7 @@ cd existing-app && npx create-krate-app@latest add vitest # an existing one
 
 | Add-on | What it adds |
 | --- | --- |
-| `auth` | Sign-in with [`@krate/auth`](https://krate.js.org/docs/features/authentication/): `src/auth.ts` with the GitHub provider, its API route, and `/account`, a page rendered on the server that shows who is signed in |
+| `auth` | Sign-in with [`@krate/auth`](https://kratejs.com/docs/features/authentication/): `src/auth.ts` with the GitHub provider, its API route, and `/account`, a page rendered on the server that shows who is signed in |
 | `drizzle` | A SQLite database (a local file, or Turso) with [Drizzle](https://orm.drizzle.team): `src/db`, an example table and `/api/notes`, `drizzle.config.ts` and `db:*` scripts |
 | `vitest` | `vitest.config.ts`, an example test, and the `test` and `test:watch` scripts |
 
@@ -80,7 +80,7 @@ variables for `.env`, lines for `.gitignore`).
 | Option          | Description                              |
 | --------------- | ---------------------------------------- |
 | `-t`, `--template <name>` | Starter template: `react` (default), `krate` or `dashboard` |
-| `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](https://krate.js.org/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
+| `--tailwind` / `--no-tailwind` | Set up [Tailwind CSS](https://kratejs.com/docs/core-concepts/styling/#tailwind-css) with a theme and base styles, or plain CSS (the default) |
 | `--with <add-ons>` | [Add-ons](#add-ons), separated by commas: `auth`, `drizzle`, `vitest` (default: none) |
 | `--ci`          | Add a GitHub Actions workflow (typecheck, build, `krate check`) |
 | `-y`, `--yes`   | Ask nothing: take the default of every option not given |
@@ -146,4 +146,4 @@ refuses it), the project is still complete and the CLI prints what to run.
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

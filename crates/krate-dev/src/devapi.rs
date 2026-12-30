@@ -26,7 +26,7 @@ use krate_serve::body::{self, Response};
 use crate::site::Inner;
 
 pub(crate) const BASE: &str = "/__krate/dev";
-const DOCS_URL: &str = "https://krate.js.org/docs/reference/diagnostics/#";
+const DOCS_URL: &str = "https://kratejs.com/docs/reference/diagnostics/#";
 const BODY_LIMIT: usize = 64 << 10;
 const SOURCE_CONTEXT: usize = 6;
 const SOURCE_CONTEXT_MAX: usize = 40;

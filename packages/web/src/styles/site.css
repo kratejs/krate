@@ -14,6 +14,9 @@
 
     /* Layout */
     --max-width: 1120px;
+    --page-space: clamp(2.375rem, 6vw, 4.5rem);
+    --page-title: clamp(2.4rem, 6vw, 4.5rem);
+    --page-intro: clamp(1rem, 2.4vw, 1.25rem);
     --page-gutter: max(1.5rem, calc((100% - var(--max-width)) / 2 + 1.5rem));
     --header-height: 60px;
     --blur-intensity: 12px;
@@ -33,7 +36,7 @@
     --color-bg: #ffffff;
     --color-bg-subtle: #fafafa;
     --color-fg: #0a0a0a;
-    --color-muted: #737373;
+    --color-muted: #626262;
     --color-border: #e5e5e5;
     --color-border-strong: #d4d4d4;
 
@@ -776,7 +779,7 @@ video {
 .section {
     max-width: var(--max-width);
     margin: 0 auto;
-    padding: clamp(3rem, 7vw, 5.5rem) 1.5rem;
+    padding: var(--page-space) 1.5rem;
 }
 
 .section + .section {
@@ -786,20 +789,28 @@ video {
 .section-title {
     max-width: 22ch;
     margin: 0 0 0.9rem;
-    font-size: clamp(2rem, 1.3rem + 2.8vw, 3.1rem);
-    line-height: 1.05;
-    letter-spacing: -0.035em;
+    font-size: var(--page-title);
+    line-height: 1.04;
+    letter-spacing: -0.04em;
     font-weight: 800;
     text-wrap: balance;
     text-align: left;
 }
 
+.section:not(.prose) > .section-title::after,
+.not-found h1::after,
+.pg-title::after,
+.demos-hero h1::after {
+    content: ".";
+    color: var(--color-primary);
+}
+
 .section-lede {
-    max-width: 60ch;
+    max-width: 58ch;
     margin: 0 0 2.25rem;
     color: var(--color-muted);
-    font-size: 1.1rem;
-    line-height: 1.6;
+    font-size: var(--page-intro);
+    line-height: 1.58;
     text-align: left;
     text-wrap: pretty;
 }
@@ -1154,7 +1165,7 @@ video {
     column-gap: 2rem;
     row-gap: 0.35rem;
     align-items: baseline;
-    padding: 1.5rem 0;
+    padding: clamp(1.5rem, 4vw, 2.5rem) 0;
     border-bottom: 1px solid var(--color-border);
     color: var(--color-muted);
 }
@@ -1174,7 +1185,7 @@ video {
     grid-column: 2;
     max-width: 40ch;
     font-weight: 700;
-    font-size: clamp(1.2rem, 1.05rem + 0.6vw, 1.5rem);
+    font-size: clamp(1.3rem, 2.6vw, 1.875rem);
     letter-spacing: -0.02em;
     line-height: 1.25;
     color: var(--color-fg);
@@ -1219,7 +1230,7 @@ video {
 
 .prose .section-title {
     max-width: none;
-    font-size: clamp(2rem, 1.3rem + 3vw, 3.2rem);
+    font-size: clamp(2rem, 5vw, 3.6rem);
 }
 
 .prose .section-lede {
@@ -1317,6 +1328,27 @@ video {
 }
 
 /* ---- Plain pages (showcase, changelog): cards sit flush with the heading ---- */
+.showcase .features {
+    grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr));
+}
+
+.showcase .feature-card {
+    padding: clamp(1.25rem, 3vw, 2.25rem);
+    background: var(--color-bg-subtle);
+    box-shadow: none;
+}
+
+.showcase h3 {
+    display: flex;
+    justify-content: space-between;
+    font-size: clamp(1.25rem, 2.4vw, 1.6rem);
+    letter-spacing: -0.035em;
+}
+
+.showcase h3 span {
+    color: var(--color-link);
+}
+
 .section > .features {
     padding: 0.5rem 0 0;
 }
@@ -1334,7 +1366,7 @@ video {
 }
 
 .not-found-code {
-    font-size: clamp(5rem, 3rem + 14vw, 12rem);
+    font-size: clamp(2rem, 4vw, 3rem);
     font-weight: 700;
     color: var(--color-link);
     line-height: 0.9;
@@ -1343,7 +1375,7 @@ video {
 
 .not-found h1 {
     margin: 1.25rem 0 0.5rem;
-    font-size: clamp(1.8rem, 1.3rem + 2vw, 2.6rem);
+    font-size: var(--page-title);
     letter-spacing: -0.03em;
     line-height: 1.1;
 }

@@ -282,6 +282,16 @@ function fetchKey(key: string): string {
   return canonicalUrls.get(key) || key;
 }
 
+function lruPut<K, V>(map: Map<K, V>, key: K, val: V, max: number): void {
+  map.delete(key);
+  while (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+  map.set(key, val);
+}
+
 /** Records a same-origin trailing-slash redirect so later fetches skip the 301. */
 function noteSlashRedirect(requestedKey: string, finalUrl: string): void {
   const finalKey = cacheKey(finalUrl);
@@ -294,12 +304,7 @@ function noteSlashRedirect(requestedKey: string, finalUrl: string): void {
   } catch {
     return;
   }
-  canonicalUrls.delete(requestedKey);
-  if (canonicalUrls.size >= CANONICAL_URLS_MAX) {
-    const oldest = canonicalUrls.keys().next().value;
-    if (oldest !== undefined) canonicalUrls.delete(oldest);
-  }
-  canonicalUrls.set(requestedKey, finalKey);
+  lruPut(canonicalUrls, requestedKey, finalKey, CANONICAL_URLS_MAX);
 }
 
 function rememberAsset(url: string): void {
@@ -418,13 +423,7 @@ function notifyNavigation(url: string): void {
 }
 
 function saveScroll(key: string): void {
-  if (!key) return;
-  scrollPositions.delete(key);
-  if (scrollPositions.size >= SCROLL_HISTORY_MAX) {
-    const oldest = scrollPositions.keys().next().value;
-    if (oldest !== undefined) scrollPositions.delete(oldest);
-  }
-  scrollPositions.set(key, window.scrollY || 0);
+  if (key) lruPut(scrollPositions, key, window.scrollY || 0, SCROLL_HISTORY_MAX);
 }
 
 // Prefetch cache
@@ -435,13 +434,7 @@ function prefetchTTL(): number {
 }
 
 function cachePut(key: string, doc: CachedDoc): void {
-  prefetchCache.delete(key);
-  while (prefetchCache.size >= PREFETCH_CACHE_MAX) {
-    const oldest = prefetchCache.keys().next().value;
-    if (oldest === undefined) break;
-    prefetchCache.delete(oldest);
-  }
-  prefetchCache.set(key, doc);
+  lruPut(prefetchCache, key, doc, PREFETCH_CACHE_MAX);
 }
 
 /** Removes and returns a fresh cached document (hits are consumed). */
@@ -483,14 +476,7 @@ export function invalidatePrefetchCache(url?: string): void {
 }
 
 function historyPut(key: string, doc: LoadedDoc): void {
-  if (!key) return;
-  historyDocs.delete(key);
-  while (historyDocs.size >= HISTORY_CACHE_MAX) {
-    const oldest = historyDocs.keys().next().value;
-    if (oldest === undefined) break;
-    historyDocs.delete(oldest);
-  }
-  historyDocs.set(key, doc);
+  if (key) lruPut(historyDocs, key, doc, HISTORY_CACHE_MAX);
 }
 
 /**
@@ -714,12 +700,19 @@ function prefetchTarget(e: Event): { a: HTMLAnchorElement; url: string } | null 
   return { a, url };
 }
 
+function clearPrefetchTimer(a: Element): void {
+  const t = prefetchTimers.get(a);
+  if (t) {
+    clearTimeout(t);
+    prefetchTimers.delete(a);
+  }
+}
+
 function prefetchHoverHandler(e: Event): void {
   const hit = prefetchTarget(e);
   if (!hit) return;
   const { a, url } = hit;
-  const existing = prefetchTimers.get(a);
-  if (existing) clearTimeout(existing);
+  clearPrefetchTimer(a);
   const timer = setTimeout(() => {
     prefetchTimers.delete(a);
     void prefetchPage(url);
@@ -736,11 +729,7 @@ function prefetchCancelHandler(e: Event): void {
   if (!a) return;
   const related = (e as MouseEvent | FocusEvent).relatedTarget as Node | null;
   if (related && a.contains(related)) return;
-  const timer = prefetchTimers.get(a);
-  if (timer) {
-    clearTimeout(timer);
-    prefetchTimers.delete(a);
-  }
+  clearPrefetchTimer(a);
 }
 
 // A press (touch, or a pointer about to click) is a stronger signal than a
@@ -749,11 +738,7 @@ function prefetchPressHandler(e: Event): void {
   if (typeof (e as MouseEvent).button === 'number' && (e as MouseEvent).button !== 0) return;
   const hit = prefetchTarget(e);
   if (!hit) return;
-  const existing = prefetchTimers.get(hit.a);
-  if (existing) {
-    clearTimeout(existing);
-    prefetchTimers.delete(hit.a);
-  }
+  clearPrefetchTimer(hit.a);
   void prefetchPage(hit.url);
 }
 
@@ -2493,28 +2478,27 @@ function refresh(): Promise<void> {
   return runNavigation({ url: location.href, kind: 'refresh', scroll: false, bypassCache: true });
 }
 
-function push(url: string, opts: NavigateOptions = {}): Promise<void> {
+function navTo(url: string, opts: NavigateOptions, isReplace: boolean): Promise<void> {
   if (!initialized) {
     const live = liveRouter();
-    if (live) return live.push(url, opts);
+    if (live) return isReplace ? live.replace(url, opts) : live.push(url, opts);
     const nav = pageNavigate();
-    if (nav) nav(url, { ...opts, replace: false });
-    else if (typeof location !== 'undefined') location.assign(withBase(url));
+    if (nav) nav(url, { ...opts, replace: isReplace });
+    else if (typeof location !== 'undefined') {
+      if (isReplace) location.replace(withBase(url));
+      else location.assign(withBase(url));
+    }
     return Promise.resolve();
   }
-  return start({ url: withBase(url), kind: 'push', scroll: opts.scroll !== false, state: opts.state });
+  return start({ url: withBase(url), kind: isReplace ? 'replace' : 'push', scroll: opts.scroll !== false, state: opts.state });
+}
+
+function push(url: string, opts: NavigateOptions = {}): Promise<void> {
+  return navTo(url, opts, false);
 }
 
 function replace(url: string, opts: NavigateOptions = {}): Promise<void> {
-  if (!initialized) {
-    const live = liveRouter();
-    if (live) return live.replace(url, opts);
-    const nav = pageNavigate();
-    if (nav) nav(url, { ...opts, replace: true });
-    else if (typeof location !== 'undefined') location.replace(withBase(url));
-    return Promise.resolve();
-  }
-  return start({ url: withBase(url), kind: 'replace', scroll: opts.scroll !== false, state: opts.state });
+  return navTo(url, opts, true);
 }
 
 /**

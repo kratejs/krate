@@ -325,7 +325,7 @@ func FindNativeTests(root string, patterns []string) ([]string, error) {
 		}
 	}
 	if len(chosen) == 0 {
-		return nil, errors.New("no test files found. Create one named *.native.test.ts, for example tests/app.native.test.ts (see https://krate.js.org/docs/native/testing/)")
+		return nil, errors.New("no test files found. Create one named *.native.test.ts, for example tests/app.native.test.ts (see https://kratejs.com/docs/native/testing/)")
 	}
 	out := make([]string, 0, len(chosen))
 	for p := range chosen {

@@ -1,3 +1,6 @@
+# Standalone fixture with its own lockfile and release profile.
+[workspace]
+
 [package]
 name = "bench-native-tauri"
 version = "1.0.0"

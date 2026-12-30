@@ -23,7 +23,7 @@ export default function Home() {
           <Link class="btn btn-primary" href="/about">Learn more</Link>
           <a
             class="btn btn-secondary"
-            href="https://krate.js.org/docs/getting-started/"
+            href="https://kratejs.com/docs/getting-started/"
           >
             Read the docs
           </a>

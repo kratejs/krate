@@ -107,7 +107,7 @@ pub fn find(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>, String> {
         chosen.extend(matched);
     }
     if chosen.is_empty() {
-        return Err("no test files found. Create one named *.native.test.ts, for example tests/app.native.test.ts (see https://krate.js.org/docs/native/testing/)".into());
+        return Err("no test files found. Create one named *.native.test.ts, for example tests/app.native.test.ts (see https://kratejs.com/docs/native/testing/)".into());
     }
     Ok(chosen.into_iter().collect())
 }

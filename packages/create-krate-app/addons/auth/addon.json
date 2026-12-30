@@ -9,7 +9,7 @@
   ],
   "next": [
     "Create an OAuth app at https://github.com/settings/developers with the callback URL http://localhost:3000/api/auth/callback/github, and put its id and secret in .env.",
-    "Open /account to sign in. src/auth.ts holds the providers: https://krate.js.org/docs/features/authentication/",
+    "Open /account to sign in. src/auth.ts holds the providers: https://kratejs.com/docs/features/authentication/",
     "In production, set AUTH_URL to the address of the site and AUTH_SECRET to a value of its own."
   ]
 }

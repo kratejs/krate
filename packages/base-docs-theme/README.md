@@ -1,10 +1,10 @@
-# <img src="https://krate.js.org/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/base-docs-theme
+# <img src="https://kratejs.com/logo.svg" width="28" height="28" align="absmiddle" alt=""> @krate/base-docs-theme
 
-The default theme for docs sites: the one krate.js.org uses.
+The default theme for docs sites: the one kratejs.com uses.
 
 [![npm](https://img.shields.io/npm/v/@krate/base-docs-theme?color=c2410c&label=npm)](https://www.npmjs.com/package/@krate/base-docs-theme) [![License](https://img.shields.io/badge/license-Apache--2.0-57606a)](https://github.com/kratejs/krate/blob/main/LICENSE)
 
-[Customizing docs](https://krate.js.org/docs/guides/customizing-docs/) · [Search](https://krate.js.org/docs/features/search/) · [Theming](https://krate.js.org/docs/guides/theming/)
+[Customizing docs](https://kratejs.com/docs/guides/customizing-docs/) · [Search](https://kratejs.com/docs/features/search/) · [Theming](https://kratejs.com/docs/guides/theming/)
 
 ## Install
 
@@ -81,4 +81,4 @@ imports; the header keeps its `site-navbar*` and `site-nav` class names.
 ---
 
 Part of [Krate](https://github.com/kratejs/krate): write React and Next.js, ship no React.
-[Docs](https://krate.js.org/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)
+[Docs](https://kratejs.com/docs/) · [Issues](https://github.com/kratejs/krate/issues) · [Changelog](https://github.com/kratejs/krate/blob/main/CHANGELOG.md)

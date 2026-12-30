@@ -13,7 +13,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 )
 
-const diagnosticsDocsURL = "https://krate.js.org/docs/reference/diagnostics/"
+const diagnosticsDocsURL = "https://kratejs.com/docs/reference/diagnostics/"
 
 var codeArgRe = regexp.MustCompile(`^(?i:kr)?[-_ ]?(\d{4})$`)
 
