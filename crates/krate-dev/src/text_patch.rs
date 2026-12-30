@@ -292,7 +292,9 @@ fn parse(html: &str) -> Option<Vec<Node>> {
             }
         }
         // Text up to the next tag ('<' that is not a tag stays text).
-        let end = rest[1..].find('<').map_or(rest.len(), |e| e + 1);
+        // Skip a literal opening angle bracket without splitting a Unicode scalar.
+        let skip = usize::from(rest.starts_with('<'));
+        let end = rest[skip..].find('<').map_or(rest.len(), |e| e + skip);
         let text = decode(&rest[..end])?;
         let parent = &mut stack.last_mut()?.children;
         if let Some(Node::Text(t)) = parent.last_mut() {
@@ -420,6 +422,17 @@ mod tests {
         format!(
             "<!doctype html><html><head><title>t</title><script type=\"module\" src=\"/a.js\"></script></head><body><div id=\"root\">{body}</div></body></html>"
         )
+    }
+
+    #[test]
+    fn live_edits_accept_leading_multibyte_text() {
+        for label in ["“Draft”", "Édition", "海", "📝"] {
+            let a = doc(&format!("<main><span>{label}</span><p>old</p></main>"));
+            let b = a.replace(">old<", ">new<");
+            let patches = label_patch(&a, &b).expect("valid UTF-8 text");
+            assert_eq!(patches.len(), 1);
+            assert_eq!(patches[0].after, "new");
+        }
     }
 
     #[test]

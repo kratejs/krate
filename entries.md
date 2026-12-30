@@ -1629,6 +1629,14 @@ error. Keep `TestDevLabelPatch`, `TestDevBuildSnapshot` and
 per document and supported static leaves. Reload other changes to avoid
 retaining stale code or applying a partial update.
 
+The live label scanner used byte 1 as the start of a string slice. A
+leading curly quote in a Home notification caused a panic during an
+unrelated button edit. Only skip an initial literal ASCII angle bracket.
+Keep `live_edits_accept_leading_multibyte_text` for quotes, accents, CJK
+and emoji. The original page now updates in Chromium and over HTTP after
+ordinary and atomic writes. A syntax error followed by repair recovered
+both. This check used a local debug binary on macOS.
+
 ### Embedded API scheduling
 
 Queued requests can expire or cancel before acquiring a VM. Keep the shared
