@@ -7,6 +7,25 @@ when updating a finding. The K01â€“K12 findings and the 80 coverage scenari
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Optional lazy imports and disk cache reuse, 30 December 2026
+
+At `63d9ea111`, a page loaded a helper that caught the failure of
+`import('./late')`. The first build succeeded with KR1002. Adding
+`late.ts` and rebuilding kept the warning and omitted the new chunk.
+The clean build emitted the chunk. A missing target had no input digest.
+
+Disk cache version 7 skips pages with unresolved imports and skips
+persisting bundles that watch those importers. Other pages still hit.
+The repaired build can be cached again. With the runtime built, run the warm build tests.
+
+```sh
+KRATE_REQUIRE_E2E=1 cargo test --locked -p krate-build --test it pipeline::warm::
+```
+
+The regression checks the first diagnostic, repaired JavaScript, unchanged
+control page, subsequent bundle hit and clean asset bytes. This covers
+repeated production builds. An open dev session uses a separate bundle cache.
+
 ## Vue and Vite project detection, 30 December 2026
 
 At `63d9ea111`, a minimal Vite application with a Vue dependency returned

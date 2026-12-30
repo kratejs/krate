@@ -593,3 +593,46 @@ fn released_static_modules_still_reach_the_pages_that_import_them() {
         },
     );
 }
+
+#[test]
+fn adding_an_optional_lazy_import_matches_a_clean_build() {
+    let missing = |report: &BuildReport| {
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "KR1002")
+    };
+    warm_build(
+        |root| {
+            write(
+                root,
+                "src/pages/index.tsx",
+                r#"export default function Page(){
+                return <button onClick={async () => {const mod = await import('../feature'); console.log(mod.read())}}>Read</button>
+            }"#,
+            );
+            write(
+                root,
+                "src/feature.ts",
+                r#"export async function read(){
+                try { return (await import('./late')).default } catch { return 'unavailable' }
+            }"#,
+            );
+        },
+        |root, first| {
+            assert!(missing(first));
+            write(root, "src/late.ts", "export default 'added_module'");
+        },
+        1,
+        |root, repaired| {
+            assert!(!missing(&repaired));
+            let assets = snapshot(&root.join("dist/assets"));
+            assert!(assets.iter().any(|(path, bytes)| path.ends_with(".js")
+                && String::from_utf8_lossy(bytes).contains("added_module")));
+            assert!(build(root).cache.unwrap().bundle_hits > 0);
+            std::fs::remove_dir_all(root.join(".krate/cache/build")).unwrap();
+            build(root);
+            assert_eq!(assets, snapshot(&root.join("dist/assets")));
+        },
+    );
+}
