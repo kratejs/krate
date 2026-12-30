@@ -52,10 +52,11 @@ A click updates the text inside the button. [Inspect the compiled output](/demos
 
 ## Where to go next
 
-The `@latest` command installs the stable channel. These docs cover **0.7 alpha**.
+The `@latest` command installs the stable channel. These docs cover **0.7 beta**.
 Follow [Upgrading](/docs/guides/upgrading/#from-06-to-07) for the Rust prerelease.
 Opon runs config, plugins and build functions. Node remains the default for server JavaScript.
 
+- [0.7 beta.1 · Layout checks, primitives and search](/docs/guides/releases/#first-beta)
 - [0.7 alpha.8 · Experimental scriptc API routes](/docs/guides/releases/#scriptc)
 - [0.7 alpha.7 · Opon for builds and server code](/docs/guides/releases/#opon)
 - [CLI reference](/docs/cli/) · [Configuration](/docs/configuration/) · [Runtime API](/docs/reference/runtime-api/)

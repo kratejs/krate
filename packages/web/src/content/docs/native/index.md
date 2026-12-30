@@ -15,7 +15,7 @@ hero:
 ---
 
 ```sh
-npx @krate/core@alpha native init my-app
+npx @krate/core@beta native init my-app
 ```
 
 ## Start building
@@ -42,6 +42,7 @@ await clipboard.writeText("Hello from Krate");
 
 ## What's new
 
+- [0.7 beta.1 · Experimental native renderer](/docs/native/renderer/)
 - [0.7 alpha.7 · Embedded TypeScript with Opon](/docs/native/runtimes/)
 - [0.7 alpha.5 · Rust host code](/docs/native/rust-host/)
 

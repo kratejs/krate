@@ -8,6 +8,16 @@ description: Changes in Krate 0.7 and the migration steps for Web and Native pro
 The 0.7 series is a prerelease. Check your project with `krate version` and
 [upgrade related packages together](/docs/guides/upgrading/).
 
+## First beta
+
+**0.7.0-beta.1 · 30 December 2026**
+
+[`krate verify`](/docs/cli/#krate-verify) checks responsive layouts from the
+CLI and [over MCP](/docs/features/mcp/#agent-vision). `@krate/primitives` has
+unstyled controls and [`@krate/search`](/docs/features/search/) searches a site.
+`krate migrate` can install, verify and roll back a move from Next.js. Native
+apps can try the experimental [native renderer](/docs/native/renderer/).
+
 ## scriptc
 
 **0.7.0-alpha.8 · 26 December 2026** · Experimental

@@ -5,7 +5,36 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.7.0-beta.1 (2026-12-30)
+
+The first beta of the Rust compiler: `krate verify` finds responsive layout bugs, two new packages bring unstyled
+controls and site search, and moving an app from Next.js can be checked and undone. This is a prerelease: install it with
+`npm install @krate/core@beta`. A project on an alpha moves to the beta by naming the version:
+`krate upgrade 0.7.0-beta.1`.
+
+### Added
+
+- **`krate verify`** checks built pages or a running local site at several screen sizes in your project's Playwright, and
+  reports a page that scrolls sideways only when a second visit shows it too. `krate.verify.json` adds your own centring
+  checks and interaction states. Agents have the same over MCP with `verify_layout`, `page_vision` and `verify_recheck`.
+  See the [CLI guide](https://kratejs.com/docs/cli/#krate-verify).
+- **`@krate/primitives`**: unstyled, accessible controls with keyboard navigation, focus handling and portals. The styled
+  ones of `@krate/components` are built on them.
+- **`@krate/search`**: search for public pages, and a server handler for results that depend on who asks.
+  `@krate/components/search` has a Ctrl+K command palette for it. See
+  [Search](https://kratejs.com/docs/features/search/).
+- **Native renderer** (experimental). A Krate Native app can draw its pages without a webview, with `native.renderer:
+  "native"`. It is off by default, and pages can look or behave differently in it. Windows x64 can present them through
+  the GPU with `rendererWindow: "gpui"`. See [Native renderer](https://kratejs.com/docs/native/renderer/).
+- **`krate migrate`.** `--install` installs what the migrated app needs, `--diff` shows a dry run as a patch,
+  `krate migrate verify` checks the result, also in a browser, and `krate migrate rollback --latest` undoes it, lockfiles
+  included. What is left to do by hand is listed with its file and line.
+
+### Changed
+
+- **Smaller, faster runtime.** Signals, effects and memos take about 40 to 55% less memory in our benchmarks, and the
+  runtime starts faster.
+- **kratejs.com** is the new address of the site and the docs.
 
 ### Fixed
 

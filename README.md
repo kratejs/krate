@@ -152,8 +152,8 @@ that use them.
 ## Status
 
 Krate is in active development, and APIs can still change before 1.0. The version in `latest` on npm has
-the compiler written in Go. The [0.7 alphas](https://github.com/kratejs/krate/releases) have the new one,
-written in Rust: `npm install @krate/core@alpha`.
+the compiler written in Go. The [0.7 betas](https://github.com/kratejs/krate/releases) have the new one,
+written in Rust: `npm install @krate/core@beta`.
 
 Parts marked **Labs** work and are tested, but can change in any minor release: Krate Native, `@krate/3d`,
 `@krate/three`, `@krate/konva`, and the post-quantum options of `@krate/auth`.
