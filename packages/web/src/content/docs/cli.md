@@ -589,21 +589,67 @@ under `.krate/migrate/<framework>-<timestamp>/`.
 
 ```sh
 krate migrate nextjs
-krate migrate nextjs ./my-site
-krate migrate nextjs --apply
-krate migrate nextjs --apply --force
-krate migrate nextjs --apply --verify
+krate migrate ./my-site
+krate migrate nextjs --diff
+krate migrate nextjs --apply --install --verify
+krate migrate verify ./my-site --serve-check
+krate migrate verify ./my-site --browser-check --probe /posts/hello
+krate migrate backups ./my-site
+krate migrate rollback --latest ./my-site
 krate migrate rollback .krate/migrate/nextjs-20261027-190904
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--apply` | Write the plan atomically, then move the original Next route trees (`app/`, `src/app/`, `pages/`) into the backup; rollback moves them back |
-| `--verify` | After applying, build, run checks, and diff the route inventory. Stops before writing when `@krate/core` does not resolve from the project (install the dependencies first) |
+| `--install` | After `--apply`, run the detected package manager (`pnpm`/`yarn`/`bun`/`npm install`) before `--verify` |
+| `--verify` | After applying, build, run checks, and diff the route inventory. Without `--install`, stops before writing when `@krate/core` does not resolve from the project |
+| `--serve-check` | With `--verify` or `krate migrate verify`, boot the built site on a local ephemeral port and probe concrete routes. Redirects are counted separately and at least one route must return 2xx |
+| `--probe <path>` | Add a concrete local URL path to HTTP verification. Repeat for more examples. Patterns without matching concrete paths are listed under `uncoveredPatterns` |
+| `--browser-check` | Include HTTP checks and open successful pages in project-local Playwright Chromium. Fail on redirects, uncaught page errors, hydration errors and failed island markers |
+| `--responsive` | Run Chromium at 375 × 812, 768 × 1024 and 1440 × 900. More than one CSS pixel of document overflow fails verification |
+| `--compare-origin <url>` | Compare each successful route with an existing original site on an HTTP loopback origin with a port. Implies browser verification |
+| `--visual-threshold <percent>` | Set the allowed percentage of changed screenshot pixels from 0 to 100, in whole numbers. Defaults to 1 and requires `--compare-origin` |
+| `--generate-content` | Explicitly run the installed Contentlayer or Contentlayer2 generator before verification |
+| `--diff` | Use Git to print a patch including moved trees and binary files. Check against clean input with `git apply --check` |
+| `--offline` | Skip downloading Google Font files during planning |
+| `--skip-libs` | Skip optional third-party library swaps (`framer-motion`, `lenis`, `react-konva`, `@react-three/fiber`) |
+| `--backup-dir <dir>` / `--backup <dir>` | Override the backup directory on `--apply`, or select a backup manifest for `krate migrate verify` / `rollback` |
+| `--latest` | With `krate migrate rollback`, roll back the most recent backup under `.krate/migrate/` |
+| `--clean` | With `krate migrate backups`, remove saved migration backups under `.krate/migrate/` |
 | `--force` | Allow overwriting existing target files |
 | `--no-update-package` | Leave `package.json` alone. By default the migration rewrites its scripts, adds the `@krate/*` dependencies and removes `next`, `next-auth` and `@next/env` once nothing imports them (`--update-package` is accepted and does nothing) |
 | `--report <path>` | Write the plan as JSON before applying |
-| `--json` | Print the plan (or apply result) as JSON |
+| `--json` | Print the plan, apply result, verification, or backup list as JSON |
+
+Migration reports list advisory `prerequisites` with the missing key, category,
+file, line and a suggested action. The checks use direct environment reads
+and project environment files. Optional keys may appear. Verification also
+checks common native bcrypt binary locations. A present key or binary cannot
+establish service availability or platform compatibility.
+
+Verification samples up to three examples per dynamic pattern from built
+paths and root-relative links in emitted HTML. It scans at most 128 pages
+of up to 2 MiB each and 512 links per page. It drops queries and fragments.
+Use explicit `--probe` paths for missing examples or data-dependent URLs.
+Check `fixtures` for discovered paths and `serveCheck.uncoveredPatterns`
+for outstanding coverage. Automatic probes cause local GET requests, so use
+a test database and isolated services.
+
+Standalone verification uses the latest saved plan or an explicit backup.
+The JSON result includes `ok` and, when run, `serveCheck` (under
+`verification` for combined apply). A redirect does not exercise the destination.
+Browser checks use fresh contexts and block off-origin HTTP requests.
+Install `playwright` and its Chromium browser in the project first.
+These probes cover initial loading. Test sign-in, external integrations and
+interactions separately.
+
+Review the plan for environment variables and build prerequisites. Verification
+does not run arbitrary package build scripts. Install, generation and builds
+can execute project code, so use trusted inputs or an isolated environment.
+Rollback restores root lockfiles changed by the recorded install and stops
+if they were edited afterward. Reinstall dependencies after rollback to
+synchronize `node_modules`. Generated content and other script outputs remain.
 
 The Next.js migrator copies App Router and Pages Router pages, layouts, loading
 and 404 files, and API route handlers into `src/pages` and `src/api`. App-local

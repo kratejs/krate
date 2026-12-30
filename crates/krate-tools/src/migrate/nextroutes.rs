@@ -712,11 +712,7 @@ fn top_level_args(src: &str, start: usize) -> Option<(usize, usize)> {
 }
 
 pub(crate) fn replace_module(src: &str, module: &str, replacement: &str) -> String {
-    let mut s = src.to_string();
-    for q in ["\"", "'"] {
-        s = s.replace(&format!("{q}{module}{q}"), &format!("{q}{replacement}{q}"));
-    }
-    s
+    super::ast::replace_module_specifier(src, module, replacement)
 }
 
 pub(crate) fn relative_module_path(from_target: &str, to_target: &str) -> String {

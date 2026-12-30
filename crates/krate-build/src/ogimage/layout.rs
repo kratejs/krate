@@ -105,6 +105,23 @@ pub(crate) fn build(n: &SpecNode, inherited: &Style, path: &str, is: &mut Issues
             path.to_owned(),
         ));
     }
+    if n.tag == "svg" {
+        let mut layout = n.style.clone().unwrap_or_default();
+        layout.retain(|key, _| !super::svg::presentation(key));
+        let st = style::compute(Some(&layout), inherited, is, path);
+        if st.display == "none" {
+            return None;
+        }
+        let mut node = Node::new("img", st, path.to_owned());
+        match super::svg::rasterize(n) {
+            Ok(img) => node.img = Some(img),
+            Err(message) => {
+                is.add(format!("{path}: {message}"));
+                return None;
+            }
+        }
+        return Some(node);
+    }
     if !ELEMENT_TAGS.contains(&n.tag.as_str()) {
         is.add(format!(
             "{path}: <{}> is not supported (supported elements: div, span, p, h1-h6, b, strong, i, em, img and a few semantic aliases)",

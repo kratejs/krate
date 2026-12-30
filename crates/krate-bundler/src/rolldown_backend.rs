@@ -617,7 +617,7 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
                 quoted.get(1).copied().unwrap_or(""),
                 quoted.get(2).copied().unwrap_or(""),
             );
-            if generated(importer) {
+            if generated(importer) && binding == "default" {
                 // A page entry imports the page's default export.
                 return Diagnostic::error(format!(
                     "page {} has no entry module (no default export found); a page must export a default component",
@@ -692,6 +692,11 @@ fn load_file(path: &str) -> Option<HookLoadOutput> {
     })
 }
 
+// Next and the frontend both accept JSX in application .js files.
+fn project_js(path: &str) -> bool {
+    path.ends_with(".js") && !krate_frontend::resolve::in_node_modules(path)
+}
+
 /// The module type of a source file by its extension (a `.json` file is
 /// None: what a transform makes of it is JavaScript).
 fn source_type_of(path: &str) -> Option<ModuleType> {
@@ -703,6 +708,7 @@ fn source_type_of(path: &str) -> Option<ModuleType> {
         "tsx" => ModuleType::Tsx,
         "ts" | "mts" | "cts" => ModuleType::Ts,
         "jsx" => ModuleType::Jsx,
+        "js" if project_js(path) => ModuleType::Jsx,
         "json" => return None,
         _ => ModuleType::Js,
     })
@@ -1335,7 +1341,9 @@ impl Plugin for KratePlugin {
                     ..Default::default()
                 }));
             }
-            return Ok(tagged.and_then(|_| load_file(path)));
+            return Ok((tagged.is_some() || project_js(path))
+                .then(|| load_file(path))
+                .flatten());
         };
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
@@ -1371,12 +1379,14 @@ impl Plugin for KratePlugin {
         });
         let no_effects = inert.then_some(rolldown_common::side_effects::HookSideEffects::False);
         match transformed {
-            None if blanked.is_some() || tagged.is_some() || inert => Ok(Some(HookLoadOutput {
-                code: blanked.map_or(source, |b| b.code).into(),
-                module_type: Some(source_type_of(path).unwrap_or(ModuleType::Json)),
-                side_effects: no_effects,
-                ..Default::default()
-            })),
+            None if blanked.is_some() || tagged.is_some() || inert || project_js(path) => {
+                Ok(Some(HookLoadOutput {
+                    code: blanked.map_or(source, |b| b.code).into(),
+                    module_type: Some(source_type_of(path).unwrap_or(ModuleType::Json)),
+                    side_effects: no_effects,
+                    ..Default::default()
+                }))
+            }
             None => Ok(None),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {
                 code: match &blanked {
@@ -1489,6 +1499,23 @@ pub(crate) fn is_binary_asset_ext(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::path_to_file_url;
+
+    #[test]
+    fn migrate_jsx_in_project_js_only() {
+        use super::{ModuleType, source_type_of};
+        assert!(matches!(
+            source_type_of("/app/data.js"),
+            Some(ModuleType::Jsx)
+        ));
+        assert!(matches!(
+            source_type_of("/app/node_modules/lib/index.js"),
+            Some(ModuleType::Js)
+        ));
+        assert!(matches!(
+            source_type_of("/app/data.mjs"),
+            Some(ModuleType::Js)
+        ));
+    }
 
     #[test]
     fn path_to_file_url_handles_windows_and_verbatim_paths() {

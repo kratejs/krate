@@ -442,6 +442,13 @@ pub fn fill_pattern(pattern: &str, params: &Params) -> Result<String, String> {
                 vec![t]
             }
         };
+        // Splitting the empty slug of an index document produces [""]. Only
+        // the optional catch-all can represent that document at the root.
+        if matches!(kind, ParamKind::OptionalCatchAll)
+            && matches!(parts.as_slice(),[only] if only.is_empty())
+        {
+            continue;
+        }
         for p in parts {
             if !portable_segment(&p) {
                 return Err(format!("the {name:?} param has an invalid segment {p:?}"));
@@ -450,6 +457,16 @@ pub fn fill_pattern(pattern: &str, params: &Params) -> Result<String, String> {
         }
     }
     Ok(format!("/{}", out.join("/")))
+}
+
+#[test]
+fn migrate_empty_optional_slug_is_an_index_only() {
+    let mut params = Params::new();
+    params.insert("slug".into(), serde_json::json!([""]));
+    assert_eq!(fill_pattern("/docs/[[...slug]]", &params).unwrap(), "/docs");
+    assert!(fill_pattern("/docs/[...slug]", &params).is_err());
+    params.insert("slug".into(), serde_json::json!(["a", ""]));
+    assert!(fill_pattern("/docs/[[...slug]]", &params).is_err());
 }
 
 /// A path segment that names a directory inside the output on every OS:

@@ -286,3 +286,22 @@ fn draws_data_uri_images() {
     let out = decode(&render(&spec(40, 40, el("div", json!({}), vec![img_node]))).unwrap());
     assert!(near(*out.get_pixel(20, 20), [255, 0, 0], 4));
 }
+
+#[test]
+fn migrate_svg_geometry_and_local_gradient() {
+    let mut tree: SpecNode=serde_json::from_value(json!({"tag":"svg","attrs":{"viewBox":"0 0 10 10","width":40,"height":40},"children":[
+        {"tag":"defs","children":[{"tag":"linearGradient","attrs":{"id":"a"},"children":[{"tag":"stop","attrs":{"stopColor":"red","offset":"0"}},{"tag":"stop","attrs":{"stopColor":"blue","offset":"1"}}]}]},
+        {"tag":"g","attrs":{"transform":"translate(2 2)"},"children":[{"tag":"path","attrs":{"d":"M0 0H6V6H0Z","fill":"url(#a)"}}]}
+    ]})).unwrap();
+    let pixels = decode(&render(&spec(40, 40, tree.clone())).unwrap());
+    assert!(near(*pixels.get_pixel(2, 2), [255, 255, 255], 0));
+    assert!(pixels.get_pixel(10, 20)[0] > pixels.get_pixel(10, 20)[2]);
+    assert!(pixels.get_pixel(30, 20)[0] < pixels.get_pixel(30, 20)[2]);
+    for value in ["image", "script", "foreignObject"] {
+        tree.children[1].tag = value.into();
+        assert!(render(&spec(40, 40, tree.clone())).is_err());
+    }
+    tree.children[1].tag = "g".into();
+    tree.attrs.insert("width".into(), json!(100000));
+    assert!(render(&spec(40, 40, tree)).is_err());
+}

@@ -1,6 +1,6 @@
 // ImageResponse: JSX in, PNG out, for opengraph-image.tsx and twitter-image.tsx
 // (the same shape as next/og). The element tree is serialized here and drawn by
-// the Krate server in Go (internal/ogimage): there is no headless browser, no
+// the Krate renderer (krate-build/src/ogimage): there is no headless browser, no
 // native module and no dependency. Only the subset documented in the Metadata
 // routes guide is drawn; anything else is a build error that names it.
 //
@@ -33,6 +33,7 @@ export interface ImageResponseOptions {
 export interface ImageNode {
   type: 'element' | 'text';
   tag?: string;
+  attrs?: Record<string, string | number>;
   style?: Record<string, unknown>;
   src?: string;
   text?: string;
@@ -85,6 +86,10 @@ export function serializeElement(node: unknown, path = 'root'): ImageNode[] {
   if (props.tw !== undefined) throw new TypeError(`ImageResponse: the tw prop is not supported (${path} <${el.type}>); use the style prop`);
   const style: Record<string, unknown> = { ...(typeof props.style === 'object' && props.style ? props.style : {}) };
   const out: ImageNode = { type: 'element', tag: el.type, style };
+  if (/^(svg|path|circle|ellipse|rect|line|polygon|polyline|g|defs|linearGradient|radialGradient|stop|clipPath)$/.test(el.type)) {
+    out.attrs = Object.fromEntries(Object.entries(props).filter((entry): entry is [string, string | number] =>
+      typeof entry[1] === 'string' || typeof entry[1] === 'number'));
+  }
   if (el.type === 'img') {
     out.src = typeof props.src === 'string' ? props.src : '';
     if (props.width !== undefined && style.width === undefined) style.width = props.width;

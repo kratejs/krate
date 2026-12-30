@@ -618,6 +618,10 @@ impl Service {
         let opts = crate::migrate::ScanOptions {
             no_update_package: !arg_bool(a, "updatePackage", true),
             krate_version: env!("CARGO_PKG_VERSION").into(),
+            offline: arg_bool(a, "offline", false),
+            check_prerequisites: true,
+            clean_next_plugins: true,
+            skip_libs: arg_bool(a, "skipLibs", false),
             ..Default::default()
         };
         let rep = match crate::migrate::scan_next_with_options(&self.root.to_string_lossy(), &opts)
@@ -664,6 +668,7 @@ impl Service {
             .preflight
             .clone()
             .unwrap_or_else(|| crate::migrate::compute_preflight(&rep));
+        let enriched = crate::migrate::enrich_manual_items(&rep);
         let rv = serde_json::to_value(&rep).unwrap_or(Value::Null);
         json_result(go_map(vec![
             ("framework", rv["framework"].clone()),
@@ -683,14 +688,53 @@ impl Service {
             ("nextCursor", json!(fnext)),
             ("routes", rv["routes"].clone()),
             ("manual", rv["manual"].clone()),
+            (
+                "manualItems",
+                serde_json::to_value(&enriched).unwrap_or(Value::Null),
+            ),
             ("warnings", rv["warnings"].clone()),
             (
                 "apply",
                 json!(
-                    "this tool only plans. Apply with `krate migrate nextjs --apply` (backs up every overwritten file; `krate migrate rollback <dir>` reverts), then run build and get_diagnostics."
+                    "this tool only plans. Apply with `krate migrate nextjs --apply` (or `--apply --install --verify`; `krate migrate rollback --latest` reverts), then run migrate_verify or build and get_diagnostics."
                 ),
             ),
             ("guide", json!("krate://docs/guides/migrating-from-nextjs")),
+        ]))
+    }
+
+    pub(super) fn migrate_verify(&self, a: &Value) -> ToolResult {
+        let root = self.root.to_string_lossy().into_owned();
+        let backup_arg = arg_str(a, "backupDir");
+        let (expected, backup_used) = if !backup_arg.is_empty() {
+            let (manifest, _) =
+                match self.resolve_project_path(&format!("{backup_arg}/manifest.json")) {
+                    Ok(v) => v,
+                    Err(e) => return error(e),
+                };
+            let backup_arg = manifest.parent().unwrap().to_string_lossy().into_owned();
+            match crate::migrate::read_backup_routes(&backup_arg) {
+                Ok(r) => (r, Some(backup_arg)),
+                Err(e) => return error(format!("reading migration backup: {e}")),
+            }
+        } else if let Ok(latest) = crate::migrate::latest_backup(&root) {
+            (latest.routes, Some(latest.path))
+        } else {
+            return error(
+                "No saved migration plan. Supply backupDir to verify the route inventory.",
+            );
+        };
+        let ver = match crate::migrate::verify::verify_migration(&root, &expected) {
+            Ok(v) => v,
+            Err(e) => return error(format!("verifying migration: {e}")),
+        };
+        let (summary, ok) = crate::migrate::verify::format_migration_verification(&ver);
+        let vv = serde_json::to_value(&ver).unwrap_or(Value::Null);
+        json_result(go_map(vec![
+            ("ok", json!(ok)),
+            ("summary", json!(summary)),
+            ("backupDir", json!(backup_used)),
+            ("verification", vv),
         ]))
     }
 

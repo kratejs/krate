@@ -3471,6 +3471,7 @@ dependencies = [
  "png",
  "rayon",
  "regex",
+ "resvg",
  "roxmltree",
  "rustix 1.1.6",
  "rustls",

@@ -44,6 +44,20 @@ pub struct Flags {
     pub force: bool,
     pub no_update_package: bool,
     pub report: String,
+    pub backup_dir: String,
+    pub install: bool,
+    pub diff: bool,
+    pub offline: bool,
+    pub skip_libs: bool,
+    pub latest: bool,
+    pub clean: bool,
+    pub serve_check: bool,
+    pub probe_paths: Vec<String>,
+    pub browser_check: bool,
+    pub responsive: bool,
+    pub compare_origin: String,
+    pub visual_threshold: Option<u8>,
+    pub generate_content: bool,
     /// `--port`, checked to be 0 (any free one) to 65535.
     pub port: Option<u16>,
     pub host: String,
@@ -137,7 +151,12 @@ const VALUED_FLAGS: &[&str] = &[
     "--out-dir",
     "--target",
     "--mode",
+    "--probe",
+    "--compare-origin",
+    "--visual-threshold",
     "--report",
+    "--backup-dir",
+    "--backup",
     "--token",
     "--root",
     "--allow-tasks",
@@ -244,7 +263,52 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
                     flags.native.targets.extend(comma_list(&val));
                     flags.target = val;
                 }
+                "--compare-origin" => {
+                    let Some((host, port)) = val
+                        .strip_prefix("http://")
+                        .and_then(|s| s.trim_end_matches('/').rsplit_once(':'))
+                    else {
+                        return Err(fail(
+                            "--compare-origin expects http://127.0.0.1:PORT".into(),
+                        ));
+                    };
+                    if !matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+                        || !port.bytes().all(|b| b.is_ascii_digit())
+                        || !matches!(port.parse::<u16>(), Ok(1..))
+                    {
+                        return Err(fail(
+                            "--compare-origin requires an HTTP loopback origin with a port".into(),
+                        ));
+                    }
+                    flags.compare_origin = format!("http://{host}:{port}");
+                    flags.browser_check = true;
+                    flags.serve_check = true;
+                }
+                "--visual-threshold" => {
+                    flags.visual_threshold = Some(
+                        val.parse::<u8>()
+                            .ok()
+                            .filter(|n| *n <= 100)
+                            .ok_or_else(|| {
+                                fail("--visual-threshold expects a percentage from 0 to 100".into())
+                            })?,
+                    );
+                }
+                "--probe" => {
+                    if !val.starts_with('/')
+                        || val.starts_with("//")
+                        || val.contains(['#', '\\', '[', ']', '*'])
+                        || val.chars().any(|c| c.is_control() || c.is_whitespace())
+                    {
+                        return Err(
+                            "--probe requires a concrete local path such as /posts/hello".into(),
+                        );
+                    }
+                    flags.serve_check = true;
+                    flags.probe_paths.push(val);
+                }
                 "--report" => flags.report = val,
+                "--backup-dir" | "--backup" => flags.backup_dir = val,
                 "--token" => flags.token = val,
                 "--root" => flags.roots.push(val),
                 "--allow-tasks" => flags.allow_tasks.extend(comma_list(&val)),
@@ -335,6 +399,23 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             "--verify" => flags.verify = true,
             "--force" => flags.force = true,
             "--no-update-package" => flags.no_update_package = true,
+            "--install" => flags.install = true,
+            "--diff" => flags.diff = true,
+            "--offline" => flags.offline = true,
+            "--skip-libs" => flags.skip_libs = true,
+            "--latest" => flags.latest = true,
+            "--clean" => flags.clean = true,
+            "--serve-check" => flags.serve_check = true,
+            "--responsive" => {
+                flags.responsive = true;
+                flags.browser_check = true;
+                flags.serve_check = true;
+            }
+            "--browser-check" => {
+                flags.browser_check = true;
+                flags.serve_check = true;
+            }
+            "--generate-content" => flags.generate_content = true,
             "--no-build" => flags.no_build = true,
             "--dist" => flags.dist = true,
             "--cache" => flags.cache = true,
@@ -370,6 +451,9 @@ pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
             _ => rest.push(a.clone()),
         }
         i += 1;
+    }
+    if flags.visual_threshold.is_some() && flags.compare_origin.is_empty() {
+        return Err("--visual-threshold requires --compare-origin".into());
     }
     Ok((flags, rest))
 }

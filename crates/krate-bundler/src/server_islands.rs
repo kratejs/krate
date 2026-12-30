@@ -538,7 +538,10 @@ pub(crate) fn analyze(
                 continue;
             }
             if let Ok(tsrc) = tiers.read_module(&target)
-                && tiers.is_server_only_module(&target, &tsrc)
+                && (tiers.is_server_only_module(&target, &tsrc)
+                    || (server_tree.contains(&target)
+                        && !tiers.is_client_module(&target)
+                        && tiers.selects_component(&mod_path)))
                 && visited.insert(target.clone())
             {
                 extra_queue.push(target);
