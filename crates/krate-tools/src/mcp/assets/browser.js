@@ -1,9 +1,4 @@
 const opts = JSON.parse(process.env.KRATE_BROWSER_OPTS);
-let pw;
-for (const name of ['playwright', 'playwright-core', '@playwright/test']) {
-  try { pw = require(require.resolve(name, { paths: [process.cwd()] })); break; } catch (e) {}
-}
-if (!pw || !pw.chromium) { console.log('KRATE_RESULT ' + JSON.stringify({ missing: 'playwright' })); process.exit(0); }
 (async () => {
   const out = { console: [], pageErrors: [], failedRequests: [], badResponses: [], blocked: 0 };
   let browser;
@@ -14,14 +9,8 @@ if (!pw || !pw.chromium) { console.log('KRATE_RESULT ' + JSON.stringify({ missin
     process.exit(0);
   }
   try {
-    const ctx = await browser.newContext({ viewport: { width: opts.width, height: opts.height } });
+    const ctx = await isolated(browser, { viewport: { width: opts.width, height: opts.height } }, new URL(opts.url).origin, () => out.blocked++);
     const page = await ctx.newPage();
-    const origin = new URL(opts.url).origin;
-    await page.route('**/*', (route) => {
-      let u; try { u = new URL(route.request().url()); } catch (e) { return route.abort(); }
-      if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:' || u.origin === origin) return route.continue();
-      out.blocked++; return route.abort();
-    });
     page.on('console', (m) => { if (out.console.length < 100) out.console.push({ type: m.type(), text: m.text().slice(0, 500), url: m.location().url, line: m.location().lineNumber }); });
     page.on('pageerror', (e) => { if (out.pageErrors.length < 50) out.pageErrors.push({ message: String(e.message || e).slice(0, 1000), stack: String(e.stack || '').split('\n').slice(0, 8).join('\n') }); });
     page.on('requestfailed', (r) => { if (out.failedRequests.length < 50 && !/ERR_FAILED/.test((r.failure() || {}).errorText || '') ) out.failedRequests.push({ url: r.url(), error: (r.failure() || {}).errorText }); });

@@ -28,12 +28,17 @@ const MAX_BODY: usize = 8 << 20;
 type Body = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 /// One message for a session's server, with where its response goes.
-type Job = (Value, Option<oneshot::Sender<String>>);
+type Job = (
+    Value,
+    Option<oneshot::Sender<String>>,
+    Option<super::Cancellation>,
+);
 
 struct Session {
     id: String,
     last_seen: Mutex<Instant>,
     tx: mpsc::Sender<Job>,
+    pending: super::PendingChecks,
     events: broadcast::Sender<(u64, String)>,
     history: Arc<Mutex<Vec<(u64, String)>>>,
 }
@@ -50,8 +55,10 @@ impl Session {
             let mut srv = Server::with_options(opts);
             srv.set_client(&sid, true);
             let mut next = 0u64;
-            while let Ok((msg, reply)) = rx.recv() {
+            while let Ok((msg, reply, flag)) = rx.recv() {
+                srv.service.verify_cancel = flag.unwrap_or_default();
                 let resp = srv.handle_value(&msg);
+                srv.service.verify_cancel = Default::default();
                 for frame in srv.take_notifications() {
                     next += 1;
                     let mut h = hist.lock().expect("history");
@@ -71,6 +78,7 @@ impl Session {
             id,
             last_seen: Mutex::new(Instant::now()),
             tx,
+            pending: Default::default(),
             events,
             history,
         })
@@ -315,8 +323,9 @@ impl State {
                 "invalid JSON-RPC request",
             ));
         }
+        let flag = sess.pending.observe(&msg);
         if msg.get("id").is_none_or(Value::is_null) {
-            let _ = sess.tx.send((msg, None));
+            let _ = sess.tx.send((msg, None, flag));
             return with_session(
                 Response::builder()
                     .status(StatusCode::ACCEPTED)
@@ -325,7 +334,7 @@ impl State {
             );
         }
         let (tx, rx) = oneshot::channel();
-        if sess.tx.send((msg, Some(tx))).is_err() {
+        if sess.tx.send((msg, Some(tx), flag)).is_err() {
             return with_session(http_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "session closed",
@@ -557,4 +566,37 @@ pub fn serve(opts: Options, addr: &str, token: &str) -> Result<(), String> {
             });
         }
     })
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn http_sessions_isolate_replay_requests_and_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let opts = Options {
+            root: root.path().into(),
+            allow_tasks: vec!["browser".into()],
+            ..Default::default()
+        };
+        let a = Session::start(&opts);
+        let b = Session::start(&opts);
+        let msg = json!({"id":4,"method":"tools/call","params":{"name":"verify_recheck","arguments":{"runId":"missing"}}});
+        let flag = a.pending.observe(&msg).unwrap();
+        b.pending
+            .observe(&json!({"method":"notifications/cancelled","params":{"requestId":4}}));
+        assert!(!flag.load(Ordering::Relaxed));
+        let (tx, rx) = oneshot::channel();
+        a.tx.send((msg, Some(tx), Some(flag))).unwrap();
+        let answer: Value = serde_json::from_str(&rx.blocking_recv().unwrap()).unwrap();
+        assert_eq!(answer["result"]["isError"], true);
+        assert!(
+            answer["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("expired")
+        );
+    }
 }

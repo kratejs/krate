@@ -14,7 +14,12 @@ use super::project::clamp_int;
 use super::service::Service;
 use super::tools::{ToolResult, arg_bool, arg_str, error, json_result};
 
-const BROWSER_SCRIPT: &str = concat!("\n", include_str!("assets/browser.js"), "\n");
+const BROWSER_SCRIPT: &str = concat!(
+    include_str!("assets/playwright.js"),
+    "\n",
+    include_str!("assets/browser.js"),
+    "\n"
+);
 
 fn content_type(path: &Path) -> &'static str {
     match path
@@ -46,6 +51,7 @@ fn content_type(path: &Path) -> &'static str {
 
 /// One request of the static server: GET of a file under root.
 fn serve_one(root: &Path, mut stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let mut line = String::new();
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -70,9 +76,18 @@ fn serve_one(root: &Path, mut stream: TcpStream) {
     if file.is_dir() {
         file = file.join("index.html");
     }
-    let (status, body, ctype) = match std::fs::read(&file) {
-        Ok(b) if !escapes => ("200 OK", b, content_type(&file)),
-        _ => (
+    let bytes = krate_diag::paths::canonicalize(&file)
+        .ok()
+        .filter(|p| {
+            !escapes
+                && p.is_file()
+                && p.strip_prefix(root)
+                    .is_ok_and(|rel| !rel.iter().any(|part| part == ".krate" || part == ".git"))
+        })
+        .and_then(|p| std::fs::read(p).ok());
+    let (status, body, ctype) = match bytes {
+        Some(b) => ("200 OK", b, content_type(&file)),
+        None => (
             "404 Not Found",
             b"404 page not found\n".to_vec(),
             "text/plain; charset=utf-8",
@@ -93,7 +108,8 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
         {
             out.push(v);
             i += 3;
@@ -106,14 +122,15 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// A loopback file server over dir, stopped when dropped.
-struct StaticServer {
-    base: String,
+pub(super) struct StaticServer {
+    pub(super) base: String,
     stop: Arc<AtomicBool>,
     addr: std::net::SocketAddr,
 }
 
 impl StaticServer {
-    fn start(dir: PathBuf) -> std::io::Result<StaticServer> {
+    pub(super) fn start(dir: PathBuf) -> std::io::Result<StaticServer> {
+        let dir = krate_diag::paths::canonicalize(dir)?;
         let ln = TcpListener::bind("127.0.0.1:0")?;
         let addr = ln.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));

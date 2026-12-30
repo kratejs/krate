@@ -49,6 +49,8 @@ pub struct WorkspaceRoot {
     reason = "env, verbose and roots serve the tools still to port"
 )]
 pub struct Service {
+    pub(super) verify_runs: super::verify::Runs,
+    pub(super) verify_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) root: PathBuf,
     pub(super) policy: Policy,
     pub(super) env: BTreeMap<String, String>,
@@ -167,6 +169,8 @@ impl Service {
             symbols: RefCell::default(),
             dev: RefCell::default(),
             dev_command_override: RefCell::default(),
+            verify_runs: Default::default(),
+            verify_cancel: Default::default(),
             root: opts.root,
         }
     }
@@ -271,6 +275,7 @@ impl Service {
             "migrate_nextjs" => self.migrate_nextjs(args),
             "migrate_verify" => self.migrate_verify(args),
             "search_docs" => self.search_docs(args),
+            "verify_layout" | "page_vision" | "verify_recheck" => self.verify_tool(name, args),
             "page_check" => self.browser_tool(args, false),
             "browser_eval" => self.browser_tool(args, true),
             "workspace_symbols" => self.workspace_symbols(args),
@@ -384,10 +389,14 @@ impl Service {
             apply: args["apply"] == true,
             status: "ok".into(),
             duration_ms: took.as_millis() as i64,
-            args: super::audit::audit_args(args),
-            paths: super::audit::audit_paths(args),
             ..Default::default()
         };
+        // Rejected browser arguments can include URLs containing secrets.
+        if !matches!(tool, "verify_layout" | "page_vision" | "verify_recheck") {
+            rec.args = super::audit::audit_args(args);
+            rec.paths = super::audit::audit_paths(args);
+        }
+
         if let Some(e) = &res.rpc {
             rec.status = "error".into();
             rec.error = e.message.clone();

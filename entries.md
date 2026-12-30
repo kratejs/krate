@@ -7,6 +7,30 @@ when updating a finding. The K01â€“K12 findings and the 80 coverage scenari
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Responsive verification and MCP vision, 30 December 2026
+
+At 360px, a 378px header on two routes produced one grouped 18px finding.
+A nested scroller passed. The three cases used one Chromium launch, five
+navigations including confirmations, and zero screenshots. An overlaid MCP
+crop took under 3 KB. After one edit, recheck reported one resolved and one
+persistent instance. Removing the target made the case inconclusive. The
+stdio session accepted a text-only inspection after cancellation.
+
+Chromium caught an overflow at 408px and passed at 407px and 409px. A
+failed image made coverage incomplete. Chromium, Firefox and WebKit
+distinguished late overflow from scroll snap. WebKit needed a temporary
+libevent runtime. On two static pages the sequential and concurrent case
+lists and findings agreed. A page edit selected one route, shared CSS
+selected both, and watch mode observed a rebuilt defect.
+
+These are synthetic checks. The local homepage passed 20 Chromium layouts
+on the existing build before the docs edit. Independent site calibration
+and pinned cold and warm trials remain open. Changed selection relies on
+direct page sources and widens on unknown files. It cannot prove transitive
+coverage. Use a fresh full build for release checks. No warm result cache
+or instrumented TSX span map is used. Clipping and occlusion candidates
+remain review-only.
+
 ## Next.js migration CLI trial on ten public sites, 29 December 2026
 
 Tested the Linux debug CLI from e3ab73929, reporting v0.6.0, with Node

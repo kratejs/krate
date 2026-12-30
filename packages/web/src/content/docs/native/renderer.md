@@ -7,8 +7,8 @@ description: An experimental renderer that draws pages without a webview, on Lin
 # Native renderer
 
 > **Experimental.** Part of [Krate Native](/docs/native/). Linux (X11), and
-> macOS 12 and later and Windows as previews that have seen little use; in no
-> release yet, and off unless you turn it on. Pages that work in the webview can look or behave
+> macOS 12 and later and Windows as previews that have seen little use; in releases
+> from 0.7.0-beta.1, and off unless you turn it on. Pages that work in the webview can look or behave
 > differently here; the list of known defects below is not complete.
 
 By default a Krate Native window is the system webview: WebKitGTK, WKWebView or
@@ -24,7 +24,7 @@ pages is either reimplemented or missing.
 
 The renderer is linked into a shell of its own, `krate-shell-native`. The
 `@krate/core-<platform>` packages have it next to `krate`, where it is found
-without a setting, from the first release that has this renderer. In a checkout
+without a setting, from 0.7.0-beta.1. In a checkout
 of Krate, build it and name it:
 
 ```sh

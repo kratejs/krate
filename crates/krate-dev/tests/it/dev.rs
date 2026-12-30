@@ -381,11 +381,20 @@ async fn streams_hear_of_failed_pages_after_the_routes_changed() {
     dev.events(&mut every).await;
 
     let names = |events: &[Event]| events.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
-    let built = ["build-start", "build-end", "build-error"];
+    // One save may arrive as two changes, and is built again then.
+    let built = |events: &[Event]| {
+        let names = names(events);
+        !names.is_empty()
+            && names
+                .chunks(3)
+                .all(|build| build == ["build-start", "build-end", "build-error"])
+    };
     write(&dev.root, "src/pages/index.tsx", &page("<h1>home"));
     dev.settle().await;
-    assert_eq!(names(&dev.events(&mut home).await), built);
-    assert_eq!(names(&dev.events(&mut every).await), built);
+    let events = dev.events(&mut home).await;
+    assert!(built(&events), "{:?}", names(&events));
+    let events = dev.events(&mut every).await;
+    assert!(built(&events), "{:?}", names(&events));
 
     write(&dev.root, "src/pages/index.tsx", &page("<h1>home</h1>"));
     dev.settle().await;
@@ -395,7 +404,8 @@ async fn streams_hear_of_failed_pages_after_the_routes_changed() {
     write(&dev.root, "src/pages/about.tsx", &page("<h1>about"));
     dev.settle().await;
     assert!(!names(&dev.events(&mut home).await).contains(&"build-error".to_owned()));
-    assert_eq!(names(&dev.events(&mut every).await), built);
+    let events = dev.events(&mut every).await;
+    assert!(built(&events), "{:?}", names(&events));
     // One that connects now is told at once.
     let mut late = Stream::open(dev.addr, "", "").await;
     assert_eq!(

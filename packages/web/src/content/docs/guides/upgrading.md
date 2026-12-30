@@ -33,11 +33,11 @@ krate check
 
 ## From 0.6 to 0.7
 
-The 0.7 alpha uses Rust for the compiler, server and desktop shell. Install
+The 0.7 beta uses Rust for the compiler, server and desktop shell. Install
 matching prereleases of the packages your project uses. For example,
 
 ```sh
-npm install @krate/core@alpha @krate/runtime@alpha @krate/components@alpha
+npm install @krate/core@beta @krate/runtime@beta @krate/components@beta
 npx krate clean --cache
 npx krate typecheck
 npx krate build
@@ -541,10 +541,10 @@ Plain `<a href="/x">` and `<img src="/x">` are not rewritten. They now give a
 
 ## Prereleases
 
-Prereleases are published under a dist-tag such as `alpha`:
+Prereleases are published under a dist-tag such as `beta`:
 
 ```sh
-npm install @krate/core@alpha
+npm install @krate/core@beta
 ```
 
 Pin exact versions in production. Prereleases may change config or output

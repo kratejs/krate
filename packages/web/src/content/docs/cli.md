@@ -18,6 +18,7 @@ The `krate` CLI is the single entry point for building and serving Krate sites.
 | `krate types [dir]` | Generate route/content TypeScript declarations only |
 | `krate typecheck [dir]` | Generate types, then run `tsc --noEmit` without its errors about tier decorators |
 | `krate go:init [dir]` | Set up `go.mod`/`go.work` + vendored helpers for Go intellisense |
+| `krate verify [dir] [/route...]` | Verify responsive layouts with project Playwright |
 | `krate check [dir]` | Build and run quality gates (a11y/SEO/perf); non-zero on failure |
 | `krate fix [dir]` | Apply conservative, parse-gated source fixes (dry-run unless `--apply`) |
 | `krate migrate nextjs [dir]` | Plan or apply a conservative Next.js migration |
@@ -428,6 +429,141 @@ krate check
 See [Quality Checks](/docs/features/quality-checks/) for configuration and the
 built-in rule list.
 
+## `krate verify`
+
+Check a built page or a running local app at several screen sizes. Verify
+measures real scrolling and any layout expectations you declare. It takes
+no screenshots by default. It runs page scripts, so only use it on a project
+you trust with test data.
+
+Install Playwright 1.48 or later in the project and install a browser once.
+Verify never downloads a browser, starts a dev server or rebuilds your site.
+
+```sh
+npm install -D playwright
+npx playwright install chromium
+krate build
+krate verify
+krate verify /pricing --viewport 360x800
+krate verify /pricing --viewport 390x844 --viewport 768x1024 --json
+krate verify --ci --from build
+```
+
+A route starts with `/`. Use `--dir packages/web` to select the project,
+especially for an absolute directory. Without routes the sweep reads
+concrete pages from the build manifest, including generated parameters.
+An explicit route also works against a running server without a manifest.
+Krate prefers a running local dev session outside CI. Use `--from dev` to
+require it or `--port 3000` for a local request-time server. Static output
+cannot exercise SSR, ISR or streaming. Redirects, missing contracts, failed
+assets and unstable measurements can make a case incomplete. A soft error
+page with no recognisable marker may still need a fixture readiness check.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All selected cases completed with no confirmed, unsuppressed defect |
+| 1 | At least one confirmed defect |
+| 2 | Invalid or incomplete run, even if some defects were confirmed |
+
+For CI, build from the intended checkout first. Verify checks modification
+times of common project inputs against the manifest. This is a freshness
+check, not proof that external data or every dependency matches. Use
+`--changed --base origin/dev` to select changed page files. The default base
+is HEAD. Shared or unknown edits widen the sweep. Use `--watch` alongside a
+running dev server or a separate build process. `--sample 10` picks a subset
+by source and route length and cannot be used with `--ci`.
+
+### Coverage and evidence
+
+The default sweep starts at 320×740, 360×800, 390×844, 430×932, 768×1024,
+1024×768, 1440×900 and 844×390. It adds up to twelve CSS boundary probes
+and four nearby failure probes per route. Complex queries, inaccessible
+stylesheets and ambiguous containers may remain unresolved. Explicit
+`--viewport` values disable refinement. Only measured sizes and states
+are covered. Split large projects into runs of at most 256 routes and
+4,096 cases. A worker runs for at most five minutes.
+
+Use `--profile dark`, `rtl`, `touch`, `large-text`, `long-text` or
+`reduced-motion` for one additional condition. Long text repeats the
+content of leaves marked `data-verify-long`. Set `--locale fr-FR` or
+`--engine firefox` or `--engine webkit` to change the browser environment.
+Chromium is the default. Each run launches one browser with up to two
+fresh contexts at once. `--sequential` runs one at a time.
+
+A root overflow requires both excess inline extent and scroll movement
+over one CSS pixel on two independent navigations. A nested carousel can
+scroll normally. `--strict` adds review observations for possible clipping
+and covered controls. These observations never fail CI. The terminal shows
+up to three distinct findings. `--json` returns the versioned report with
+case recipes, geometry, incomplete cases, grouped instances, omitted routes
+and counters. A page source identifies its route module. A locator identifies
+the measured element. Neither establishes the line responsible for a style.
+
+### Project expectations
+
+Create `krate.verify.json` in the project root. This sidecar stays out of
+the page. For example, require one element to be centred inside the content
+box of its parent and describe how to open the mobile menu.
+
+```json
+{
+  "contracts": [
+    {
+      "route": "/pricing",
+      "state": "default",
+      "assert": [
+        {"check":"center","target":"#plans","relativeTo":"main","box":"content","axis":"inline","tolerancePx":2}
+      ]
+    }
+  ],
+  "states": {
+    "menu": {
+      "steps": [
+        {"action":"click","target":"#menu-button"},
+        {"action":"wait","target":"nav.open"}
+      ]
+    }
+  }
+}
+```
+
+Run `krate verify /pricing --state menu` to exercise that state. Contracts
+apply only to their named state. Both selectors must identify one visible
+box. The signed offset compares the target border box midpoint with the
+reference midpoint on `inline`, `block`, `x` or `y`. The reference box can
+be `content` or `border`. The default tolerance is one CSS pixel.
+
+States accept up to twelve steps with CSS selectors. Use `click`, `focus`,
+`scroll`, `wait` or `press` with a `key` such as `Enter` or `Escape`.
+To test an unresolved dynamic pattern, add a `fixtures` array with entries
+like `{"pattern":"/team/[id]/","route":"/team/demo/"}` and use a running
+server. For intentional horizontal navigation add a `suppress` array with
+the exact `route`, `check`, `target`, `owner` and `reason` and an optional
+`expires` Unix timestamp in seconds. Review unused and expired entries.
+
+### Visual review
+
+```sh
+krate verify /pricing --visual --viewport 390x844
+krate verify /pricing --view crop --selector '#plans' --overlay
+krate verify /pricing --view sheet --json
+krate verify /pricing --view full --tile 1
+```
+
+The default visual view is a single viewport. Public captures go under
+`.krate/` or into `pngBase64` with `--json`. A full view returns one
+zero-based tile per call. Check the legend for scroll origin, repeated
+sticky content and scale. Image differences do not affect the exit code.
+
+Use synthetic accounts only. A named state may reference a project-local
+Playwright `storageState` file. Keep that file out of Git and public assets.
+States with storage or `private: true` require explicit `allowCapture: true`
+for images. Use `masks` with required CSS selectors for sensitive regions.
+Password fields and `data-verify-sensitive` regions are masked automatically.
+Missing required masks prevent capture. Masking cannot recognise all secrets.
+Avoid logging image responses. See [MCP agent vision](/docs/features/mcp/#agent-vision)
+for per-session rechecks and image delivery.
+
 ## `krate fix`
 
 Applies safe codemods for diagnostics with an unambiguous rewrite. Dry-run by
@@ -654,7 +790,7 @@ the packages never drift apart:
 
 ```sh
 krate upgrade                 # the newest version of your channel (see below)
-krate upgrade 0.7.0-alpha.8           # a specific version
+krate upgrade 0.7.0-beta.1            # a specific version
 krate upgrade next            # a dist-tag
 krate upgrade --dry-run       # show the plan and the commands, change nothing
 krate upgrade --global        # upgrade the globally installed CLI instead
