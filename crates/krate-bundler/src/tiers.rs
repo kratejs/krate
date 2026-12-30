@@ -820,8 +820,8 @@ impl TierAnalyzer {
             if !seen.insert(file.clone()) {
                 continue;
             }
-            for (target, names) in &self.imports_of(&file).imports {
-                if names.is_empty() || in_node_modules(target) || !is_script(target) {
+            for target in &self.imports_of(&file).targets {
+                if in_node_modules(target) || !is_script(target) {
                     continue;
                 }
                 let tier = self.module_tier(target);
