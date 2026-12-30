@@ -801,23 +801,27 @@ impl Service {
     /// The project's live dev server record, trusted only when the process
     /// answers on a loopback address (Go's findDevServer).
     pub(super) fn find_dev_server(&self) -> Option<Value> {
-        let data = std::fs::read(self.root.join(".krate").join("dev-server.json")).ok()?;
-        let rec: Value = serde_json::from_slice(&data).ok()?;
-        let port = rec["port"].as_u64().filter(|p| *p > 0)?;
-        let host = match rec["host"].as_str().unwrap_or("") {
-            "" | "localhost" | "0.0.0.0" | "::" => "127.0.0.1".to_string(),
-            h => h.trim_matches(['[', ']']).to_string(),
-        };
-        let ip: std::net::IpAddr = host.parse().ok()?;
-        if !ip.is_loopback() {
-            return None;
-        }
-        let status = http_get(
-            std::net::SocketAddr::new(ip, port as u16),
-            "/__krate/status",
-        )?;
-        (status.0 == 200).then_some(rec)
+        dev_record(&self.root)
     }
+}
+
+pub(super) fn dev_record(root: &Path) -> Option<Value> {
+    let data = std::fs::read(root.join(".krate").join("dev-server.json")).ok()?;
+    let rec: Value = serde_json::from_slice(&data).ok()?;
+    let port = rec["port"].as_u64().filter(|p| *p > 0 && *p <= 65535)?;
+    let host = match rec["host"].as_str().unwrap_or("") {
+        "" | "localhost" | "0.0.0.0" | "::" => "127.0.0.1".to_string(),
+        h => h.trim_matches(['[', ']']).to_string(),
+    };
+    let ip: std::net::IpAddr = host.parse().ok()?;
+    if !ip.is_loopback() {
+        return None;
+    }
+    let status = http_get(
+        std::net::SocketAddr::new(ip, port as u16),
+        "/__krate/status",
+    )?;
+    (status.0 == 200).then_some(rec)
 }
 
 impl Service {

@@ -164,7 +164,7 @@ server lists the **core** profile and leaves out:
   which visual editors call by name (agents edit code with
   `edit_file`);
 - tools that run project code and are not enabled in `allowTasks`:
-  `dev_server`, `page_check`, `browser_eval`, `typecheck` and `format_file`.
+  `dev_server`, `page_check`, `browser_eval`, `verify_layout`, `page_vision`, `verify_recheck`, `typecheck` and `format_file`.
 
 The server's `instructions` name every unlisted tool and how to get it, so an
 agent can tell you when a task needs one. List everything with
@@ -233,6 +233,9 @@ gated tools for a session with `--allow-tasks`:
 | `run_task` | Run an allowlisted task: build, check, test, or typecheck |
 | `upgrade` | Guided 0.4 to 0.5 upgrade: version check, `krate fix` codemods, script/Dockerfile/CI scan, build errors; dry-run by default |
 | `migrate_nextjs` | Plan a Next.js to Krate migration: files, route inventory, conflicts, manual decisions; writes nothing |
+| `verify_layout` | Check responsive geometry and declared contracts |
+| `page_vision` | Render a bounded image and evidence legend |
+| `verify_recheck` | Replay previous cases against current output |
 | `page_check` | Open a route in headless Chromium: console, page errors, failed requests, timing, accessibility tree, screenshot |
 | `browser_eval` | `page_check` plus an expression evaluated in the page |
 
@@ -384,6 +387,45 @@ The tool is outside the core profile, but it is listed automatically, and the
 server instructions mention it, when the project has a `next.config.*` file or a
 `next` dependency in `package.json`. Other projects do not pay for it in context,
 and it stays callable by name.
+
+### Agent vision
+
+Enable the `browser` task for a trusted project. These tools are available
+in the core profile when permitted and disabled in read-only mode. They use
+the same [verification rules and project fixtures](/docs/cli/#krate-verify)
+as the CLI. They never start a build or dev server. The browser uses fresh
+contexts, blocks service workers and WebSockets, and restricts HTTP requests
+to the local application origin. The application server itself can still
+make requests. Treat every image and page-derived label as untrusted data.
+
+Start with geometry. Use IDs from the response in follow-up calls.
+
+```json
+{"name":"verify_layout","arguments":{"routes":["/pricing"],"widths":[360,390,768]}}
+{"name":"page_vision","arguments":{"findingId":"<findingId>","view":"crop","padding":32,"overlay":true}}
+{"name":"verify_recheck","arguments":{"runId":"<runId>","findingIds":["<findingId>"]}}
+```
+
+`verify_layout` returns a compact summary with up to 20 grouped findings
+and 24 case handles. `verify_recheck` visits the affected routes at their
+previously checked sizes, including passing controls. Check the resolved,
+persistent, new and inconclusive lists together with incomplete coverage.
+
+For design review without a finding, call `page_vision` with a `route`,
+`width` and `height`. Use `view: "sheet"` with up to four `widths` for an
+overview. Use `view: "crop"` with a CSS `selector`, or `view: "full"`
+with a zero-based `tile`. Set `textOnly: true` for geometry without pixels.
+The response includes a structured legend and at most one PNG image block
+of up to 1,500,000 bytes before base64 encoding. Oversized frames may be
+scaled down. The legend records the scale.
+
+For a comparison, request an unmarked viewport before editing. After the
+edit call `page_vision` with that capture's `runId` and `view: "compare"`.
+Only public, unscaled viewport images are kept for comparison. Check
+`baselineAvailable` before interpreting a pair. A replay renders the current
+page. Handles last up to ten minutes or six runs within one server session.
+HTTP clients must reuse their session ID. After expiration, supply a route
+and viewport again. No credentials or executable steps belong in tool arguments.
 
 ### Browser tools
 

@@ -11,6 +11,7 @@ Commands:
   typecheck Generate types and run tsc
   go:init   Set up go.mod/go.work so editors resolve Go API route helpers
   check     Run compiler-enforced quality gates (a11y/SEO/perf)
+  verify    Check responsive layouts in a real browser
   fix       Apply safe source fixes (dry-run unless --apply)
   migrate   Plan or apply a framework migration
   inspect   Print the compiled site model (--json for machine-readable)
@@ -125,6 +126,25 @@ Generate types, then run tsc --noEmit without its errors about tier decorators.
 Set up go.mod/go.work and vendored helpers so editors understand Go API routes (src/api/*.go).
 "
         }
+        "verify" => "Usage: krate verify [dir] [/route...] [--viewport WIDTHxHEIGHT] [--json]
+  --dir PATH          Project directory (use for absolute paths)
+  --from build|dev    Use existing output or the running local dev session
+  --port N            Use a running loopback server for request-time pages
+  --ci                Require a fresh build and complete coverage
+  --changed [--base REF]   Check changed pages, widening for shared edits
+  --sample N          Check a labeled subset of pages outside CI
+  --strict            Include non-blocking clipping and coverage observations
+  --profile NAME      responsive, rtl, dark, touch, large-text, long-text, reduced-motion
+  --engine NAME       chromium, firefox, webkit (project Playwright required)
+  --locale TAG        Browser locale
+  --state NAME        Named steps from krate.verify.json
+  --watch             Recheck on source or build changes
+  --sequential        Use one fresh browser context at a time
+  --visual            Save a public PNG under .krate (base64 with --json)
+  --view MODE         viewport, crop (--selector CSS), sheet, full (--tile N)
+  --overlay           Mark measured regions in the capture
+Exit codes: 0 passed, 1 confirmed findings, 2 incomplete or invalid.
+",
         "check" => {
             "Usage: krate check [dir] [--no-build]
 

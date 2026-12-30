@@ -35,6 +35,7 @@ mod service;
 mod symbols;
 mod tools;
 mod tx;
+pub mod verify;
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, Write};
@@ -54,6 +55,40 @@ const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
+
+type Cancellation = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// The transport reads cancellation while the session is busy in Playwright.
+/// A queued call owns its flag. Completed IDs cannot cancel later calls.
+#[derive(Clone, Default)]
+struct PendingChecks(
+    std::sync::Arc<
+        std::sync::Mutex<BTreeMap<String, std::sync::Weak<std::sync::atomic::AtomicBool>>>,
+    >,
+);
+impl PendingChecks {
+    fn observe(&self, msg: &Value) -> Option<Cancellation> {
+        if msg["method"] == "notifications/cancelled" {
+            let key = msg["params"]["requestId"].to_string();
+            if let Some(flag) = self.0.lock().unwrap().get(&key).and_then(|w| w.upgrade()) {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        if msg["method"] != "tools/call"
+            || !matches!(
+                msg["params"]["name"].as_str(),
+                Some("verify_layout" | "verify_recheck" | "page_vision")
+            )
+        {
+            return None;
+        }
+        let flag = Cancellation::default();
+        let mut pending = self.0.lock().unwrap();
+        pending.retain(|_, f| f.strong_count() > 0);
+        pending.insert(msg["id"].to_string(), std::sync::Arc::downgrade(&flag));
+        Some(flag)
+    }
+}
 
 /// The MCP server of one project.
 pub struct Server {
@@ -150,14 +185,29 @@ impl Server {
 
     /// Serves until stdin closes.
     pub fn serve_stdio(&mut self) -> std::io::Result<()> {
-        let stdin = std::io::stdin();
+        let (tx, rx) = std::sync::mpsc::sync_channel(64);
+        std::thread::spawn(move || {
+            let pending = PendingChecks::default();
+            for line in std::io::stdin().lock().lines() {
+                let flag = line
+                    .as_ref()
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|v| pending.observe(&v));
+                if tx.send((line, flag)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut out = std::io::stdout().lock();
-        for line in stdin.lock().lines() {
+        for (line, flag) in rx {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
+            self.service.verify_cancel = flag.unwrap_or_default();
             let resp = self.handle_line(&line);
+            self.service.verify_cancel = Default::default();
             for frame in self.take_notifications() {
                 out.write_all(frame.as_bytes())?;
                 out.write_all(b"\n")?;

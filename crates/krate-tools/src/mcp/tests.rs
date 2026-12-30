@@ -324,3 +324,107 @@ fn dev_server_starts_and_stops_its_child() {
     );
     assert!(r["text"].as_str().unwrap().contains("config broken"), "{r}");
 }
+
+#[test]
+fn verify_tools_follow_browser_policy_and_session_identity() {
+    let (d, mut server) = project();
+    let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    let disabled = call(&mut server, list.clone());
+    let mut enabled = Server::with_options(Options {
+        root: d.path().into(),
+        allow_tasks: vec!["browser".into()],
+        ..Default::default()
+    });
+    let names = call(&mut enabled, list);
+    for name in ["verify_layout", "page_vision", "verify_recheck"] {
+        assert!(
+            !disabled["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        assert!(
+            names["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        );
+        let req = json!({"id":2,"method":"tools/call","params":{"name":name,"arguments":{"runId":"foreign"}}});
+        assert_eq!(call(&mut server, req.clone())["result"]["isError"], true);
+        let ans = call(&mut enabled, req);
+        assert!(
+            ans["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("expired")
+        );
+    }
+    std::fs::create_dir_all(d.path().join(".krate")).unwrap();
+    std::fs::write(
+        d.path().join(".krate/mcp.json"),
+        r#"{"readOnlyMode":true,"allowTasks":["browser"]}"#,
+    )
+    .unwrap();
+    let mut locked = Server::with_options(Options {
+        root: d.path().into(),
+        allow_tasks: vec!["browser".into()],
+        ..Default::default()
+    });
+    let res = call(
+        &mut locked,
+        json!({"id":3,"method":"tools/call","params":{"name":"page_vision"}}),
+    );
+    assert_eq!(res["result"]["isError"], true);
+}
+
+#[test]
+fn verify_cancellation_is_per_request() {
+    let registry = PendingChecks::default();
+    let request = json!({"id":8,"method":"tools/call","params":{"name":"verify_layout"}});
+    let flag = registry.observe(&request).unwrap();
+    let cancel = json!({"method":"notifications/cancelled","params":{"requestId":8}});
+    PendingChecks::default().observe(&cancel);
+    assert!(!flag.load(std::sync::atomic::Ordering::Relaxed));
+    registry.observe(&cancel);
+    assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        !registry
+            .observe(&request)
+            .unwrap()
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[test]
+fn verify_respects_storage_file_policy() {
+    let (dir, _) = project();
+    std::fs::create_dir(dir.path().join("dist")).unwrap();
+    std::fs::write(
+        dir.path().join("krate.verify.json"),
+        r#"{"states":{"test":{"storageState":".env"}}}"#,
+    )
+    .unwrap();
+    let mut server = Server::with_options(Options {
+        root: dir.path().into(),
+        config: Some(krate_config::Config {
+            out_dir: "dist".into(),
+            ..Default::default()
+        }),
+        allow_tasks: vec!["browser".into()],
+        ..Default::default()
+    });
+    let result = call(
+        &mut server,
+        json!({"id":1,"method":"tools/call",
+        "params":{"name":"verify_layout","arguments":{"state":"test"}}}),
+    );
+    assert!(
+        result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("denies the named storage fixture"),
+        "{result}"
+    );
+}

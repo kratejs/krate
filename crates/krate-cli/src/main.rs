@@ -23,6 +23,7 @@ mod serve;
 mod tree;
 mod types;
 mod upgrade;
+mod verify;
 mod versions;
 
 use std::env;
@@ -119,6 +120,9 @@ impl Drop for Restore {
 
 fn start(argv: Vec<String>) -> ExitCode {
     selfexe::sweep();
+    if argv.first().is_some_and(|c| c == "verify") {
+        return verify::run(&argv[1..]);
+    }
     // `krate native` has flags of its own.
     if argv.first().is_some_and(|c| c == "native") {
         let code = native::run(argv[1..].to_vec());
