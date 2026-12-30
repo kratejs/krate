@@ -18,30 +18,79 @@ use crate::cli::{C_GREEN, C_RED, C_RESET, Cli, VERSION};
 
 pub fn run(cli: &Cli) -> ExitCode {
     let args = &cli.args;
-    if args.len() < 2 {
-        if migrate::is_next_project(".") {
-            return run_next(cli, ".");
-        }
-        krate_diag::err!("{}", crate::help::command("migrate").unwrap_or_default());
-        return ExitCode::FAILURE;
-    }
-    match args[1].as_str() {
-        "nextjs" => {
-            let root = args.get(2).map_or(".", String::as_str);
-            run_next(cli, root)
-        }
+    let requested = args.get(1).map(String::as_str);
+    match requested.unwrap_or(".") {
+        "nextjs" => run_next(cli, args.get(2).map_or(".", String::as_str)),
         "verify" => run_verify(cli),
         "backups" => run_backups(cli),
         "rollback" => run_rollback(cli),
-        other => {
-            if Path::new(other).is_dir() && migrate::is_next_project(other) {
-                return run_next(cli, other);
+        root => {
+            if Path::new(root).is_dir() {
+                if migrate::is_next_project(root) {
+                    return run_next(cli, root);
+                }
+                match migrate::vue_inventory(root) {
+                    Ok(Some(inventory)) => return show_vue_inventory(cli, inventory),
+                    Err(e) => {
+                        krate_diag::errln!("Could not inspect {root}/src: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    Ok(None) => {}
+                }
             }
-            krate_diag::errln!("{C_RED}Unknown migration:{C_RESET} {other}");
-            krate_diag::errln!("Supported: nextjs, verify, backups, rollback");
+            if requested.is_none() {
+                krate_diag::err!("{}", crate::help::command("migrate").unwrap_or_default());
+            } else {
+                krate_diag::errln!("{C_RED}Unknown migration:{C_RESET} {root}");
+                krate_diag::errln!("Supported: nextjs, verify, backups, rollback");
+            }
             ExitCode::FAILURE
         }
     }
+}
+
+fn show_vue_inventory(cli: &Cli, inventory: migrate::VueInventory) -> ExitCode {
+    let flags = &cli.flags;
+    if cli.args.len() > 2
+        || flags.apply
+        || flags.install
+        || flags.verify
+        || flags.force
+        || flags.serve_check
+        || flags.generate_content
+        || flags.diff
+        || flags.clean
+        || flags.latest
+        || !flags.report.is_empty()
+        || !flags.backup_dir.is_empty()
+        || flags.no_update_package
+        || flags.skip_libs
+        || flags.visual_threshold.is_some()
+    {
+        krate_diag::errln!(
+            "Vue + Vite inventory is read-only. Use krate migrate [dir] [--offline] [--json]."
+        );
+        return ExitCode::FAILURE;
+    }
+    if flags.json {
+        krate_diag::outln!("{}", go_json_indent(&inventory));
+    } else {
+        krate_diag::outln!(
+            "Vue + Vite inventory (read-only). Automatic conversion is unavailable."
+        );
+        krate_diag::outln!(
+            "Under src/: {} Vue files, {} Sass files.",
+            inventory.vue_files,
+            inventory.sass_files
+        );
+        if let Some(config) = inventory.vite_config {
+            krate_diag::outln!("Build configuration: {config}");
+        }
+        for item in inventory.manual {
+            krate_diag::outln!("  - {item}");
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_rollback(cli: &Cli) -> ExitCode {

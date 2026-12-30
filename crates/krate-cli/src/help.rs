@@ -165,7 +165,9 @@ Apply conservative, parse-gated source fixes. Dry-run by default.
        krate migrate rollback <backup-dir> | --latest [dir]
 
 Plan, apply, verify, or roll back a framework migration. Dry-run by default.
-package.json is updated unless --no-update-package.
+Next.js updates package.json on apply unless --no-update-package.
+Vue + Vite: krate migrate [dir] [--offline] [--json] prints a read-only inventory.
+Vue components require a manual port. No apply or verification step is available.
 "
         }
         "deploy" => {

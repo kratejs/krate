@@ -7,6 +7,20 @@ when updating a finding. The K01â€“K12 findings and the 80 coverage scenari
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Vue and Vite project detection, 30 December 2026
+
+At `63d9ea111`, a minimal Vite application with a Vue dependency returned
+`Unknown migration`. Giving that same app the package name `next` selected
+the Next.js planner. Detection now looks at dependency keys and Next config.
+Vue + Vite receives a read-only source inventory, with separate checks for
+the flags that could write files and a real Next dependency as a control.
+
+Run `cargo test --locked -p krate-cli --test it migrate_cli::` and
+`cargo test --locked -p krate-tools migrate`. Both passed locally, including
+the historical Next.js plan corpus. Counts only cover regular files inside
+`src/`. Inline styles, custom source roots and plugin behaviour need review.
+No Vue compilation or automatic template conversion is implied.
+
 ## Responsive verification and MCP vision, 30 December 2026
 
 At 360px, a 378px header on two routes produced one grouped 18px finding.

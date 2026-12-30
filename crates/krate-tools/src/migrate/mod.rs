@@ -53,6 +53,8 @@ mod tsconfig;
 mod types;
 pub(crate) mod util;
 pub mod verify;
+mod vue;
+pub use vue::{VueInventory, vue_inventory};
 
 #[cfg(test)]
 mod tests;
@@ -90,6 +92,19 @@ pub fn scan_next(root: &str) -> Result<Report, String> {
     scan_next_with_options(root, &ScanOptions::default())
 }
 
+fn package_manifest(root: &str) -> Option<krate_config::json::Json> {
+    gojson::decode_any(&std::fs::read(join(root, "package.json")).ok()?)
+}
+
+fn has_next_dependency(root: &str) -> bool {
+    package_manifest(root).is_some_and(|pkg| {
+        packagedeps::has_dependency(&pkg, "next")
+            || ["peerDependencies", "optionalDependencies"]
+                .iter()
+                .any(|section| pkg.get(section).and_then(|deps| deps.get("next")).is_some())
+    })
+}
+
 /// Whether root looks like a Next.js app the way the scan decides it.
 pub fn is_next_project(root: &str) -> bool {
     if !first_existing(
@@ -105,7 +120,7 @@ pub fn is_next_project(root: &str) -> bool {
     {
         return true;
     }
-    std::fs::read_to_string(join(root, "package.json")).is_ok_and(|p| p.contains("\"next\""))
+    has_next_dependency(root)
 }
 
 /// The Next.js migration plan for root.
@@ -132,8 +147,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
             "next.config.cjs",
         ],
     );
-    let package_has_next =
-        std::fs::read_to_string(join(&abs, "package.json")).is_ok_and(|p| p.contains("\"next\""));
+    let package_has_next = has_next_dependency(&abs);
     let root_pages = join(&abs, "pages");
     let root_has_pages = is_dir(&root_pages);
     if !has_app && !root_has_pages && next_config.is_empty() && !package_has_next {

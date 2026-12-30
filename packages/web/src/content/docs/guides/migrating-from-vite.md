@@ -26,6 +26,27 @@ where there is no `window`. See [Browser-only code](#4-browser-only-code).
 | `@tailwindcss/vite`, CSS modules, PostCSS setup | built in |
 | `vite.config.ts` | `krate.config.ts` |
 
+## Vue projects
+
+If your Vite app uses Vue, keep the existing build working while you port
+components. The React package changes below apply only to React projects.
+
+Run `krate migrate . --offline` at the app root. The CLI recognises `vue` and
+`vite` in dependencies or devDependencies. A Next.js configuration or Next.js
+dependency takes precedence. The inventory counts `.vue`, `.sass` and `.scss`
+files under `src/`, ignoring links and generated directories called
+`node_modules`, `dist`, `.git` or `.krate`. It reports a root Vite config
+by filename without executing it. Check inline style blocks, custom source
+directories and plugin settings separately.
+
+Use `--json` for a machine-readable inventory. A successful inventory has
+`mode: "inventory"` and `canApply: false`. It writes nothing. Automatic
+conversion, `--apply`, `--report` and verification are unavailable for Vue.
+
+Start with one route in a separate Krate app. Replace Vue templates with
+TSX, test event handlers after hydration and check navigation away and back.
+Keep browser storage and DOM setup in client lifecycle hooks.
+
 ## 1. Swap the packages
 
 ```sh
