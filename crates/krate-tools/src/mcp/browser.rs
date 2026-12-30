@@ -76,8 +76,7 @@ fn serve_one(root: &Path, mut stream: TcpStream) {
     if file.is_dir() {
         file = file.join("index.html");
     }
-    let bytes = file
-        .canonicalize()
+    let bytes = krate_diag::paths::canonicalize(&file)
         .ok()
         .filter(|p| {
             !escapes
@@ -131,7 +130,7 @@ pub(super) struct StaticServer {
 
 impl StaticServer {
     pub(super) fn start(dir: PathBuf) -> std::io::Result<StaticServer> {
-        let dir = dir.canonicalize()?;
+        let dir = krate_diag::paths::canonicalize(dir)?;
         let ln = TcpListener::bind("127.0.0.1:0")?;
         let addr = ln.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));

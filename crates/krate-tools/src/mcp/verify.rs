@@ -152,7 +152,7 @@ fn viewports(req: &Request) -> Result<Vec<(u32, u32)>, String> {
 }
 
 fn local(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize()
+    krate_diag::paths::canonicalize(path)
         .ok()
         .filter(|p| p.starts_with(root) && p != root)
         .ok_or_else(|| "Expected an existing project-local path.".into())
@@ -273,7 +273,7 @@ pub fn save_image(root: &Path, report: &Report) -> Result<PathBuf, String> {
             "Private captures cannot be saved. Use an authorised MCP image response.".into(),
         );
     }
-    let root = root.canonicalize().map_err(|_| "Invalid project root")?;
+    let root = krate_diag::paths::canonicalize(root).map_err(|_| "Invalid project root")?;
     let dir = root.join(".krate");
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|_| "Cannot create .krate")?
@@ -410,7 +410,7 @@ fn execute(
     policy: Option<&super::policy::Policy>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Report, String> {
-    let root = &root.canonicalize().map_err(|_| "Missing project root")?;
+    let root = &krate_diag::paths::canonicalize(root).map_err(|_| "Missing project root")?;
     let mut r = request.clone();
     if !matches!(r.engine.as_str(), "" | "chromium" | "firefox" | "webkit")
         || !matches!(
