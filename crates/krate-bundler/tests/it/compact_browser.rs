@@ -171,6 +171,45 @@ export default function More() { return <main><h1>More</h1><Search start=\"an\" 
     }
 }
 
+/// A page that can go and come back has all its markup in its code.
+#[test]
+fn a_page_its_layout_can_hide_comes_back_whole() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("compact-hidden");
+    write(&root, "src/search.tsx", SEARCH);
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "import { useState } from 'react';
+export default function Layout({ children }: any) { const [on, set] = useState(true); return <div><header>Always here</header><button id=\"toggle\" onClick={() => set(!on)}>toggle</button>{on && children}</div>; }",
+    );
+    write(&root, "src/pages/index.tsx", &page("<Search />"));
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let all: String = scripts(&cfg.out_dir).into_iter().map(|s| s.1).collect();
+    assert!(all.contains("Never sent twice") && !all.contains("Always here"));
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let mut all = steps();
+    all.extend([
+        json!({ "click": "#toggle" }),
+        json!({ "eval": "document.querySelectorAll('main').length", "is": 0 }),
+        json!({ "click": "#toggle" }),
+        json!({ "text": "h1", "is": "Never sent twice" }),
+        json!({ "text": "footer", "is": "The end" }),
+        json!({ "text": "header", "is": "Always here" }),
+    ]);
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": all }]));
+    for key in ["errors", "failures"] {
+        assert_eq!(r["/"][key], json!([]), "{key}");
+    }
+}
+
 /// What the compact runtime does not have brings the whole one.
 #[test]
 fn context_brings_the_whole_runtime() {

@@ -25,6 +25,8 @@ fn hydrates_build(c: &CompiledPage) -> bool {
         && !c.streaming
         && c.holes.is_empty()
         && c.server_islands.is_none()
+        // What is in an island can render before the page does.
+        && c.islands.is_empty()
         && c.errors.is_empty()
         && !c.page.is_error_page()
 }
@@ -46,24 +48,43 @@ pub(crate) fn settled(
     modules: &Modules,
     tiers: &TierAnalyzer,
 ) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = modules
+        .iter()
+        .filter_map(|(path, m)| Some((path.clone(), compact::without_heads(&m.client.code)?)))
+        .collect();
     let mut roots: BTreeMap<String, Vec<&CompiledPage>> = BTreeMap::new();
+    // The layouts that always show what is in them.
+    let mut shows: BTreeMap<String, bool> = BTreeMap::new();
+    let mut hidden: BTreeSet<String> = BTreeSet::new();
     for c in compiled.iter().filter(|c| ships_entry(c)) {
         for p in c.page.layouts.iter().chain([&c.page.source]) {
             let path = p.to_string_lossy().into_owned();
             roots.entry(path).or_default().push(c);
+        }
+        let mut shown = true;
+        for p in c.page.layouts.iter().chain([&c.page.source]) {
+            let path = p.to_string_lossy().into_owned();
+            if !shown {
+                hidden.insert(path.clone());
+            }
+            shown &= *shows.entry(path).or_insert_with_key(|path| {
+                let code = out.get(path);
+                let code = code.or_else(|| modules.get(path).map(|m| &m.client.code));
+                code.is_some_and(|code| compact::shows_children(code))
+            });
         }
     }
     let imported: BTreeSet<String> = modules
         .keys()
         .flat_map(|m| tiers.import_targets(m))
         .collect();
-    let mut out: BTreeMap<String, String> = modules
-        .iter()
-        .filter_map(|(path, m)| Some((path.clone(), compact::without_heads(&m.client.code)?)))
-        .collect();
     let roots: Vec<(String, String)> = roots
         .into_iter()
-        .filter(|(path, pages)| !imported.contains(path) && pages.iter().all(|c| hydrates_build(c)))
+        .filter(|(path, pages)| {
+            !imported.contains(path)
+                && !hidden.contains(path)
+                && pages.iter().all(|c| hydrates_build(c))
+        })
         .filter_map(|(path, pages)| {
             let code = match out.get(&path) {
                 Some(code) => code,

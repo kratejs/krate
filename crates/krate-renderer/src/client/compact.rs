@@ -420,7 +420,6 @@ pub fn settle(code: &str) -> Option<Settled> {
             .map(|(l, _)| l.clone())
     };
     let h = local("h")?;
-    let untrack = local("untrack");
     // One that suspends or recovers renders again without the server's nodes.
     let mut used = Fits {
         locals: names.clone(),
@@ -452,21 +451,7 @@ pub fn settle(code: &str) -> Option<Settled> {
             return None;
         }
     }
-    let mut out = returned(root.body)?;
-    // `return $untrack(() => { ...; return markup; })`
-    if let Expression::CallExpression(c) = out
-        && let Expression::Identifier(id) = &c.callee
-        && untrack.as_deref() == Some(id.name.as_str())
-        && let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first()
-    {
-        out = arrow_result(f)?;
-    }
-    if let Expression::CallExpression(c) = out
-        && let Expression::Identifier(id) = &c.callee
-        && names.get(id.name.as_str()).is_some_and(|n| n == "root")
-    {
-        out = c.arguments.first()?.as_expression()?;
-    }
+    let out = markup(root.body, &names)?;
     let mut s = Settle {
         h,
         link: local("el").zip(local("Link")),
@@ -503,6 +488,82 @@ pub fn settle(code: &str) -> Option<Settled> {
         code: text,
         shown: s.shown,
     })
+}
+
+/// What a root component returns, without the compiler's wrappers.
+fn markup<'p, 'a>(
+    body: &'p FunctionBody<'a>,
+    names: &FxHashMap<String, String>,
+) -> Option<&'p Expression<'a>> {
+    let calls = |c: &CallExpression<'a>, name: &str| matches!(&c.callee, Expression::Identifier(id) if names.get(id.name.as_str()).is_some_and(|n| n == name));
+    let mut out = returned(body)?;
+    // `return $untrack(() => { ...; return markup; })`
+    if let Expression::CallExpression(c) = out
+        && calls(c, "untrack")
+        && let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first()
+    {
+        out = arrow_result(f)?;
+    }
+    if let Expression::CallExpression(c) = out
+        && calls(c, "root")
+    {
+        out = c.arguments.first()?.as_expression()?;
+    }
+    Some(out)
+}
+
+/// Whether a layout always shows its children, once and in its own markup.
+/// What another component or a condition is given can go and come back,
+/// without the server's render of it.
+pub fn shows_children(code: &str) -> bool {
+    struct Children(u32);
+    impl<'a> Visit<'a> for Children {
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            self.0 += u32::from(m.property.name == "children");
+            walk::walk_static_member_expression(self, m);
+        }
+    }
+    fn placed<'a>(e: &Expression<'a>, names: &FxHashMap<String, String>) -> bool {
+        match e.without_parentheses() {
+            Expression::ArrayExpression(a) => a
+                .elements
+                .iter()
+                .filter_map(ArrayExpressionElement::as_expression)
+                .any(|e| placed(e, names)),
+            Expression::CallExpression(c) => {
+                let Expression::Identifier(id) = &c.callee else {
+                    return false;
+                };
+                match names.get(id.name.as_str()).map(String::as_str) {
+                    Some("h") => c
+                        .arguments
+                        .iter()
+                        .skip(2)
+                        .filter_map(Argument::as_expression)
+                        .any(|e| placed(e, names)),
+                    Some("dyn") => {
+                        matches!(c.arguments.first(), Some(Argument::ArrowFunctionExpression(f))
+                            if arrow_result(f).is_some_and(|e| placed(e, names)))
+                    }
+                    _ => false,
+                }
+            }
+            Expression::StaticMemberExpression(m) => {
+                m.property.name == "children" && matches!(m.object, Expression::Identifier(_))
+            }
+            _ => false,
+        }
+    }
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    let names = runtime_names(&ret.program);
+    let mut all = Children(0);
+    all.visit_program(&ret.program);
+    all.0 == 1
+        && !ret.diagnostics.has_errors()
+        && root_function(&ret.program)
+            .and_then(|r| markup(r.body, &names))
+            .is_some_and(|e| placed(e, &names))
 }
 
 struct Root<'p, 'a> {
@@ -921,6 +982,32 @@ mod tests {
         ] {
             let code = nav(link).map(|s| s.code).unwrap_or_default();
             assert!(!code.contains("$$still"), "{link}: {code}");
+        }
+    }
+
+    #[test]
+    fn a_layout_shows_its_children_or_may_not() {
+        let shows = |jsx: &str| {
+            let src = format!(
+                "import {{ useState }} from 'react';
+                import {{ Box }} from './box';
+                export default function L({{ children }}: any) {{ const [on, set] = useState(true); return {jsx}; }}"
+            );
+            shows_children(&compiled(&src).code)
+        };
+        assert!(shows(
+            "<><header onClick={() => set(!on)}>One</header>{children}</>"
+        ));
+        assert!(shows("<div><main>{children}</main></div>"));
+        for jsx in [
+            "<div onClick={() => set(!on)}>{on && children}</div>",
+            "<div onClick={() => set(!on)}>{on ? children : <p>Off</p>}</div>",
+            "<div onClick={() => set(!on)} key={String(on)}>{children}</div>",
+            "<Box>{children}</Box>",
+            "<div>{children}{on && children}</div>",
+            "<div>One</div>",
+        ] {
+            assert!(!shows(jsx), "{jsx}");
         }
     }
 

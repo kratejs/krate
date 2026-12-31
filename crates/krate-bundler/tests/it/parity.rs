@@ -174,7 +174,7 @@ export default function Page() {
   return (
     <main>
       <Head><title>Home</title></Head>
-      <Link id="about" href="/about">About</Link>
+      <Link id="about" href={n() > 5 ? '/' : '/about'}>About</Link>
       <button id="inc" onClick={() => setN(n() + 1)}>{n()}</button>
     </main>
   );
