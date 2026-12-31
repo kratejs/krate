@@ -125,6 +125,8 @@ impl<'a> Scan<'_> {
                     self.kind_of(name, false, &a.params, |v| {
                         v.visit_arrow_function_body(&a.body)
                     })
+                    // Only a component is memoized, whatever it returns.
+                    .or(Some(RenderKind::Component))
                 };
                 if let Some(k) = kind {
                     self.out.by_start.insert(a.span.start, k);
@@ -138,6 +140,13 @@ impl<'a> Scan<'_> {
                 } else {
                     let n = f.id.as_ref().map(|i| i.name.as_str()).or(name);
                     self.mark_function(f, n, false);
+                    if !f.r#async {
+                        let start = f.span.start;
+                        self.out
+                            .by_start
+                            .entry(start)
+                            .or_insert(RenderKind::Component);
+                    }
                 }
             }
             _ => {}
@@ -253,6 +262,73 @@ impl<'a> Visit<'a> for Scan<'_> {
     fn visit_class(&mut self, c: &Class<'a>) {
         self.mark_class(c);
         walk::walk_class(self, c);
+    }
+}
+
+/// The module's functions that may be components though they have neither
+/// markup nor hooks: `({ n }) => `text ${n}``, or one that returns its
+/// children or nothing. Other code may call them, so they stay as they are.
+pub fn plain_components(program: &Program<'_>, fns: &RenderFns) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, start: u32, params: &FormalParameters<'_>| {
+        if is_component_name(name)
+            && !fns.by_start.contains_key(&start)
+            && params.items.len() <= 1
+            && params.rest.is_none()
+        {
+            out.push(name.to_owned());
+        }
+    };
+    for stmt in &program.body {
+        let vars = match stmt {
+            Statement::VariableDeclaration(d) => d,
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(d) => d,
+                Declaration::FunctionDeclaration(f) => {
+                    plain_function(f, &mut add);
+                    continue;
+                }
+                _ => continue,
+            },
+            Statement::FunctionDeclaration(f) => {
+                plain_function(f, &mut add);
+                continue;
+            }
+            Statement::ExportDefaultDeclaration(d) => {
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(f) = &d.declaration {
+                    plain_function(f, &mut add);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if vars.kind != VariableDeclarationKind::Const || vars.declare {
+            continue;
+        }
+        for d in &vars.declarations {
+            let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) else {
+                continue;
+            };
+            match init.without_parentheses() {
+                Expression::ArrowFunctionExpression(a) if !a.r#async => {
+                    add(id.name.as_str(), a.span.start, &a.params);
+                }
+                Expression::FunctionExpression(f) if !f.r#async && !f.generator => {
+                    add(id.name.as_str(), f.span.start, &f.params);
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn plain_function(f: &Function<'_>, add: &mut impl FnMut(&str, u32, &FormalParameters<'_>)) {
+    if let (Some(id), Some(_)) = (&f.id, &f.body)
+        && !f.r#async
+        && !f.generator
+    {
+        add(id.name.as_str(), f.span.start, &f.params);
     }
 }
 
@@ -496,55 +572,59 @@ pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
         return out;
     }
     krate_frontend::with_allocator(|alloc| {
-    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
-    let ret = oxc_parser::Parser::new(alloc, source, st).parse();
-    if ret.diagnostics.has_errors() {
-        return out;
-    }
-    let program = &ret.program;
-    let getters = reactive_module_getters(program);
-    super::state::exports(program, &mut out);
-    for stmt in &program.body {
-        match stmt {
-            Statement::ExportDeclaration(e) => {
-                if let Declaration::VariableDeclaration(d) = &e.declaration {
-                    for decl in &d.declarations {
-                        for id in decl.id.get_binding_identifiers() {
-                            if getters.iter().any(|(n, _)| *n == id.name.as_str()) {
-                                out.names.insert(id.name.to_string());
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(alloc, source, st).parse();
+        if ret.diagnostics.has_errors() {
+            return out;
+        }
+        let program = &ret.program;
+        let getters = reactive_module_getters(program);
+        super::state::exports(program, &mut out);
+        for stmt in &program.body {
+            match stmt {
+                Statement::ExportDeclaration(e) => {
+                    if let Declaration::VariableDeclaration(d) = &e.declaration {
+                        for decl in &d.declarations {
+                            for id in decl.id.get_binding_identifiers() {
+                                if getters.iter().any(|(n, _)| *n == id.name.as_str()) {
+                                    out.names.insert(id.name.to_string());
+                                }
                             }
                         }
                     }
                 }
-            }
-            Statement::ExportNamedDeclaration(e) => {
-                for s in &e.specifiers {
-                    let local = s.local.name();
-                    if getters.iter().any(|(n, _)| *n == local.as_str()) {
-                        out.names.insert(s.exported.name().to_string());
-                    } else if let Some((spec, imported)) = imported_as(program, local.as_str()) {
-                        out.reexports
-                            .push((spec, Some(vec![(imported, s.exported.name().to_string())])));
+                Statement::ExportNamedDeclaration(e) => {
+                    for s in &e.specifiers {
+                        let local = s.local.name();
+                        if getters.iter().any(|(n, _)| *n == local.as_str()) {
+                            out.names.insert(s.exported.name().to_string());
+                        } else if let Some((spec, imported)) = imported_as(program, local.as_str())
+                        {
+                            out.reexports.push((
+                                spec,
+                                Some(vec![(imported, s.exported.name().to_string())]),
+                            ));
+                        }
                     }
                 }
+                Statement::ExportFromDeclaration(e) => {
+                    let list = e
+                        .specifiers
+                        .iter()
+                        .map(|s| (s.local.name().to_string(), s.exported.name().to_string()))
+                        .collect();
+                    out.reexports
+                        .push((e.source.value.as_str().unwrap_or("").to_owned(), Some(list)));
+                }
+                Statement::ExportAllDeclaration(e) if e.exported.is_none() => {
+                    out.reexports
+                        .push((e.source.value.as_str().unwrap_or("").to_owned(), None));
+                }
+                _ => {}
             }
-            Statement::ExportFromDeclaration(e) => {
-                let list = e
-                    .specifiers
-                    .iter()
-                    .map(|s| (s.local.name().to_string(), s.exported.name().to_string()))
-                    .collect();
-                out.reexports
-                    .push((e.source.value.as_str().unwrap_or("").to_owned(), Some(list)));
-            }
-            Statement::ExportAllDeclaration(e) if e.exported.is_none() => {
-                out.reexports
-                    .push((e.source.value.as_str().unwrap_or("").to_owned(), None));
-            }
-            _ => {}
         }
-    }
-    out
+        out
     })
 }
 

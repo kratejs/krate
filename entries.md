@@ -43,9 +43,12 @@ been taken, and a classic one before. A quiet machine has to confirm the
 absolute numbers. The benchmark's functional checks passed for all six
 apps with three seeds.
 
-A component whose body has no JSX, such as one that returns a template
-string, is not compiled as a component and does not follow its props. The
-beta does the same.
+A component whose body has no JSX and no hooks, such as one that returns a
+template string, was not compiled as a component and did not follow its
+props. Such functions stay as they are, since other code may call them, and
+run in a region where they are placed as a component
+(`review/plain_components`). An anonymous default export and a function
+declared inside another one are still not recognised.
 
 ## Optional lazy imports and disk cache reuse, 30 December 2026
 

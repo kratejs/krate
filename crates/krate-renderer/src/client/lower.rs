@@ -451,9 +451,7 @@ impl<'a, 's> Lower<'a, 's> {
     /// are where the markup is made. Elsewhere the caller follows what the
     /// function reads.
     pub(super) fn captured_locals(&self, e: &Expression<'a>) -> Vec<&'a str> {
-        if !self.in_render()
-            || self.liveness(|d| d.visit_expression(e)) != Liveness::Unknown
-        {
+        if !self.in_render() || self.liveness(|d| d.visit_expression(e)) != Liveness::Unknown {
             return Vec::new();
         }
         self.reassigned_locals(e)
@@ -1661,7 +1659,11 @@ impl Dynamic<'_, '_, '_> {
             self.shown = true;
         } else if !outer {
             let none = FxHashSet::default();
-            let given = if self.variables { &none } else { &self.lw.variables };
+            let given = if self.variables {
+                &none
+            } else {
+                &self.lw.variables
+            };
             self.shown = (self.lw.inert).shows(self.lw.scoping, self.lw.fns, piece, given);
             if !self.shown {
                 self.find(live);
@@ -1690,7 +1692,11 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
     }
     fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
         let name = m.property.name.as_str();
-        let live = if self.lw.live.is_live_read(self.lw.scoping, &m.object, Some(name)) {
+        let live = if self
+            .lw
+            .live
+            .is_live_read(self.lw.scoping, &m.object, Some(name))
+        {
             Liveness::State
         } else {
             Liveness::Unknown
@@ -1739,7 +1745,11 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
                 self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
                     || self.lw.reactive.contains(&sym)
             });
-        let live = if own { Liveness::State } else { Liveness::Unknown };
+        let live = if own {
+            Liveness::State
+        } else {
+            Liveness::Unknown
+        };
         let makes = self.lw.creates(&c.callee).is_some() || self.lw.makes_state(&c.callee);
         self.part(Piece::Call(c), live, makes, |d| {
             d.visit_expression(&c.callee);
@@ -1800,9 +1810,11 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
                 }
             }
         }
+        let plain = super::scan::plain_components(program, self.fns);
         walk_mut::walk_program(self, program);
-        for name in names {
-            let f = self.cl("named");
+        let named = names.into_iter().map(|n| ("named", n));
+        for (helper, name) in named.chain(plain.into_iter().map(|n| ("plain", n))) {
+            let f = self.cl(helper);
             let call = self.g.call(f, vec![self.g.id(&name), self.g.str(&name)]);
             program.body.push(self.g.expr_stmt(call));
         }

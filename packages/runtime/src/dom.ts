@@ -149,21 +149,21 @@ export function disposeNode(node: Node): void {
     for (let i = 0; i < arr.length; i++) arr[i]();
     arr.length = 0;
   }
-  let child: Node | null = node.firstChild;
+  let child = node.firstChild as Node | null;
   if (!child) return;
   // islands.js overrides childNodes to [] on <krate-children> so nested
   // islands survive hide/show. Without that the siblings are followed: each
   // childNodes is a new object.
-  if (!Object.prototype.hasOwnProperty.call(node, 'childNodes')) {
-    // A disposer can take the next one out: then look at all that are left.
-    for (let next: Node | null; child && child.parentNode === node; child = next) {
-      next = child.nextSibling;
-      disposeNode(child);
-    }
-    if (!child) return;
+  if (Object.prototype.hasOwnProperty.call(node, 'childNodes')) {
+    node.childNodes.forEach(disposeNode);
+    return;
   }
-  const kids = node.childNodes;
-  for (let i = 0; i < kids.length; i++) disposeNode(kids[i]);
+  while (child) {
+    const next: Node | null = child.nextSibling;
+    disposeNode(child);
+    // A disposer can take out the next one, or this one.
+    child = child.parentNode === node ? child.nextSibling : next;
+  }
 }
 
 // Exit animations

@@ -17,7 +17,7 @@ function Twice({ children }) {
   return <p id="twice">{children}-{children}</p>;
 }
 function Text({ n }) {
-  return <>{`text ${n}`}</>;
+  return `text ${n}`;
 }
 export default function Page() {
   const [n, set] = useState(0);

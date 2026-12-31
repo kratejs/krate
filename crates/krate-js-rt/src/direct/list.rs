@@ -135,7 +135,7 @@ fn object_key<'g>(c: Core<'g>, k: V<'g>) -> R<'g> {
     });
     if !c.on(Var::WarnedObjectKey) {
         c.s(Var::WarnedObjectKey, V::Bool(true));
-        c.complain(cx.str("A list key is a DOM node or object. Use a string or number as the key; Krate keys the row by object identity instead."));
+        c.complain(cx.str("A list key is a DOM node or object, and the row is keyed by its identity. Use a string or number as the key."));
     }
     Ok(cx.str(&format!("@o{}", cx.to_string(id)?)))
 }

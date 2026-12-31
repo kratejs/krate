@@ -93,7 +93,7 @@ function objectKey(k: object): string {
   if (!warnedObjectKey) {
     warnedObjectKey = true;
     console.error(
-      'A list key is a DOM node or object. Use a string or number as the key; Krate keys the row by object identity instead.',
+      'A list key is a DOM node or object, and the row is keyed by its identity. Use a string or number as the key.',
     );
   }
   return '@o' + id;
