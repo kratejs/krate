@@ -1,11 +1,51 @@
 # Krate JS reliability and performance register
 
-Updated 29 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 31 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01â€“K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
+
+The six small apps of `kratejs/index-benchmarks` (`a7f043a`), built with
+0.6.0, 0.7.0-beta.1 and this branch, gave the published 0.6.0 and beta
+transfer sizes (53.65 and 46.14 KiB). On a shared Linux machine under load
+the beta also showed the published regressions. They had two causes.
+
+- Interactions: a keyed row had two comments around it and each dynamic
+  text two more. The inventory grid replaces 100 rows of three texts, and
+  `disposeNode` alone took 6.4 ms of its clicks. Rows of one element and
+  regions of a text have no markers now.
+- First requests of a Node process: `resolveTree` made a promise for each
+  node, the request and its headers were built twice, finished HTML went
+  through a stream and the same head was parsed for each request.
+
+Medians, 8 alternating visits per app (weighted as published) and 25
+alternating fresh servers with 10 requests at once:
+
+| | 0.6.0 | beta 1 | branch |
+| --- | ---: | ---: | ---: |
+| Interaction p95, ms | 18.6 | 19.8 | 17.8 |
+| Click handler, mean ms | 3.04 | 3.71 | 2.92 |
+| Server response p95, ms | 31.3 | 37.9 | 31.9 |
+| Transfer, KiB | 53.65 | 46.14 | 45.98 |
+| Deployment, KiB | 131.3 | 116.0 | 105.4 |
+| Peak memory, MiB | 456.6 | 458.9 | 458.3 |
+| Repeat load, ms | 37.4 | 48.7 | 45.0 |
+
+Cold load, CPU and median memory differed by less than the runs did.
+Remaining: memory is nearly all the browser's own. Repeat loads were
+slower than 0.6.0 here, by about a display frame, while the published Mac
+run had them level. Probably a module script runs after the first frame has
+been taken, and a classic one before. A quiet machine has to confirm the
+absolute numbers. The benchmark's functional checks passed for all six
+apps with three seeds.
+
+A component whose body has no JSX, such as one that returns a template
+string, is not compiled as a component and does not follow its props. The
+beta does the same.
 
 ## Optional lazy imports and disk cache reuse, 30 December 2026
 
