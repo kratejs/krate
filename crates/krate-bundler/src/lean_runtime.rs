@@ -137,6 +137,15 @@ fn static_object(e: &oxc_ast::ast::Expression<'_>) -> bool {
     }
 }
 
+/// The options compiled code gives the signal of a `useState`, by the name
+/// it imports them under: a constant of the runtime, without persistence.
+fn is_hook_state(e: &oxc_ast::ast::Expression<'_>) -> bool {
+    matches!(
+        e.without_parentheses(),
+        oxc_ast::ast::Expression::Identifier(id) if id.name == "$krateHookState"
+    )
+}
+
 fn callee_name<'a>(e: &'a oxc_ast::ast::Expression<'a>) -> Option<&'a str> {
     use oxc_ast::ast::Expression;
     match e.without_parentheses() {
@@ -229,7 +238,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
             }
             if base == "createSignal"
                 && c.arguments.len() >= 2
-                && arg(1).is_none_or(|o| !static_object(o))
+                && arg(1).is_none_or(|o| !static_object(o) && !is_hook_state(o))
             {
                 self.dynamic.insert(Feature::Persist);
             }
@@ -555,6 +564,12 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
             BTreeSet::from([Feature::Persist])
         );
         assert!(used_by("createSignal(0, { equals: false })").is_empty());
+        // The state of a hook, but not a variable that is only called that.
+        assert!(used_by("$createSignal(0, $krateHookState)").is_empty());
+        assert_eq!(
+            used_by("createSignal(0, krateHookState)"),
+            BTreeSet::from([Feature::Persist])
+        );
         assert_eq!(
             used_by_helper("spreadRef"),
             vec![Feature::Refs, Feature::Controls]
