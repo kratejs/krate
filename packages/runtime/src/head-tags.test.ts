@@ -46,6 +46,23 @@ describe("media-qualified meta tags", () => {
   });
 });
 
+describe("merging again", () => {
+  it("gives each head, title and fragment its own result, and the rest of the document as it is", () => {
+    const doc = (body: string) => `<html><head><title>Base</title></head><body>${body}</body></html>`;
+    const link = '<link rel="stylesheet" href="/a.css">';
+    for (const body of ["one", "two"]) {
+      expect(mergeHead(doc(body), "", link)).toBe(`<html><head><title>Base</title>${link}</head><body>${body}</body></html>`);
+      expect(mergeHead(doc(body), "T", link)).toBe(`<html><head><title>T</title>${link}</head><body>${body}</body></html>`);
+      expect(mergeHead(doc(body), "T", "")).toBe(`<html><head><title>T</title></head><body>${body}</body></html>`);
+    }
+  });
+
+  it("finds the end of a head with letters whose lower case is longer", () => {
+    const doc = "<html><head><title>\u0130\u0130\u0130</title></HEAD><body>x</body></html>";
+    expect(mergeHead(doc, "", '<meta name="a" content="b">')).toBe(doc.replace("</HEAD>", '<meta name="a" content="b"></HEAD>'));
+  });
+});
+
 describe("font preloads", () => {
   it("keeps the page's own link to a font the build preloads", () => {
     const font = (name: string, type = ' type="font/woff2"') => `<link rel="preload" as="font"${type} href="/${name}.woff2" crossorigin>`;

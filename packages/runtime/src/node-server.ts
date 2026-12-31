@@ -18,6 +18,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { KrateHandler, StaticLayer } from "./server-handler.js";
 import { hasFlashCookie } from "./handler-html.js";
+import { plainBody } from "./plain-body.js";
 import { extName, isHiddenPath, isInternalOutputPath } from "./handler-routing.js";
 
 export interface NodeServerOptions {
@@ -317,6 +318,11 @@ export async function writeResponse(req: http.IncomingMessage, res: http.ServerR
 
   if (req.method === "HEAD" || !response.body) {
     res.end();
+    return;
+  }
+  const text = plainBody(response);
+  if (text !== undefined) {
+    (comp || res).end(text);
     return;
   }
   const out: { write(chunk: Uint8Array): boolean; end(): void; once(ev: string, cb: () => void): unknown } = comp || res;

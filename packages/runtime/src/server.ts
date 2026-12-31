@@ -190,6 +190,7 @@ const VOID_ELEMENTS = new Set([
 ]);
 
 function escapeHTML(str: string): string {
+  if (!/[&<>"']/.test(str)) return str;
   return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -453,15 +454,21 @@ function describeBoundaryError(error: unknown) {
 
 function renderNode(node: JSXNode): string {
   if (node == null || node === false) return "";
-  if (isThenable(node)) throw asyncInSyncRender("A child value");
   if (typeof node === "string") return escapeHTML(node);
+  if (isThenable(node)) throw asyncInSyncRender("A child value");
   if (typeof node === "number") return String(node);
   if (typeof node === "boolean") return "";
-  if (Array.isArray(node)) return node.map(renderNode).join("");
+  if (Array.isArray(node)) return renderNodes(node);
   if (typeof node === "object" && "__raw" in node) return (node as RawHTML).__raw;
   if (isReactElement(node)) return renderElement(normalizeNode(node) as JSXElement);
   if (typeof node === "object" && "type" in node) return renderElement(node as JSXElement);
   return "";
+}
+
+function renderNodes(nodes: JSXNode[]): string {
+  let html = "";
+  for (let i = 0; i < nodes.length; i++) html += renderNode(nodes[i]);
+  return html;
 }
 
 function isServerAction(v: any): v is { actionUrl: string } {
@@ -518,14 +525,27 @@ function actionEndpoint(action: any, name: string): string {
 const ATTR_START = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD';
 const VALID_ATTRIBUTE = new RegExp('^[' + ATTR_START + '][' + ATTR_START + '.0-9\u00B7\u0300-\u036F\u203F-\u2040-]*$');
 
+// The attribute each prop sets, "" for none. A spread can bring any name, so
+// the number that is remembered has a limit.
+const attributeNames = new Map<string, string>();
+
 function attributeName(key: string): string {
+  let name = attributeNames.get(key);
+  if (name === undefined) {
+    name = attributeNameOf(key);
+    if (attributeNames.size < 1000) attributeNames.set(key, name);
+  }
+  return name;
+}
+
+function attributeNameOf(key: string): string {
+  if (/^on[a-z]/i.test(key) || key.startsWith("__")) return "";
+  if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
   if (!VALID_ATTRIBUTE.test(key)) return "";
   return Object.prototype.hasOwnProperty.call(ATTR_ALIASES, key) ? ATTR_ALIASES[key] : key;
 }
 
 function setAttr(key: string, val: any): string {
-  if (/^on[a-z]/i.test(key) || key.startsWith("__")) return "";
-  if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
   const name = attributeName(key);
   if (!name) return "";
   if (val == null || val === false) return "";
@@ -561,8 +581,8 @@ export function renderToString(node: JSXNode): string {
  * any HTML is produced, so there is no fallback to show.
  */
 export async function renderToStringAsync(node: unknown): Promise<string> {
-  const resolved = await resolveTree(node);
-  return renderNode(resolved);
+  const resolved = resolveNode(node);
+  return renderNode(resolved instanceof Promise ? await resolved : resolved);
 }
 
 /** Where renderToStreamAsync hands the boundaries it defers. */
@@ -637,30 +657,66 @@ function isJSXValue(v: unknown): boolean {
   return isElement(v) || isThenable(v) || (Array.isArray(v) && v.some(isJSXValue));
 }
 
-// resolveTree expands function components top-down into a tree of host
+// resolveNode expands function components top-down into a tree of host
 // elements, raw HTML and primitives, awaiting async components. Built-ins that
 // render their children eagerly (marked __krateEagerChildren, e.g. Link) get
 // their children and JSX-valued props resolved first, so an async component
-// passed as a child still renders.
-async function resolveTree(node: unknown, vals?: ContextValues): Promise<JSXNode> {
-  if (isThenable(node)) return resolveTree(await node, vals);
-  if (node == null || typeof node !== "object") return node as JSXNode;
-  if (Array.isArray(node)) return Promise.all(node.map((n) => resolveTree(n, vals)));
+// passed as a child still renders. What needs no awaiting is resolved at once:
+// the result is a Promise only when something below the node is pending.
+function resolveNode(node: unknown, vals?: ContextValues): JSXNode | Promise<JSXNode> {
+  if (node == null || typeof node !== "object") {
+    return isThenable(node) ? Promise.resolve(node).then((n) => resolveNode(n, vals)) : (node as JSXNode);
+  }
+  if (Array.isArray(node)) return resolveAll(node, vals);
+  if (isThenable(node)) return Promise.resolve(node).then((n) => resolveNode(n, vals));
   if ("__raw" in (node as any)) return node as RawHTML;
   if (isReactElement(node)) node = normalizeNode(node);
   if (!isElement(node)) return node as JSXNode;
-  const { type, props, children } = node;
-  if (typeof type === "string") {
-    return { type, props, children: (await Promise.all(children.map((n) => resolveTree(n, vals)))) as JSXNode[] };
+  const el = node;
+  if (typeof el.type === "string") {
+    const children = resolveAll(el.children, vals);
+    if (children instanceof Promise) return children.then((c) => ({ type: el.type, props: el.props, children: c }) as JSXElement);
+    return children === el.children ? el : ({ type: el.type, props: el.props, children } as JSXElement);
   }
-  const step = await expandComponent(node, vals);
-  return resolveTree(step.out, step.vals);
+  const step = expandComponent(el, vals);
+  return step instanceof Promise ? step.then((s) => resolveNode(s.out, s.vals)) : resolveNode(step.out, step.vals);
+}
+
+/** resolveNode for a caller that chains on the result. */
+async function resolveTree(node: unknown, vals?: ContextValues): Promise<JSXNode> {
+  return resolveNode(node, vals);
+}
+
+// Resolves siblings in document order, the async ones in parallel. The same
+// array comes back when no entry changed.
+function resolveAll(nodes: readonly unknown[], vals?: ContextValues): JSXNode[] | Promise<JSXNode[]> {
+  let out: Array<JSXNode | Promise<JSXNode>> | null = null;
+  let pending = false;
+  for (let i = 0; i < nodes.length; i++) {
+    let v: JSXNode | Promise<JSXNode>;
+    try {
+      v = resolveNode(nodes[i], vals);
+    } catch (e) {
+      // Siblings still run, and one that rejects later stays handled.
+      v = Promise.reject(e);
+    }
+    if (v instanceof Promise) pending = true;
+    if (!out && v !== nodes[i]) out = nodes.slice(0, i) as JSXNode[];
+    if (out) out.push(v);
+  }
+  if (!out) return nodes as JSXNode[];
+  return pending ? Promise.all(out) : (out as JSXNode[]);
+}
+
+interface Expanded {
+  out: unknown;
+  vals?: ContextValues;
 }
 
 // expandComponent runs one component element (function, class, React exotic
 // type, foreign Provider or Consumer) and returns what it rendered, with the
-// context values in scope for that output.
-async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<{ out: unknown; vals?: ContextValues }> {
+// context values in scope for that output. A Promise when it has to wait.
+function expandComponent(node: JSXElement, vals?: ContextValues): Expanded | Promise<Expanded> {
   const { type, props, children } = node;
   let fn: any = type;
   while (typeof fn !== "function") {
@@ -668,56 +724,63 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
       fn = exoticType(fn);
     } catch (e) {
       if (!isThenable(e)) throw e;
-      await e;
+      return Promise.resolve(e).then(() => expandComponent(node, vals));
     }
   }
   if (fn.__krateSuspense) {
-    if (vals?.has(STREAM_KEY)) return { out: await streamBoundary(props, children, vals), vals };
+    if (vals?.has(STREAM_KEY)) return streamBoundary(props, children, vals).then((out) => ({ out, vals }));
     return { out: children, vals };
   }
   const provided = krateContextOf(fn);
   if (provided) return { out: children, vals: new Map(vals).set(provided as unknown as ForeignContext, props.value) };
   if (fn === Slot) fn = ServerSlot;
-  let callProps = componentProps(node);
   if (fn.__krateEagerChildren) {
-    const entries = await Promise.all(
-      Object.entries(props).map(async ([k, v]) => [k, isJSXValue(v) ? await resolveTree(v, vals) : v] as const),
-    );
-    callProps = componentProps({ ...node, props: Object.fromEntries(entries) }, await resolveTree(children, vals));
+    return eagerProps(node, vals).then((callProps) => runComponent(fn, node, callProps, vals));
   }
+  return runComponent(fn, node, componentProps(node), vals);
+}
+
+async function eagerProps(node: JSXElement, vals?: ContextValues): Promise<Record<string, any>> {
+  const entries = await Promise.all(
+    Object.entries(node.props).map(async ([k, v]) => [k, isJSXValue(v) ? await resolveTree(v, vals) : v] as const),
+  );
+  return componentProps({ ...node, props: Object.fromEntries(entries) }, await resolveTree(node.children, vals));
+}
+
+function runComponent(fn: any, node: JSXElement, callProps: Record<string, any>, vals?: ContextValues): Expanded | Promise<Expanded> {
   if (isClassComponent(fn)) {
     const instance = new fn(callProps);
+    const failed = (error: unknown): Expanded => ({ out: classFallback(fn, instance, error), vals });
     try {
-      return { out: await resolveTree(instance.render(), vals), vals };
+      const out = resolveNode(instance.render(), vals);
+      return out instanceof Promise ? out.then((v) => ({ out: v, vals }), failed) : { out, vals };
     } catch (error) {
-      return { out: classFallback(fn, instance, error), vals };
+      return failed(error);
     }
   }
   if (fn.__krateForeignConsumer) {
     const ctx = fn.__krateForeignConsumer as ForeignContext;
     return { out: consumerChild(callProps)(vals?.has(ctx) ? vals.get(ctx) : ctx._currentValue), vals };
   }
+  const done = (out: unknown): Expanded =>
+    fn.__krateForeignProvider
+      ? { out, vals: new Map(vals).set(fn.__krateForeignProvider as ForeignContext, node.props.value) }
+      : { out, vals };
   // A client boundary also gets the context values in scope (slotValues).
   // A component that suspends (throws a promise, as use() does) renders
   // again once the promise settles.
   let out: unknown;
-  for (;;) {
-    try {
-      const boundary = vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined;
-      out = withKrateValues(vals, () =>
-        watchResources(boundary, () => (fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps))),
-      );
-      break;
-    } catch (e) {
-      if (!isThenable(e)) throw e;
-      await Promise.resolve(e).then(undefined, () => {});
-    }
+  try {
+    const boundary = vals?.get(BOUNDARY_KEY) as { loading: boolean } | undefined;
+    out = withKrateValues(vals, () =>
+      watchResources(boundary, () => (fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps))),
+    );
+  } catch (e) {
+    if (!isThenable(e)) throw e;
+    const again = () => runComponent(fn, node, callProps, vals);
+    return Promise.resolve(e).then(again, again);
   }
-  if (isThenable(out)) out = await out;
-  if (fn.__krateForeignProvider) {
-    return { out, vals: new Map(vals).set(fn.__krateForeignProvider as ForeignContext, props.value) };
-  }
-  return { out, vals };
+  return isThenable(out) ? Promise.resolve(out).then(done) : done(out);
 }
 
 // rawTextContent renders the children of <script>/<style>: their text is raw
@@ -801,9 +864,8 @@ function renderPlainElement(el: JSXElement): string {
     tag === "form" && isServerAction(props.action) && props.method == null
       ? { ...props, method: "post" }
       : props;
-  const attrs = Object.entries(renderProps)
-    .map(([k, v]) => setAttr(k, v))
-    .join("");
+  let attrs = "";
+  for (const k of Object.keys(renderProps)) attrs += setAttr(k, (renderProps as Record<string, unknown>)[k]);
 
   if (VOID_ELEMENTS.has(tag)) {
     return `<${tag}${attrs}>`;
@@ -818,7 +880,7 @@ function renderPlainElement(el: JSXElement): string {
       ? dangerous.__html
       : tag === "script" || tag === "style"
       ? rawTextContent(tag, children)
-      : children.map(renderNode).join("");
+      : renderNodes(children);
   } finally {
     if (nonHead) nonHeadDepth--;
   }
