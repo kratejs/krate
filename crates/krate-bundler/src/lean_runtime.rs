@@ -50,19 +50,52 @@ pub const ALL: [Feature; 6] = [
 
 /// Names of the events that get a listener on their element.
 const ELEMENT_EVENTS: &[&str] = &[
-    "scroll", "scrollend", "load", "error", "abort", "cancel", "close", "invalid", "toggle",
-    "beforetoggle", "mouseenter", "mouseleave", "pointerenter", "pointerleave", "canplay",
-    "canplaythrough", "durationchange", "emptied", "encrypted", "ended", "loadeddata",
-    "loadedmetadata", "loadstart", "pause", "play", "playing", "progress", "ratechange", "resize",
-    "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
+    "scroll",
+    "scrollend",
+    "load",
+    "error",
+    "abort",
+    "cancel",
+    "close",
+    "invalid",
+    "toggle",
+    "beforetoggle",
+    "mouseenter",
+    "mouseleave",
+    "pointerenter",
+    "pointerleave",
+    "canplay",
+    "canplaythrough",
+    "durationchange",
+    "emptied",
+    "encrypted",
+    "ended",
+    "loadeddata",
+    "loadedmetadata",
+    "loadstart",
+    "pause",
+    "play",
+    "playing",
+    "progress",
+    "ratechange",
+    "resize",
+    "seeked",
+    "seeking",
+    "stalled",
+    "suspend",
+    "timeupdate",
+    "volumechange",
+    "waiting",
 ];
 
 fn is_element_event(prop: &str) -> bool {
-    prop.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on")) && {
-        let name = prop[2..].to_ascii_lowercase();
-        let name = name.strip_suffix("capture").unwrap_or(&name);
-        ELEMENT_EVENTS.contains(&name)
-    }
+    prop.get(..2)
+        .is_some_and(|on| on.eq_ignore_ascii_case("on"))
+        && {
+            let name = prop[2..].to_ascii_lowercase();
+            let name = name.strip_suffix("capture").unwrap_or(&name);
+            ELEMENT_EVENTS.contains(&name)
+        }
 }
 
 impl Feature {
@@ -108,8 +141,7 @@ impl Feature {
     fn used_by_names(self, n: &Names) -> bool {
         let ident = |f: &dyn Fn(&str) -> bool| n.idents.iter().any(|s| f(s));
         let key = |f: &dyn Fn(&str) -> bool| n.keys.iter().any(|s| f(s));
-        let named =
-            |f: &dyn Fn(&str) -> bool| ident(f) || key(f) || n.members.iter().any(|s| f(s));
+        let named = |f: &dyn Fn(&str) -> bool| ident(f) || key(f) || n.members.iter().any(|s| f(s));
         match self {
             Feature::Persist => {
                 named(&|s| s.contains("persist") || s.contains("Persist"))
@@ -457,7 +489,11 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
             // An older runtime keeps them.
             Some(original.replacen(&on, "", 1).replace(
                 flag,
-                if original.contains(&on) { "false" } else { flag },
+                if original.contains(&on) {
+                    "false"
+                } else {
+                    flag
+                },
             ))
         }
         Feature::ResourceOptions => {
@@ -649,7 +685,9 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
             BTreeSet::from([Feature::Persist])
         );
         assert_eq!(
-            used_by_helper("spreadRef").into_iter().collect::<BTreeSet<_>>(),
+            used_by_helper("spreadRef")
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
             both
         );
     }

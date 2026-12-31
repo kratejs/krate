@@ -33,7 +33,9 @@ pub const COMPACT_MODULES: &[&str] = &["events.js", "refs.js"];
 /// Whether code may set a style that is not a text.
 pub fn styles(code: &str) -> bool {
     code.match_indices("style").any(|(i, w)| {
-        let word = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'));
+        let word = |b: Option<&u8>| {
+            b.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+        };
         let (before, after) = (&code.as_bytes()[..i], &code[i + w.len()..]);
         // `style: "..."`, and the element.
         !(word(before.last())
@@ -109,9 +111,7 @@ pub fn lacks(module: &ClientModule) -> Vec<&str> {
 
 /// Whether the compact runtime has all that `module` uses.
 pub fn fits(module: &ClientModule) -> bool {
-    lacks(module).is_empty()
-        && module.globals.is_disjoint(exports())
-        && fits_code(&module.code)
+    lacks(module).is_empty() && module.globals.is_disjoint(exports()) && fits_code(&module.code)
 }
 
 /// [`fits`] for code whose imports were not collected (a page's entry).
@@ -127,8 +127,12 @@ pub fn fits_code(code: &str) -> bool {
         calls: FxHashMap::default(),
         mentions: FxHashMap::default(),
     };
-    v.fits = v.locals.values().all(|n| exports().contains(n));
     v.visit_program(&ret.program);
+    // An import nothing uses is not bundled.
+    v.fits &= v
+        .locals
+        .iter()
+        .all(|(local, n)| !v.mentions.contains_key(local) || exports().contains(n));
     // Calls are read; any other use of these is not.
     let read = |local: &String| v.calls.get(local) == v.mentions.get(local);
     v.fits
@@ -147,7 +151,10 @@ fn runtime_names(program: &Program<'_>) -> FxHashMap<String, String> {
         };
         let source = d.source.value.as_str().unwrap_or_default();
         // What other API modules give is not here ("react" as a value).
-        let ours = matches!(source, RUNTIME_SPECIFIER | CLIENT_SPECIFIER | "@krate/runtime");
+        let ours = matches!(
+            source,
+            RUNTIME_SPECIFIER | CLIENT_SPECIFIER | "@krate/runtime"
+        );
         if !ours && !is_runtime_api_source(source) {
             continue;
         }
@@ -173,7 +180,11 @@ struct Fits {
 
 /// Props whose elements need more of the runtime: links go through the base
 /// path and the router's marks.
-const RICH_PROPS: &[&str] = &["data-krate-link", "data-krate-external", "data-krate-no-base"];
+const RICH_PROPS: &[&str] = &[
+    "data-krate-link",
+    "data-krate-external",
+    "data-krate-no-base",
+];
 
 fn plain_props(e: Option<&Expression<'_>>) -> bool {
     match e.map(Expression::without_parentheses) {
@@ -228,15 +239,120 @@ impl<'a> Visit<'a> for Fits {
     }
 }
 
+/// Client code without its `<Head>` elements: the build put what is in them
+/// in the document, and in the browser they render nothing. None when it
+/// has none.
+pub fn without_heads(code: &str) -> Option<String> {
+    struct Heads {
+        el: String,
+        head: String,
+        found: Vec<Span>,
+    }
+    impl<'a> Visit<'a> for Heads {
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            let named = |e: Option<&Expression<'a>>, name: &str| matches!(e, Some(Expression::Identifier(id)) if id.name == name);
+            if named(Some(&c.callee), &self.el)
+                && named(
+                    c.arguments.first().and_then(Argument::as_expression),
+                    &self.head,
+                )
+            {
+                self.found.push(c.span);
+                return;
+            }
+            walk::walk_call_expression(self, c);
+        }
+    }
+    if !code.contains("Head") {
+        return None;
+    }
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    if ret.diagnostics.has_errors() {
+        return None;
+    }
+    let names = runtime_names(&ret.program);
+    let local = |name: &str| {
+        names
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(l, _)| l.clone())
+    };
+    let mut v = Heads {
+        el: local("el")?,
+        head: local("Head")?,
+        found: Vec::new(),
+    };
+    v.visit_program(&ret.program);
+    let mut out = code.to_owned();
+    for span in v.found.iter().rev() {
+        out.replace_range(span.start as usize..span.end as usize, "null");
+    }
+    (!v.found.is_empty()).then_some(out)
+}
+
 /// Elements a root component can leave to the server's render. The others
 /// have state of their own, are moved by the browser or the runtime (head
 /// tags), or are repaired by the parser where they are.
 const PLAIN_TAGS: &[&str] = &[
-    "abbr", "address", "article", "aside", "b", "bdi", "bdo", "blockquote", "br", "cite", "code",
-    "data", "dd", "del", "dfn", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "h1",
-    "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "i", "img", "ins", "kbd", "li", "main",
-    "mark", "nav", "ol", "p", "pre", "q", "s", "samp", "section", "small", "span", "strong",
-    "style", "sub", "sup", "time", "u", "ul", "var", "wbr", "a",
+    "abbr",
+    "address",
+    "article",
+    "aside",
+    "b",
+    "bdi",
+    "bdo",
+    "blockquote",
+    "br",
+    "cite",
+    "code",
+    "data",
+    "dd",
+    "del",
+    "dfn",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "figcaption",
+    "figure",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hgroup",
+    "hr",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "li",
+    "main",
+    "mark",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "samp",
+    "section",
+    "small",
+    "span",
+    "strong",
+    "style",
+    "sub",
+    "sup",
+    "time",
+    "u",
+    "ul",
+    "var",
+    "wbr",
+    "a",
 ];
 
 /// Content the parser closes an open element for: only phrasing may be in
@@ -249,8 +365,22 @@ const PHRASING: &[&str] = &[
 
 /// Elements a skipped one may be directly in.
 const PARENTS: &[&str] = &[
-    "article", "aside", "blockquote", "dd", "div", "dl", "figcaption", "figure", "footer", "header",
-    "li", "main", "nav", "ol", "section", "ul",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "figcaption",
+    "figure",
+    "footer",
+    "header",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "section",
+    "ul",
 ];
 
 /// See [`settle`].
@@ -264,6 +394,9 @@ pub struct Settled {
 
 struct Settle<'s> {
     h: String,
+    /// The local names of `el` and `Link`, for links.
+    link: Option<(String, String)>,
+    once: Option<String>,
     client: Option<String>,
     source: &'s str,
     edits: Vec<(Span, String)>,
@@ -280,13 +413,25 @@ pub fn settle(code: &str) -> Option<Settled> {
         return None;
     }
     let names = runtime_names(&ret.program);
-    let local = |name: &str| names.iter().find(|(_, n)| *n == name).map(|(l, _)| l.clone());
+    let local = |name: &str| {
+        names
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(l, _)| l.clone())
+    };
     let h = local("h")?;
     let untrack = local("untrack");
     // One that suspends or recovers renders again without the server's nodes.
-    if names.values().any(|n| {
+    let mut used = Fits {
+        locals: names.clone(),
+        fits: true,
+        calls: FxHashMap::default(),
+        mentions: FxHashMap::default(),
+    };
+    used.visit_program(&ret.program);
+    if used.mentions.keys().any(|l| {
         matches!(
-            n.as_str(),
+            names[l].as_str(),
             "use" | "lazy" | "suspense" | "classInstance" | "hoist" | "portal" | "createResource"
         )
     }) {
@@ -296,7 +441,12 @@ pub fn settle(code: &str) -> Option<Settled> {
     // The markup of a component that is used again in its module can render
     // without the server's.
     if let Some(name) = &root.name {
-        let mut uses = Uses { name, count: 0, named: 0, set: &names };
+        let mut uses = Uses {
+            name,
+            count: 0,
+            named: 0,
+            set: &names,
+        };
         uses.visit_program(&ret.program);
         if uses.count != uses.named {
             return None;
@@ -319,12 +469,20 @@ pub fn settle(code: &str) -> Option<Settled> {
     }
     let mut s = Settle {
         h,
+        link: local("el").zip(local("Link")),
+        once: local("once"),
         client: local("still"),
         source: code,
         edits: Vec::new(),
         shown: BTreeSet::new(),
     };
-    s.element(out);
+    match out {
+        // A fragment.
+        Expression::ArrayExpression(a) => {
+            s.children(a.elements.iter().map(ArrayExpressionElement::as_expression));
+        }
+        e => s.element(e),
+    }
     if s.edits.is_empty() {
         return None;
     }
@@ -406,7 +564,10 @@ impl<'a> Visit<'a> for Uses<'_> {
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
         if let Expression::Identifier(f) = &c.callee
-            && self.set.get(f.name.as_str()).is_some_and(|n| n == "named" || n == "plain")
+            && self
+                .set
+                .get(f.name.as_str())
+                .is_some_and(|n| n == "named" || n == "plain")
             && let Some(Argument::Identifier(id)) = c.arguments.first()
         {
             self.named += u32::from(id.name == self.name);
@@ -482,10 +643,16 @@ impl Settle<'_> {
         if !PARENTS.contains(&tag.as_str()) || args.len() < 2 {
             return;
         }
+        self.children(args[1..].iter().map(Argument::as_expression));
+    }
+
+    fn children<'p, 'a: 'p>(&mut self, all: impl Iterator<Item = Option<&'p Expression<'a>>>) {
         let mut run: Option<(Span, u32)> = None;
-        for a in &args[1..] {
-            let Some(child) = a.as_expression() else {
-                return;
+        for child in all {
+            // A spread: what comes after it is still in order.
+            let Some(child) = child else {
+                self.flush(run.take());
+                continue;
             };
             let mut shown = Vec::new();
             if self.fixed(child, &[], &mut shown) {
@@ -515,6 +682,22 @@ impl Settle<'_> {
     /// Whether an element is made of literals only, and the parser leaves it
     /// where it is written.
     fn fixed(&self, e: &Expression<'_>, inside: &[String], shown: &mut Vec<String>) -> bool {
+        if let Some((props, children)) = self.link(e) {
+            // The server wrote its anchor, which the router finds there.
+            let mut path = inside.to_vec();
+            path.push("a".to_owned());
+            shown.push("<a".to_owned());
+            return !inside.iter().any(|p| p == "a")
+                && props
+                && match children {
+                    None => true,
+                    Some(Expression::ArrayExpression(a)) => a
+                        .elements
+                        .iter()
+                        .all(|e| self.fixed_child(e.as_expression(), &path, shown)),
+                    e => self.fixed_child(e, &path, shown),
+                };
+        }
         let Some((tag, args)) = self.call(e) else {
             return false;
         };
@@ -524,10 +707,14 @@ impl Settle<'_> {
             || (t == "a" && inside.iter().any(|p| p == "a"))
             || (!phrasing
                 && inside.iter().any(|p| {
-                    p == "p" || p == "a" || PHRASING.contains(&p.as_str()) || p.starts_with('h') && p.len() == 2
+                    p == "p"
+                        || p == "a"
+                        || PHRASING.contains(&p.as_str())
+                        || p.starts_with('h') && p.len() == 2
                 }))
             || (t == "li" && !matches!(inside.last().map(String::as_str), None | Some("ul" | "ol")))
-            || (matches!(t, "dd" | "dt") && !matches!(inside.last().map(String::as_str), None | Some("dl" | "div")))
+            || (matches!(t, "dd" | "dt")
+                && !matches!(inside.last().map(String::as_str), None | Some("dl" | "div")))
         {
             return false;
         }
@@ -535,21 +722,7 @@ impl Settle<'_> {
             None | Some(Expression::NullLiteral(_)) => {}
             Some(Expression::ObjectExpression(o)) => {
                 let literal = o.properties.iter().all(|p| match p {
-                    ObjectPropertyKind::ObjectProperty(p) => {
-                        matches!(
-                            p.value,
-                            Expression::StringLiteral(_)
-                                | Expression::NumericLiteral(_)
-                                | Expression::BooleanLiteral(_)
-                        ) && p
-                            .key
-                            .static_name()
-                            .as_ref()
-                            .and_then(|n| n.as_str())
-                            .is_some_and(|n| {
-                                !n.starts_with("on") && !n.eq_ignore_ascii_case("autofocus")
-                            })
-                    }
+                    ObjectPropertyKind::ObjectProperty(p) => literal_prop(p),
                     _ => false,
                 });
                 // React moves a style with a key to the head.
@@ -563,23 +736,92 @@ impl Settle<'_> {
         let style = t == "style";
         let mut path = inside.to_vec();
         path.push(tag);
-        args.iter().skip(1).all(|a| match a {
-            Argument::StringLiteral(s) => {
-                let Some(text) = s.value.as_str() else {
-                    return false;
-                };
-                // Minified styles differ from what was written.
-                if !style {
-                    shown.push(text.trim().to_owned());
-                }
-                true
-            }
-            Argument::NumericLiteral(_) => true,
-            a => a
-                .as_expression()
-                .is_some_and(|e| !style && self.fixed(e, &path, shown)),
-        })
+        // Minified styles differ from what was written.
+        let mut unread = Vec::new();
+        let shown = if style { &mut unread } else { shown };
+        args.iter()
+            .skip(1)
+            .all(|a| self.fixed_child(a.as_expression(), &path, shown))
     }
+
+    fn fixed_child(
+        &self,
+        e: Option<&Expression<'_>>,
+        inside: &[String],
+        shown: &mut Vec<String>,
+    ) -> bool {
+        match e {
+            Some(Expression::StringLiteral(s)) => {
+                shown.extend(s.value.as_str().map(|t| t.trim().to_owned()));
+                s.value.as_str().is_some()
+            }
+            Some(Expression::NumericLiteral(_)) => true,
+            Some(e) => self.fixed(e, inside, shown),
+            None => false,
+        }
+    }
+
+    /// For a `<Link>`: whether its attributes are literals, and its children.
+    fn link<'p, 'a>(&self, e: &'p Expression<'a>) -> Option<(bool, Option<&'p Expression<'a>>)> {
+        let (el, link) = self.link.as_ref()?;
+        let Expression::CallExpression(c) = e.without_parentheses() else {
+            return None;
+        };
+        let named = |e: Option<&Expression<'a>>, name: &str| matches!(e, Some(Expression::Identifier(id)) if id.name == name);
+        if !named(Some(&c.callee), el)
+            || !named(c.arguments.first().and_then(Argument::as_expression), link)
+        {
+            return None;
+        }
+        let Some(Argument::ObjectExpression(o)) = c.arguments.get(1) else {
+            return Some((false, None));
+        };
+        let mut children = None;
+        let is_children = |k: &PropertyKey<'_>| {
+            k.static_name()
+                .is_some_and(|n| n.as_str() == Some("children"))
+        };
+        let literal = o.properties.iter().all(|p| {
+            children = match p {
+                ObjectPropertyKind::ObjectProperty(p) if is_children(&p.key) => Some(&p.value),
+                ObjectPropertyKind::ObjectProperty(p) => return literal_prop(p),
+                // `get children() { return $$once(this, "children", () => ...); }`
+                ObjectPropertyKind::MethodProperty(p) if is_children(&p.key) => {
+                    match p.value.body.as_deref().and_then(returned) {
+                        Some(Expression::CallExpression(c))
+                            if self
+                                .once
+                                .as_ref()
+                                .is_some_and(|o| named(Some(&c.callee), o)) =>
+                        {
+                            match c.arguments.get(2) {
+                                Some(Argument::ArrowFunctionExpression(f)) => arrow_result(f),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            children.is_some()
+        });
+        Some((literal, children))
+    }
+}
+
+fn literal_prop(p: &ObjectProperty<'_>) -> bool {
+    matches!(
+        p.value,
+        Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+    ) && p
+        .key
+        .static_name()
+        .as_ref()
+        .and_then(|n| n.as_str())
+        .is_some_and(|n| !n.starts_with("on") && !n.eq_ignore_ascii_case("autofocus"))
 }
 
 #[cfg(test)]
@@ -629,9 +871,17 @@ mod tests {
             );
             settle(&compiled(&src).code).map_or_else(String::new, |s| s.code)
         };
-        let out = page("<main><h1>One</h1><p class=\"a\">Two <b>three</b></p><C /><footer>Four</footer></main>");
-        assert!(out.contains("$$still(2)") && out.contains("$$still(1)"), "{out}");
-        assert!(!out.contains("One") && !out.contains("three") && !out.contains("Four"), "{out}");
+        let out = page(
+            "<main><h1>One</h1><p class=\"a\">Two <b>three</b></p><C /><footer>Four</footer></main>",
+        );
+        assert!(
+            out.contains("$$still(2)") && out.contains("$$still(1)"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("One") && !out.contains("three") && !out.contains("Four"),
+            "{out}"
+        );
         // Inside an element that stays, too.
         let out = page("<main><section><h2>In</h2><C /></section></main>");
         assert!(out.contains("$h(\"section\", null, $$still(1)"), "{out}");
@@ -645,6 +895,51 @@ mod tests {
         ] {
             assert_eq!(page(jsx), "", "{jsx}");
         }
+    }
+
+    #[test]
+    fn links_that_never_change_are_anchors_of_the_document() {
+        let nav = |link: &str| {
+            let src = format!(
+                "import {{ Link }} from '@krate/runtime';
+                export default function L({{ children, to }}: any) {{ return <><nav>{link}</nav>{{children}}</>; }}"
+            );
+            settle(&compiled(&src).code)
+        };
+        let out = nav("<Link href=\"/\">Home</Link><Link href=\"/b/\" replace scroll={false}>B <b>c</b></Link>")
+            .expect("links");
+        assert!(
+            out.code.contains("[$$still(1)") && fits_code(&out.code),
+            "{}",
+            out.code
+        );
+        for link in [
+            "<Link href={to}>Home</Link>",
+            "<Link href=\"/\" onClick={to}>Home</Link>",
+            "<Link href=\"/\">{to}</Link>",
+            "<Link href=\"/\"><Link href=\"/b/\">Home</Link></Link>",
+        ] {
+            let code = nav(link).map(|s| s.code).unwrap_or_default();
+            assert!(!code.contains("$$still"), "{link}: {code}");
+        }
+    }
+
+    #[test]
+    fn heads_are_left_out_of_client_code() {
+        let m = compiled(
+            "import { Head } from '@krate/runtime';
+            export default function Layout({ children }: any) { return <><Head><link rel=\"icon\" href=\"/i.svg\" /></Head><h1>One</h1>{children}</>; }",
+        );
+        let code = without_heads(&m.code).expect("a head");
+        assert!(!code.contains("i.svg"), "{code}");
+        assert!(fits_code(&code), "{code}");
+        let settled = settle(&code).expect("a heading");
+        assert!(settled.code.contains("$$still(1)"), "{}", settled.code);
+        // Another component of that name.
+        let own = compiled(
+            "import { Head } from './head'; export default function A() { return <Head><b>One</b></Head>; }",
+        );
+        assert_eq!(without_heads(&own.code), None);
     }
 
     #[test]

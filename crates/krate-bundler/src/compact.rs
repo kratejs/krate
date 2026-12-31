@@ -37,8 +37,9 @@ fn in_document(body: &str, text: &str) -> bool {
         || body.contains(&escaped.replace("&#39;", "'").replace("&quot;", "\""))
 }
 
-/// The pages and layouts whose code leaves the markup that never changes to
-/// the document, with that code. Only the entry of a page renders them, and
+/// The modules that are bundled as other code than they compile to, with that
+/// code: without `<Head>` elements, and for the pages and layouts without
+/// the markup that never changes. Only the entry of a page renders those, and
 /// only over the server's render.
 pub(crate) fn settled(
     compiled: &[CompiledPage],
@@ -56,17 +57,27 @@ pub(crate) fn settled(
         .keys()
         .flat_map(|m| tiers.import_targets(m))
         .collect();
-    roots
+    let mut out: BTreeMap<String, String> = modules
+        .iter()
+        .filter_map(|(path, m)| Some((path.clone(), compact::without_heads(&m.client.code)?)))
+        .collect();
+    let roots: Vec<(String, String)> = roots
         .into_iter()
         .filter(|(path, pages)| !imported.contains(path) && pages.iter().all(|c| hydrates_build(c)))
         .filter_map(|(path, pages)| {
-            let out = compact::settle(&modules.get(&path)?.client.code)?;
+            let code = match out.get(&path) {
+                Some(code) => code,
+                None => &modules.get(&path)?.client.code,
+            };
+            let out = compact::settle(code)?;
             pages
                 .iter()
                 .all(|c| out.shown.iter().all(|t| in_document(&c.body, t)))
                 .then_some((path, out.code))
         })
-        .collect()
+        .collect();
+    out.extend(roots);
+    out
 }
 
 /// Whether the client router has something to do: there is a page to go to,

@@ -47,8 +47,7 @@ use oxc_allocator::Allocator;
 use serde_json::{Value, json};
 
 fn repo() -> PathBuf {
-    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../.."))
+    krate_diag::paths::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .expect("repo root")
 }
 
@@ -162,13 +161,24 @@ fn reached<'m>(
             continue;
         }
         out.push(path);
-        for part in m.code.split("from \"./").chain(m.code.split("from \"../")).skip(1) {
+        for part in m
+            .code
+            .split("from \"./")
+            .chain(m.code.split("from \"../"))
+            .skip(1)
+        {
             let name = part.split('"').next().unwrap_or_default();
-            let stem = Path::new(name).file_name().unwrap_or_default().to_string_lossy();
+            let stem = Path::new(name)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
             queue.extend(
                 modules
                     .keys()
-                    .filter(|k| k.file_stem().is_some_and(|s| *s == *stem) || k.file_name().is_some_and(|s| *s == *stem))
+                    .filter(|k| {
+                        k.file_stem().is_some_and(|s| *s == *stem)
+                            || k.file_name().is_some_and(|s| *s == *stem)
+                    })
                     .cloned(),
             );
         }
@@ -528,7 +538,8 @@ fn react_browser_differential() {
         // The same page on the compact runtime, when that has all it uses,
         // with the markup that never changes left to the document.
         let reached = reached(&fx.path, &modules);
-        if reached.iter().all(|m| compact::fits(&modules[*m].1)) && compact::fits_code(&entry.code) {
+        if reached.iter().all(|m| compact::fits(&modules[*m].1)) && compact::fits_code(&entry.code)
+        {
             let cdir = www.join("c").join(&fx.name);
             std::fs::create_dir_all(&cdir).expect("mkdir");
             std::fs::copy(kdir.join("index.html"), cdir.join("index.html")).expect("copy");
@@ -569,7 +580,12 @@ fn react_browser_differential() {
         } else if std::env::var("KRATE_COMPACT_REPORT").is_ok() {
             for m in reached {
                 let m = &modules[m].1;
-                eprintln!("{}: {:?} {:?}", fx.name, compact::lacks(m), compact::fits_code(&m.code));
+                eprintln!(
+                    "{}: {:?} {:?}",
+                    fx.name,
+                    compact::lacks(m),
+                    compact::fits_code(&m.code)
+                );
             }
         }
         plan.push(pf);
@@ -703,9 +719,10 @@ fn react_browser_differential() {
         };
         if let Some(d) = diverged.get(name)
             && !listed.get(of).is_some_and(|l| {
-                l.severity == "P2" && results.get(name).is_some_and(|r| {
-                    matches_expected(r, l.compact.as_ref().unwrap_or(&l.differences))
-                })
+                l.severity == "P2"
+                    && results.get(name).is_some_and(|r| {
+                        matches_expected(r, l.compact.as_ref().unwrap_or(&l.differences))
+                    })
             })
         {
             failures.push(format!("{name} diverges from React:\n{d}"));
