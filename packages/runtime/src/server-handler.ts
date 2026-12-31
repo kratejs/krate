@@ -39,6 +39,7 @@ import {
   type RegionBoundary,
   type RegionShell,
 } from "./handler-html.js";
+import { textBody } from "./plain-body.js";
 import { mergeHead } from "./head-tags.js";
 import {
   applyDynamicRouteParams,
@@ -364,7 +365,8 @@ function notFoundText(rs: ReqState, fileServer = false): Response {
 
 function finish(rs: ReqState, status: number, body: BodyInit | null): Response {
   const noBody = NO_BODY_STATUS.has(status) || rs.method === "HEAD";
-  return new Response(noBody ? null : body, { status, headers: rs.res });
+  const init = { status, headers: rs.res };
+  return typeof body === "string" && !noBody ? textBody(body, init) : new Response(noBody ? null : body, init);
 }
 
 /** writeHeaderPairs: repeated Set-Cookie append, everything else replaces what earlier layers set. */
@@ -831,18 +833,18 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
   // The node target is normalised by the node server before it gets here.
   function sanitizeForwarded(request: Request): Request {
     const url = new URL(request.url);
-    const h = new Headers(request.headers);
+    let h = request.headers;
     const trustHostProto = trustProxy === null ? platform.forwardedHostProto : trustProxy;
     const first = (name: string) => (h.get(name) || "").split(",")[0].trim();
     const proto = first("x-forwarded-proto").toLowerCase();
     const host = first("x-forwarded-host");
-    if (trustHostProto) {
-      h.set("x-forwarded-proto", proto === "http" || proto === "https" ? proto : url.protocol.replace(":", ""));
-      h.set("x-forwarded-host", host || url.host);
-    } else {
-      h.set("x-forwarded-proto", url.protocol.replace(":", ""));
-      h.set("x-forwarded-host", url.host);
-    }
+    const seenProto = trustHostProto && (proto === "http" || proto === "https") ? proto : url.protocol.replace(":", "");
+    const seenHost = (trustHostProto && host) || url.host;
+    // The node server has set them already.
+    if (target === "node" && h.get("x-forwarded-proto") === seenProto && h.get("x-forwarded-host") === seenHost) return request;
+    h = new Headers(h);
+    h.set("x-forwarded-proto", seenProto);
+    h.set("x-forwarded-host", seenHost);
     if (target !== "node" && trustProxy !== true) {
       h.delete("forwarded");
       h.delete("x-real-ip");

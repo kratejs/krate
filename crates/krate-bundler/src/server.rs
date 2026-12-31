@@ -11,9 +11,9 @@
 //! node_modules at run time. The runtime is bundled in, so a bundle runs
 //! where the project's dependencies are installed.
 //!
-//! Next to each bundle, `<page>.watch.json` lists the files it was built
-//! from (what a dev server watches to rebuild it) and `<page>.css.json` the
-//! class maps of the CSS modules it uses.
+//! `ServerBundle` lists the files each was built from (what a dev server
+//! watches to rebuild it) and the class maps of the CSS modules it uses. They
+//! are not written: a site would publish the paths of the machine that built it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -182,23 +182,6 @@ pub fn build_server_bundles(
             }
         }
         watch.sort();
-        let base = entry
-            .path
-            .trim_end_matches(embedded::SUFFIX)
-            .trim_end_matches(".mjs")
-            .trim_end_matches(".server");
-        write_file(
-            &dir.join(format!("{base}.watch.json")),
-            serde_json::to_string_pretty(&watch)
-                .unwrap_or_default()
-                .as_bytes(),
-        )?;
-        write_file(
-            &dir.join(format!("{base}.css.json")),
-            serde_json::to_string_pretty(&css_modules)
-                .unwrap_or_default()
-                .as_bytes(),
-        )?;
         bundles.push(ServerBundle {
             route: p.page.route.clone(),
             file: format!("{SERVER_BUNDLE_DIR}/{}", entry.path),
@@ -408,7 +391,7 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
         "krate:render-helpers.ts".into(),
         render_helpers(&cfg.runtime_dist),
     );
-    req.minify = false;
+    req.minify = cfg.minify_server;
     req.entry_names = "[name].server.mjs".into();
     req.chunk_names = "chunks/[name]-[hash].mjs".into();
     req.asset_names = "assets/[name]-[hash][extname]".into();

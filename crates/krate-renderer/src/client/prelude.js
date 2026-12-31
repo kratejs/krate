@@ -189,7 +189,7 @@ function markers() {
 
 // Markers of a region that an enclosing re-render left behind.
 function dropStale(c) {
-  while (c.next && c.next !== c.end && c.next.nodeType === 8 && c.next[MARK]) {
+  while (c.next && c.next !== c.end && c.next.nodeType !== 1 && c.next[MARK]) {
     const n = c.next;
     c.next = n.nextSibling;
     disposeNode(n);
@@ -203,47 +203,17 @@ function fragment(nodes) {
   return f;
 }
 
-/**
- * An adoptable value with its own markers: `fill(cursor, first)` renders
- * between them. On adoption the first fill binds server nodes at the
- * cursor; on mount it builds DOM.
- */
 function safeInsertAt(c, node) {
   if (c.next && c.next.parentNode !== c.parent) c.next = null;
   insertAt(c, node);
 }
 
-function ranged(fill) {
-  return {
-    __ka: 1,
-    mount() {
-      const [s, e] = markers();
-      const f = fragment([s, e]);
-      krateRefsBatch(() => fill(s, e, null));
-      return f;
-    },
-    adopt(c) {
-      dropStale(c);
-      const [s, e] = markers();
-      safeInsertAt(c, s);
-      const inner = { parent: c.parent, next: c.next, end: c.end };
-      krateRefsBatch(() => fill(s, e, inner));
-      // The retry threw again. Keep the fallback inside the updating region.
-      if (c.retryOwner?.inError) inner.next = c.end;
-      safeInsertAt(inner, e);
-      c.next = e.nextSibling;
-    },
-  };
-}
-
 // A value that ties a component's unmount to its nodes (see krateOwn):
-// anything but an element or an adoptable gets markers.
+// anything but an element or an adoptable is a region that never changes. It
+// belongs to the component it is placed under (a provider), hence MARK.
 function owned(value) {
   if (value && typeof value === 'object' && (value.__kv === 1 || value.__ka === 1 || value.nodeType === 1)) return value;
-  return ranged((s, e, cursor) => {
-    if (cursor) adoptValue(value, cursor);
-    else adoptRange(value, s, e);
-  });
+  return region(() => value, (v) => v, MARK);
 }
 
 // Inputs built on the client get their value through the DOM property,
@@ -261,26 +231,42 @@ function mountFields(s, e) {
 
 /**
  * A region: `read` runs tracked, `build(value)` untracked; the result is
- * bound to the region's nodes, keeping nodes of the same type.
+ * bound to the region's nodes, keeping nodes of the same type. Most regions
+ * only ever show a text: one is that text node, with no markers. Once it
+ * renders something else, the emptied text is its first marker.
  */
-function region(read, build) {
-  const owner = krateGetOwner();
-  return ranged((s, e, cursor) => {
+function region(read, build, at = krateGetOwner()) {
+  // Renders at the cursor. Returns the first node and the end marker, if it
+  // has one.
+  const bind = (c, fresh) => {
+    const owner = at === MARK ? krateGetOwner() : at;
+    dropStale(c);
+    let cursor = { parent: c.parent, next: c.next, end: c.end };
+    let s;
+    let e;
     let first = true;
     let prev;
     // A read that suspends re-runs once its promise settles.
-    const [retry, setRetry] = createSignal(0);
-    const dispose = krateBranchEffect(() => {
-      retry();
+    let retry;
+    const place = () => {
+      if (s) {
+        s.data = '';
+        s.parentNode.insertBefore((e = document.createComment('')), s.nextSibling);
+        s[MARK] = e[MARK] = 1;
+      } else {
+        [s, e] = markers();
+        safeInsertAt(cursor, s);
+      }
+    };
+    const dispose = krateRefsBatch(() => krateBranchEffect(() => {
+      if (retry) retry[0]();
       let v;
       try {
         v = withOwner(owner, () => withVNodes(read));
       } catch (err) {
         if (isSuspend(err)) {
-          const b = krateLookup(SUSPENSE, owner);
-          if (b) b.suspend(err.thenable);
-          const again = () => setRetry((n) => n + 1);
-          err.thenable.then(again, again);
+          if (!retry) (retry = createSignal(0))[0]();
+          waitFor(err.thenable, owner, retry[1]);
           return;
         }
         if (routeError && routeError(err, owner, owner && owner.__kname ? { displayName: owner.__kname } : null)) return;
@@ -291,11 +277,20 @@ function region(read, build) {
       prev = v;
       untrack(() =>
         withOwner(owner, () => {
-          if (!first) {
+          if (!first && e) {
             for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) disposeNode(n);
           }
           krateRefsBatch(() => {
             const tree = withVNodes(() => build(v));
+            if (!e && /^(str|num|big)/.test(typeof tree)) {
+              const text = String(tree);
+              if (!s) {
+                adoptValue(text, cursor);
+                s = cursor.next ? cursor.next.previousSibling : cursor.parent.lastChild;
+              } else if (s.data !== text) s.data = text;
+              return;
+            }
+            if (!e) place();
             if (first && cursor) adoptValue(tree, cursor);
             else {
               adoptRange(tree, s, e);
@@ -305,9 +300,34 @@ function region(read, build) {
         }),
       );
       first = false;
-    });
+    }));
+    // The first read waits, or failed and was handled.
+    if (!s) place();
     krateTrackNode(s, dispose);
-  });
+    if (e && !e.parentNode) {
+      // The retry threw again. Keep the fallback inside the updating region.
+      if (c.retryOwner?.inError) cursor.next = c.end;
+      safeInsertAt(cursor, e);
+      if (fresh) mountFields(s, e);
+    }
+    // What a later run of a new region renders goes between its markers.
+    if (fresh) cursor = null;
+    c.next = (e || s).nextSibling;
+    return e ? c.parent : s;
+  };
+  return {
+    __ka: 1,
+    mount: () => bind({ parent: document.createDocumentFragment(), next: null }, true),
+    adopt: bind,
+  };
+}
+
+// The boundary shows its fallback until the promise settles; then `set` counts.
+function waitFor(thenable, owner, set) {
+  const b = krateLookup(SUSPENSE, owner);
+  if (b) b.suspend(thenable);
+  const again = () => set((n) => n + 1);
+  thenable.then(again, again);
 }
 
 /** A region that renders what fn returns. */
@@ -398,15 +418,14 @@ export function list(items, key, render, mode) {
       if (!isSuspend(err)) throw err;
       // The items wait for a promise: the boundary shows its fallback and
       // the rows stay until the read succeeds.
-      const b = krateLookup(SUSPENSE, owner);
-      if (b) b.suspend(err.thenable);
-      const again = () => setRetry((n) => n + 1);
-      err.thenable.then(again, again);
+      waitFor(err.thenable, owner, setRetry);
       return last;
     }
   };
   const row = capture(render);
-  return krateList(read, key, (...args) => krateRefsBatch(() => row(...args)), mode);
+  const any = (...args) => krateRefsBatch(() => row(...args));
+  // The runtime makes no index for rows that do not take one.
+  return krateList(read, key, render.length === 1 ? (item) => any(item) : any, mode);
 }
 
 /**
@@ -503,7 +522,7 @@ function instantiate(node, virtual) {
     const type = node.type;
     // The instance is named after its component for error messages.
     if (attempt && typeof type === 'function') attempt.__kname = nameOf(type);
-    return type(props);
+    return (type.__kplain || type)(props);
   }, input);
   try {
     return virtual ? withVNodes(render) : withDOM(render);
@@ -1344,6 +1363,17 @@ export const suspense = /* @__PURE__ */ (() => {
 /** A component's source name, which minification would lose. */
 export function named(fn, name) {
   if (fn && !fn.displayName) fn.displayName = name;
+}
+
+/**
+ * Marks a function that may be a component though it has no markup or hooks:
+ * it returns a text, its children or nothing. It is not compiled, as other
+ * code may call it. As a component it is a region, which runs it again when
+ * the props it reads change.
+ */
+export function plain(fn, name) {
+  named(fn, name);
+  fn.__kplain = (props) => dyn(() => fn(props));
 }
 
 function nameOf(type) {

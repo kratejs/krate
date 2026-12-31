@@ -5,6 +5,31 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Changed
+
+- **Faster lists and interactions.** A keyed row that is one element, and a value that shows a text, have no comment nodes
+  around them any more. Beta 1 made eight extra nodes for a table row with three values, and sorting, filtering or
+  replacing rows was slower than in 0.6. A click that replaces a hundred rows now takes less time than in 0.6.
+- **Effects run a frame earlier.** `useEffect` is scheduled with a message, as React does it, not with a timer, so what an
+  effect changes after a page has loaded is often on the screen one frame sooner.
+- **Faster request-time pages on Node.** `krate deploy --target node` renders a page without waiting for each of its nodes,
+  and sends finished HTML in one write with a `Content-Length`. The first requests of a new process were slower than in
+  0.6.
+- **Smaller output.** Server bundles are minified when the deploy target runs the portable server. Components with
+  `useState` no longer bring the code for persisted signals to the browser.
+
+### Fixed
+
+- **Components without markup.** One that returns only a text, its `children` or nothing, such as
+  `` ({ n }) => `text ${n}` ``, kept what it showed first when its props changed. The same went for such a function in
+  `memo()`.
+- A build no longer writes `.watch.json` and `.css.json` files next to its server bundles. Nothing read them, and they had
+  the paths of the machine that built the site.
+- The head of a request-time page was merged in the wrong place when text before `</head>` had letters whose lower case is
+  longer, such as "İ".
+
 ## 0.7.0-beta.1 (2026-12-30)
 
 The first beta of the Rust compiler: `krate verify` finds responsive layout bugs, two new packages bring unstyled

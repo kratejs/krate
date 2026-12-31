@@ -1,9 +1,10 @@
 /**
  * Keyed list reconciliation for compiled `.map()` lists.
  *
- * Each list item is a "row": a pair of comment markers around the nodes the
- * map callback rendered, plus an ownership root that holds the row's effects
- * and cleanups. When the source array changes, rows are matched by key (the
+ * Each list item is a "row": the nodes the map callback rendered between a
+ * pair of comment markers, plus an ownership root that holds the row's effects
+ * and cleanups. A row that is one element needs no markers: the element is
+ * both its start and its end. When the source array changes, rows are matched by key (the
  * `key` prop of the element the callback returns, compared as a string like
  * React; items without a key use their index). Matching rows keep their DOM
  * nodes, component state, effects and refs; only rows whose key disappeared
@@ -29,6 +30,7 @@ import {
   appendChild,
   disposeNode,
   insertAt,
+  krateHasExitHook,
   krateRemoveNode,
   removeRest,
   trackEffect,
@@ -47,8 +49,9 @@ interface Row {
   key: string;
   item: unknown;
   index: number;
-  start: Comment;
-  end: Comment;
+  /** The first and last node: markers, or the one element. Null until a new row has rendered. */
+  start: Node;
+  end: Node;
   setItem: ((v: () => unknown) => void) | null;
   setIndex: ((v: number) => void) | null;
   /** False for a server-rendered row that has not been adopted yet. */
@@ -90,7 +93,7 @@ function objectKey(k: object): string {
   if (!warnedObjectKey) {
     warnedObjectKey = true;
     console.error(
-      'A list key is a DOM node or object. Use a string or number as the key; Krate keys the row by object identity instead.',
+      'A list key is a DOM node or object, and the row is keyed by its identity. Use a string or number as the key.',
     );
   }
   return '@o' + id;
@@ -114,98 +117,123 @@ function warnDuplicates(dups: string[]): void {
   );
 }
 
-function newRowMarkers(): [Comment, Comment] {
-  return [document.createComment(''), document.createComment('')];
-}
-
-// Run the row's render inside its own ownership root and register the root's
-// disposer on the start marker, so disposeNode(start) unmounts the row.
+// Runs the row's render inside its own ownership root and registers the root's
+// disposer on the row's start, so disposeNode(start) unmounts the row. A row
+// with no start gets it from `body`; if the row fails before, its root ends.
 function renderInRoot(state: ListState, row: Row, item: unknown, i: number, body: (v: unknown) => void): void {
   createRoot((dispose) => {
-    trackEffect(row.start, dispose);
-    // The row is an effect owner: components it renders are its children, so
-    // removing the row unmounts them (React effect cleanups) in one call.
-    const listId = (state.start.nodeValue || '').slice(2);
-    const { value, owner } = krateWithOwner(() =>
-      krateWithIdScope(listId ? listId + ':' + row.key : '', () => {
-        if (!state.accessor) return state.render(item, i);
-        const [getItem, setItem] = createSignal<unknown>(item);
-        const [getIndex, setIndex] = createSignal<number>(i);
-        row.setItem = setItem as (v: () => unknown) => void;
-        row.setIndex = setIndex;
-        return state.render(getItem, getIndex);
-      }),
-    );
-    onCleanup(() => krateUnmount(owner));
-    body(value);
+    const early = row.start;
+    if (early) trackEffect(early, dispose);
+    try {
+      // The row is an effect owner: components it renders are its children, so
+      // removing the row unmounts them (React effect cleanups) in one call.
+      const listId = (state.start.nodeValue || '').slice(2);
+      const { value, owner } = krateWithOwner(() =>
+        krateWithIdScope(listId ? listId + ':' + row.key : '', () => {
+          if (!state.accessor) return state.render(item, i);
+          const [getItem, setItem] = createSignal<unknown>(item);
+          row.setItem = setItem as (v: () => unknown) => void;
+          if (!state.usesIndex) return state.render(getItem, () => row.index);
+          const [getIndex, setIndex] = createSignal<number>(i);
+          row.setIndex = setIndex;
+          return state.render(getItem, getIndex);
+        }),
+      );
+      onCleanup(() => krateUnmount(owner));
+      body(value);
+    } catch (err) {
+      if (!early) dispose();
+      throw err;
+    }
+    if (!early) trackEffect(row.start, dispose);
   });
 }
 
-function createRow(state: ListState, key: string, item: unknown, i: number): DocumentFragment {
-  const [start, end] = newRowMarkers();
-  const row: Row = { key, item, index: i, start, end, setItem: null, setIndex: null, live: true };
-  const frag = document.createDocumentFragment();
-  frag.appendChild(start);
-  withDOM(() => renderInRoot(state, row, item, i, (v) => appendChild(frag, v)));
-  frag.appendChild(end);
-  (frag as unknown as { __row: Row }).__row = row;
+// Gives a row that has rendered between `prev` and `next` its first and last
+// node. An element stays in its place for as long as the row, unlike a text or
+// the nodes of a region; one that may stay behind for its exit does not.
+function bound(row: Row, parent: Node, prev: Node | null, next: Node | null, one = !krateHasExitHook()): void {
+  const first = prev ? prev.nextSibling : parent.firstChild;
+  if (one && first && first !== next && first.nodeType === 1 && first.nextSibling === next) {
+    (first as { __kr?: 1 }).__kr = 1;
+    row.start = row.end = first;
+  } else {
+    row.start = parent.insertBefore(document.createComment(''), first);
+    row.end = parent.insertBefore(document.createComment(''), next);
+  }
+}
+
+type RowFragment = DocumentFragment & { __row: Row };
+
+function createRow(state: ListState, key: string, item: unknown, i: number): RowFragment {
+  const none = null as unknown as Node;
+  const row: Row = { key, item, index: i, start: none, end: none, setItem: null, setIndex: null, live: true };
+  const frag = document.createDocumentFragment() as RowFragment;
+  withDOM(() =>
+    renderInRoot(state, row, item, i, (v) => {
+      // An element that is in another row already is moved here: rows that
+      // share one have markers.
+      const shared = v instanceof Node && v.parentNode;
+      appendChild(frag, v);
+      bound(row, frag, null, null, shared ? false : undefined);
+    }),
+  );
+  frag.__row = row;
   return frag;
 }
 
 // Adopt a server-rendered row: render in virtual-node mode and bind the result
-// to the nodes between its markers. If adoption throws (a component that
-// manipulates its own output imperatively, for example), the row is rendered
-// fresh in place.
+// to the nodes between its markers, or to its one element. If adoption throws
+// (a component that manipulates its own output imperatively, for example), the
+// row is rendered fresh in place.
 function adoptRow(state: ListState, row: Row, item: unknown, i: number): void {
   row.item = item;
   row.index = i;
   row.live = true;
-  const parent = row.start.parentNode as Node;
+  const { start, end } = row;
+  const parent = start.parentNode as Node;
+  // The markers of the list are around its rows.
+  const prev = start.previousSibling as Node;
+  const next = end.nextSibling;
+  const one = start === end;
+  if (one) row.start = row.end = null as unknown as Node;
   try {
     withVNodes(() =>
       renderInRoot(state, row, item, i, (v) => {
-        const c: AdoptCursor = { parent, next: row.start.nextSibling, end: row.end };
+        const c: AdoptCursor = { parent, next: one ? start : start.nextSibling, end: one ? next : end };
         withDOM(() => adoptValue(v, c));
-        removeRest(c, row.end);
+        removeRest(c, c.end as Node | null);
+        if (one) bound(row, parent, prev, next);
       }),
     );
   } catch (err) {
     console.error(err);
-    disposeRange(row.start, row.end, false);
-    disposeNode(row.start);
+    removeRest({ parent, next: prev.nextSibling }, next);
     const frag = createRow(state, row.key, item, i);
-    const fresh = (frag as unknown as { __row: Row }).__row;
-    parent.insertBefore(frag, row.start);
-    parent.removeChild(row.start);
-    parent.removeChild(row.end);
-    Object.assign(row, fresh);
+    Object.assign(row, frag.__row);
+    parent.insertBefore(frag, next);
   }
 }
 
-/** Dispose and remove the nodes between start and end (and the markers when `markers`). */
-function disposeRange(start: Node, end: Node, markers: boolean): void {
+/** Disposes and removes a row's nodes, markers included. */
+function removeRow(row: Row): void {
+  const { start, end } = row;
   const parent = start.parentNode;
   if (!parent) return;
+  // A removed row's element may stay for its exit animation (see krateSetExitHook).
+  if (start === end) {
+    krateRemoveNode(parent, start);
+    return;
+  }
   let n = start.nextSibling;
   while (n && n !== end) {
     const next = n.nextSibling;
-    // A removed row's element may stay for its exit animation (see krateSetExitHook).
-    if (markers) krateRemoveNode(parent, n);
-    else {
-      disposeNode(n);
-      parent.removeChild(n);
-    }
+    krateRemoveNode(parent, n);
     n = next;
   }
-  if (markers) {
-    disposeNode(start);
-    parent.removeChild(start);
-    if (end.parentNode === parent) parent.removeChild(end);
-  }
-}
-
-function removeRow(row: Row): void {
-  disposeRange(row.start, row.end, true);
+  disposeNode(start);
+  parent.removeChild(start);
+  if (end.parentNode === parent) parent.removeChild(end);
 }
 
 /** Move a row's nodes (markers included) before `ref`. */
@@ -401,7 +429,7 @@ function update(state: ListState, items: unknown[]): void {
       continue;
     }
     const frag = createRow(state, keys[i], items[i], i);
-    next[i] = (frag as unknown as { __row: Row }).__row;
+    next[i] = frag.__row;
     if (run) {
       run.appendChild(frag);
       runs[i - 1] = null;
@@ -440,7 +468,7 @@ function collectServerRows(state: ListState, items: unknown[]): void {
   const id = (start.nodeValue || '').slice(2);
   // `<!--k:ID;1-->`: every row is one element and carries no markers of its
   // own. The rows are the server's render of these items, so they take the
-  // items' keys in order (and get markers here).
+  // items' keys in order.
   if (id.endsWith(';1')) {
     const nodes: Node[] = [];
     for (let c: Node | null = start.nextSibling; c && c !== end; c = c.nextSibling) nodes.push(c);
@@ -451,11 +479,7 @@ function collectServerRows(state: ListState, items: unknown[]): void {
         const count = seen.get(key);
         seen.set(key, (count ?? 0) + 1);
         if (count !== undefined) key = '!' + count + ':' + key;
-        const s = document.createComment('k:' + id + ':' + i);
-        const e = document.createComment('/k:' + id + ':' + i);
-        parent.insertBefore(s, node);
-        parent.insertBefore(e, node.nextSibling);
-        return { key, item: undefined, index: i, start: s, end: e, setItem: null, setIndex: null, live: false };
+        return { key, item: undefined, index: i, start: node, end: node, setItem: null, setIndex: null, live: false };
       });
       return;
     }
@@ -474,8 +498,8 @@ function collectServerRows(state: ListState, items: unknown[]): void {
           key: decodeKey(v.slice(prefix.length)),
           item: undefined,
           index: rows.length,
-          start: n as Comment,
-          end: m as Comment,
+          start: n,
+          end: m,
           setItem: null,
           setIndex: null,
           live: false,
@@ -524,7 +548,8 @@ function newState(start: Comment, end: Comment, keyFn: KeyFn, render: RenderFn, 
     keyFn,
     render,
     accessor: mode === 1,
-    usesIndex: render.length > 1,
+    // Rows with getters: only a callback of one parameter never asks for it.
+    usesIndex: mode === 1 ? render.length !== 1 : render.length > 1,
   };
 }
 

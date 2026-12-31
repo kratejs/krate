@@ -622,7 +622,13 @@ fn instantiate<'g>(c: Core<'g>, o: &'g Obj<'g>, e: &Element<'g>, virtual_: bool)
             V::Obj(k) if k.func().is_some() => Some(name_of(c, e.kind)?),
             _ => None,
         };
-        component(c, e.kind, props, name, |owner| attempt = Some(owner))
+        // One that is not compiled has a region that runs it.
+        let plain = match e.kind {
+            V::Obj(_) => cx.get_named(e.kind, "__kplain")?,
+            _ => V::Undef,
+        };
+        let kind = if plain.truthy() { plain } else { e.kind };
+        component(c, kind, props, name, |owner| attempt = Some(owner))
     });
     let Err(Thrown) = made else { return made };
     let error = cx.caught();

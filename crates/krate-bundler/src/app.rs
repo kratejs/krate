@@ -60,6 +60,9 @@ pub struct AppConfig {
     /// krate-features.json).
     pub runtime_dist: PathBuf,
     pub minify: bool,
+    /// Minify the server bundles too: they are deployed. Elsewhere they stay
+    /// readable, for the stack traces.
+    pub minify_server: bool,
     pub spa: bool,
     /// Middleware, redirects or rewrites may answer another query of a
     /// page's URL differently, so the client router asks the server.
@@ -191,6 +194,7 @@ impl AppConfig {
             runtime_dist: krate_diag::paths::native(runtime_dist),
             root,
             minify: true,
+            minify_server: false,
             spa: true,
             url_rules: false,
             react_islands: Vec::new(),

@@ -345,6 +345,8 @@ impl Builder {
         cfg.pages_dir = self.pages_dir();
         cfg.out_dir = self.out_dir();
         cfg.minify = self.config.minify;
+        cfg.minify_server = self.config.should_minify_js()
+            && deploy::server::SERVER_TARGETS.contains(&self.config.deploy.target.as_str());
         cfg.spa = self.config.spa.unwrap_or(true);
         cfg.native = self.overlays.is_some();
         cfg.static_host = self.static_host

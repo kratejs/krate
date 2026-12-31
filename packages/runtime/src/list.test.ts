@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { krateBindList, krateList } from './list.js';
-import { h } from './dom.js';
-import { createSignal, krateFlushSync } from './signal.js';
+import { h, krateSetExitHook } from './dom.js';
+import { createSignal, krateFlushSync, onCleanup } from './signal.js';
+import { krateCondSwap } from './slots.js';
 import { krateWithOwner } from './effects.js';
 
 describe('krateList', () => {
@@ -198,6 +199,150 @@ describe('krateList memory', () => {
     } finally {
       // oxlint-disable-next-line no-extend-native
       Set.prototype.add = add;
+    }
+  });
+});
+
+describe('rows of one element', () => {
+  const comments = (el: Node) => Array.from(el.childNodes).filter((n) => n.nodeType === 8).length;
+
+  it('have no markers of their own, unlike rows of several nodes or a text', () => {
+    const [items, setItems] = createSignal(['a', 'b', 'c']);
+    const make = (render: (i: unknown) => unknown) => {
+      const el = document.createElement('div');
+      el.appendChild(krateList(items, (i) => i, render, 0).mount());
+      return el;
+    };
+    const one = make((i) => h('p', null, String(i)));
+    const two = make((i) => [h('i', null, String(i)), h('b', null, String(i))]);
+    const text = make(String);
+    expect([one, two, text].map(comments)).toEqual([2, 8, 8]);
+    const last = one.lastElementChild;
+    setItems(['c', 'x', 'a']);
+    krateFlushSync();
+    expect([one, two, text].map((e) => e.textContent)).toEqual(['cxa', 'ccxxaa', 'cxa']);
+    expect([one, two, text].map(comments)).toEqual([2, 8, 8]);
+    expect(one.firstElementChild).toBe(last);
+    setItems([]);
+    krateFlushSync();
+    expect([one, two, text].map((e) => e.childNodes.length)).toEqual([2, 2, 2]);
+  });
+
+  it('end what they made when they go', () => {
+    const [items, setItems] = createSignal([1, 2, 3]);
+    const [n, setN] = createSignal(0);
+    const gone: number[] = [];
+    const read = vi.fn();
+    const ul = document.createElement('ul');
+    const row = (get: any) => {
+      const id = get();
+      onCleanup(() => gone.push(id));
+      return h('li', null, h('span', null, () => (read(id), id + ':' + n())));
+    };
+    ul.appendChild(krateList(items, (i) => i, row, 1).mount());
+    setItems([3]);
+    krateFlushSync();
+    expect(gone).toEqual([1, 2]);
+    read.mockClear();
+    setN(1);
+    krateFlushSync();
+    expect(read.mock.calls).toEqual([[3]]);
+    expect(ul.textContent).toBe('3:1');
+  });
+
+  it('take an element that is in another row already', () => {
+    const shared = document.createElement('li');
+    const [items, setItems] = createSignal([1, 2]);
+    const ul = document.createElement('ul');
+    ul.appendChild(krateList(items, (i) => i, () => shared, 0).mount());
+    expect(ul.children).toHaveLength(1);
+    setItems([2, 1, 3]);
+    krateFlushSync();
+    expect(ul.children).toHaveLength(1);
+  });
+
+  it('give the index to callbacks that ask for it', () => {
+    const [items, setItems] = createSignal(['a', 'b']);
+    const texts = (render: (get: any, at: any) => unknown) => {
+      const ul = document.createElement('ul');
+      ul.appendChild(krateList(items, (i) => i, render, 1).mount());
+      return ul;
+    };
+    const two = texts((get, at) => h('li', null, () => at() + get()));
+    const rest = texts((...args) => h('li', null, () => args[1]() + args[0]()));
+    // One parameter by its length.
+    const dflt = texts((get, at = () => 9) => h('li', null, String(at()) + get()));
+    expect([two, rest, dflt].map((e) => e.textContent)).toEqual(['0a1b', '0a1b', '0a1b']);
+    setItems(['b', 'a']);
+    krateFlushSync();
+    expect([two, rest].map((e) => e.textContent)).toEqual(['0b1a', '0b1a']);
+  });
+
+  const server = (html: string) => {
+    const ul = document.createElement('div');
+    ul.innerHTML = html;
+    return ul;
+  };
+
+  it('adopt the element of the server, or put another in its place', () => {
+    const el = server('<!--k:1;1--><p>a</p><p>b</p><!--/k:1;1-->');
+    const [a, b] = Array.from(el.children);
+    const [items, setItems] = createSignal(['a', 'b']);
+    krateBindList(el.firstChild as Comment, items, (i) => i, (get: any) => h(get() === 'a' ? 'p' : 'h2', null, () => get()), 1);
+    expect(comments(el)).toBe(2);
+    expect(el.children[0]).toBe(a);
+    expect(el.children[1]).not.toBe(b);
+    expect(el.innerHTML).toBe('<!--k:1;1--><p>a</p><h2>b</h2><!--/k:1;1-->');
+    setItems(['b', 'a']);
+    krateFlushSync();
+    expect(el.textContent).toBe('ba');
+    expect(el.children[1]).toBe(a);
+  });
+
+  it('are rendered in place when adoption fails, and end what the failed one made', () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const el = server('<!--k:1;1--><p>a</p><p>b</p><!--/k:1;1-->');
+    const [items, setItems] = createSignal(['a', 'b']);
+    const ended: string[] = [];
+    let failed = false;
+    const row = (get: any) => {
+      const v = get();
+      const mine = v + (v === 'a' && !failed ? '!' : '');
+      onCleanup(() => ended.push(mine));
+      if (mine === 'a!') {
+        failed = true;
+        throw new Error('no');
+      }
+      return h('p', null, () => get());
+    };
+    krateBindList(el.firstChild as Comment, items, (i) => i, row, 1);
+    expect(ended).toEqual(['a!']);
+    expect(el.innerHTML).toBe('<!--k:1;1--><p>a</p><p>b</p><!--/k:1;1-->');
+    setItems(['b']);
+    krateFlushSync();
+    expect(ended).toEqual(['a!', 'a']);
+    expect(el.textContent).toBe('b');
+    spy.mockRestore();
+  });
+
+  it('move with their list when a branch that holds it is swapped, also with a hook that keeps elements', () => {
+    const [items, setItems] = createSignal(['a', 'b']);
+    const parent = document.createElement('div');
+    const start = document.createComment('k:1');
+    const end = document.createComment('/k:1');
+    parent.append(start, krateList(items, (i) => i, (i) => h('p', null, String(i)), 0).mount(), end);
+    document.body.appendChild(parent);
+    krateSetExitHook({ exit: () => true });
+    try {
+      krateCondSwap(start, true, null);
+      krateCondSwap(start, false, null);
+      setItems(['c', 'b', 'a']);
+      krateFlushSync();
+      krateCondSwap(start, true, null);
+      expect(parent.textContent).toBe('cba');
+    } finally {
+      krateSetExitHook(null);
+      parent.remove();
     }
   });
 });

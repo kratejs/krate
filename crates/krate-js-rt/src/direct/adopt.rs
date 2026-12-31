@@ -245,7 +245,10 @@ pub fn remove_rest<'g>(cx: Cx<'g>, m: &'g Module<'g>, _: V<'g>, args: &[V<'g>]) 
 /// `dropStale`: markers of regions that a render around them left behind.
 pub fn drop_stale<'g>(c: Core<'g>, at: At<'g>) -> R<'g, ()> {
     let (cx, host) = (c.cx, host_of(c.cx));
-    while let Some(id) = at.free(c)?.filter(|id| host.node_type(*id) == 8) {
+    while let Some(id) = at
+        .free(c)?
+        .filter(|id| matches!(host.node_type(*id), 3 | 8))
+    {
         let known = marks(cx).borrow().contains(&id)
             || marked(cx, id).is_some_and(|o| {
                 let mark = cx.symbol_for("krate.client.marker".to_string());

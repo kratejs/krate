@@ -330,10 +330,8 @@ export function mergeHeadSection(head: string, title: string, fragment: string):
 
 /** Index where the head section of a document ends (</head>, else <body), or -1. */
 export function headEndOf(doc: string): number {
-  const lower = doc.toLowerCase();
-  const h = lower.indexOf("</head");
-  if (h !== -1) return h;
-  return lower.indexOf("<body");
+  const h = doc.search(/<\/head/i);
+  return h !== -1 ? h : doc.search(/<body/i);
 }
 
 // Attributes of the document elements. A <Head> may hold lowercase <html> and
@@ -419,13 +417,28 @@ export function setStartTagAttrs(doc: string, name: string, attrs: DocAttrs): st
   return doc.slice(0, m.index) + "<" + name + renderAttrs(merged) + ">" + doc.slice(end);
 }
 
+// Requests for a page mostly merge the same tags into the same head.
+const mergedHeads = new Map<string, string>();
+
+function mergedHead(head: string, title: string, fragment: string): string {
+  if (head.length + title.length + fragment.length > 16384) return mergeHeadSection(head, title, fragment);
+  const key = JSON.stringify([title, fragment]) + head;
+  let out = mergedHeads.get(key);
+  if (out === undefined) {
+    out = mergeHeadSection(head, title, fragment);
+    if (mergedHeads.size >= 64) mergedHeads.clear();
+    mergedHeads.set(key, out);
+  }
+  return out;
+}
+
 /** Merges the title and head tags into the head of a whole document. */
 export function mergeHead(doc: string, title: string, fragment: string): string {
   if (title === "" && fragment === "") return doc;
   const end = headEndOf(doc);
   if (end === -1) return doc;
   const { rest, html, body } = splitDocTags(fragment);
-  let out = mergeHeadSection(doc.slice(0, end), title, rest) + doc.slice(end);
+  let out = mergedHead(doc.slice(0, end), title, rest) + doc.slice(end);
   out = setStartTagAttrs(out, "html", html);
   return setStartTagAttrs(out, "body", body);
 }

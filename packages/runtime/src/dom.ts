@@ -31,16 +31,16 @@ export type ComponentProps<C> = C extends Component<infer P> ? P : never;
 // removed from the DOM (list items, conditional branches, SPA reconciliation).
 // Without this, effects and their closures accumulate for the page's lifetime.
 
-const effectsByNode = /* @__PURE__ */ new WeakMap<Node, Array<() => void>>();
+// The disposers are a property of the node: looking a node up in a WeakMap
+// costs more than all else a removed row needs.
+const TIES = /* @__PURE__ */ Symbol('krate.ties');
+type Tied = Node & { [TIES]?: Array<() => void> };
 
 /** Registers `dispose` to run when `node` is disposed (removed by a binding). */
 export function krateTrackNode(node: Node, dispose: () => void): void {
-  let arr = effectsByNode.get(node);
-  if (!arr) {
-    arr = [];
-    effectsByNode.set(node, arr);
-  }
-  arr.push(dispose);
+  const arr = (node as Tied)[TIES];
+  if (arr) arr.push(dispose);
+  else (node as Tied)[TIES] = [dispose];
 }
 
 /** Register a disposer that runs when `node` (or an ancestor) is disposed. */
@@ -144,16 +144,25 @@ export function krateBindRef(el: Element, get: (() => KrateRef) | null, assign?:
 
 /** Dispose all effects registered for a node and its subtree. */
 export function disposeNode(node: Node): void {
-  const arr = effectsByNode.get(node);
+  const arr = (node as Tied)[TIES];
   if (arr) {
     for (let i = 0; i < arr.length; i++) arr[i]();
     arr.length = 0;
   }
-  // Iterate childNodes (not firstChild/nextSibling): islands.js overrides
-  // childNodes to [] on <krate-children> so nested islands survive hide/show.
-  const kids = node.childNodes;
-  for (let i = 0; i < kids.length; i++) {
-    disposeNode(kids[i]);
+  let child = node.firstChild as Node | null;
+  if (!child) return;
+  // islands.js overrides childNodes to [] on <krate-children> so nested
+  // islands survive hide/show. Without that the siblings are followed: each
+  // childNodes is a new object.
+  if (Object.prototype.hasOwnProperty.call(node, 'childNodes')) {
+    node.childNodes.forEach(disposeNode);
+    return;
+  }
+  while (child) {
+    const next: Node | null = child.nextSibling;
+    disposeNode(child);
+    // A disposer can take out the next one, or this one.
+    child = child.parentNode === node ? child.nextSibling : next;
   }
 }
 
@@ -173,6 +182,11 @@ export interface KrateExitHook {
 }
 
 let exitHook: KrateExitHook | null = null;
+
+/** Whether an exit hook is installed (internal). */
+export function krateHasExitHook(): boolean {
+  return exitHook !== null;
+}
 
 /** Installs (or with null, removes) the exit hook. */
 export function krateSetExitHook(hook: KrateExitHook | null): void {
@@ -212,7 +226,8 @@ const keptByPlaceholder = /* @__PURE__ */ new WeakMap<Comment, KeptForExit>();
  * placeholder's place. Returns false when `el` should move now.
  */
 export function krateKeepForExit(el: Element, into: Node): boolean {
-  if (!exitHook) return false;
+  // A row without markers stands for itself in its list, so it moves along.
+  if (!exitHook || (el as { __kr?: 1 }).__kr) return false;
   const ph = document.createComment('');
   const rec: KeptForExit = { el, done: false };
   const kept = exitHook.exit(el, () => {
@@ -713,9 +728,9 @@ interface Region {
 
 /** Move the disposers tracked on one node to another. */
 function retrack(from: Node, to: Node): void {
-  const arr = effectsByNode.get(from);
+  const arr = (from as Tied)[TIES];
   if (!arr) return;
-  effectsByNode.delete(from);
+  (from as Tied)[TIES] = undefined;
   for (const d of arr) trackEffect(to, d);
 }
 

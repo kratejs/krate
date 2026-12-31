@@ -115,6 +115,7 @@ const dirty = new Set<HookEffect>();
 let seq = 0;
 let commitQueued = false;
 let passiveTimer: ReturnType<typeof setTimeout> | null = null;
+let passivePort: MessagePort | undefined;
 // Passive work of the last commit, run in order by flushPassive.
 let passiveCleanups: Array<() => void> = [];
 let passiveSetups: Array<[HookEffect, number]> = [];
@@ -792,7 +793,22 @@ function commit(): void {
 
 function schedulePassive(): void {
   if (passiveTimer !== null) return;
-  passiveTimer = setTimeout(flushPassive, 0);
+  // An open channel keeps Node, and so a test with a DOM in it, from ending.
+  if (typeof setImmediate === 'function' || typeof MessageChannel !== 'function') {
+    passiveTimer = setTimeout(flushPassive, 0);
+    return;
+  }
+  // As React's scheduler does: a timer comes after the next frame more often,
+  // which shows what the effects change a frame later.
+  if (!passivePort) {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      if (passiveTimer !== null) flushPassive();
+    };
+    passivePort = channel.port2;
+  }
+  passiveTimer = 0 as unknown as ReturnType<typeof setTimeout>;
+  passivePort.postMessage(0);
 }
 
 /** Runs pending passive effect cleanups and setups now. */

@@ -238,6 +238,7 @@ impl DevSession {
         // Readable output, and no minifier on every page build
         // (KRATE_DEV_MINIFY=1 minifies as the build does).
         base.minify = std::env::var("KRATE_DEV_MINIFY").is_ok_and(|v| v == "1");
+        base.minify_server = false;
         let runtime_path = format!("/_krate/runtime-{}", runtime_version(&base.runtime_dist));
         base.runtime_url = Some(format!("{}{runtime_path}", base.base_path));
         // Component inspector markers (dev only; see krate_renderer::devmarks).

@@ -7,6 +7,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createNodeStaticLayer, listenHost, listenPort, nodeRequestListener } from "./node-server.js";
+import { textBody } from "./plain-body.js";
 import type { KrateHandler } from "./server-handler.js";
 
 let tmp: string;
@@ -177,6 +178,40 @@ describe("requestFromNode", () => {
       const r = await call(port, "/", { "accept-encoding": "br, gzip" });
       expect(r.headers["content-encoding"]).toBe("br");
       expect(zlib.brotliDecompressSync(r.body).toString("utf8")).toBe(body);
+    });
+  });
+});
+
+describe("a finished text", () => {
+  const text = "<p>caf\u00E9 " + "hello ".repeat(100) + "</p>";
+  const page: KrateHandler = async () => textBody(text, { status: 201, headers: { "content-type": "text/html; charset=utf-8" } });
+
+  it("goes out whole, with its length in bytes", async () => {
+    await withServer(page, false, async (port) => {
+      const r = await call(port, "/");
+      expect([r.status, r.body.toString()]).toEqual([201, text]);
+      expect(r.headers["content-length"]).toBe(String(Buffer.byteLength(text)));
+      expect(r.headers["transfer-encoding"]).toBeUndefined();
+    });
+  });
+
+  it("is compressed, and stays out of the answer to HEAD", async () => {
+    await withServer(page, false, async (port) => {
+      const gz = await call(port, "/", { "accept-encoding": "gzip" });
+      expect(gz.headers["content-encoding"]).toBe("gzip");
+      expect(gz.headers["content-length"]).toBeUndefined();
+      expect(zlib.gunzipSync(gz.body).toString()).toBe(text);
+      expect((await call(port, "/", {}, { method: "HEAD" })).body).toHaveLength(0);
+    });
+  });
+
+  it("is not sent for a response that replaced it", async () => {
+    const other: KrateHandler = async (r) => {
+      const res = await page(r);
+      return new Response((await res.text()).toUpperCase(), res);
+    };
+    await withServer(other, false, async (port) => {
+      expect((await call(port, "/")).body.toString()).toBe(text.toUpperCase());
     });
   });
 });
