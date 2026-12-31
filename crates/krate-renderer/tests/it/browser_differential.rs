@@ -39,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
+use krate_renderer::client::compact;
 use krate_renderer::client::{self, ClientModule};
 use krate_renderer::html::{Hooks, HtmlOptions, render_document};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
@@ -113,6 +114,9 @@ struct Listed {
     reason: String,
     #[serde(default)]
     differences: Vec<Value>,
+    /// Those of the compact runtime, when they are others.
+    #[serde(default)]
+    compact: Option<Vec<Value>>,
 }
 
 /// The kinds of P2 divergence the Go list has.
@@ -138,6 +142,38 @@ fn load_divergences() -> BTreeMap<String, Listed> {
         }
     }
     m
+}
+
+/// The names of the fixtures on the compact runtime start with it.
+const COMPACT: &str = "compact/";
+
+/// A fixture's module and the ones of the fixture tree it imports.
+fn reached<'m>(
+    fixture: &Path,
+    modules: &'m BTreeMap<PathBuf, (PathBuf, ClientModule)>,
+) -> Vec<&'m PathBuf> {
+    let mut out: Vec<&PathBuf> = Vec::new();
+    let mut queue = vec![fixture.to_path_buf()];
+    while let Some(p) = queue.pop() {
+        let Some((path, (_, m))) = modules.get_key_value(&p) else {
+            continue;
+        };
+        if out.contains(&path) {
+            continue;
+        }
+        out.push(path);
+        for part in m.code.split("from \"./").chain(m.code.split("from \"../")).skip(1) {
+            let name = part.split('"').next().unwrap_or_default();
+            let stem = Path::new(name).file_name().unwrap_or_default().to_string_lossy();
+            queue.extend(
+                modules
+                    .keys()
+                    .filter(|k| k.file_stem().is_some_and(|s| *s == *stem) || k.file_name().is_some_and(|s| *s == *stem))
+                    .cloned(),
+            );
+        }
+    }
+    out
 }
 
 /// Compiles every client module of the fixture tree once.
@@ -253,7 +289,7 @@ fn line_diff(a: &[String], b: &[String]) -> String {
 }
 
 /// A readable diff of the two sides, or None when they match.
-fn matches_expected(r: &Outcome, entry: &Listed) -> bool {
+fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
     if !r.krate.fatal.is_empty() || r.react.snaps.len() != r.krate.snaps.len() {
         return false;
     }
@@ -283,7 +319,7 @@ fn matches_expected(r: &Outcome, entry: &Listed) -> bool {
             differences.push(json!({"step":step,"channel":channel,"react":&left[..left.len()-suffix],"krate":&right[..right.len()-suffix]}));
         }
     }
-    !differences.is_empty() && differences == entry.differences
+    !differences.is_empty() && differences == expected
 }
 
 fn compare(r: &Outcome) -> Option<String> {
@@ -389,6 +425,8 @@ fn react_browser_differential() {
     let prelude = work.join("prelude.js");
     std::fs::write(&prelude, client::PRELUDE).expect("prelude");
     let modules = compile_modules(&work.join("gen"));
+    let compact_js = compact::compact_module(&dist);
+    let mut compacted = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -487,8 +525,57 @@ fn react_browser_differential() {
                 pf[k] = v.clone();
             }
         }
+        // The same page on the compact runtime, when that has all it uses,
+        // with the markup that never changes left to the document.
+        let reached = reached(&fx.path, &modules);
+        if reached.iter().all(|m| compact::fits(&modules[*m].1)) && compact::fits_code(&entry.code) {
+            let cdir = www.join("c").join(&fx.name);
+            std::fs::create_dir_all(&cdir).expect("mkdir");
+            std::fs::copy(kdir.join("index.html"), cdir.join("index.html")).expect("copy");
+            let mut map = map.clone();
+            if let Some(s) = compact::settle(&module.code)
+                && s.shown.iter().all(|t| html.contains(t.as_str()))
+            {
+                let file = build.join("settled.js");
+                std::fs::write(&file, s.code).expect("write");
+                map.insert(
+                    fx.path.to_string_lossy().into_owned(),
+                    file.to_string_lossy().into_owned(),
+                );
+            }
+            // Without the parts it does not use, as in a build.
+            let mut js = compact_js.clone();
+            let has = |f: &dyn Fn(&str) -> bool| reached.iter().any(|m| f(&modules[*m].1.code));
+            if !has(&compact::styles) {
+                js = compact::without(&js, "STYLES");
+            }
+            if !has(&|c| c.contains("createEffectDeps")) {
+                js = compact::without(&js, "EFFECTS");
+            }
+            let compact_file = build.join("compact.js");
+            std::fs::write(&compact_file, js).expect("compact");
+            krate_jobs.push(json!({
+                "name": format!("{COMPACT}{}", fx.name),
+                "entry": build.join("entry.js"),
+                "compact": compact_file,
+                "modules": map,
+                "out": cdir,
+            }));
+            let mut cf = pf.clone();
+            cf["name"] = json!(format!("{COMPACT}{}", fx.name));
+            cf["krate"] = json!(format!("/c/{}/", fx.name));
+            plan.push(cf);
+            compacted += 1;
+        } else if std::env::var("KRATE_COMPACT_REPORT").is_ok() {
+            for m in reached {
+                let m = &modules[m].1;
+                eprintln!("{}: {:?} {:?}", fx.name, compact::lacks(m), compact::fits_code(&m.code));
+            }
+        }
         plan.push(pf);
     }
+    eprintln!("compact runtime: {compacted} fixtures");
+    assert!(!filter.is_empty() || compacted > 0);
 
     // Bundle both sides.
     let bundle_plan = work.join("bundle.json");
@@ -609,6 +696,21 @@ fn react_browser_differential() {
     let mut failures = adoption_failures(&work, &www, &fixtures, &plan);
     let mut matched = 0;
     let mut listed_p2 = 0;
+    for p in &plan {
+        let name = p["name"].as_str().expect("name");
+        let Some(of) = name.strip_prefix(COMPACT) else {
+            continue;
+        };
+        if let Some(d) = diverged.get(name)
+            && !listed.get(of).is_some_and(|l| {
+                l.severity == "P2" && results.get(name).is_some_and(|r| {
+                    matches_expected(r, l.compact.as_ref().unwrap_or(&l.differences))
+                })
+            })
+        {
+            failures.push(format!("{name} diverges from React:\n{d}"));
+        }
+    }
     for fx in &fixtures {
         let bad = diverged.get(&fx.name);
         let entry = listed.get(&fx.name);
@@ -636,7 +738,7 @@ fn react_browser_differential() {
                 if l.severity == "P2"
                     && results
                         .get(&fx.name)
-                        .is_some_and(|r| matches_expected(r, l)) =>
+                        .is_some_and(|r| matches_expected(r, &l.differences)) =>
             {
                 listed_p2 += 1
             }
@@ -796,6 +898,7 @@ fn listed_difference_cannot_hide_a_second_failure() {
         severity: "P2".into(),
         reason: "[render-count] counter".into(),
         differences: vec![json!({"step":0,"channel":"dom","react":["2"],"krate":["1"]})],
+        compact: None,
     };
     let mut result = Outcome::default();
     result.react.snaps.push(Snap {
@@ -806,13 +909,13 @@ fn listed_difference_cannot_hide_a_second_failure() {
         dom: vec!["1".into()],
         ..Default::default()
     });
-    assert!(matches_expected(&result, &entry));
+    assert!(matches_expected(&result, &entry.differences));
     result.krate.snaps[0].errors.push("uncaught".into());
-    assert!(!matches_expected(&result, &entry));
+    assert!(!matches_expected(&result, &entry.differences));
     result.krate.snaps[0].errors.clear();
     result.krate.snaps[0].dom.push("unexpected".into());
-    assert!(!matches_expected(&result, &entry));
+    assert!(!matches_expected(&result, &entry.differences));
     result.krate.snaps[0].dom.pop();
     result.krate.fatal = "navigation failed".into();
-    assert!(!matches_expected(&result, &entry));
+    assert!(!matches_expected(&result, &entry.differences));
 }

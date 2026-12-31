@@ -32,21 +32,45 @@ pub enum Feature {
     /// `createResource(source, fetcher, options)`: resource-options.js,
     /// reached from one line of resource.js.
     ResourceOptions,
+    /// Events with a listener on the element (onScroll, onLoad): a part of
+    /// events.js.
+    ElementEvents,
+    /// Capture handlers (onClickCapture): a part of events.js.
+    CaptureEvents,
 }
 
-pub const ALL: [Feature; 4] = [
+pub const ALL: [Feature; 6] = [
     Feature::Persist,
     Feature::Refs,
     Feature::Controls,
     Feature::ResourceOptions,
+    Feature::ElementEvents,
+    Feature::CaptureEvents,
 ];
+
+/// Names of the events that get a listener on their element.
+const ELEMENT_EVENTS: &[&str] = &[
+    "scroll", "scrollend", "load", "error", "abort", "cancel", "close", "invalid", "toggle",
+    "beforetoggle", "mouseenter", "mouseleave", "pointerenter", "pointerleave", "canplay",
+    "canplaythrough", "durationchange", "emptied", "encrypted", "ended", "loadeddata",
+    "loadedmetadata", "loadstart", "pause", "play", "playing", "progress", "ratechange", "resize",
+    "seeked", "seeking", "stalled", "suspend", "timeupdate", "volumechange", "waiting",
+];
+
+fn is_element_event(prop: &str) -> bool {
+    prop.get(..2).is_some_and(|on| on.eq_ignore_ascii_case("on")) && {
+        let name = prop[2..].to_ascii_lowercase();
+        let name = name.strip_suffix("capture").unwrap_or(&name);
+        ELEMENT_EVENTS.contains(&name)
+    }
+}
 
 impl Feature {
     fn file(self) -> &'static str {
         match self {
             Feature::Persist => "storage.js",
             Feature::Refs => "refs.js",
-            Feature::Controls => "events.js",
+            Feature::Controls | Feature::ElementEvents | Feature::CaptureEvents => "events.js",
             Feature::ResourceOptions => "resource.js",
         }
     }
@@ -74,6 +98,7 @@ impl Feature {
             ],
             Feature::Controls => &["krateControl", "krateSetControl"],
             Feature::ResourceOptions => &["optionResource", "invalidateResources"],
+            Feature::ElementEvents | Feature::CaptureEvents => &[],
         }
     }
 
@@ -83,7 +108,8 @@ impl Feature {
     fn used_by_names(self, n: &Names) -> bool {
         let ident = |f: &dyn Fn(&str) -> bool| n.idents.iter().any(|s| f(s));
         let key = |f: &dyn Fn(&str) -> bool| n.keys.iter().any(|s| f(s));
-        let named = |f: &dyn Fn(&str) -> bool| ident(f) || key(f);
+        let named =
+            |f: &dyn Fn(&str) -> bool| ident(f) || key(f) || n.members.iter().any(|s| f(s));
         match self {
             Feature::Persist => {
                 named(&|s| s.contains("persist") || s.contains("Persist"))
@@ -91,12 +117,15 @@ impl Feature {
             }
             Feature::Refs => {
                 key(&|s| s == "ref" || s == "refs")
+                    || n.members.iter().any(|s| s == "ref" || s == "refs")
                     || named(&|s| s.ends_with("Ref"))
                     || ident(&|s| {
                         self.exports().contains(&s)
                             || matches!(s, "withStatus" | "imperativeHandle" | "krateSpread")
                     })
             }
+            // `field.value` is the element's own property: props that are put
+            // together elsewhere count where they are given to an element.
             Feature::Controls => {
                 key(&|s| {
                     matches!(
@@ -106,6 +135,9 @@ impl Feature {
                 }) || named(&|s| s.contains("Change") || s.contains("BeforeInput"))
                     || ident(&|s| self.exports().contains(&s))
             }
+            // Under any name: props can be put together from others.
+            Feature::ElementEvents => named(&|s| is_element_event(s)),
+            Feature::CaptureEvents => named(&|s| s.starts_with("on") && s.ends_with("Capture")),
             // Calls with options are found by the scan.
             Feature::ResourceOptions => named(&|s| self.exports().contains(&s)),
         }
@@ -115,8 +147,10 @@ impl Feature {
 /// The names a module's code uses (see [`Feature::used_by_names`]).
 #[derive(Default)]
 struct Names {
-    /// Property keys, JSX attribute names and member property names.
+    /// Property keys and JSX attribute names.
     keys: BTreeSet<String>,
+    /// Member property names.
+    members: BTreeSet<String>,
     /// Identifier references and imported names.
     idents: BTreeSet<String>,
 }
@@ -194,14 +228,14 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
     }
 
     fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
-        self.names.keys.insert(m.property.name.to_string());
+        self.names.members.insert(m.property.name.to_string());
         self.resources += i32::from(is_resource(&m.property.name));
         oxc_ast_visit::walk::walk_static_member_expression(self, m);
     }
 
     fn visit_computed_member_expression(&mut self, m: &oxc_ast::ast::ComputedMemberExpression<'a>) {
         if let Some(n) = m.static_property_name().and_then(|n| n.as_str()) {
-            self.names.keys.insert(n.to_owned());
+            self.names.members.insert(n.to_owned());
             self.resources += i32::from(is_resource(n));
         }
         oxc_ast_visit::walk::walk_computed_member_expression(self, m);
@@ -232,8 +266,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for Scan {
                     Some(Expression::Identifier(id)) if id.name.starts_with(|ch: char| ch.is_ascii_uppercase())
                 );
                 if !component && arg(1).is_none_or(|p| !static_object(p)) {
-                    self.dynamic.insert(Feature::Refs);
-                    self.dynamic.insert(Feature::Controls);
+                    self.dynamic.extend([
+                        Feature::Refs,
+                        Feature::Controls,
+                        Feature::ElementEvents,
+                        Feature::CaptureEvents,
+                    ]);
                 }
             }
             if base == "createSignal"
@@ -309,7 +347,12 @@ pub fn used_by_names<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSe
 pub fn used_by_helper(helper: &str) -> Vec<Feature> {
     match helper {
         // A spread on an element applies props only known at run time.
-        "spreadRef" => vec![Feature::Refs, Feature::Controls],
+        "spreadRef" => vec![
+            Feature::Refs,
+            Feature::Controls,
+            Feature::ElementEvents,
+            Feature::CaptureEvents,
+        ],
         h => used_by_one_helper(h).into_iter().collect(),
     }
 }
@@ -345,7 +388,11 @@ pub fn used_by_runtime_module(file: &str, text: &str) -> BTreeSet<Feature> {
         return ALL.into_iter().collect();
     };
     ALL.into_iter()
-        .filter(|f| f.exports().iter().any(|e| s.names.idents.contains(*e)))
+        .filter(|&f| match f {
+            // The listeners it adds itself.
+            Feature::ElementEvents | Feature::CaptureEvents => f.used_by_names(&s.names),
+            f => f.exports().iter().any(|e| s.names.idents.contains(*e)),
+        })
         .collect()
 }
 
@@ -400,6 +447,19 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
                 fail = fail("form-control support")
             ))
         }
+        Feature::ElementEvents | Feature::CaptureEvents => {
+            let flag = if f == Feature::ElementEvents {
+                "ELEMENT_EVENTS"
+            } else {
+                "CAPTURE_EVENTS"
+            };
+            let on = format!("const {flag} = true;");
+            // An older runtime keeps them.
+            Some(original.replacen(&on, "", 1).replace(
+                flag,
+                if original.contains(&on) { "false" } else { flag },
+            ))
+        }
         Feature::ResourceOptions => {
             // An older runtime has no options.
             if !has_word(original, "optionResource") {
@@ -432,17 +492,20 @@ pub fn virtual_modules(dist: &Path, features: &BTreeSet<Feature>) -> Option<Vec<
     {
         dirs.push(c);
     }
-    let mut out = Vec::new();
+    // Several features can be of one file.
+    let mut files: std::collections::BTreeMap<&str, String> = Default::default();
     for &f in features {
-        let original = std::fs::read_to_string(dist.join(f.file())).ok()?;
-        let code = stand_in(f, &original)?;
+        let original = match files.remove(f.file()) {
+            Some(code) => code,
+            None => std::fs::read_to_string(dist.join(f.file())).ok()?,
+        };
+        files.insert(f.file(), stand_in(f, &original)?);
+    }
+    let mut out = Vec::new();
+    for (file, code) in files {
         for d in &dirs {
-            out.push((
-                krate_diag::paths::native(d.join(f.file()))
-                    .to_string_lossy()
-                    .into_owned(),
-                code.clone(),
-            ));
+            let path = krate_diag::paths::native(d.join(file));
+            out.push((path.to_string_lossy().into_owned(), code.clone()));
         }
     }
     Some(out)
@@ -477,6 +540,16 @@ mod tests {
         assert_eq!(
             used_by("({ onChange: f })"),
             BTreeSet::from([Feature::Controls])
+        );
+        // The value of an element read or set by a handler is no prop.
+        assert!(used_by("({ onInput: (e) => set(e.currentTarget.value) })").is_empty());
+        assert_eq!(
+            used_by("({ onScroll: f })"),
+            BTreeSet::from([Feature::ElementEvents])
+        );
+        assert_eq!(
+            used_by("({ onClickCapture: f })"),
+            BTreeSet::from([Feature::CaptureEvents])
         );
         assert!(used_by("const values = 1").is_empty());
         assert!(used_by("new AbortController()").is_empty());
@@ -541,7 +614,12 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
     /// or computes a key, and signal options from a variable.
     #[test]
     fn props_the_build_cannot_read_use_refs_and_controls() {
-        let both = BTreeSet::from([Feature::Refs, Feature::Controls]);
+        let both = BTreeSet::from([
+            Feature::Refs,
+            Feature::Controls,
+            Feature::ElementEvents,
+            Feature::CaptureEvents,
+        ]);
         assert_eq!(
             used_by("import { h } from 'k'; export const f = (attrs) => h('input', attrs);"),
             both
@@ -571,8 +649,8 @@ h("p", { title: "value checked ref persist onChange" }, label);"#;
             BTreeSet::from([Feature::Persist])
         );
         assert_eq!(
-            used_by_helper("spreadRef"),
-            vec![Feature::Refs, Feature::Controls]
+            used_by_helper("spreadRef").into_iter().collect::<BTreeSet<_>>(),
+            both
         );
     }
 

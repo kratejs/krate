@@ -62,6 +62,10 @@ const TO_REACT: Record<string, string> = { dblclick: 'doubleclick', focusin: 'fo
 // Synthetic event type for events whose React type differs from the native one.
 const REACT_TYPE: Record<string, string> = { focusin: 'focus', focusout: 'blur' };
 
+// A build turns these off when no element listens to such an event.
+const ELEMENT_EVENTS: boolean = true;
+const CAPTURE_EVENTS: boolean = true;
+
 // Events React attaches to the element instead of the root (they do not bubble,
 // or React emulates them per element).
 const DIRECT = /* @__PURE__ */ new Set(
@@ -170,7 +174,7 @@ const captured: Record<string, 1> = ((globalThis as { __krateCaptured?: Record<s
 
 // Phases for emit(): 1 = capture handlers, 2 = bubble handlers, 3 = both.
 function emit(native: Event, name: string, target: Node | null, phases: number, type?: string): void {
-  const capName = phases & 1 && captured[name] ? name + '$' : '';
+  const capName = CAPTURE_EVENTS && phases & 1 && captured[name] ? name + '$' : '';
   if (!capName && !(phases & 2)) return;
   let cap: Array<Node | Handler> | undefined;
   let bub: Array<Node | Handler> | undefined;
@@ -213,7 +217,7 @@ function installOn(root: Node, type: string): void {
   }
   if (set.has(type)) return;
   set.add(type);
-  root.addEventListener(type, onRootCapture, true);
+  if (CAPTURE_EVENTS) root.addEventListener(type, onRootCapture, true);
   root.addEventListener(type, onRootBubble, false);
 }
 
@@ -337,8 +341,8 @@ export function krateOn(el: Element, prop: string, fn: ((e: KrateSyntheticEvent<
     return;
   }
   table[key] = fn as Handler;
-  if (capture) captured[name] = 1;
-  if (DIRECT.has(name)) {
+  if (CAPTURE_EVENTS && capture) captured[name] = 1;
+  if (ELEMENT_EVENTS && DIRECT.has(name)) {
     const done = node.__kd || (node.__kd = {});
     if (!done[key]) {
       done[key] = 1;

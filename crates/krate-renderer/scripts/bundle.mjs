@@ -95,8 +95,11 @@ async function bundleKrate(fx) {
       {
         name: "krate-client",
         setup(b) {
-          b.onResolve({ filter: /^krate:runtime$/ }, () => ({ path: fx.runtime }));
-          b.onResolve({ filter: /^krate:client$/ }, () => ({ path: plan.prelude }));
+          // The compact runtime is the helpers, the runtime and what the
+          // runtime's own modules take from signal.js.
+          b.onResolve({ filter: /^(krate:runtime|@krate\/runtime)$/ }, () => ({ path: fx.compact || fx.runtime }));
+          b.onResolve({ filter: /^krate:client$/ }, () => ({ path: fx.compact || plan.prelude }));
+          if (fx.compact) b.onResolve({ filter: /^\.\/signal\.js$/ }, () => ({ path: fx.compact }));
           b.onResolve({ filter: reactPkg }, (args) => ({
             errors: [{ text: `${args.importer} imports ${args.path}: React must not be bundled on the Krate side` }],
           }));

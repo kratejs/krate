@@ -437,6 +437,28 @@ export function root(value) {
   return owned(value);
 }
 
+/**
+ * The next `count` elements of a page's root, which are as the server
+ * rendered them for good (see compact.rs).
+ */
+export function still(count) {
+  return {
+    __ka: 1,
+    mount: () => document.createDocumentFragment(),
+    adopt(c) {
+      for (let i = 0; i < count; i++) {
+        while (c.next && c.next !== c.end && c.next.nodeType === 8) {
+          // Past the markup of a build plugin.
+          const plugin = c.next.data === 'krate:plugin';
+          while (plugin && c.next && c.next.data !== '/krate:plugin') c.next = c.next.nextSibling;
+          c.next = c.next && c.next.nextSibling;
+        }
+        if (c.next) c.next = c.next.nextSibling;
+      }
+    },
+  };
+}
+
 // Elements.
 
 let adoptingCursor;
