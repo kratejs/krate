@@ -21,6 +21,7 @@ The `krate` CLI is the single entry point for building and serving Krate sites.
 | `krate verify [dir] [/route...]` | Verify responsive layouts with project Playwright |
 | `krate check [dir]` | Build and run quality gates (a11y/SEO/perf); non-zero on failure |
 | `krate fix [dir]` | Apply conservative, parse-gated source fixes (dry-run unless `--apply`) |
+| `krate migrate [dir] --offline --json` | Inspect a Vue + Vite app or plan a Next.js migration |
 | `krate migrate nextjs [dir]` | Plan or apply a conservative Next.js migration |
 | `krate inspect [dir]` | Build and print the compiled site model (`--json`) |
 | `krate deploy [dir]` | Build, then write host adapter files (`--target`, `--static-only`) |
@@ -583,8 +584,15 @@ path for every other diagnostic.
 
 ## `krate migrate`
 
-Plans a framework migration. Nothing is written until `--apply`; overwriting
-existing targets requires `--force`. Every apply creates a rollback manifest
+For **Vue + Vite**, run `krate migrate . --offline --json` from the application
+directory. Check for `framework: "vue-vite"`, `mode: "inventory"` and
+`canApply: false`. This read-only inventory helps you plan a
+[manual Vue port](/docs/guides/migrating-from-vite/#vue-projects).
+A Next.js dependency or configuration takes precedence.
+
+The examples and flags below cover **Next.js**. Planning leaves the source
+intact. Use `--apply` to write changes. Overwriting existing targets
+requires `--force`. Every apply creates a rollback manifest
 under `.krate/migrate/<framework>-<timestamp>/`.
 
 ```sh

@@ -7,6 +7,39 @@ when updating a finding. The K01â€“K12 findings and the 80 coverage scenari
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Optional lazy imports and disk cache reuse, 30 December 2026
+
+At `63d9ea111`, a page loaded a helper that caught the failure of
+`import('./late')`. The first build succeeded with KR1002. Adding
+`late.ts` and rebuilding kept the warning and omitted the new chunk.
+The clean build emitted the chunk. A missing target had no input digest.
+
+Disk cache version 7 skips pages with unresolved imports and skips
+persisting bundles that watch those importers. Other pages still hit.
+The repaired build can be cached again. With the runtime built, run the warm build tests.
+
+```sh
+KRATE_REQUIRE_E2E=1 cargo test --locked -p krate-build --test it pipeline::warm::
+```
+
+The regression checks the first diagnostic, repaired JavaScript, unchanged
+control page, subsequent bundle hit and clean asset bytes. This covers
+repeated production builds. An open dev session uses a separate bundle cache.
+
+## Vue and Vite project detection, 30 December 2026
+
+At `63d9ea111`, a minimal Vite application with a Vue dependency returned
+`Unknown migration`. Giving that same app the package name `next` selected
+the Next.js planner. Detection now looks at dependency keys and Next config.
+Vue + Vite receives a read-only source inventory, with separate checks for
+the flags that could write files and a real Next dependency as a control.
+
+Run `cargo test --locked -p krate-cli --test it migrate_cli::` and
+`cargo test --locked -p krate-tools migrate`. Both passed locally, including
+the historical Next.js plan corpus. Counts only cover regular files inside
+`src/`. Inline styles, custom source roots and plugin behaviour need review.
+No Vue compilation or automatic template conversion is implied.
+
 ## Responsive verification and MCP vision, 30 December 2026
 
 At 360px, a 378px header on two routes produced one grouped 18px finding.
@@ -1595,6 +1628,14 @@ error. Keep `TestDevLabelPatch`, `TestDevBuildSnapshot` and
 `text-patch.test.ts`. The fast path is limited to eight routes, 32 changes
 per document and supported static leaves. Reload other changes to avoid
 retaining stale code or applying a partial update.
+
+The live label scanner used byte 1 as the start of a string slice. A
+leading curly quote in a Home notification caused a panic during an
+unrelated button edit. Only skip an initial literal ASCII angle bracket.
+Keep `live_edits_accept_leading_multibyte_text` for quotes, accents, CJK
+and emoji. The original page now updates in Chromium and over HTTP after
+ordinary and atomic writes. A syntax error followed by repair recovered
+both. This check used a local debug binary on macOS.
 
 ### Embedded API scheduling
 

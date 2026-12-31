@@ -42,7 +42,7 @@ use crate::overlay::Overlays;
 use crate::packs::{Object, Packs, Segments};
 
 /// Bump when the record format or what records mean changes.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 const MISSING: &str = "missing";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -97,6 +97,8 @@ pub struct DiskCache {
     markdown: Arc<MarkdownEnv>,
     overlays: Option<Arc<Overlays>>,
     builtin_inputs: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    // A missing lazy import has no file digest to invalidate when it appears.
+    unresolved_importers: Mutex<BTreeSet<PathBuf>>,
     stats: Mutex<Stats>,
     /// Build state outside the page's inputs that its record depends on
     /// (what metadata route images contribute to heads).
@@ -194,6 +196,7 @@ impl DiskCache {
             markdown,
             overlays,
             builtin_inputs: Mutex::default(),
+            unresolved_importers: Mutex::default(),
             stats: Mutex::default(),
             page_salt: Mutex::default(),
         }
@@ -400,6 +403,18 @@ impl BuildCache for DiskCache {
     }
 
     fn store_page(&self, page: &Page, compiled: &CompiledPage, inputs: &BTreeSet<String>) {
+        let mut unresolved = compiled
+            .diagnostics
+            .iter()
+            .filter(|d| d.code.as_str() == "KR1002")
+            .peekable();
+        if unresolved.peek().is_some() {
+            self.unresolved_importers
+                .lock()
+                .expect("importers")
+                .extend(unresolved.map(|d| PathBuf::from(&d.file)));
+            return;
+        }
         let Ok(bytes) = serde_json::to_vec(compiled) else {
             return;
         };
@@ -471,6 +486,17 @@ impl BuildCache for DiskCache {
 
     fn store_bundle(&self, name: &str, request: &str, output: &krate_bundler::BundleOutput) {
         let key = digest_str(&format!("{}\n{name}\n{request}", self.compiler));
+        {
+            let unresolved = self.unresolved_importers.lock().expect("importers");
+            if !unresolved.is_empty()
+                && output
+                    .watch_files
+                    .iter()
+                    .any(|f| unresolved.contains(Path::new(f)))
+            {
+                return;
+            }
+        }
         let Ok(bytes) = serde_json::to_vec(output) else {
             return;
         };

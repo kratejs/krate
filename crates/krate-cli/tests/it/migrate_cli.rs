@@ -329,3 +329,79 @@ fn migrate_comparison_only_accepts_local_origins_and_valid_thresholds() {
     ]);
     assert!(out.contains("No saved migration plan"), "{out}");
 }
+
+#[test]
+fn vue_vite_inventory_is_read_only_and_separate_from_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.to_str().unwrap();
+    let manifest = r#"{"name":"next","dependencies":{"vue":"3","pinia":"3"},"devDependencies":{"vite":"5","@vitejs/plugin-vue":"5"}}"#;
+    write(root, "package.json", manifest);
+    write(
+        root,
+        "vite.config.ts",
+        "throw new Error('must not evaluate config')",
+    );
+    write(root, "src/views/App.vue", "<template>Home</template>");
+    write(root, "src/App.scss", "body {}");
+    write(root, "src/node_modules/vendor/Extra.vue", "");
+    write(root, "dist/Other.vue", "");
+    let (code, out) = krate(&["migrate", path, "--offline", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["framework"], "vue-vite");
+    assert_eq!(v["mode"], "inventory");
+    assert_eq!(v["canApply"], false);
+    assert_eq!(v["vueFiles"], 1);
+    assert_eq!(v["sassFiles"], 1);
+    assert_eq!(v["viteConfig"], "vite.config.ts");
+    let (code, text) = krate(&["migrate", path]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("read-only") && text.contains("Pinia"),
+        "{text}"
+    );
+    let report = root.join("report.json");
+    let (code, _) = krate(&["migrate", path, "--report", report.to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(!report.exists());
+    assert!(
+        v["manual"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item.as_str().unwrap().contains("Pinia"))
+    );
+    for flag in [
+        "--apply",
+        "--install",
+        "--verify",
+        "--diff",
+        "--generate-content",
+    ] {
+        let (code, out) = krate(&["migrate", path, flag]);
+        assert_ne!(code, 0, "{flag}");
+        assert!(out.contains("read-only"), "{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        manifest
+    );
+    assert!(!root.join(".krate").exists());
+    assert!(!root.join("src/pages").exists());
+
+    write(
+        root,
+        "package.json",
+        r#"{"dependencies":{"vite":"5","vue":"3","next":"15"}}"#,
+    );
+    write(
+        root,
+        "pages/index.tsx",
+        "export default function Page() { return <main/> }",
+    );
+    let (code, out) = krate(&["migrate", path, "--offline", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let next: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(next["framework"], "nextjs");
+}
