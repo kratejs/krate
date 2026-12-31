@@ -189,7 +189,7 @@ function markers() {
 
 // Markers of a region that an enclosing re-render left behind.
 function dropStale(c) {
-  while (c.next && c.next !== c.end && c.next.nodeType === 8 && c.next[MARK]) {
+  while (c.next && c.next !== c.end && c.next.nodeType !== 1 && c.next[MARK]) {
     const n = c.next;
     c.next = n.nextSibling;
     disposeNode(n);
@@ -261,22 +261,44 @@ function mountFields(s, e) {
 
 /**
  * A region: `read` runs tracked, `build(value)` untracked; the result is
- * bound to the region's nodes, keeping nodes of the same type.
+ * bound to the region's nodes, keeping nodes of the same type. Most regions
+ * only ever show a text: one is that text node, with no markers. Once it
+ * renders something else, the emptied text is its first marker.
  */
 function region(read, build) {
   const owner = krateGetOwner();
-  return ranged((s, e, cursor) => {
+  // Renders at the cursor, or into a new fragment. Returns the first node and
+  // the end marker, if it has one.
+  const fill = (cursor) => {
+    let s;
+    let e;
     let first = true;
     let prev;
     // A read that suspends re-runs once its promise settles.
-    const [retry, setRetry] = createSignal(0);
+    let retry;
+    let setRetry;
+    const place = () => {
+      if (s) {
+        s.data = '';
+        s.parentNode.insertBefore((e = document.createComment('')), s.nextSibling);
+        s[MARK] = e[MARK] = 1;
+      } else {
+        [s, e] = markers();
+        if (cursor) safeInsertAt(cursor, s);
+        else fragment([s, e]);
+      }
+    };
     const dispose = krateBranchEffect(() => {
-      retry();
+      if (retry) retry();
       let v;
       try {
         v = withOwner(owner, () => withVNodes(read));
       } catch (err) {
         if (isSuspend(err)) {
+          if (!retry) {
+            [retry, setRetry] = createSignal(0);
+            retry();
+          }
           const b = krateLookup(SUSPENSE, owner);
           if (b) b.suspend(err.thenable);
           const again = () => setRetry((n) => n + 1);
@@ -291,11 +313,22 @@ function region(read, build) {
       prev = v;
       untrack(() =>
         withOwner(owner, () => {
-          if (!first) {
+          if (!first && e) {
             for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) disposeNode(n);
           }
           krateRefsBatch(() => {
             const tree = withVNodes(() => build(v));
+            if (!e && /^(str|num|big)/.test(typeof tree)) {
+              const text = String(tree);
+              if (s) {
+                if (s.data !== text) s.data = text;
+              } else if (cursor) {
+                adoptValue(text, cursor);
+                s = cursor.next ? cursor.next.previousSibling : cursor.parent.lastChild;
+              } else s = document.createTextNode(text);
+              return;
+            }
+            if (!e) place();
             if (first && cursor) adoptValue(tree, cursor);
             else {
               adoptRange(tree, s, e);
@@ -306,8 +339,29 @@ function region(read, build) {
       );
       first = false;
     });
+    // The first read waits, or failed and was handled.
+    if (!s) place();
     krateTrackNode(s, dispose);
-  });
+    return [s, e];
+  };
+  return {
+    __ka: 1,
+    mount() {
+      const [s, e] = krateRefsBatch(() => fill());
+      return e ? s.parentNode : s;
+    },
+    adopt(c) {
+      dropStale(c);
+      const inner = { parent: c.parent, next: c.next, end: c.end };
+      const [s, e] = krateRefsBatch(() => fill(inner));
+      if (e) {
+        // The retry threw again. Keep the fallback inside the updating region.
+        if (c.retryOwner?.inError) inner.next = c.end;
+        safeInsertAt(inner, e);
+      }
+      c.next = (e || s).nextSibling;
+    },
+  };
 }
 
 /** A region that renders what fn returns. */
@@ -406,7 +460,9 @@ export function list(items, key, render, mode) {
     }
   };
   const row = capture(render);
-  return krateList(read, key, (...args) => krateRefsBatch(() => row(...args)), mode);
+  const any = (...args) => krateRefsBatch(() => row(...args));
+  // The runtime makes no index for rows that do not take one.
+  return krateList(read, key, render.length === 1 ? (item) => any(item) : any, mode);
 }
 
 /**

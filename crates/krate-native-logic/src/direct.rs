@@ -102,7 +102,7 @@ fn stale(
     }
     // What is tied to nodes is not in the table of the runtime any more.
     for (name, what) in &names.is {
-        if what != "dom#effectsByNode" {
+        if what != "dom#TIES" {
             continue;
         }
         for by in callers.get(name).into_iter().flatten() {

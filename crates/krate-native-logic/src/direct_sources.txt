@@ -148,12 +148,12 @@ events events#TO_REACT 6b266b9b8acd
 events events#TEXT_TYPES bd06d9850502
 events events#captured 9aefd9ed70a6 b90fa78a2502
 events client#dispatch 28c30dac72d6
-nodes dom#krateTrackNode 82b46d437552
+nodes dom#krateTrackNode 4e58dc29b034
 nodes dom#trackEffect feee303c1cbf
-nodes dom#disposeNode 31bfcaf0b568
-nodes dom#retrack 34651cf660b8
-nodes dom#effectsByNode a9bc7c123b83
-nodes client#dropStale 0e07569f6795
+nodes dom#disposeNode d369f6be8ad8
+nodes dom#retrack 945d69b60df1
+nodes dom#TIES 7f13a5c4e59b
+nodes client#dropStale c0391ca7adab
 nodes client#markers 990b91e25e11
 nodes client#MARK 4909ed799455
 adopt dom#claimText affebd611c60
@@ -205,7 +205,7 @@ render effects#isActive 3a25ab2c4918
 render effects#krateUnmount ea023ef3ecb1
 render effects#disposeTree c66c440986c5
 render effects#krateLookup caa0870c997e
-region client#region 29d3935ebef2
+region client#region 34098f76699e
 region client#dyn 40815b971d3a
 region client#ranged 1197cb13f56d
 region client#select 0db6b87c700c
@@ -236,11 +236,10 @@ elements dom#appliedStyles f24e8dbce842
 list list#update c7f6a694a83e 0afb91dcfea5
 list list#keyOf a13ad1bf8072
 list list#objectKey d8102f1dc3d3
-list list#renderInRoot f0c303ad379f
-list list#createRow 6c1909fa34f8
-list list#newRowMarkers c4d1783f64be
-list list#removeRow cc95b5f54d0c
-list list#disposeRange 753e9292831d
+list list#renderInRoot efb6131eae08
+list list#createRow 9d36dd273ab4
+list list#bound 34e01ce2a607
+list list#removeRow faa508606b44
 list list#moveRow ffcea16e93c5
 list list#updateItem e1308ebb947a
 list list#longestIncreasingSubsequence 7ff60fb11bdd
@@ -277,11 +276,11 @@ events events#allTypes 97ff3bb7aefa
 events events#roots e69ecc52ed25
 events events#defaultRoot a00f97df4960
 events events#track ec5bde0e1588 -f58f84f99022
-render client#list 0bd75d99dcc0
+render client#list 606111a22eac
 hooks effects#takePassiveCleanup ca831d2dac20
 hooks effects#runCleanup 232b2a3b1b2c
 hooks effects#releaseEpoch 2a6b9cb6dff9
-hooks effects#schedulePassive de196316ed40
+hooks effects#schedulePassive 674302c3f196
 hooks effects#createEffectDeps 2155a6f27e90
 hooks effects#createMemoDeps d4e3e2ec6abf
 hooks effects#markDirty ef75684d9394

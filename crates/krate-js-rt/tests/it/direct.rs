@@ -3,11 +3,11 @@
 //! compared with the script engine outside of the tests.
 
 use krate_js_rt::direct::{
-    Core, DirectInfo, Var, adopt, classes, effect_of, elements, render, signals, spread,
+    Core, DirectInfo, Var, adopt, classes, effect_of, elements, list, render, signals, spread,
 };
 use krate_js_rt::doc_host::DocHost;
 use krate_js_rt::object::Kind;
-use krate_js_rt::rt::{Code, ModInfo, Module, NameList, P};
+use krate_js_rt::rt::{Code, FnInfo, FnKind, ModInfo, Module, NameList, P};
 use krate_js_rt::{Cx, V, Vm};
 use std::path::Path;
 
@@ -228,4 +228,70 @@ fn a_component_ends_with_what_it_shows() {
         let gone = |o| cx.get_named(o, "disposed").ok().unwrap().truthy();
         assert!(gone(owner) && gone(inner) && state.disposed.get());
     });
+}
+
+static ITSELF: FnInfo = FnInfo::new("", |_, _, _, args| Ok(args[0]), 1, FnKind::Arrow);
+
+/// The compiled code gives a row of the server that is one element no markers:
+/// it is its own start and end.
+#[test]
+fn rows_that_are_one_element_move_and_go() {
+    // Many rows are removed in another way than a few.
+    for count in [3, 12] {
+        on_page(|cx, m| {
+            let get = |v, n| cx.get_named(v, n).ok().unwrap();
+            let doc = get(V::Obj(cx.global()), "document");
+            let el = cx
+                .call_named(doc, "createElement", &[cx.str("ul")])
+                .ok()
+                .unwrap();
+            let html: String = (0..count).map(|i| format!("<li>{i}</li>")).collect();
+            let html = format!("<!--k:1;1-->{html}<!--/k:1;1-->");
+            cx.set_named(el, "innerHTML", cx.str(&html)).ok().unwrap();
+            let start = get(el, "firstChild");
+            let mut at = start;
+            let row = |i: i32| {
+                at = get(at, "nextSibling");
+                let i = V::Num(f64::from(i));
+                object(
+                    cx,
+                    &[
+                        ("key", cx.str(&format!("${}", text(cx, i)))),
+                        ("item", i),
+                        ("index", i),
+                        ("start", at),
+                        ("end", at),
+                        ("setItem", V::Null),
+                        ("setIndex", V::Null),
+                        ("live", V::Bool(true)),
+                    ],
+                )
+            };
+            let rows: Vec<_> = (0..count).map(row).collect();
+            let state = object(
+                cx,
+                &[
+                    ("start", start),
+                    ("end", get(el, "lastChild")),
+                    ("rows", cx.array(rows)),
+                    ("keyFn", cx.func(&ITSELF, &[])),
+                    ("render", V::Null),
+                    ("accessor", V::Bool(true)),
+                    ("usesIndex", V::Bool(false)),
+                ],
+            );
+            let show = |items: &[i32]| {
+                let items = items.iter().map(|i| V::Num(f64::from(*i))).collect();
+                list::update(cx, m, V::Undef, &[state, cx.array(items)])
+                    .ok()
+                    .unwrap();
+                let html: String = text(cx, get(el, "innerHTML"));
+                html.replace("<!--k:1;1-->", "[")
+                    .replace("<!--/k:1;1-->", "]")
+            };
+            assert_eq!(show(&[2, 0]), "[<li>2</li><li>0</li>]");
+            assert_eq!(show(&[0, 2]), "[<li>0</li><li>2</li>]");
+            assert_eq!(show(&[]), "[]");
+        });
+    }
 }

@@ -3,7 +3,7 @@
 //! Rows stay the objects the compiled code makes when it adopts the rows of
 //! the server; what a row remembers as `setItem` is the signal itself.
 
-use super::signals::{Body, Cleanup, getter, new_effect, new_signal, write};
+use super::signals::{Body, Cleanup, getter, new_effect, new_signal, run_cleanup, write};
 use super::{Core, Fun, Var, effect_of, elements, nodes, render};
 use crate::dom::direct::{host_of, node_id, put_in, take_out};
 use crate::dom::node;
@@ -164,7 +164,8 @@ fn id_safe(s: &str) -> String {
 }
 
 /// `renderInRoot`: what a row shows, in an ownership root of its own that
-/// ends with the start marker. `body` puts it where it belongs.
+/// ends with the start of the row. `body` puts it where it belongs, and gives
+/// a row its start that has none yet.
 fn in_root<'g>(
     l: &List<'g>,
     row: Row<'g>,
@@ -179,10 +180,13 @@ fn in_root<'g>(
     };
     e.disposed.set(true);
     e.root.set(true);
+    let early = node_id(row.get(c, START));
     let context = c.arr(Var::Context);
     context.push(V::Obj(root));
     let r = (|| {
-        nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
+        if let Some(start) = early {
+            nodes::tie(c, start, Cleanup::Root(root));
+        }
         // The row is an owner: the components it renders are its children.
         let owner = render::child_owner(c, None);
         let was = c.swap(Var::CurrentOwner, owner);
@@ -215,9 +219,16 @@ fn in_root<'g>(
         c.s(Var::CurrentOwner, was);
         let shown = shown?;
         e.cleanups.borrow_mut().push(Cleanup::Unmount(owner));
-        body(shown)
+        body(shown)?;
+        if early.is_none() {
+            nodes::tie(c, row.node(c, START)?, Cleanup::Root(root));
+        }
+        Ok(())
     })();
     context.pop();
+    if r.is_err() && early.is_none() {
+        run_cleanup(c, Cleanup::Root(root))?;
+    }
     r
 }
 
@@ -255,7 +266,8 @@ fn create<'g>(
     Ok(row)
 }
 
-/// `disposeRange` with the markers.
+/// `removeRow`. A row of the server that is one element is its own start and
+/// end.
 fn remove<'g>(c: Core<'g>, row: Row<'g>) -> R<'g, ()> {
     let cx = c.cx;
     let host = host_of(cx);
@@ -263,6 +275,16 @@ fn remove<'g>(c: Core<'g>, row: Row<'g>) -> R<'g, ()> {
     let Some(parent) = host.parent(start) else {
         return Ok(());
     };
+    if start == end {
+        if c.on(Var::ExitHook) {
+            return c
+                .call(Fun::RemoveNode, &[node(cx, parent), node(cx, start)])
+                .map(drop);
+        }
+        nodes::end_node(c, start)?;
+        take_out(cx, start);
+        return Ok(());
+    }
     let mut at = host.next_sibling(start, false);
     while let Some(id) = at.filter(|id| *id != end) {
         at = host.next_sibling(id, false);
@@ -293,7 +315,7 @@ fn remove_all<'g>(c: Core<'g>, rows: &[Row<'g>], parent: Node) -> R<'g, ()> {
     let places: FastMap<u64, usize> = all.iter().enumerate().map(|(i, n)| (n.0, i)).collect();
     for row in rows {
         let (start, end) = (row.node(c, START)?, row.node(c, END)?);
-        let Some(at) = places.get(&start.0) else {
+        let Some(at) = places.get(&start.0).filter(|_| start != end) else {
             remove(c, *row)?;
             continue;
         };
