@@ -40,9 +40,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
-use krate_renderer::client::direct::Sources as _;
+
 use krate_renderer::client::{self, ClientModule};
-use krate_renderer::client::{compact, direct};
+use krate_renderer::client::{compact, direct, share};
 use krate_renderer::html::{Hooks, HtmlOptions, render_document};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 use oxc_allocator::Allocator;
@@ -154,7 +154,11 @@ const COMPACT: &str = "compact/";
 const DIRECT: &str = "direct/";
 
 /// The fixture tree for direct code.
-struct Tree<'m>(&'m BTreeMap<PathBuf, (PathBuf, ClientModule)>, bool);
+struct Tree<'m>(
+    &'m BTreeMap<PathBuf, (PathBuf, ClientModule)>,
+    bool,
+    &'m str,
+);
 
 impl direct::Sources for Tree<'_> {
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
@@ -177,15 +181,15 @@ impl direct::Sources for Tree<'_> {
     fn stable(&self, path: &str) -> bool {
         Path::new(path).ends_with("lib/log.ts")
     }
+    fn api(&self, name: &str) -> Option<String> {
+        (name == "createResource").then(|| format!("{}/resource.js", self.2))
+    }
     fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
         if direct {
             format!("krate:direct/{path}")
         } else {
             path.to_owned()
         }
-    }
-    fn unit(&self, unit: &direct::Unit) -> String {
-        format!("krate:unit/{}/{}", unit.path, unit.name)
     }
 }
 
@@ -483,11 +487,11 @@ fn react_browser_differential() {
     let prelude = work.join("prelude.js");
     std::fs::write(&prelude, client::PRELUDE).expect("prelude");
     let modules = compile_modules(&work.join("gen"));
-    let compact_js = compact::compact_module(&dist);
+    let compact_js =
+        |actions| compact::compact_module(&dist, &|file| format!("{dist}/{file}"), actions);
     let mut compacted = 0;
     let mut directed = 0;
     let mut small = 0;
-    let mut mixed = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -589,7 +593,6 @@ fn react_browser_differential() {
         // The same page on the compact runtime, when that has all it uses,
         // with the markup that never changes left to the document.
         let reached = reached(&fx.path, &modules);
-        let mut compact_file = None;
         if reached.iter().all(|m| compact::fits(&modules[*m].1)) && compact::fits_code(&entry.code)
         {
             let cdir = www.join("c").join(&fx.name);
@@ -607,21 +610,23 @@ fn react_browser_differential() {
                 );
             }
             // Without the parts it does not use, as in a build.
-            let mut js = compact_js.clone();
             let has = |f: &dyn Fn(&str) -> bool| reached.iter().any(|m| f(&modules[*m].1.code));
+            let mut js = compact_js(has(&compact::actions));
+            if !has(&compact::links) {
+                js = compact::without(&js, "LINKS");
+            }
             if !has(&compact::styles) {
                 js = compact::without(&js, "STYLES");
             }
-            if !has(&|c| c.contains("createEffectDeps")) {
+            if !has(&|c| c.contains("createEffectDeps") || c.contains("imperativeHandle")) {
                 js = compact::without(&js, "EFFECTS");
             }
             let file = build.join("compact.js");
             std::fs::write(&file, js).expect("compact");
-            let compact_file = &*compact_file.insert(file);
             krate_jobs.push(json!({
                 "name": format!("{COMPACT}{}", fx.name),
                 "entry": build.join("entry.js"),
-                "compact": compact_file,
+                "compact": file,
                 "modules": map,
                 "out": cdir,
             }));
@@ -643,51 +648,33 @@ fn react_browser_differential() {
         }
         // And as direct code.
         let path = fx.path.to_string_lossy().into_owned();
+        let tree = Tree(&modules, true, &dist);
         let mut site = direct::write(
             &[vec![path.clone()]],
             &[],
-            &Tree(&modules, true),
+            &tree,
+            &share::shares([path.clone()], &tree),
+            false,
             &|_, markup| html.contains(markup),
         );
-        let all_units = site.all_units();
         let written = &site.modules;
         match site.pages.remove(0) {
             Ok(()) => {
                 let ddir = www.join("d").join(&fx.name);
                 std::fs::create_dir_all(&ddir).expect("mkdir");
                 std::fs::copy(kdir.join("index.html"), ddir.join("index.html")).expect("copy");
-                let mut map = map.clone();
                 let mut ids: BTreeMap<String, String> = BTreeMap::new();
                 let mut put = |id: String, name: String, code: &str| {
                     let file = build.join(name);
                     std::fs::write(&file, code).expect("write");
                     ids.insert(id, file.to_string_lossy().into_owned());
                 };
-                let units: Vec<&direct::Unit> = all_units.iter().collect();
                 for (i, (path, m)) in written.iter().enumerate() {
                     put(
                         format!("krate:direct/{path}"),
                         format!("direct-{i}.js"),
                         &m.code,
                     );
-                }
-                for (i, u) in units.iter().enumerate() {
-                    put(
-                        Tree(&modules, false).unit(u),
-                        format!("unit-{i}.js"),
-                        &u.code(),
-                    );
-                    let Some((_, m)) = modules.get(Path::new(&u.path)) else {
-                        continue;
-                    };
-                    let file = build.join(format!("unit-of-{i}.js"));
-                    let code = format!(
-                        "{}\n{}",
-                        m.code,
-                        direct::unit_exports(&u.path, units.iter().copied())
-                    );
-                    std::fs::write(&file, code).expect("write");
-                    map.insert(u.path.clone(), file.to_string_lossy().into_owned());
                 }
                 let js = direct::helpers(
                     written.values(),
@@ -697,32 +684,31 @@ fn react_browser_differential() {
                     },
                 );
                 small += usize::from(!js.contains("const TRACK"));
-                mixed += usize::from(!units.is_empty());
-                if std::env::var("KRATE_DIRECT_REPORT").is_ok() {
-                    for (n, why) in written.values().flat_map(|m| &m.why) {
-                        eprintln!("unit: {}: {n}: {why}", fx.name);
-                    }
-                }
                 put("krate:direct".into(), "direct.js".into(), &js);
+                put(
+                    direct::ACTION_SPECIFIER.into(),
+                    "action.js".into(),
+                    &direct::action_module(&format!("{dist}/actions.js")),
+                );
+                put(
+                    "krate:direct/signals".into(),
+                    "signals.js".into(),
+                    direct::SIGNALS,
+                );
                 let file = build.join("direct-entry.js");
-                let source = direct::entry(&entry.code).replace(
+                let source = direct::entry(&entry.code, direct::DIRECT_SPECIFIER).replace(
                     &format!("from {path:?}"),
                     &format!("from {:?}", format!("krate:direct/{path}")),
                 );
                 std::fs::write(&file, source).expect("write");
-                let mut job = json!({
+                krate_jobs.push(json!({
                     "name": format!("{DIRECT}{}", fx.name),
                     "entry": file,
                     "ids": ids,
                     "modules": map,
                     "runtime": build.join("runtime.js"),
                     "out": ddir,
-                });
-                // Units on the compact runtime, where the page would be.
-                if let Some(c) = &compact_file {
-                    job["compact"] = json!(c);
-                }
-                krate_jobs.push(job);
+                }));
                 let mut df = pf.clone();
                 df["name"] = json!(format!("{DIRECT}{}", fx.name));
                 df["krate"] = json!(format!("/d/{}/", fx.name));
@@ -751,7 +737,7 @@ fn react_browser_differential() {
         });
     }
     eprintln!(
-        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking, {mixed} with units"
+        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking"
     );
     assert!(!filter.is_empty() || compacted > 0);
 

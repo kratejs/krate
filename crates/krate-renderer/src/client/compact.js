@@ -13,8 +13,13 @@
 // Changes here have to agree with signal.ts, dom.ts, list.ts and prelude.js:
 // the browser differential runs its fixtures on both.
 
-import { krateControl, krateMountFields, krateMuteEvents, krateOn, krateSetControl } from 'krate:dist/events.js';
+import { krateControl, krateEventRoot, krateMountFields, krateMuteEvents, krateOn, krateSetControl } from 'krate:dist/events.js';
 import { krateAttachRef, krateRefsBatch, krateSetRef } from 'krate:dist/refs.js';
+import { withBase } from 'krate:dist/base-path.js';
+import { LINK_OPTIONS, linkMarks, linkRoute } from 'krate:dist/link.js';
+import { readDurableState, readPersisted, resolvePersist, subscribePersist, writePersisted } from 'krate:dist/storage.js';
+
+export { createResource } from 'krate:dist/resource.js';
 
 // The build turns off what no code uses.
 const STYLES = true;
@@ -22,6 +27,7 @@ const EFFECTS = true;
 const FIELDS = true;
 const REFS = true;
 const URLS = true;
+const LINKS = true;
 
 // Scopes.
 
@@ -62,6 +68,8 @@ function end(list) {
 function bag(comp = scope && scope.comp) {
   const at = [];
   at.comp = comp;
+  // What is provided there: see `provide`.
+  at.given = scope && scope.given;
   return at;
 }
 
@@ -162,7 +170,7 @@ function settleSources(e) {
   }
 }
 
-function notify(subs, state) {
+function notify(subs, state = !!later) {
   for (const e of subs) {
     if (e.mark) e.mark(state);
     else if (e.running) e.rerun = true;
@@ -179,6 +187,7 @@ function notify(subs, state) {
 export const krateHookState = { react: true };
 
 export function createSignal(value, options) {
+  if (options && options.persist) return persisted(value, options);
   const state = options && options.react;
   const subs = new Set();
   let committed = value;
@@ -208,9 +217,80 @@ export function createSignal(value, options) {
       if (Object.is(next, value)) return;
       value = next;
       if (state) changed.add(commit);
-      notify(subs, state);
+      notify(subs, state || undefined);
     },
   ];
+}
+
+/** A signal that the browser's storage keeps. */
+function persisted(value, options) {
+  const p = resolvePersist(options.persist);
+  const durable = readDurableState(p.key, p.deserialize);
+  const found = durable.found ? durable : readPersisted(p);
+  const [get, set] = createSignal(found.found ? found.value : value, { react: options.react });
+  if (p.sync) {
+    own(subscribePersist(p, (raw) => {
+      if (raw === null) return;
+      try {
+        const v = p.deserialize(raw);
+        set(() => v);
+      } catch {
+        // Another version of the page wrote it.
+      }
+    }));
+  }
+  return [get, (next) => set((prev) => {
+    const v = typeof next === 'function' ? next(prev) : next;
+    if (!Object.is(v, prev)) writePersisted(p, v);
+    return v;
+  })];
+}
+
+// The state of CSS signals. A style sheet does what these say.
+
+const marks = (o) => {
+  for (const kind of ['trigger', 'panel', 'close']) o[kind] = (value) => ({ 'data-krate-scope': kind, value });
+  return o;
+};
+
+export function createCSSChoice(value) {
+  const o = marks(createSignal(value));
+  const [get] = o;
+  o.current = get;
+  o.is = (v) => get() === v;
+  o.on = () => !!get();
+  o.off = () => !get();
+  return o;
+}
+export const createCSSToggle = createCSSChoice;
+export const createCSSGroup = createCSSChoice;
+export const createCSSRange = createCSSChoice;
+
+export function createCSSFlags(names) {
+  const all = {};
+  for (const name of names) all[name] = createSignal(false)[0];
+  const o = marks([all, () => {}]);
+  o.is = (name) => all[name]?.() ?? false;
+  return o;
+}
+
+/** useSyncExternalStore */
+export function createExternalStore(subscribe, read) {
+  let value = read();
+  if (!Object.is(value, read())) {
+    console.error('[krate] The result of getSnapshot should be cached to avoid an infinite loop');
+  }
+  const [get, set] = createSignal(value);
+  const check = () => {
+    const next = read();
+    if (Object.is(next, value)) return;
+    value = next;
+    set(() => next);
+  };
+  const stop = subscribe(check);
+  check();
+  own(() => typeof stop === 'function' && stop());
+  return get;
 }
 
 function compute(e, fn) {
@@ -322,6 +402,22 @@ export function callbackDeps(build, deps) {
   return read;
 }
 
+/** What a render depends on, for code that asks before its last hook ran. */
+export function krateRenderDeps(read) {
+  let waiting = new Set();
+  const deps = () => {
+    if (!waiting) return read();
+    if (observer && !observer.disposed) waiting.add(observer);
+    return [];
+  };
+  deps.ready = () => {
+    const all = waiting;
+    waiting = null;
+    for (const e of all || []) if (!e.disposed) observe(e, read);
+  };
+  return deps;
+}
+
 /** What an effect without dependencies depends on: a component's props. */
 export function krateDepsOf(v) {
   const proto = v && typeof v === 'object' ? Object.getPrototypeOf(v) : 0;
@@ -343,6 +439,18 @@ function run(e) {
     if (typeof undo === 'function') e.cleanups.push(undo);
   } finally {
     e.running = false;
+  }
+}
+
+let later = 0;
+
+/** Writes that wait for the next task, as in a transition. */
+export function krateTransitionWrites(fn) {
+  later++;
+  try {
+    return fn();
+  } finally {
+    later--;
   }
 }
 
@@ -684,6 +792,8 @@ export const h = (tag, props, ...children) => ({
 export function el(type, props) {
   props ||= {};
   return typeof type === 'string' ? h(type, props, props.children) : {
+    type,
+    props,
     place(c) {
       instance(() => place((type.__kplain || type)(props), c));
     },
@@ -748,7 +858,7 @@ function place(v, c) {
   else claim(c, String(v));
 }
 
-function element({ tag, props, children }, c) {
+function element({ tag, props, children, then }, c) {
   skip(c);
   let n = c.next;
   const found = n && n !== c.end && n.nodeType === 1 && n.localName.toLowerCase() === tag.toLowerCase();
@@ -772,6 +882,7 @@ function element({ tag, props, children }, c) {
     removeRest(inner, null);
   }
   if (props) apply(n, props, true);
+  if (then) then(n);
   if (!found) insertAt(c, n);
 }
 
@@ -780,10 +891,19 @@ function apply(n, props, late) {
   for (const key in props) {
     if (((REFS && key === 'ref') || (FIELDS && /^(v|defaultV)alue$/.test(key) && n.localName === 'select')) !== late) continue;
     const v = props[key];
-    if (typeof v !== 'function' || key === 'ref' || /^on[a-z]/i.test(key)) setAttr(n, key, v);
+    if (LINKS && key === 'href' && marked(props)) createEffect(() => setLink(n, init(v)));
+    else if (typeof v !== 'function' || key === 'ref' || /^on[a-z]/i.test(key)) setAttr(n, key, v);
     else if (FIELDS && (key === 'value' || key === 'checked')) own(krateControl(n, key, v));
     else createEffect(() => setAttr(n, key, v()));
   }
+}
+
+const marked = (props) => ('data-krate-link' in props || 'data-krate-external' in props) && !('data-krate-no-base' in props);
+
+// The router, once it is there, marks the link of the page that is shown.
+function setLink(n, v) {
+  setAttr(n, 'href', typeof v === 'string' ? withBase(v) : v);
+  globalThis[Symbol.for('krate.router')]?.mark?.(n);
 }
 
 function setAttr(n, key, v) {
@@ -839,12 +959,13 @@ function applyStyle(n, style) {
 // Fields.
 
 /** A field keeps what the visitor typed before the page was live. */
-export const field = (tag, ...rest) => ({
+export const field = (...args) => ({
+  ...h(...args),
   place(c) {
     skip(c);
     const n = c.next;
-    const restore = n && n !== c.end && n.localName === tag && edit(n);
-    element(h(tag, ...rest), c);
+    const restore = n && n !== c.end && n.localName === this.tag && edit(n);
+    element(this, c);
     if (restore) restore();
   },
 });
@@ -930,6 +1051,369 @@ const region = (read, build) => ({
     c.next = (e || s).nextSibling;
   },
 });
+
+// Props, and elements that take them as they come.
+
+// Keys and values are those of the sources when they are read.
+function view(parts, omit = []) {
+  const source = (key) => {
+    if (omit.includes(key)) return;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const part = parts[i]();
+      if (part != null && Object.prototype.propertyIsEnumerable.call(part, key)) return part;
+    }
+  };
+  return new Proxy({}, {
+    get: (_, key) => source(key)?.[key],
+    has: (_, key) => source(key) !== undefined,
+    ownKeys: () => [...new Set(parts.flatMap((read) => Object.keys(read() ?? {})))].filter((k) => !omit.includes(k)),
+    getOwnPropertyDescriptor: (_, key) => source(key) === undefined
+      ? undefined
+      : { configurable: true, enumerable: true, get: () => source(key)?.[key] },
+  });
+}
+
+export const spread = (...parts) => view(parts.map((part) => () => part));
+export const liveProps = (get) => view([get]);
+export const rest = (src, omit) => view([() => src], omit);
+
+/** <Link> as a value: the anchor that the compiler writes for the others. */
+export function Link(props) {
+  const attrs = {};
+  for (const key of Object.keys(props)) {
+    if (key === 'children' || LINK_OPTIONS.includes(key)) continue;
+    const read = () => {
+      const v = props[key];
+      return key === 'href' && typeof v === 'string' && props.basePath !== false ? linkRoute(v) : v;
+    };
+    attrs[key] = Object.getOwnPropertyDescriptor(props, key).get && !/^(on|ref$)/.test(key) ? read : read();
+  }
+  return h('a', Object.assign(attrs, linkMarks(props)), props.children);
+}
+
+function applySpread(n, props) {
+  let last = {};
+  let detach;
+  own(() => detach && detach());
+  createEffect(() => {
+    const next = {};
+    for (const key of Object.keys(props)) {
+      if (/^(children|key|dangerouslySetInnerHTML)$/.test(key)) continue;
+      const v = props[key];
+      // A function here is what the form submits to.
+      if (typeof v === 'function' && /^(a|formA)ction$/.test(key)) {
+        n.__cFormAction = () => props[key];
+        for (const name of [key.toLowerCase(), key === 'action' ? 'method' : 'formmethod', 'data-krate-action']) n.removeAttribute(name);
+        continue;
+      }
+      next[key] = typeof v === 'function' && key !== 'ref' && !/^on[a-z]/i.test(key) ? v() : v;
+    }
+    untrack(() => {
+      for (const key in { ...last, ...next }) {
+        if (key in last && Object.is(last[key], next[key])) continue;
+        if (LINKS && key === 'href' && (marked(next) || (n.hasAttribute('data-krate-link') && !('data-krate-no-base' in next)))) setLink(n, next[key]);
+        else if (key !== 'ref') setAttr(n, key, next[key]);
+        else {
+          if (detach) detach();
+          detach = next.ref && krateAttachRef(n, next.ref, undefined, 'now');
+        }
+      }
+    });
+    last = next;
+  });
+}
+
+export const spreadEl = (parts, tag, props, ...children) => ({
+  place(c) {
+    const own = spread(...parts);
+    const n = h(tag, props, ...(children.length || !('children' in own) ? children : [dyn(() => own.children)]));
+    n.then = (node) => {
+      const back = FIELDS && edit(node);
+      applySpread(node, own);
+      if (back) back();
+    };
+    place(n, c);
+  },
+});
+
+export const spreadRef = (...parts) => (n) => {
+  if (n) applySpread(n, spread(...parts));
+};
+
+const isMade = (v) => {
+  if (typeof v === 'function') return true;
+  if (!v || typeof v !== 'object' || [Array, Date, Map, Set].some((t) => v instanceof t)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return !!proto && proto !== Object.prototype;
+};
+
+/** What an unknown call gives: what it made is kept, data is read again. */
+export function now(read) {
+  const get = krateDerived(read);
+  const v = untrack(get);
+  const parts = v && typeof v === 'object' ? Object.values(Object.getOwnPropertyDescriptors(v)) : [];
+  return isMade(v) || parts.some((p) => p.get || isMade(p.value)) ? () => v : get;
+}
+export const nowProp = (obj, key, read) => once(obj, key, () => now(read))();
+
+/** State a region creates: made on its first run, kept with the component. */
+export function keep() {
+  const at = scope;
+  let value;
+  return (make) => (value ||= [untrack(() => within(at, make))])[0];
+}
+
+export function capture(fn) {
+  const at = scope;
+  return function (...args) {
+    return within(at, () => fn.apply(this, args));
+  };
+}
+
+// Context. What is around a place is a list, innermost first.
+
+export function context(value) {
+  const ctx = { value, $$typeof: Symbol.for('react.context') };
+  ctx.use = ctx.useContext = () => useContext(ctx)();
+  ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
+  return ctx;
+}
+
+export const provide = (ctx, get, build) => ({
+  place(c) {
+    const at = bag();
+    at.given = { ctx, get, up: at.given };
+    own(() => {
+      at.dead = true;
+      end(at);
+    });
+    within(at, () => place(build(), c));
+  },
+});
+
+export function useContext(ctx) {
+  let at = scope && scope.given;
+  while (at && at.ctx !== ctx) at = at.up;
+  return at ? at.get : () => ctx && ctx.value;
+}
+
+export function consumer(ctx, render) {
+  const get = useContext(ctx);
+  return dyn(() => (typeof render === 'function' ? render(get()) : null));
+}
+
+// `<X.Provider>` and `X.use()` where X is not known to be a context.
+const isContext = (x) => !!x && /context/.test(String(x.$$typeof));
+
+export const provider = (x, props) => isContext(x)
+  ? provide(x, () => props.value, () => props.children)
+  : el(x.Provider, props);
+
+export const consumerPart = (x, props) => isContext(x) ? consumer(x, props.children) : el(x.Consumer, props);
+
+export function contextUse(x, method) {
+  if (isContext(x)) return useContext(x);
+  const v = x[method]();
+  return () => v;
+}
+
+// Code that looks into markup.
+
+export const isValidElement = (v) => !!v && typeof v === 'object' && !!(v.tag || v.type);
+
+export function cloneElement(v, props, ...children) {
+  if (!isValidElement(v)) return v;
+  if (v.type) return el(v.type, spread(v.props, props, children.length ? { children: children.length > 1 ? children : children[0] } : null));
+  const own = props && Object.prototype.hasOwnProperty.call(props, 'children');
+  return { ...v, props: spread(v.props, props), children: children.length ? children : own ? [props.children] : v.children };
+}
+
+const flat = (v) => [v].flat(Infinity);
+const empty = (v) => v == null || typeof v === 'boolean';
+const listed = (v) => (v == null ? [] : flat(v).map((c) => (empty(c) ? null : c)));
+const shown = (v) => flat(v).filter((c) => !empty(c));
+
+export const Children = {
+  map: (v, fn, self) => (v == null ? v : listed(v).flatMap((c, i) => shown(fn.call(self, c, i)))),
+  forEach: (v, fn, self) => listed(v).forEach((c, i) => fn.call(self, c, i)),
+  count: (v) => listed(v).length,
+  toArray: shown,
+  only(v) {
+    if (!isValidElement(v)) throw new Error('React.Children.only expected to receive a single React element child.');
+    return v;
+  },
+};
+
+/** asChild: the one child with these props merged in, as Radix does. */
+export function Slot(props) {
+  let child = props.children;
+  let all;
+  let index;
+  for (let i = 0; i < 8 && child; i++) {
+    if (child.read) child = child.read();
+    else if (Array.isArray(child)) {
+      const nodes = shown(child);
+      const at = nodes.findIndex((c) => c.type?.__krateSlottable);
+      if (at < 0) child = nodes.find((c) => isValidElement(c) || c.read);
+      else {
+        all = nodes;
+        index = at;
+        child = nodes[at].props.children;
+      }
+    } else if (child.type?.__krateSlottable) child = child.props.children;
+    else break;
+  }
+  if (!isValidElement(child)) return null;
+  const theirs = child.props || {};
+  const merged = {};
+  for (const key of Object.keys(props)) {
+    const v = props[key];
+    const own = theirs[key];
+    if (key === 'children') continue;
+    if (key === 'class' || key === 'className') {
+      const name = 'class' in theirs || !('className' in theirs) ? 'class' : 'className';
+      const last = theirs[name];
+      merged[name] = () => [init(v), init(last)].filter(Boolean).join(' ');
+    } else if (key === 'ref') merged.ref = own && v && own !== v ? refs(own, v) : own || v;
+    else if (/^on[A-Z]/.test(key) && typeof v === 'function' && typeof own === 'function') {
+      merged[key] = (...args) => {
+        own(...args);
+        if (!args[0]?.defaultPrevented) v(...args);
+      };
+    } else if (key === 'style' && own && v && typeof init(v) === 'object') merged.style = () => ({ ...init(v), ...init(own) });
+    else if (!(key in theirs)) merged[key] = v;
+  }
+  if (!all) return cloneElement(child, merged);
+  all.splice(index, 1, ...shown(child.type ? theirs.children : child.children));
+  return cloneElement(child, merged, ...all);
+}
+
+/** createPortal: what the server wrote for it is in a template here. */
+export const portal = (build, target) => ({
+  place(c) {
+    skip(c);
+    const t = c.next;
+    const anchor = document.createComment('');
+    const sent = t && t !== c.end && t.localName === 'template' && t.hasAttribute('data-krate-portal');
+    if (sent) {
+      c.next = t.nextSibling;
+      t.replaceWith(anchor);
+    } else insertAt(c, anchor);
+    const into = target();
+    if (!into || !into.nodeType) return;
+    const s = document.createComment('');
+    const e = document.createComment('');
+    into.append(s);
+    if (sent) into.append(t.content);
+    into.append(e);
+    const page = document.getElementById('root');
+    if (into.nodeType === 1 && !(page && page.contains(into))) krateEventRoot(into);
+    const at = { parent: into, next: s.nextSibling, end: e };
+    place(build(), at);
+    removeRest(at, e);
+    // Events go on from where the portal is.
+    for (let n = s.nextSibling; n !== e; n = n.nextSibling) n.__kpp = n.__cpp = anchor;
+    own(() => {
+      while (s.nextSibling && s.nextSibling !== e) s.nextSibling.remove();
+      s.remove();
+      e.remove();
+    });
+  },
+});
+
+// Elements that the build makes.
+
+const bound = (props) => Object.keys(props).some((key) => key === 'ref' || /^on[A-Z]/.test(key) ||
+  Object.getOwnPropertyDescriptor(props, key).get);
+
+// The server's stays as it is when nothing about it can change.
+const built = (props, tag, make, bind) => ({
+  place(c) {
+    skip(c);
+    const n = c.next;
+    if (!n || n === c.end || n.localName !== tag) return place(make(), c);
+    c.next = n.nextSibling;
+    if (!bound(props)) return;
+    if (bind) return bind(n);
+    n.remove();
+    place(make(), c);
+  },
+});
+
+export function image(props) {
+  const attrs = {};
+  for (const name of Object.keys(props)) {
+    if (/^(priority|quality|placeholder|blurDataURL|loader|unoptimized|fill|layout|objectFit|objectPosition|lazyBoundary|lazyRoot|onLoadingComplete|children)$/.test(name)) continue;
+    if (name === 'src') attrs.src = () => props.src?.src ?? props.src;
+    else if (name === 'ref' || /^on[a-z]/i.test(name)) attrs[name] = props[name];
+    else attrs[name] = () => props[name];
+  }
+  if (!('fetchpriority' in props || 'fetchPriority' in props)) attrs.fetchpriority = () => (props.priority ? 'high' : null);
+  if (!('loading' in props)) attrs.loading = () => (props.priority ? null : 'lazy');
+  if (!('decoding' in props)) attrs.decoding = () => (props.priority ? null : 'async');
+  return built(props, 'picture', () => h('img', attrs));
+}
+
+export function syntaxHighlight(props) {
+  const text = () => String(props.children ?? '').trim();
+  const pre = {
+    class: () => (props.lang ? 'chroma' : null),
+    'data-highlight-lines': () => props.highlight || null,
+  };
+  const code = { class: () => (props.lang ? 'language-' + props.lang : null) };
+  return built(props, 'pre', () => h('pre', pre, h('code', code, text)), (n) => {
+    const inner = n.querySelector('code');
+    if (!inner) return;
+    for (const key in pre) createEffect(() => setAttr(n, key, pre[key]()));
+    createEffect(() => setAttr(inner, 'class', code.class()));
+    let last;
+    createEffect(() => {
+      const now = text();
+      // Keep highlighted tokens until the source changes.
+      if (last !== now && (last !== undefined || !inner.childElementCount)) inner.textContent = now;
+      last = now;
+    });
+  });
+}
+
+function iconOf(props, find) {
+  const make = (asset) => {
+    if (!asset) return h('span', {});
+    const attrs = { ...asset[0] };
+    for (const key of Object.keys(props)) {
+      if (key === 'name' || key === 'children') continue;
+      const get = key === 'ref' || /^on[a-z]/i.test(key) ? props[key] : () => props[key];
+      if (key === 'size') attrs.width = attrs.height = get;
+      else attrs[key] = get;
+    }
+    attrs.dangerouslySetInnerHTML = { __html: asset[1] };
+    return h('svg', attrs);
+  };
+  return {
+    place(c) {
+      skip(c);
+      const n = c.next;
+      const sent = n && n !== c.end && (n.localName === 'svg' || n.localName === 'span');
+      if (sent && !bound(props)) {
+        c.next = n.nextSibling;
+        if (n.localName === 'svg' || !find(props.name)) return;
+      }
+      // An empty span stands for an icon the build did not know.
+      if (sent && n.localName === 'span' && untrack(() => find(props.name))) {
+        c.next = n.nextSibling;
+        n.remove();
+      }
+      place(bound(props) ? region(() => find(props.name), make) : make(find(props.name)), c);
+    },
+  };
+}
+
+// The build puts an icon in place of its name, or fills the table.
+const written = (name) => (name && typeof name === 'object' ? name : undefined);
+const iconAssets = new Map();
+
+export const icon = (props) => iconOf(props, written);
+export const iconNamed = (props) => iconOf(props, (name) => written(name) || iconAssets.get(name));
 
 export const dyn = (fn) => region(fn, (v) => v);
 export const root = (v) => v;
@@ -1278,6 +1762,24 @@ export function plain(fn) {
 
 const LIVE = Symbol('live');
 
+export function flushSync(fn) {
+  const v = fn && fn();
+  krateFlushSync();
+  return v;
+}
+
+/** useImperativeHandle */
+export function imperativeHandle(r, create, deps) {
+  createEffectDeps(() => (r ? krateSetRef(r, create()) : undefined), deps, 'layout');
+}
+
+export const lazyHTML = (load) => (n) => {
+  if (!n || n.firstChild) return;
+  load().then((m) => {
+    if (!n.firstChild) n.innerHTML = m.default;
+  });
+};
+
 export function hydrateRoot(Component, props, id) {
   const n = document.getElementById(id);
   if (!n) return;
@@ -1290,29 +1792,6 @@ export function hydrateRoot(Component, props, id) {
   });
   if (FIELDS) krateMountFields(n);
 }
-
-/**
- * A component in a page without the runtime (direct.js): `at` renders it over
- * the nodes of a cursor, in the component `owner` was taken from, and returns
- * what ends it.
- */
-export const unitOf = (Component) => ({
-  signal: createSignal,
-  flush: krateFlushSync,
-  owner: krateGetOwner,
-  cleanup: onCleanup,
-  at(props, c, owner) {
-    let done;
-    within(owner || bag(), () => untrack(() => krateRefsBatch(() => {
-      done = scoped(() => {
-        place(el(Component, props), c);
-        removeRest(c, c.end);
-      });
-    })));
-    if (FIELDS && c.parent.nodeType === 1) krateMountFields(c.parent);
-    return done;
-  },
-});
 
 export function disposeNode(n) {
   if (n[LIVE]) n[LIVE]();

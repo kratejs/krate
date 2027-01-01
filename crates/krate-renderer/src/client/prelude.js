@@ -1573,37 +1573,6 @@ export function hydrateRoot(Component, props, container) {
   krateMountFields(node);
 }
 
-/**
- * A component in a page without the runtime (direct.js): `at` renders it over
- * the nodes of a cursor, in the component `owner` was taken from, and returns
- * what ends it. `cleanup`: runs a function when a node is taken out.
- */
-export const unitOf = (Component) => ({
-  signal: createSignal,
-  flush: krateFlushSync,
-  owner: krateGetOwner,
-  cleanup: (fn, node) => krateTrackNode(node, fn),
-  error(thrown, owner) {
-    if (!krateHandleError(thrown, owner)) reportError(thrown);
-  },
-  // Of ids.js.
-  // eslint-disable-next-line no-undef
-  ids: krateShareIds,
-  at(props, c, owner) {
-    const start = c.next && c.next.previousSibling;
-    const bind = () => krateRefsBatch(() => untrack(() => {
-      adoptValue(withVNodes(() => el(Component, props)), c);
-      removeRest(c, c.end);
-    }));
-    if (owner) withOwner(owner, bind);
-    else bind();
-    if (c.parent.nodeType === 1) krateMountFields(c.parent);
-    return () => {
-      for (let n = start && start.nextSibling; n && n !== c.end; n = n.nextSibling) disposeNode(n);
-    };
-  },
-});
-
 export { createSignal };
 
 export function callbackDeps(build, deps) {

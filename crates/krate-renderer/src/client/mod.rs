@@ -27,6 +27,7 @@ mod jsx;
 mod live;
 mod lower;
 mod scan;
+pub mod share;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -20,6 +20,7 @@ use oxc_span::{GetSpan, SourceType, Span};
 use rustc_hash::FxHashMap;
 
 use super::compact::{arrow_result, returned, runtime_names};
+use super::share::{Share, neutral};
 use super::{CLIENT_SPECIFIER, RUNTIME_SPECIFIER};
 
 /// The helpers the code calls.
@@ -33,26 +34,32 @@ pub const DIRECT_MODULES: &[&str] = &["link.js", "base-path.js"];
 /// The specifier of [`DIRECT`].
 pub const DIRECT_SPECIFIER: &str = "krate:direct";
 
-/// The entry of a page that has only direct modules, from that of one that
-/// hydrates with the runtime.
-pub fn entry(source: &str) -> String {
-    source
-        .replace(
-            &format!("\"{CLIENT_SPECIFIER}\""),
-            &format!("\"{DIRECT_SPECIFIER}\""),
-        )
-        .replace(
-            &format!("'{CLIENT_SPECIFIER}'"),
-            &format!("'{DIRECT_SPECIFIER}'"),
-        )
-        .replace(
-            &format!("\"{RUNTIME_SPECIFIER}\""),
-            &format!("\"{DIRECT_SPECIFIER}\""),
-        )
-        .replace(
-            &format!("'{RUNTIME_SPECIFIER}'"),
-            &format!("'{DIRECT_SPECIFIER}'"),
-        )
+/// What submits a form to a function, which is only loaded for one.
+pub const ACTION_SPECIFIER: &str = "krate:action";
+
+/// The module for it, from the runtime's `actions`.
+pub fn action_module(actions: &str) -> String {
+    format!("export {{ __krateBindFormAction as bind }} from {actions:?};\n")
+}
+
+/// The signals of [`DIRECT`] under the runtime's names, for modules of the
+/// runtime that only need those.
+pub const SIGNALS: &str = "export { derived as createMemo, onCleanup, runEvent as krateRunEvent, signal as createSignal, untrack, untrack as krateTransitionWrites, watch as createEffect } from 'krate:direct';\n";
+/// Those modules.
+pub const SIGNAL_MODULES: &[&str] = &["actions.js", "resource.js", "resource-options.js"];
+/// What compiled code calls of them.
+pub const SIGNAL_NAMES: &[&str] = &["createResource"];
+
+/// The entry of a page whose modules have another `runtime`, from that of one
+/// that hydrates with the whole one.
+pub fn entry(source: &str, runtime: &str) -> String {
+    let mut out = source.to_owned();
+    for name in [CLIENT_SPECIFIER, RUNTIME_SPECIFIER] {
+        for q in ['"', '\''] {
+            out = out.replace(&format!("{q}{name}{q}"), &format!("{q}{runtime}{q}"));
+        }
+    }
+    out
 }
 
 type Fail<T> = Result<T, String>;
@@ -70,78 +77,25 @@ pub struct Component {
     single: bool,
     /// It takes data from the server's render, and cannot be made without.
     reads: bool,
-    /// It has the runtime.
-    pub unit: Option<Unit>,
-    /// It has parts with the runtime.
-    units: bool,
-    /// Its children are in an element with a handler.
-    wraps: bool,
+    /// Why it cannot be written directly.
+    pub runtime: Option<String>,
     /// Without state, handlers and effects: with fixed props it stays as the
     /// server rendered it.
     quiet: bool,
     /// It shows its children once, and always.
     keeps: bool,
-    /// Something happens in it that is written directly.
-    acts: bool,
     id: Id,
     /// The components it has as properties: `Dialog.Title`.
     parts: BTreeMap<String, Component>,
 }
 
-/// A component that has the runtime in a page that has not.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Unit {
-    /// Its module, or the specifier of the runtime.
-    pub path: String,
-    pub name: String,
-    /// `name` is a name in the module, which may not export it.
-    pub own: bool,
-}
-
-impl Unit {
-    /// What the action of a form needs when it is a function.
-    fn action() -> Self {
-        Unit {
-            path: CLIENT_SPECIFIER.to_owned(),
-            name: "formAction".to_owned(),
-            own: false,
+impl Component {
+    fn with_runtime(why: impl Into<String>) -> Self {
+        Component {
+            runtime: Some(why.into()),
+            ..Component::default()
         }
     }
-    fn is_action(&self) -> bool {
-        *self == Self::action()
-    }
-
-    /// The name that the module exports for it: [`unit_exports`] adds it.
-    fn export(&self) -> String {
-        if self.own {
-            format!("k$unit_{}", self.name)
-        } else {
-            self.name.clone()
-        }
-    }
-
-    /// The module to load for it.
-    pub fn code(&self) -> String {
-        if self.is_action() {
-            return format!(
-                "import {{ createSignal as signal, formAction as bind }} from {CLIENT_SPECIFIER:?};\nexport default {{ signal, bind }};\n"
-            );
-        }
-        format!(
-            "import {{ unitOf }} from {CLIENT_SPECIFIER:?};\nimport {{ {} as Unit }} from {};\nexport default /* @__PURE__ */ unitOf(Unit);\n",
-            self.export(),
-            js(&self.path)
-        )
-    }
-}
-
-/// What a module's code needs at its end, for the units it has.
-pub fn unit_exports<'u>(path: &str, units: impl IntoIterator<Item = &'u Unit>) -> String {
-    units
-        .into_iter()
-        .filter(|u| u.own && u.path == path)
-        .map(|u| format!("export {{ {} as {} }};\n", u.name, u.export()))
-        .collect()
 }
 
 /// A module written by [`Direct::module`].
@@ -152,19 +106,10 @@ pub struct DirectModule {
     pub exports: BTreeMap<String, Component>,
     /// What it exported, and is only in the module as it was compiled.
     pub missing: BTreeSet<String>,
-    /// The parts with the runtime it renders.
-    pub units: BTreeSet<Unit>,
     /// The components its code makes, and the ones that its components
     /// render.
     makes: BTreeSet<Id>,
     renders: BTreeMap<Id, BTreeSet<Id>>,
-    /// Whether something happens in its components, and whether they have
-    /// parts with the runtime.
-    acts: BTreeMap<Id, (bool, bool)>,
-    /// Its components that have the runtime, and why.
-    pub why: BTreeMap<String, String>,
-    /// The state of the module itself would be another one in a copy of it.
-    pub stateful: bool,
     /// The markup it takes data from: the document has to have all of it.
     pub reads: Vec<String>,
     /// An element with a handler has others in it, or may have.
@@ -173,13 +118,13 @@ pub struct DirectModule {
     dress: bool,
     /// The values in its constant arrays.
     data: usize,
+    /// It calls modules of the runtime that have signals.
+    signals: bool,
 }
 
 /// What [`helpers`] asks of a site.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options<'o> {
-    /// A part of a page has the runtime.
-    pub mixed: bool,
     /// Build plugins put markup in the documents.
     pub plugins: bool,
     /// The directory of the runtime's modules.
@@ -202,7 +147,6 @@ pub fn helpers<'m>(
             .sum::<usize>()
     };
     let effects = calls("effects") > 0;
-    let mixed = options.mixed || all.iter().any(|m| !m.units.is_empty());
     // What a change looks at stays little: no rows of their own, few bindings
     // and short arrays. And nothing has an end of its own.
     let bindings = [
@@ -210,7 +154,7 @@ pub fn helpers<'m>(
         "sift", "pick", "select", "starts", "html", "link", "keyed",
     ];
     let track = effects
-        || mixed
+        || all.iter().any(|m| m.signals)
         || [
             "list",
             "lists",
@@ -237,7 +181,6 @@ pub fn helpers<'m>(
     for (part, used) in [
         ("EFFECTS", effects),
         ("TRACK", track),
-        ("MIXED", mixed),
         ("PLUGINS", options.plugins),
         ("DRESS", all.iter().any(|m| m.dress)),
         // An effect can add listeners, which run before React's.
@@ -253,10 +196,6 @@ pub fn helpers<'m>(
 /// Gives the components of other modules.
 trait Modules {
     fn import(&self, specifier: &str) -> Fail<Imported>;
-    /// The specifier of a unit.
-    fn unit(&self, unit: &Unit) -> String;
-    /// Whether a unit looks into the children it gets.
-    fn looks(&self, unit: &Unit) -> bool;
     /// See [`Sources::api`].
     fn api(&self, name: &str) -> Option<String>;
     /// Its exports that differ between the server and the browser.
@@ -274,9 +213,8 @@ struct Imported {
     components: BTreeMap<String, Component>,
     /// The names it does not have as direct code. None: it has nothing.
     missing: Option<BTreeSet<String>>,
-    /// What it exports when it is not, and whether that is a component of one
-    /// element.
-    exports: BTreeMap<String, bool>,
+    /// What it exports when it is not.
+    exports: BTreeSet<String>,
     /// It is written as direct code.
     direct: bool,
     /// Why it has nothing.
@@ -284,17 +222,11 @@ struct Imported {
 }
 
 impl Imported {
-    /// What others get of a module that is not written directly.
-    fn with_runtime(&self, name: &str) -> Component {
-        Component {
-            unit: Some(Unit {
-                path: self.path.clone(),
-                name: name.to_owned(),
-                own: false,
-            }),
-            single: self.exports.get(name).copied().unwrap_or_default(),
-            ..Component::default()
-        }
+    /// Why it does not have a name.
+    fn reason(&self, name: &str) -> String {
+        self.why
+            .clone()
+            .unwrap_or_else(|| format!("{name} of {}", self.path))
     }
     fn component(&self, name: &str) -> Option<Component> {
         self.components.get(name).cloned()
@@ -339,8 +271,6 @@ pub trait Sources {
     }
     /// The specifier for a module: `direct` when it is one of those written.
     fn specifier(&self, written: &str, path: &str, direct: bool) -> String;
-    /// The specifier for the module of a unit.
-    fn unit(&self, unit: &Unit) -> String;
 }
 
 /// The direct code of a site.
@@ -350,44 +280,33 @@ pub struct Written {
     pub pages: Vec<Result<(), String>>,
     /// The modules of the others, by path.
     pub modules: BTreeMap<String, DirectModule>,
-    /// The pages whose own component has the runtime, in direct layouts.
-    pub units: BTreeMap<usize, Unit>,
-    /// What their code loads later, as it was compiled.
-    pub loads: BTreeSet<String>,
-}
-
-impl Written {
-    /// All parts that have the runtime.
-    pub fn all_units(&self) -> BTreeSet<Unit> {
-        self.modules
-            .values()
-            .flat_map(|m| &m.units)
-            .chain(self.units.values())
-            .cloned()
-            .collect()
-    }
+    /// The modules that get their signals from [`super::share::STATE`].
+    pub neutral: BTreeSet<String>,
 }
 
 /// Writes the pages of a site, each the paths of its layouts and its own, as
 /// direct code. They are decided together: a module is one for all of them,
-/// and so is its state. `runtime`: what the pages that cannot be written
-/// have. `shows`: whether the document of a page has some markup.
+/// and so is its state. `rest`: the roots of the other pages. `shares`: what
+/// the modules are when pages are left without a new document. `shows`:
+/// whether the document of a page has some markup.
 pub fn write(
     pages: &[Vec<String>],
-    runtime: &[String],
+    rest: &[String],
     sources: &dyn Sources,
+    shares: &BTreeMap<String, Share>,
+    moves: bool,
     shows: &dyn Fn(usize, &str) -> bool,
 ) -> Written {
     let mut site = Site {
         sources,
         carriers: BTreeMap::new(),
-        shared: RefCell::default(),
+        neutral: RefCell::default(),
         keep: RefCell::default(),
         // None, until one is found to be.
         made: RefCell::new(Some(BTreeSet::new())),
         reached: RefCell::default(),
         brought: RefCell::default(),
-        single: RefCell::default(),
+        named: RefCell::default(),
         imports: RefCell::default(),
         unstable: RefCell::default(),
         done: RefCell::default(),
@@ -404,7 +323,6 @@ pub fn write(
     };
     loop {
         let mut again = false;
-        out.units.clear();
         for (i, roots) in pages.iter().enumerate() {
             if out.pages[i].is_err() {
                 continue;
@@ -415,20 +333,8 @@ pub fn write(
                     State::Plain => Some(format!("{path} has no component")),
                     State::Direct(m) => match m.exports.get("default") {
                         Some(Component {
-                            unit: Some(u),
-                            single,
-                            ..
-                        }) => {
-                            if k + 1 == roots.len() && k > 0 && *single {
-                                out.units.insert(i, u.clone());
-                                None
-                            } else {
-                                Some(format!(
-                                    "{path}: {}",
-                                    m.why.get(&u.name).cloned().unwrap_or_default()
-                                ))
-                            }
-                        }
+                            runtime: Some(why), ..
+                        }) => Some(format!("{path}: {why}")),
                         // The entry has no HTML for a page that comes back.
                         Some(c) if k + 1 < roots.len() && !c.keeps => {
                             Some(format!("{path} can hide the page"))
@@ -444,8 +350,22 @@ pub fn write(
                 }
             }
         }
-        // What the runtime's copies of modules reach.
-        let mut with: BTreeSet<String> = runtime.iter().flat_map(|p| site.brings(p)).collect();
+        // What these load later has to do without the runtime as well.
+        let runtime = |p: &String| shares.get(p).is_some_and(|s| s.runtime);
+        for (i, roots) in pages.iter().enumerate() {
+            if out.pages[i].is_err() {
+                continue;
+            }
+            let later = roots.iter().flat_map(|p| site.reach(p)).find_map(|p| {
+                let loads = &shares.get(&p)?.loads;
+                loads.iter().find(|l| runtime(l)).cloned()
+            });
+            if let Some(path) = later {
+                out.pages[i] = Err(format!("it loads {path} later, which has the runtime"));
+                again = true;
+            }
+        }
+        let mut with: BTreeSet<String> = rest.iter().flat_map(|p| site.brings(p)).collect();
         let mut live: BTreeSet<String> = BTreeSet::new();
         for (i, roots) in pages.iter().enumerate() {
             if out.pages[i].is_err() {
@@ -454,32 +374,24 @@ pub fn write(
                 live.extend(roots.iter().flat_map(|p| site.reach(p)));
             }
         }
-        // What direct code loads later is as it was compiled.
-        out.loads = live
-            .iter()
-            .filter_map(|p| site.imports(p))
-            .flat_map(|(_, later)| later)
-            .collect();
-        with.extend(out.loads.iter().flat_map(|p| site.brings(p)));
-        with.extend(out.units.values().flat_map(|u| site.brings(&u.path)));
-        for path in &live {
-            if let State::Direct(m) = site.module(path) {
-                for u in &m.units {
-                    with.extend(site.brings(&u.path));
+        // The state that the other pages have too.
+        for path in live.iter().filter(|p| moves && with.contains(*p)) {
+            let Some(share) = shares.get(path).filter(|s| s.runtime && s.state) else {
+                continue;
+            };
+            if share.neutral {
+                for p in neutral(path, shares) {
+                    again |= site.neutral.borrow_mut().insert(p);
+                }
+                continue;
+            }
+            for (i, roots) in pages.iter().enumerate() {
+                if out.pages[i].is_ok() && roots.iter().any(|p| site.reach(p).contains(path)) {
+                    out.pages[i] = Err(format!("a page with the runtime has the state of {path}"));
+                    again = true;
                 }
             }
         }
-        let mut shared = Vec::new();
-        for path in live.iter().filter(|p| with.contains(*p)) {
-            if site.shared.borrow().contains(path) {
-                continue;
-            }
-            if matches!(site.module(path), State::Direct(m) if m.stateful) {
-                shared.push(path.clone());
-            }
-        }
-        again |= !shared.is_empty();
-        site.shared.borrow_mut().extend(shared);
         // Data that a page does not show is kept by its module.
         for (i, roots) in pages.iter().enumerate() {
             if out.pages[i].is_err() {
@@ -518,47 +430,6 @@ pub fn write(
                 again = true;
             }
         }
-        // A page in which only parts with the runtime do something is better
-        // off with all of it at once.
-        if !again {
-            let mut components: BTreeMap<Id, (bool, bool)> = BTreeMap::new();
-            let mut renders: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-            for path in &live {
-                if let State::Direct(m) = site.module(path) {
-                    components.extend(m.acts);
-                    renders.extend(m.renders);
-                }
-            }
-            for (i, roots) in pages.iter().enumerate() {
-                if out.pages[i].is_err() {
-                    continue;
-                }
-                let (mut acts, mut units) = (false, out.units.contains_key(&i));
-                let mut seen: BTreeSet<Id> = BTreeSet::new();
-                let mut queue: Vec<Id> = roots
-                    .iter()
-                    .filter_map(|p| match site.module(p) {
-                        State::Direct(m) => m.exports.get("default").map(|c| c.id.clone()),
-                        _ => None,
-                    })
-                    .collect();
-                while let Some(id) = queue.pop() {
-                    if let Some((a, u)) = components.get(&id) {
-                        acts |= a;
-                        units |= u;
-                    }
-                    for r in renders.get(&id).into_iter().flatten() {
-                        if seen.insert(r.clone()) {
-                            queue.push(r.clone());
-                        }
-                    }
-                }
-                if units && !acts {
-                    out.pages[i] = Err("only parts with the runtime do something".into());
-                    again = true;
-                }
-            }
-        }
         if !again {
             out.modules = live
                 .into_iter()
@@ -567,6 +438,7 @@ pub fn write(
                     _ => None,
                 })
                 .collect();
+            out.neutral = site.neutral.into_inner();
             return out;
         }
         site.done.borrow_mut().clear();
@@ -587,8 +459,8 @@ enum State {
 
 struct Site<'s> {
     sources: &'s dyn Sources,
-    /// The modules whose state is that of the runtime's copy.
-    shared: RefCell<BTreeSet<String>>,
+    /// The modules that other pages have too, with signals for all of them.
+    neutral: RefCell<BTreeSet<String>>,
     /// The names of props and variables that may hold markup, by module.
     carriers: BTreeMap<String, BTreeSet<String>>,
     /// The modules that keep their own data.
@@ -599,7 +471,7 @@ struct Site<'s> {
     reached: RefCell<BTreeMap<String, BTreeSet<String>>>,
     brought: RefCell<BTreeMap<String, BTreeSet<String>>>,
     /// See [`exports_of`].
-    single: RefCell<BTreeMap<String, BTreeMap<String, bool>>>,
+    named: RefCell<BTreeMap<String, BTreeSet<String>>>,
     /// What each module imports itself.
     #[allow(clippy::type_complexity)]
     imports: RefCell<BTreeMap<String, Option<(Vec<String>, Vec<String>)>>>,
@@ -676,12 +548,12 @@ impl Site<'_> {
         out
     }
 
-    fn exports(&self, path: &str) -> BTreeMap<String, bool> {
-        if let Some(known) = self.single.borrow().get(path) {
+    fn exports(&self, path: &str) -> BTreeSet<String> {
+        if let Some(known) = self.named.borrow().get(path) {
             return known.clone();
         }
         let found = exports_of(self, path, 0);
-        self.single
+        self.named
             .borrow_mut()
             .insert(path.to_owned(), found.clone());
         found
@@ -697,6 +569,7 @@ impl Site<'_> {
         self.open.borrow_mut().push(path.to_owned());
         let at = At { site: self, path };
         let state = match self.sources.code(path) {
+            Ok(Some(_)) if self.neutral.borrow().contains(path) => State::Plain,
             Ok(Some(code)) => {
                 let none = BTreeSet::new();
                 let written = Direct {
@@ -705,7 +578,6 @@ impl Site<'_> {
                     reads: self.sources.reads(path) && !self.keep.borrow().contains(path),
                     made: self.made.borrow().clone(),
                     carriers: self.carriers.get(path).unwrap_or(&none),
-                    shared: self.shared.borrow().contains(path),
                 }
                 .module(code);
                 match written {
@@ -741,17 +613,8 @@ impl Modules for At<'_> {
             .resolve(self.path, specifier)
             .is_none_or(|path| !matches!(self.site.module(&path), State::Plain))
     }
-    fn unit(&self, unit: &Unit) -> String {
-        self.site.sources.unit(unit)
-    }
     fn api(&self, name: &str) -> Option<String> {
         self.site.sources.api(name)
-    }
-    fn looks(&self, unit: &Unit) -> bool {
-        self.site.reach(&unit.path).iter().any(|p| {
-            matches!(self.site.sources.code(p), Ok(Some(code))
-                if ["Children as ", "cloneElement", "isValidElement"].iter().any(|w| code.contains(w)))
-        })
     }
     fn import(&self, specifier: &str) -> Fail<Imported> {
         if self.site.sources.host(specifier) {
@@ -784,7 +647,7 @@ impl Modules for At<'_> {
                 id,
                 path,
                 components: m.exports,
-                exports: BTreeMap::new(),
+                exports: BTreeSet::new(),
                 direct: true,
                 missing: Some(m.missing),
                 why: None,
@@ -1244,8 +1107,6 @@ struct Direct<'m> {
     path: &'m str,
     modules: &'m dyn Modules,
     reads: bool,
-    /// Its state is in the copy the runtime has.
-    shared: bool,
     /// See [`Site::made`].
     made: Option<BTreeSet<Id>>,
     carriers: &'m BTreeSet<String>,
@@ -1384,7 +1245,6 @@ struct Gen<'s> {
     modules: &'s dyn Modules,
     /// The names of props and variables that may hold markup.
     carriers: &'s BTreeSet<String>,
-    path: &'s str,
     src: &'s str,
     names: &'s FxHashMap<String, String>,
     /// The members that the code reads.
@@ -1420,13 +1280,6 @@ struct Gen<'s> {
     handlers: u32,
     opaque: u32,
     nested: bool,
-    /// The parts with the runtime, and their names here.
-    units: BTreeMap<Unit, String>,
-    /// How many of them were rendered so far.
-    inside: u32,
-    /// How many places for children were.
-    slots: u32,
-    wraps: bool,
     /// The component under way is never made in the browser.
     server: bool,
     /// It does more than show its props.
@@ -1450,7 +1303,6 @@ struct Mark {
     dropped: BTreeSet<String>,
     reads: usize,
     nested: bool,
-    units: BTreeMap<Unit, String>,
 }
 
 /// Markup in the order it is in.
@@ -1731,13 +1583,11 @@ impl<'a> Visit<'a> for Rewrite<'_, '_> {
 
 impl<'s> Gen<'s> {
     fn mark(&mut self) -> Mark {
-        self.wraps = false;
         Mark {
             used: self.used.clone(),
             dropped: self.dropped.clone(),
             reads: self.reads.len(),
             nested: self.nested,
-            units: self.units.clone(),
         }
     }
 
@@ -1770,7 +1620,6 @@ impl<'s> Gen<'s> {
     /// Whether markup gives no code.
     fn stays(&mut self, e: &Expression<'_>) -> bool {
         let saved = self.mark();
-        let wraps = self.wraps;
         let mut all = Vec::new();
         let mut out = String::new();
         let mut level = Level {
@@ -1785,7 +1634,6 @@ impl<'s> Gen<'s> {
                 .children(all, &mut level, &Vec::new(), &mut out, &mut String::new())
                 .is_ok();
         self.used = saved.used;
-        self.wraps = wraps;
         written && out.is_empty()
     }
 
@@ -1800,7 +1648,6 @@ impl<'s> Gen<'s> {
         self.dropped = m.dropped;
         self.reads.truncate(m.reads);
         self.nested = m.nested;
-        self.units = m.units;
         self.fixed = false;
         self.made = 0;
         self.again = 0;
@@ -1808,19 +1655,6 @@ impl<'s> Gen<'s> {
         self.keep_next = false;
         self.spots = None;
         self.place.clear();
-    }
-
-    /// A component of this module that has the runtime.
-    fn own_unit(&self, name: &str, single: bool) -> Component {
-        Component {
-            single,
-            unit: Some(Unit {
-                path: self.path.to_owned(),
-                name: name.to_owned(),
-                own: true,
-            }),
-            ..Component::default()
-        }
     }
 
     fn use_(&mut self, name: &'static str) -> String {
@@ -1990,7 +1824,7 @@ impl<'s> Gen<'s> {
     fn part(&mut self, children: Vec<Child<'_, '_>>, lead: &[String]) -> Fail<String> {
         let keep = u32::from(!std::mem::take(&mut self.keep));
         let again = std::mem::take(&mut self.again);
-        let before = (self.handlers, self.inside);
+        let before = self.handlers;
         let loud = std::mem::take(&mut self.loud);
         self.made += keep;
         let made = self.function(children, &Vec::new(), lead);
@@ -1998,7 +1832,7 @@ impl<'s> Gen<'s> {
         self.again = again;
         // Code that runs again makes its markup anew: what it had is gone
         // then, and must not matter.
-        if again > 0 && (self.loud || before != (self.handlers, self.inside)) {
+        if again > 0 && (self.loud || before != self.handlers) {
             return no("markup with state from code that runs again");
         }
         self.loud |= loud;
@@ -2017,9 +1851,7 @@ impl<'s> Gen<'s> {
     ) -> Fail<(String, String, bool)> {
         let single = match &children[..] {
             [Child::Element(..) | Child::Icon(_) | Child::Code(_)] => true,
-            [Child::Component(c)] => self
-                .component(c)
-                .is_ok_and(|(_, k)| k.single && k.unit.is_none()),
+            [Child::Component(c)] => self.component(c).is_ok_and(|(_, k)| k.single),
             _ => false,
         };
         let cursor = self.fresh("c");
@@ -2232,20 +2064,6 @@ impl<'s> Gen<'s> {
         out: &mut String,
         html: &mut String,
     ) -> Fail<()> {
-        // How many elements come after each child, when there is nothing else.
-        let mut after: Vec<Option<u32>> = vec![Some(0)];
-        for c in children.iter().rev() {
-            let one = match c {
-                Child::Element(..) | Child::Icon(_) | Child::Code(_) | Child::Fixed(_) => Some(1),
-                Child::Still(n) => Some(*n),
-                Child::Component(c) => {
-                    let (_, k) = self.component(c)?;
-                    k.single.then_some(1)
-                }
-                _ => None,
-            };
-            after.push(after.last().copied().flatten().zip(one).map(|(a, b)| a + b));
-        }
         let mut all = children.into_iter().peekable();
         while let Some(child) = all.next() {
             match child {
@@ -2254,7 +2072,6 @@ impl<'s> Gen<'s> {
                 {
                     self.flush(level, true, out);
                     self.opaque += 1;
-                    self.slots += 1;
                     if self.made == 0 && self.is_children(e) {
                         self.kept += 1;
                     }
@@ -2309,6 +2126,9 @@ impl<'s> Gen<'s> {
                     let (before, length) = (Passed::of(level), out.len());
                     self.flush(level, true, out);
                     let (name, known) = self.component(c)?;
+                    if let Some(why) = &known.runtime {
+                        return no(format!("<{name}>: {why}"));
+                    }
                     // One that shows what the server rendered, for good.
                     if self.only_server()
                         && known.quiet
@@ -2330,7 +2150,6 @@ impl<'s> Gen<'s> {
                         return no(format!("{name} reads the server's markup"));
                     }
                     self.opaque += 1;
-                    let (units, slots) = (self.inside, self.slots);
                     let props = match c.arguments.get(1).and_then(Argument::as_expression) {
                         None | Some(Expression::NullLiteral(_)) => "{}".to_owned(),
                         Some(e) => {
@@ -2352,39 +2171,6 @@ impl<'s> Gen<'s> {
                             code?
                         }
                     };
-                    if known.wraps {
-                        if self.inside > units {
-                            return no("a handler around a part with the runtime");
-                        }
-                        self.wraps |= self.slots > slots;
-                    }
-                    if let Some(unit) = &known.unit {
-                        if props.contains("k$part(") && self.modules.looks(unit) {
-                            return no(format!("<{name}> looks into its children"));
-                        }
-                        let rest = !known.single;
-                        if self.fixed {
-                            return no("a part with the runtime in a row that cannot change");
-                        }
-                        // Also markup that can be made finds the server's nodes at
-                        // first.
-                        let rest = match after[all.len()] {
-                            _ if !rest => String::new(),
-                            Some(n) if !level.shared => format!(", {n}"),
-                            _ => return no(format!("<{name}> may be any number of elements")),
-                        };
-                        self.inside += 1;
-                        let next = self.units.len();
-                        let u = self
-                            .units
-                            .entry(unit.clone())
-                            .or_insert_with(|| format!("u${next}"))
-                            .clone();
-                        let f = self.use_("unit");
-                        out.push_str(&format!("{f}({}, {u}, {props}{rest});\n", level.cursor));
-                        continue;
-                    }
-                    self.inside += u32::from(known.units);
                     html.push_str(&known.html);
                     out.push_str(&format!("{name}({props})({});\n", level.cursor));
                 }
@@ -2580,7 +2366,6 @@ impl<'s> Gen<'s> {
             late.push_str(&format!("{f}({n}, {v}, {fresh});\n"));
             self.handlers += 1;
             self.nested = true;
-            self.slots += 1;
             self.opaque += 1;
             given = Some(Child::Given(format!("() => {v}.children")));
         } else if link {
@@ -2632,13 +2417,11 @@ impl<'s> Gen<'s> {
                 self.nested = true;
             }
             if !fixed && c.arguments.len() <= first && !VOID.contains(&tag) && tag != "textarea" {
-                self.slots += 1;
                 self.opaque += 1;
                 given = Some(Child::Given(format!("() => {view}.children")));
             }
         }
         let within = (self.handlers > before).then_some((self.handlers, self.opaque));
-        let parts = (self.inside, self.slots);
         html.push('>');
         if !VOID.contains(&tag) {
             let mut children = Vec::new();
@@ -2678,12 +2461,6 @@ impl<'s> Gen<'s> {
             return no("children of a void element");
         }
         self.nested |= within.is_some_and(|i| i != (self.handlers, self.opaque));
-        if within.is_some() {
-            if self.inside > parts.0 {
-                return no("a handler around a part with the runtime");
-            }
-            self.wraps |= self.slots > parts.1;
-        }
         code.push_str(&late);
         if !code.is_empty() {
             self.flush(level, false, out);
@@ -3311,20 +3088,14 @@ impl<'s> Gen<'s> {
                 }
                 self.attribute(tag, kind, &name, Value::Is(get), n, fresh, code, late, html)
             }
-            // A function needs the runtime, which is only loaded for one.
+            // What a function needs is only loaded for one.
             Some(("formAction", c)) if arg(c, 0) => {
                 let Some(get) = c.arguments[0].as_expression() else {
                     return no("a ref");
                 };
                 let get = self.getter(get, late)?;
-                let next = self.units.len();
-                let u = self
-                    .units
-                    .entry(Unit::action())
-                    .or_insert_with(|| format!("u${next}"))
-                    .clone();
                 let f = self.use_("action");
-                late.push_str(&format!("{f}({n}, {u}, {get});\n"));
+                late.push_str(&format!("{f}({n}, {get});\n"));
                 Ok(())
             }
             Some(("autoFocus", c)) if arg(c, 0) => {
@@ -4932,7 +4703,6 @@ impl Direct<'_> {
         let mut g = Gen {
             modules: self.modules,
             carriers: self.carriers,
-            path: self.path,
             src: code,
             names: &names,
             members: scan.members.clone(),
@@ -4959,10 +4729,6 @@ impl Direct<'_> {
             handlers: 0,
             opaque: 0,
             nested: false,
-            units: BTreeMap::new(),
-            inside: 0,
-            slots: 0,
-            wraps: false,
             server: false,
             loud: false,
             keep: false,
@@ -4990,14 +4756,15 @@ impl Direct<'_> {
                     for s in &d.specifiers {
                         let (local, exported) = (s.local.name(), s.exported.name().to_string());
                         if let Some(c) = from.component(local.as_str()) {
-                            let unit = c.unit.is_some();
+                            let gone = c.runtime.is_some();
                             passed.insert(exported.clone(), c);
-                            if unit {
+                            if gone {
                                 missing.insert(exported);
                                 continue;
                             }
                         } else if from.lacks(local.as_str()) {
-                            passed.insert(exported.clone(), from.with_runtime(local.as_str()));
+                            let why = from.reason(local.as_str());
+                            passed.insert(exported.clone(), Component::with_runtime(why));
                             missing.insert(exported);
                             continue;
                         }
@@ -5017,8 +4784,8 @@ impl Direct<'_> {
                                 .why
                                 .unwrap_or_else(|| format!("{} is passed on", from.path)));
                         }
-                        for name in from.exports.keys().filter(|n| *n != "default") {
-                            passed.insert(name.clone(), from.with_runtime(name));
+                        for name in from.exports.iter().filter(|n| *n != "default") {
+                            passed.insert(name.clone(), Component::with_runtime(from.reason(name)));
                             missing.insert(name.clone());
                         }
                         edits.push((d.span, String::new()));
@@ -5039,22 +4806,10 @@ impl Direct<'_> {
                         for s in d.specifiers.iter().flatten() {
                             if let ImportDeclarationSpecifier::ImportSpecifier(s) = s {
                                 // A tag of the runtime: `el(Link, ...)`.
-                                let unit = Unit {
-                                    path: source.to_owned(),
-                                    name: s.imported.name().to_string(),
-                                    own: false,
-                                };
-                                g.known.borrow_mut().insert(
-                                    s.local.name.to_string(),
-                                    Component {
-                                        unit: Some(unit),
-                                        single: matches!(
-                                            s.imported.name().as_str(),
-                                            "Link" | "Icon" | "image" | "syntaxHighlight"
-                                        ),
-                                        ..Component::default()
-                                    },
-                                );
+                                let why = format!("{} of the runtime", s.imported.name());
+                                g.known
+                                    .borrow_mut()
+                                    .insert(s.local.name.to_string(), Component::with_runtime(why));
                             }
                         }
                         continue;
@@ -5101,16 +4856,18 @@ impl Direct<'_> {
                         if from.lacks(&imported) {
                             bad.insert(
                                 local.clone(),
-                                from.why
-                                    .clone()
-                                    .unwrap_or_else(|| format!("{imported} of {source}")),
+                                component
+                                    .as_ref()
+                                    .and_then(|c| c.runtime.clone())
+                                    .unwrap_or_else(|| from.reason(&imported)),
                             );
                             left_out = true;
                         } else {
                             kept.push(format!("{{ {imported} as {local} }}"));
                         }
                         let component = component.or_else(|| {
-                            from.lacks(&imported).then(|| from.with_runtime(&imported))
+                            from.lacks(&imported)
+                                .then(|| Component::with_runtime(from.reason(&imported)))
                         });
                         if let Some(c) = component {
                             g.known.borrow_mut().insert(local, c);
@@ -5144,20 +4901,17 @@ impl Direct<'_> {
             if t.fixed || t.names.iter().any(|n| component_names.contains(n)) {
                 continue;
             }
-            let mut why = (self.shared && t.stateful)
-                .then(|| "state that a part with the runtime uses".to_owned());
+            let mut r = Rewrite {
+                g: &mut g,
+                edits: Vec::new(),
+                failed: None,
+            };
+            r.visit_statement(s);
+            let (why, edit) = (r.failed, r.edits);
             if why.is_none() {
-                let mut r = Rewrite {
-                    g: &mut g,
-                    edits: Vec::new(),
-                    failed: None,
-                };
-                r.visit_statement(s);
-                why = r.failed;
-                rest.insert(i, r.edits);
+                rest.insert(i, edit);
             }
             if let Some(why) = why {
-                rest.remove(&i);
                 if t.names.is_empty() {
                     return Err(why);
                 }
@@ -5205,14 +4959,15 @@ impl Direct<'_> {
             .collect();
         for n in &component_names {
             if !top.functions.iter().any(|(f, _)| f == n) {
-                bad.entry(n.clone())
+                let why = bad
+                    .entry(n.clone())
                     .or_insert_with(|| format!("{n} is made by a call"));
-                g.known.borrow_mut().insert(n.clone(), g.own_unit(n, false));
+                let gone = Component::with_runtime(why.clone());
+                g.known.borrow_mut().insert(n.clone(), gone);
             }
         }
         let mut done: BTreeMap<String, Edits> = BTreeMap::new();
         let mut rendered: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-        let mut active: BTreeMap<Id, (bool, bool)> = BTreeMap::new();
         while !left.is_empty() {
             let before = left.len();
             let mut next = Vec::new();
@@ -5282,13 +5037,12 @@ impl Direct<'_> {
                     Ok((edit, info)) => {
                         done.insert(f.0.clone(), edit);
                         rendered.insert(id.clone(), std::mem::take(&mut g.renders));
-                        active.insert(id.clone(), (info.acts, info.units));
                         Component { id, ..info }
                     }
                     Err(why) => {
                         g.reset(saved);
-                        bad.insert(f.0.clone(), why);
-                        g.own_unit(&f.0, single_root(&f.1, &g))
+                        bad.insert(f.0.clone(), why.clone());
+                        Component::with_runtime(why)
                     }
                 };
                 g.known.borrow_mut().insert(f.0.clone(), info);
@@ -5296,10 +5050,11 @@ impl Direct<'_> {
             if next.len() == before {
                 // Those that render each other.
                 for f in &next {
-                    bad.insert(f.0.clone(), "it renders what renders it".into());
+                    let why = "it renders what renders it";
+                    bad.insert(f.0.clone(), why.into());
                     g.known
                         .borrow_mut()
-                        .insert(f.0.clone(), g.own_unit(&f.0, single_root(&f.1, &g)));
+                        .insert(f.0.clone(), Component::with_runtime(why));
                 }
                 break;
             }
@@ -5309,9 +5064,8 @@ impl Direct<'_> {
         for (name, of) in &top.aliases {
             let info = g.known.borrow().get(of).cloned();
             if let Some(info) = info {
-                if info.unit.is_some() {
-                    bad.entry(name.clone())
-                        .or_insert_with(|| format!("{of} has the runtime"));
+                if let Some(why) = &info.runtime {
+                    bad.entry(name.clone()).or_insert_with(|| why.clone());
                 }
                 g.known.borrow_mut().insert(name.clone(), info);
             }
@@ -5333,11 +5087,11 @@ impl Direct<'_> {
                 continue;
             };
             let mut info = g.known.borrow().get(value).cloned().unwrap_or_default();
-            if gone && info.unit.is_none() {
-                info = g.own_unit(value, info.single);
+            if let Some(why) = bad.get(of) {
+                info = Component::with_runtime(why);
             }
             info.parts.clear();
-            if info.unit.is_some() {
+            if info.runtime.is_some() {
                 without.insert(*i);
             }
             if let Some(k) = g.known.borrow_mut().get_mut(of) {
@@ -5394,18 +5148,8 @@ impl Direct<'_> {
                 edits.extend(t.names.iter().filter_map(|n| done.remove(n)).flatten());
             }
         }
-        let stateful = top.statements.iter().any(|t| {
-            t.stateful
-                && !t
-                    .names
-                    .iter()
-                    .any(|n| bad.contains_key(n) || g.dropped.contains(n))
-        });
         let body = apply(code, Span::new(0, code.len() as u32), edits);
         let mut head = String::new();
-        if !g.units.is_empty() {
-            g.used.insert("lazy");
-        }
         if !g.used.is_empty() {
             let helpers: Vec<String> = g.used.iter().map(|n| format!("{n} as k${n}")).collect();
             head.push_str(&format!(
@@ -5417,13 +5161,6 @@ impl Direct<'_> {
             head.push_str(&format!(
                 "import {{ {name} as k$api_{name} }} from {};\n",
                 js(from)
-            ));
-        }
-        for (unit, name) in &g.units {
-            head.push_str(&format!(
-                "const {name} = /* @__PURE__ */ k$lazy(() => import({}){});\n",
-                js(&self.modules.unit(unit)),
-                if unit.is_action() { ", true" } else { "" }
             ));
         }
         let known = g.known.into_inner();
@@ -5441,14 +5178,11 @@ impl Direct<'_> {
                 .chain(passed)
                 .collect(),
             missing,
-            units: g.units.into_keys().collect(),
             makes: g.makes,
             renders: rendered,
-            acts: active,
-            why: bad,
-            stateful,
             reads: g.reads,
             nested: g.nested,
+            signals: g.apis.keys().any(|n| SIGNAL_NAMES.contains(&n.as_str())),
             dress: EVENT_MEMBERS.iter().any(|m| scan.members.contains(*m)),
             data,
         }))
@@ -5456,7 +5190,7 @@ impl Direct<'_> {
 }
 
 /// What a module imports from.
-fn specifiers(code: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn specifiers(code: &str) -> (Vec<String>, Vec<String>) {
     struct Later(Vec<String>);
     impl<'a> Visit<'a> for Later {
         fn visit_import_expression(&mut self, i: &ImportExpression<'a>) {
@@ -5505,8 +5239,6 @@ struct TopStatement {
     fixed: bool,
     /// `named(Component, "Component")`.
     named: bool,
-    /// It makes something that is one for the page.
-    stateful: bool,
 }
 
 /// The declarations of a module.
@@ -5624,13 +5356,13 @@ impl<'p, 'a> Top<'p, 'a> {
                         t.fixed = true;
                         t.mentions.clear();
                     }
-                    _ => t.stateful = true,
+                    _ => {}
                 },
                 Statement::ExportDeclaration(e) => {
                     match &e.declaration {
                         Declaration::VariableDeclaration(v) => out.variables(v, true, &mut t),
                         Declaration::FunctionDeclaration(f) => out.function(f, true, &mut t),
-                        _ => t.stateful = true,
+                        _ => {}
                     };
                 }
                 Statement::FunctionDeclaration(f) => out.function(f, false, &mut t),
@@ -5644,7 +5376,7 @@ impl<'p, 'a> Top<'p, 'a> {
                     t.mentions.clear();
                 }
                 Statement::EmptyStatement(_) => t.fixed = true,
-                _ => t.stateful = true,
+                _ => {}
             }
             out.statements.push(t);
         }
@@ -5673,7 +5405,6 @@ impl<'p, 'a> Top<'p, 'a> {
             }
             t.names.extend(names.0);
             let BindingPattern::BindingIdentifier(id) = &d.id else {
-                t.stateful = true;
                 continue;
             };
             let name = id.name.to_string();
@@ -5711,7 +5442,7 @@ impl<'p, 'a> Top<'p, 'a> {
                         self.arrays.insert(name);
                     }
                 }
-                _ => t.stateful = true,
+                _ => {}
             }
         }
     }
@@ -5835,10 +5566,9 @@ fn one_element(
     }
 }
 
-/// What a module exports that is not written directly, and whether it is a
-/// component of one element.
-fn exports_of(site: &Site<'_>, path: &str, depth: u32) -> BTreeMap<String, bool> {
-    let mut out = BTreeMap::new();
+/// What a module exports that is not written directly.
+fn exports_of(site: &Site<'_>, path: &str, depth: u32) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
     let Ok(Some(code)) = site.sources.code(path) else {
         return out;
     };
@@ -5849,46 +5579,18 @@ fn exports_of(site: &Site<'_>, path: &str, depth: u32) -> BTreeMap<String, bool>
     let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
     let names = runtime_names(&ret.program);
     let top = Top::of(&ret.program, &names, &mut Scan::default());
-    // Those that render others come after them.
-    let mut known: BTreeSet<&str> = BTreeSet::new();
-    loop {
-        let before = known.len();
-        for (name, f) in &top.functions {
-            if one_root(f, &names, &|n| known.contains(n)) {
-                known.insert(name);
-            }
-        }
-        if known.len() == before {
-            break;
-        }
-    }
-    for (name, local) in &top.exported {
-        let of = top
-            .aliases
-            .iter()
-            .find(|(n, _)| n == local)
-            .map_or(local, |(_, of)| of);
-        out.insert(name.clone(), known.contains(of.as_str()));
-    }
-    let from = |source: &StringLiteral<'_>| {
-        source
-            .value
-            .as_str()
-            .and_then(|s| site.sources.resolve(path, s))
-            .map(|p| exports_of(site, &p, depth + 1))
-            .unwrap_or_default()
-    };
+    out.extend(top.exported.into_keys());
     for s in &ret.program.body {
         match s {
             Statement::ExportAllDeclaration(d) if d.exported.is_none() => {
-                out.extend(from(&d.source).into_iter().filter(|(n, _)| n != "default"));
+                let from = d.source.value.as_str();
+                if let Some(p) = from.and_then(|s| site.sources.resolve(path, s)) {
+                    let all = exports_of(site, &p, depth + 1);
+                    out.extend(all.into_iter().filter(|n| n != "default"));
+                }
             }
             Statement::ExportFromDeclaration(d) => {
-                let all = from(&d.source);
-                out.extend(d.specifiers.iter().map(|s| {
-                    let single = all.get(s.local.name().as_str()).copied();
-                    (s.exported.name().to_string(), single.unwrap_or_default())
-                }));
+                out.extend(d.specifiers.iter().map(|s| s.exported.name().to_string()));
             }
             _ => {}
         }
@@ -5945,26 +5647,12 @@ fn component(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(Edit
     let acts = g.handlers != handlers
         || effects
         || own.iter().any(|n| {
-            !QUIET.contains(n)
-                && !matches!(
-                    *n,
-                    "unit" | "lazy" | "action" | "live" | "all" | "rest" | "gets"
-                )
+            !QUIET.contains(n) && !matches!(*n, "action" | "live" | "all" | "rest" | "gets")
         })
         || f.body.is_some_and(acts);
     let quiet = !g.loud && !acts && own.iter().all(|n| QUIET.contains(n));
     g.used.extend(own);
-    made.map(|(edits, c)| {
-        (
-            edits,
-            Component {
-                quiet,
-                keeps,
-                acts,
-                ..c
-            },
-        )
-    })
+    made.map(|(edits, c)| (edits, Component { quiet, keeps, ..c }))
 }
 
 /// How often a component reads its children. Its props as a value count as
@@ -6069,7 +5757,6 @@ fn acts(b: &FunctionBody<'_>) -> bool {
 }
 
 fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(Edits, Component)> {
-    let before = g.inside;
     let mut edits = Edits::new();
     g.scopes.clear();
     let first = f.params.and_then(|p| p.items.first()).map(|p| &p.pattern);
@@ -6154,9 +5841,6 @@ fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(E
             html,
             single,
             reads,
-            unit: None,
-            units: g.inside > before,
-            wraps: g.wraps,
             ..Component::default()
         },
     ))
@@ -6212,14 +5896,8 @@ mod tests {
         fn direct(&self, _: &str) -> bool {
             false
         }
-        fn looks(&self, _: &Unit) -> bool {
-            false
-        }
         fn api(&self, _: &str) -> Option<String> {
             None
-        }
-        fn unit(&self, unit: &Unit) -> String {
-            format!("unit:{}", unit.name)
         }
     }
 
@@ -6229,7 +5907,6 @@ mod tests {
             path: "a",
             modules: &Alone,
             reads: true,
-            shared: false,
             made: None,
             carriers: &BTreeSet::from([".children".to_owned()]),
         }
@@ -6297,7 +5974,6 @@ mod tests {
                 path: "a",
                 modules: &Alone,
                 reads: true,
-                shared: false,
                 made: None,
                 carriers: &BTreeSet::from([".children".to_owned()]),
             }
@@ -6354,7 +6030,6 @@ mod tests {
                 path: "a",
                 modules: &Alone,
                 reads: false,
-                shared: false,
                 made: None,
                 carriers: &BTreeSet::from([".children".to_owned()]),
             };

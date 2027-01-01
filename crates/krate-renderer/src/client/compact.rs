@@ -23,12 +23,38 @@ use super::{CLIENT_SPECIFIER, ClientModule, RUNTIME_SPECIFIER, is_runtime_api_so
 
 /// The compact runtime. It imports modules of @krate/runtime from
 /// [`DIST_PREFIX`].
-pub const COMPACT: &str = include_str!("compact.js");
+pub const COMPACT: &str = concat!(
+    include_str!("compact.js"),
+    include_str!("css-scope.js"),
+    include_str!("ids.js")
+);
+/// What it has for forms that submit to functions: see [`actions`].
+const ACTIONS: &str = include_str!("compact-actions.js");
 /// Stands for the runtime's dist directory in [`COMPACT`].
 pub const DIST_PREFIX: &str = "krate:dist/";
 /// The runtime's modules that go with the compact runtime. They import
 /// `signal.js`, which is [`CLIENT_SPECIFIER`] then.
-pub const COMPACT_MODULES: &[&str] = &["events.js", "refs.js"];
+pub const COMPACT_MODULES: &[&str] = &[
+    "events.js",
+    "refs.js",
+    "storage.js",
+    "resource.js",
+    "resource-options.js",
+    "actions.js",
+];
+
+/// Whether code submits forms to functions, or may.
+pub fn actions(code: &str) -> bool {
+    [
+        "formAction",
+        "actionState",
+        "optimistic",
+        "formStatus",
+        "withStatus",
+    ]
+    .iter()
+    .any(|n| code.contains(n))
+}
 
 /// Whether code may set a style that is not a text.
 pub fn styles(code: &str) -> bool {
@@ -47,11 +73,16 @@ pub fn styles(code: &str) -> bool {
 
 /// [`compact_module`] without a part no code uses: `STYLES` (see
 /// [`styles`]), `EFFECTS` (`createEffectDeps`), `FIELDS` (form fields and
-/// their values), `REFS`, or `URLS` (see [`urls`]).
+/// their values), `REFS`, `URLS` (see [`urls`]) or `LINKS` (see [`links`]).
 pub fn without(module: &str, part: &str) -> String {
     let on = format!("const {part} = true;");
     debug_assert!(module.contains(&on));
     module.replacen(&on, "", 1).replace(part, "false")
+}
+
+/// Whether code has links that go through the base path and the router.
+pub fn links(code: &str) -> bool {
+    code.contains("data-krate-") || code.contains("Link")
 }
 
 /// Whether code may set an attribute that holds a URL.
@@ -61,9 +92,34 @@ pub fn urls(code: &str) -> bool {
         .any(|w| code.contains(w))
 }
 
-/// The compact runtime with the runtime modules it uses in `dist`.
-pub fn compact_module(dist: &str) -> String {
-    with_dist(COMPACT, dist)
+/// The compact runtime, with the specifier `id` gives for each of its
+/// [`COMPACT_MODULES`] and the other modules of the runtime in `dist`.
+/// `actions`: see [`actions`].
+pub fn compact_module(dist: &str, id: &dyn Fn(&str) -> String, actions: bool) -> String {
+    let mut out = COMPACT.to_owned();
+    if actions {
+        out.push_str(ACTIONS);
+    }
+    for file in COMPACT_MODULES {
+        let id = serde_json::to_string(&id(file)).unwrap_or_default();
+        out = out.replace(&format!("'{DIST_PREFIX}{file}'"), &id);
+    }
+    with_dist(&out, dist)
+}
+
+/// The code of the runtime's module `file` in a copy for other signals. What it
+/// keeps on nodes has other names there, which start with `mark`: pages before
+/// and after this one may have the whole runtime, and each only sees its own.
+pub fn runtime_module(file: &str, code: &str, mark: &str) -> String {
+    match file {
+        "events.js" => code.replace("__k", mark),
+        "actions.js" => ["ActionBound", "FormAction"].iter().fold(
+            code.to_owned(),
+            // The names it exports stay.
+            |code, n| code.replace(&format!(".__krate{n}"), &format!(".{mark}{n}")),
+        ),
+        _ => code.to_owned(),
+    }
 }
 
 /// A module with the runtime modules it imports in `dist`.
@@ -80,10 +136,14 @@ fn exports() -> &'static BTreeSet<String> {
     static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
     NAMES.get_or_init(|| {
         let alloc = Allocator::default();
-        let ret = Parser::new(&alloc, COMPACT, SourceType::mjs()).parse();
+        let all = format!("{COMPACT}{ACTIONS}");
+        let ret = Parser::new(&alloc, &all, SourceType::mjs()).parse();
         assert!(!ret.diagnostics.has_errors(), "compact.js does not parse");
         let mut out = BTreeSet::new();
         for s in &ret.program.body {
+            if let Statement::ExportFromDeclaration(d) = s {
+                out.extend(d.specifiers.iter().map(|s| s.exported.name().to_string()));
+            }
             let Statement::ExportDeclaration(e) = s else {
                 continue;
             };
@@ -114,6 +174,11 @@ pub fn lacks(module: &ClientModule) -> Vec<&str> {
         .collect()
 }
 
+/// Whether the compact runtime has a name of the whole one.
+pub fn has(name: &str) -> bool {
+    exports().contains(name)
+}
+
 /// Whether the compact runtime has all that `module` uses.
 pub fn fits(module: &ClientModule) -> bool {
     lacks(module).is_empty() && module.globals.is_disjoint(exports()) && fits_code(&module.code)
@@ -121,30 +186,42 @@ pub fn fits(module: &ClientModule) -> bool {
 
 /// [`fits`] for code whose imports were not collected (a page's entry).
 pub fn fits_code(code: &str) -> bool {
+    why_not(code).is_none()
+}
+
+/// What code has that the compact runtime does not do.
+pub fn why_not(code: &str) -> Option<String> {
+    why_not_with(code, &|_| false)
+}
+
+/// [`why_not`] with other names of the runtime that it gets by with.
+pub fn why_not_with(code: &str, more: &dyn Fn(&str) -> bool) -> Option<String> {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
     if ret.diagnostics.has_errors() {
-        return false;
+        return Some("it does not parse".into());
     }
     let mut v = Fits {
         locals: runtime_names(&ret.program),
-        fits: true,
+        why: None,
         calls: FxHashMap::default(),
         mentions: FxHashMap::default(),
     };
     v.visit_program(&ret.program);
     // An import nothing uses is not bundled.
-    v.fits &= v
-        .locals
-        .iter()
-        .all(|(local, n)| !v.mentions.contains_key(local) || exports().contains(n));
+    let lacks = |(local, n): &(&String, &String)| {
+        v.mentions.contains_key(*local) && !exports().contains(*n) && !more(n)
+    };
     // Calls are read; any other use of these is not.
-    let read = |local: &String| v.calls.get(local) == v.mentions.get(local);
-    v.fits
-        && v.locals
-            .iter()
-            .filter(|(_, n)| matches!(n.as_str(), "h" | "field" | "createSignal"))
-            .all(|(local, _)| read(local))
+    let passed = |(local, n): &(&String, &String)| {
+        matches!(n.as_str(), "h" | "field" | "createSignal")
+            && v.calls.get(*local) != v.mentions.get(*local)
+    };
+    let name = v.locals.iter().filter(lacks).map(|(_, n)| n).min().cloned();
+    name.or_else(|| v.why.clone()).or_else(|| {
+        let n = v.locals.iter().find(passed)?.1;
+        Some(format!("{n} as a value"))
+    })
 }
 
 /// What a module imports from the runtime and the helpers, by local name.
@@ -178,33 +255,9 @@ pub(super) fn runtime_names(program: &Program<'_>) -> FxHashMap<String, String> 
 
 struct Fits {
     locals: FxHashMap<String, String>,
-    fits: bool,
+    why: Option<String>,
     calls: FxHashMap<String, u32>,
     mentions: FxHashMap<String, u32>,
-}
-
-/// Props whose elements need more of the runtime: links go through the base
-/// path and the router's marks.
-const RICH_PROPS: &[&str] = &[
-    "data-krate-link",
-    "data-krate-external",
-    "data-krate-no-base",
-];
-
-fn plain_props(e: Option<&Expression<'_>>) -> bool {
-    match e.map(Expression::without_parentheses) {
-        None | Some(Expression::NullLiteral(_)) => true,
-        Some(Expression::ObjectExpression(o)) => o.properties.iter().all(|p| match p {
-            ObjectPropertyKind::ObjectProperty(p) => p
-                .key
-                .static_name()
-                .as_ref()
-                .and_then(|n| n.as_str())
-                .is_some_and(|n| !RICH_PROPS.contains(&n)),
-            _ => false,
-        }),
-        _ => false,
-    }
 }
 
 impl<'a> Visit<'a> for Fits {
@@ -226,7 +279,6 @@ impl<'a> Visit<'a> for Fits {
                     matches!(arg(0).map(Expression::without_parentheses),
                         Some(Expression::StringLiteral(s)) if !s.value.as_str().unwrap_or("-").contains('-'))
                         && !c.arguments.iter().take(2).any(Argument::is_spread)
-                        && plain_props(arg(1))
                 }
                 "createSignal" => match c.arguments.get(1) {
                     None => !c.arguments.first().is_some_and(Argument::is_spread),
@@ -234,14 +286,79 @@ impl<'a> Visit<'a> for Fits {
                         .locals
                         .get(o.name.as_str())
                         .is_some_and(|n| n == "krateHookState"),
+                    Some(Argument::ObjectExpression(o)) => o.properties.iter().all(|p| {
+                        matches!(p, ObjectPropertyKind::ObjectProperty(p)
+                            if p.key.is_specific_static_name("persist"))
+                    }),
                     Some(_) => false,
                 },
                 _ => true,
             };
-            self.fits &= read;
+            if !read {
+                self.why.get_or_insert_with(|| match arg(0) {
+                    Some(Expression::StringLiteral(s)) => {
+                        format!("the props of a <{}>", s.value.as_str().unwrap_or_default())
+                    }
+                    _ => format!("the arguments of {name}"),
+                });
+            }
         }
         walk::walk_call_expression(self, c);
     }
+}
+
+/// Client code without the imports from the runtime that it does not use: each
+/// keeps the runtime in the scripts of a page. None when it has none.
+pub fn without_unused(code: &str) -> Option<String> {
+    struct Names(BTreeSet<String>);
+    impl<'a> Visit<'a> for Names {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            self.0.insert(id.name.to_string());
+        }
+        fn visit_export_named_declaration(&mut self, d: &ExportNamedDeclaration<'a>) {
+            let names = d.specifiers.iter().map(|s| s.local.name().to_string());
+            self.0.extend(names);
+        }
+    }
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    if ret.diagnostics.has_errors() {
+        return None;
+    }
+    let mut used = Names(BTreeSet::new());
+    used.visit_program(&ret.program);
+    let mut edits: Vec<(Span, String)> = Vec::new();
+    for s in &ret.program.body {
+        let Statement::ImportDeclaration(d) = s else {
+            continue;
+        };
+        let source = d.source.value.as_str().unwrap_or_default();
+        let Some(all) = &d.specifiers else {
+            continue;
+        };
+        if !matches!(source, RUNTIME_SPECIFIER | CLIENT_SPECIFIER) {
+            continue;
+        }
+        let kept: Vec<&str> = all
+            .iter()
+            .filter(|s| used.0.contains(s.local().name.as_str()))
+            .map(|s| &code[s.span().start as usize..s.span().end as usize])
+            .collect();
+        let named = all
+            .iter()
+            .all(|s| matches!(s, ImportDeclarationSpecifier::ImportSpecifier(_)));
+        if kept.is_empty() {
+            edits.push((d.span, String::new()));
+        } else if named && kept.len() < all.len() {
+            let text = format!("import {{ {} }} from {source:?};", kept.join(", "));
+            edits.push((d.span, text));
+        }
+    }
+    let mut out = code.to_owned();
+    for (span, text) in edits.iter().rev() {
+        out.replace_range(span.start as usize..span.end as usize, text);
+    }
+    (!edits.is_empty()).then_some(out)
 }
 
 /// Client code without its `<Head>` elements: the build put what is in them
@@ -428,7 +545,7 @@ pub fn settle(code: &str) -> Option<Settled> {
     // One that suspends or recovers renders again without the server's nodes.
     let mut used = Fits {
         locals: names.clone(),
-        fits: true,
+        why: None,
         calls: FxHashMap::default(),
         mentions: FxHashMap::default(),
     };

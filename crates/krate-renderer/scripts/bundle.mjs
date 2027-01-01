@@ -99,9 +99,10 @@ async function bundleKrate(fx) {
           // runtime's own modules take from signal.js.
           b.onResolve({ filter: /^(krate:runtime|@krate\/runtime)$/ }, () => ({ path: fx.compact || fx.runtime }));
           b.onResolve({ filter: /^krate:client$/ }, () => ({ path: fx.compact || plan.prelude }));
-          // Direct code, and its units.
-          if (fx.ids) b.onResolve({ filter: /^krate:(direct|unit)(\/|$)/ }, (args) => ({ path: fx.ids[args.path] }));
-          if (fx.compact) b.onResolve({ filter: /^\.\/signal\.js$/ }, () => ({ path: fx.compact }));
+          // Direct code.
+          if (fx.ids) b.onResolve({ filter: /^krate:(direct|action)(\/|$)/ }, (args) => ({ path: fx.ids[args.path] }));
+          const signals = fx.compact || (fx.ids && fx.ids["krate:direct/signals"]);
+          if (signals) b.onResolve({ filter: /^\.\/signal\.js$/ }, () => ({ path: signals }));
           b.onResolve({ filter: reactPkg }, (args) => ({
             errors: [{ text: `${args.importer} imports ${args.path}: React must not be bundled on the Krate side` }],
           }));

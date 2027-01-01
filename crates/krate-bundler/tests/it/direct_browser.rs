@@ -415,82 +415,159 @@ export default function Page() {{ return <main><h1>Parts</h1><Parts {start}/></m
     check(&r, "/some/");
 }
 
-const MIXED: &str = r#"import { Component, useEffect, useState } from 'react';
-const log = (x: string) => { (window as any).log = ((window as any).log || '') + x + ';'; };
-/** It reads the time in its markup: it has the runtime. */
-function Since({ name, children }: any) {
-  const [n, set] = useState(0);
-  const late = Date.now() > 0;
-  useEffect(() => { log('since ' + name); return () => log('end ' + name); }, [name]);
-  return <section id="since"><b>{late ? name : 'never'}</b><button id="own" onClick={() => set(n + 1)}>{n}</button><div id="slot">{children}</div></section>;
-}
-class Boundary extends Component<any, any> {
+/// A page that works on the document, one that needs a runtime, and one that
+/// needs all of it.
+fn three_pages(root: &std::path::Path, store: &str) {
+    write(root, "src/store.ts", store);
+    write(
+        root,
+        "src/cart.tsx",
+        "import { count, double, setCount } from './store';
+export function Cart() { return <nav><a id=\"home\" href=\"/\">Home</a><a id=\"note\" href=\"/note/\">Note</a><a id=\"guard\" href=\"/guard/\">Guard</a><button id=\"cart\" onClick={() => setCount((n) => n + 1)}>{count()} of {double()}</button></nav>; }",
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        "import { Cart } from '../cart';
+export default function Page() { return <main><h1>Home</h1><Cart /></main>; }",
+    );
+    write(
+        root,
+        "src/pages/note.tsx",
+        r#"import { createContext, createSignal } from '@krate/runtime';
+import { useContext, useId } from 'react';
+import { Cart } from '../cart';
+const Size = createContext('small');
+function Field({ text, set }: any) { const id = useId(); return <label htmlFor={id} className={useContext(Size)}>Note <input id="q" name={id} value={text()} onInput={(e: any) => set(e.target.value)} /></label>; }
+export default function Page() {
+  const [text, set] = createSignal('', { persist: 'note' });
+  return <main><h1>Note</h1><Cart /><Size.Provider value="large"><Field text={text} set={set} /></Size.Provider><p id="text">{text()}</p></main>;
+}"#,
+    );
+    write(
+        root,
+        "src/pages/guard.tsx",
+        r#"import { Component } from 'react';
+import { Cart } from '../cart';
+class Guard extends Component<any, any> {
   state = { failed: '' };
   static getDerivedStateFromError(e: Error) { return { failed: e.message }; }
   render() { return this.state.failed ? <p id="failed">{this.state.failed}</p> : this.props.children; }
 }
-function Fails({ when }: any) {
-  if (when) throw new Error('too many');
-  return <em id="fine">fine</em>;
+export default function Page() { return <main><h1>Guard</h1><Cart /><Guard><em>fine</em></Guard></main>; }"#,
+    );
 }
-export default function Page() {
-  const [n, set] = useState(1);
-  return <main>
-    <h1>Never sent twice</h1>
-    <button id="add" onClick={() => set(n + 1)}>{n}</button>
-    <Since name={'n' + n}><i id="child" onClick={() => set(n + 10)}>{n} inside</i></Since>
-    {n > 2 && <Since name="more">later</Since>}
-    <Boundary><Fails when={n > 20} /></Boundary>
-    <footer>{n} at the end</footer>
-  </main>;
-}
-"#;
 
-/// A component that cannot be written directly has the runtime, in a page
-/// that has not.
+/// What the scripts of a page are: direct, with the compact runtime, or with
+/// the whole one.
+fn side(out: &std::path::Path, file: &str) -> &'static str {
+    let html = read(out, file);
+    let all = scripts(out);
+    let mut queue: Vec<&(String, String)> = all.iter().filter(|s| html.contains(&s.0)).collect();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut code = String::new();
+    while let Some((name, text)) = queue.pop() {
+        // The router comes later, for every page.
+        if seen.contains(&name.as_str()) || name.contains("router") || name.contains("boot") {
+            continue;
+        }
+        seen.push(name);
+        code.push_str(text);
+        queue.extend(all.iter().filter(|s| text.contains(&s.0)));
+    }
+    // Where its events.js keeps the handlers of a node.
+    let whole = code.contains(".__kh");
+    match (html.contains("data-krate-nodes"), whole) {
+        (true, false) => "direct",
+        (false, false) => "compact",
+        (false, true) => "whole",
+        (true, true) => "direct with a runtime",
+    }
+}
+
+const STORE: &str = "import { createMemo, createSignal } from '@krate/runtime';
+export const [count, setCount] = createSignal(1);
+export const double = createMemo(() => count() * 2);";
+
+/// Each page has the least that does all of it, and the state of modules
+/// stays when a visitor goes from one to another.
 #[test]
-fn a_component_has_the_runtime_in_a_page_without() {
+fn each_page_has_the_least_that_does_all_of_it() {
     if !runtime_built() {
         eprintln!("skipped: packages/runtime is not built");
         return;
     }
-    let root = project("direct-unit");
-    write(&root, "src/pages/index.tsx", MIXED);
+    let root = project("direct-tiers");
+    three_pages(&root, STORE);
     let cfg = config(&root);
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
-    let html = read(&cfg.out_dir, "index.html");
-    let first: String = scripts(&cfg.out_dir)
-        .into_iter()
-        .filter(|s| html.contains(&s.0))
-        .map(|s| s.1)
-        .collect();
-    assert!(!first.contains("Never sent"), "{first}");
+    for (file, is) in [
+        ("index.html", "direct"),
+        ("note/index.html", "compact"),
+        ("guard/index.html", "whole"),
+    ] {
+        assert_eq!(side(&cfg.out_dir, file), is, "{file}");
+    }
     let Some(browser) = browser() else {
         eprintln!("skipped: KRATE_BROWSER is not set");
         return;
     };
-    let steps = [
-        text("#since b", "n1"),
-        text("#child", "1 inside"),
-        // Its own state, and what the page gives it.
-        click("#own"),
-        text("#own", "1"),
-        click("#add"),
-        text("#since b", "n2"),
-        text("#child", "2 inside"),
-        text("#own", "1"),
-        eval("window.log", "since n1;end n1;since n2;"),
-        click("#child"),
-        text("footer", "12 at the end"),
-        text("section:nth-of-type(2) b", "more"),
-        text("section:nth-of-type(2) #slot", "later"),
-        text("#fine", "fine"),
-        click("#child"),
-        text("#failed", "too many"),
-        text("footer", "22 at the end"),
-    ];
+    let mut steps = vec![eval("String(window.same = 1)", "1")];
+    let mut n = 1;
+    // Every page before and after every other.
+    for (to, title) in [
+        ("note", "Note"),
+        ("guard", "Guard"),
+        ("home", "Home"),
+        ("guard", "Guard"),
+        ("note", "Note"),
+        ("home", "Home"),
+    ] {
+        steps.extend([
+            click(&format!("#{to}")),
+            text("h1", title),
+            text("#cart", &format!("{n} of {}", n * 2)),
+            click("#cart"),
+            text("#cart", &format!("{} of {}", n + 1, n * 2 + 2)),
+        ]);
+        n += 1;
+        if to == "note" {
+            let was = if n > 3 { "kept" } else { "" };
+            steps.extend([
+                text("#text", was),
+                eval("document.querySelector('label').className", "large"),
+                eval(
+                    "String(document.querySelector('label').htmlFor === document.querySelector('#q').name)",
+                    "true",
+                ),
+                fill("kept"),
+                text("#text", "kept"),
+            ]);
+        }
+    }
+    steps.push(eval("String(window.same)", "1"));
     let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
-    assert_eq!(r["/"]["failures"], json!([]));
+    check(&r, "/");
+}
+
+/// State that only one runtime can have keeps the pages on that together.
+#[test]
+fn pages_with_the_same_effects_have_the_same_runtime() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-together");
+    let store = format!(
+        "{}\ncreateEffect(() => {{ document.title = 'Cart ' + count(); }});",
+        STORE.replace("createMemo,", "createEffect, createMemo,")
+    );
+    three_pages(&root, &store);
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    for file in ["index.html", "note/index.html", "guard/index.html"] {
+        assert_eq!(side(&cfg.out_dir, file), "whole", "{file}");
+    }
 }
 
 /// A script that changes the document before the page is live does not break

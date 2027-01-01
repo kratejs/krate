@@ -1,6 +1,8 @@
 //! Leaves out of a site's scripts what its pages do not need: the markup
 //! that never changes ([`settled`]), the client router when there is no
-//! other page ([`navigates`]), and most of the runtime ([`fits`]).
+//! other page ([`navigates`]), and the runtime. Each page has the least that
+//! does all of it: code that works on the document ([`direct_pages`]), the
+//! compact runtime ([`compact_pages`]), or the whole one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,12 +10,13 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use krate_renderer::client::direct::{self, Unit};
+use krate_renderer::client::direct::{self, Sources as _};
+use krate_renderer::client::share::{self, Share};
 use krate_renderer::client::{self, compact};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 
 use crate::app::{AppConfig, CompiledPage, ships_entry};
-use crate::bundler::{BundleOutput, BundleRequest};
+use crate::bundler::BundleOutput;
 use crate::client::{ClientCompiler, CompiledModule};
 use crate::lean_runtime::{Feature, used_by, used_by_helper};
 use crate::tiers::TierAnalyzer;
@@ -53,7 +56,11 @@ pub(crate) fn settled(
 ) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = modules
         .iter()
-        .filter_map(|(path, m)| Some((path.clone(), compact::without_heads(&m.client.code)?)))
+        .filter_map(|(path, m)| {
+            let heads = compact::without_heads(&m.client.code);
+            let code = heads.as_ref().unwrap_or(&m.client.code);
+            Some((path.clone(), compact::without_unused(code).or(heads)?))
+        })
         .collect();
     let mut roots: BTreeMap<String, Vec<&CompiledPage>> = BTreeMap::new();
     // The layouts that always show what is in them.
@@ -146,41 +153,227 @@ pub(crate) struct DirectPages {
     modules: BTreeMap<String, String>,
     /// What these call, without what none of them uses.
     helpers: String,
-    /// The components in these pages that have the runtime.
-    units: BTreeSet<Unit>,
-    /// The pages that are one, in layouts that are not.
-    page_units: BTreeMap<String, Unit>,
-    /// What their code loads later, with the runtime if it uses that.
-    loads: BTreeSet<String>,
+    /// Modules of the runtime with the signals of these.
+    runtime: Vec<(String, String)>,
+    /// The modules with signals for all pages (see [`share`]).
+    neutral: BTreeSet<String>,
+    /// Why the others are not one, when that is asked for.
+    why: BTreeMap<String, String>,
 }
 
-/// The id of a module written for the pages without the runtime: the others
-/// get it as it was compiled.
+/// The pages with the compact runtime, and the modules they have in a copy
+/// for it.
+#[derive(Default)]
+pub(crate) struct CompactPages {
+    pages: BTreeSet<String>,
+    modules: BTreeMap<String, String>,
+    neutral: BTreeSet<String>,
+    /// The runtime, and its modules.
+    runtime: Vec<(String, String)>,
+    used: BTreeSet<Feature>,
+}
+
+/// What a page has, from least to most.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Direct,
+    Compact,
+    Full,
+}
+
+/// The specifier of the compact runtime, for the modules that have it.
+const COMPACT_SPECIFIER: &str = "krate:compact";
+
+/// The id of a module for the pages without the runtime, or with the compact
+/// one: the others get it as it was compiled.
+fn copy_id(specifier: &str, path: &str) -> String {
+    format!("{specifier}/{path}.js")
+}
+
 fn direct_id(path: &str) -> String {
-    format!("{}/{path}.js", direct::DIRECT_SPECIFIER)
+    copy_id(direct::DIRECT_SPECIFIER, path)
 }
 
-/// The module that direct code was written from.
-pub(crate) fn direct_of(id: &str) -> Option<&str> {
-    id.strip_prefix(direct::DIRECT_SPECIFIER)?
-        .strip_prefix('/')?
-        .strip_suffix(".js")
+pub(crate) fn compact_id(path: &str) -> String {
+    copy_id(COMPACT_SPECIFIER, path)
 }
 
-fn unit_id(unit: &Unit) -> String {
-    format!("krate:unit/{}/{}.js", unit.path, unit.name)
+/// The module of the project that one with such an id comes from.
+pub(crate) fn source_of(id: &str) -> Option<&str> {
+    [direct::DIRECT_SPECIFIER, COMPACT_SPECIFIER]
+        .iter()
+        .find_map(|s| id.strip_prefix(s)?.strip_prefix('/')?.strip_suffix(".js"))
 }
 
-struct DirectSources<'s> {
-    modules: &'s Modules,
+/// Whether a module is for pages without the whole runtime.
+pub(crate) fn own(id: &str) -> bool {
+    source_of(id).is_some()
+        || [
+            direct::DIRECT_SPECIFIER,
+            direct::REPAIR_SPECIFIER,
+            direct::ACTION_SPECIFIER,
+            COMPACT_SPECIFIER,
+        ]
+        .contains(&id)
+}
+
+/// Gives the modules of a bundle the names of those they come from.
+pub(crate) fn name_sources(out: &mut BundleOutput) {
+    for f in &mut out.files {
+        if !f.modules.iter().any(|m| source_of(m).is_some()) {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        f.modules = std::mem::take(&mut f.modules)
+            .into_iter()
+            .map(|m| source_of(&m).map(str::to_owned).unwrap_or(m))
+            .filter(|m| seen.insert(m.clone()))
+            .collect();
+    }
+    for (m, names) in std::mem::take(&mut out.env_reads) {
+        let m = source_of(&m).map(str::to_owned).unwrap_or(m);
+        out.env_reads.entry(m).or_default().extend(names);
+    }
+}
+
+/// The id of `path` for what the module `importer` is for.
+pub(crate) fn beside(importer: &str, path: &str) -> String {
+    if is_compact(importer) {
+        compact_id(path)
+    } else {
+        direct_id(path)
+    }
+}
+
+/// What a module with the compact runtime gets for a specifier, when that is
+/// the runtime's.
+pub(crate) fn compact_import(importer: &str, specifier: &str) -> Option<&'static str> {
+    (is_compact(importer)
+        && matches!(
+            specifier,
+            client::RUNTIME_SPECIFIER | client::CLIENT_SPECIFIER
+        ))
+    .then_some(COMPACT_SPECIFIER)
+}
+
+pub(crate) fn is_compact(id: &str) -> bool {
+    id.strip_prefix(COMPACT_SPECIFIER)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The modules of the runtime.
+struct Dist<'d>(&'d Path);
+
+impl Dist<'_> {
+    /// The modules that make or keep elements: no other runtime has those.
+    const DOM: &'static [&'static str] = &[
+        "dom.js",
+        "effects.js",
+        "list.js",
+        "boundary.js",
+        "suspense.js",
+        "react-compat.js",
+        "class-component.js",
+        "slot.js",
+    ];
+
+    /// The names of other modules that look into elements.
+    const ELEMENTS: &'static [&'static str] = &["Slot", "cloneElement", "markSlottable"];
+
+    /// What a module imports: the others, and the names it takes of signal.js.
+    fn imports(&self, file: &str) -> Option<(Vec<String>, BTreeSet<String>)> {
+        let text = std::fs::read_to_string(self.0.join(file)).ok()?;
+        let parts: Vec<&str> = text.split("from ").collect();
+        let (mut files, mut names) = (Vec::new(), BTreeSet::new());
+        for w in parts.windows(2) {
+            let Some(path) = w[1]
+                .strip_prefix(['\'', '"'])
+                .and_then(|a| a.split(['\'', '"']).next())
+                .and_then(|p| p.strip_prefix("./"))
+                .filter(|p| p.ends_with(".js"))
+            else {
+                continue;
+            };
+            if path == "signal.js" {
+                // `import { a, b as c } from './signal.js'`
+                let list = w[0].rsplit_once('{').map_or("", |(_, l)| l);
+                let list = list.split('}').next().unwrap_or_default();
+                let first = |n: &str| n.split_whitespace().next().map(str::to_owned);
+                names.extend(list.split(',').filter_map(first));
+            }
+            files.push(path.to_owned());
+        }
+        Some((files, names))
+    }
+
+    /// What `file` and the modules it imports take from signal.js, and those of
+    /// them that reach it: nothing when it stands alone, None when it needs the
+    /// whole runtime.
+    #[allow(clippy::option_option)]
+    fn signals(&self, file: &str) -> Option<Option<(BTreeSet<String>, BTreeSet<String>)>> {
+        let mut names = BTreeSet::new();
+        let mut all: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut queue = vec![file.to_owned()];
+        while let Some(m) = queue.pop() {
+            if Self::DOM.contains(&m.as_str()) {
+                return None;
+            }
+            if m == "signal.js" || all.contains_key(&m) {
+                continue;
+            }
+            let (files, taken) = self.imports(&m)?;
+            names.extend(taken);
+            queue.extend(files.iter().cloned());
+            all.insert(m, files);
+        }
+        let mut with: BTreeSet<String> = BTreeSet::from(["signal.js".to_owned()]);
+        loop {
+            let more: Vec<String> = all
+                .iter()
+                .filter(|(m, files)| !with.contains(*m) && files.iter().any(|f| with.contains(f)))
+                .map(|(m, _)| m.clone())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            with.extend(more);
+        }
+        with.remove("signal.js");
+        Some((file == "signal.js" || !with.is_empty()).then_some((names, with)))
+    }
+
+    /// The module of the runtime that has `name`, when the compact runtime is
+    /// enough for it, and the ones that have to be in a copy for that.
+    fn compact(
+        &self,
+        name: &str,
+        manifest: &RuntimeManifest,
+    ) -> Option<(String, BTreeSet<String>)> {
+        let file = manifest.module_of(name).filter(|f| *f != "signal.js")?;
+        if Self::ELEMENTS.contains(&name) {
+            return None;
+        }
+        match self.signals(file)? {
+            None => Some((file.to_owned(), BTreeSet::new())),
+            Some((names, files)) => names
+                .iter()
+                .all(|n| compact::has(n))
+                .then(|| (file.to_owned(), files)),
+        }
+    }
+}
+
+/// The modules of an app, as they are bundled for the whole runtime.
+pub(crate) struct DirectSources<'s> {
+    pub(crate) modules: &'s Modules,
     /// What the pages of a site share is in modules of its own there.
-    overrides: &'s FxHashMap<String, String>,
-    settled: &'s BTreeMap<String, String>,
-    tiers: &'s TierAnalyzer,
-    manifest: &'s RuntimeManifest,
-    dist: &'s Path,
+    pub(crate) overrides: &'s FxHashMap<String, String>,
+    pub(crate) settled: &'s BTreeMap<String, String>,
+    pub(crate) tiers: &'s TierAnalyzer,
+    pub(crate) manifest: &'s RuntimeManifest,
+    pub(crate) dist: &'s Path,
     /// What the build implements, without the runtime (`krate/content`).
-    hosts: &'s [&'static str],
+    pub(crate) hosts: &'s [&'static str],
 }
 
 impl direct::Sources for DirectSources<'_> {
@@ -240,22 +433,12 @@ impl direct::Sources for DirectSources<'_> {
 
     fn api(&self, name: &str) -> Option<String> {
         let first = self.manifest.module_of(name)?;
-        let mut queue = vec![first.to_owned()];
-        let mut seen = BTreeSet::new();
-        while let Some(m) = queue.pop() {
-            if !seen.insert(m.clone()) {
-                continue;
-            }
-            // These have the state and the elements of the runtime.
-            if ["signal.js", "dom.js", "effects.js", "list.js"].contains(&m.as_str()) {
-                return None;
-            }
-            let text = std::fs::read_to_string(self.dist.join(&m)).ok()?;
-            for part in text.split(['\'', '"']) {
-                if let Some(p) = part.strip_prefix("./").filter(|p| p.ends_with(".js")) {
-                    queue.push(p.to_owned());
-                }
-            }
+        if direct::SIGNAL_NAMES.contains(&name) {
+            let path = krate_diag::paths::native(self.dist.join(first));
+            return Some(direct_id(&path.to_string_lossy()));
+        }
+        if Dist(self.dist).signals(first)?.is_some() {
+            return None;
         }
         Some(self.dist.join(first).to_string_lossy().into_owned())
     }
@@ -266,10 +449,6 @@ impl direct::Sources for DirectSources<'_> {
         } else {
             path.to_owned()
         }
-    }
-
-    fn unit(&self, unit: &Unit) -> String {
-        unit_id(unit)
     }
 }
 
@@ -282,17 +461,25 @@ fn roots(c: &CompiledPage) -> Vec<String> {
         .collect()
 }
 
-/// Finds the pages that get by without a runtime, or with one for some of
-/// their components.
-#[allow(clippy::too_many_arguments)]
+/// What the modules of all pages are to each other.
+pub(crate) fn shares(
+    compiled: &[CompiledPage],
+    sources: &DirectSources<'_>,
+) -> BTreeMap<String, Share> {
+    share::shares(
+        compiled.iter().filter(|c| ships_entry(c)).flat_map(roots),
+        sources,
+    )
+}
+
+/// Finds the pages that get by without a runtime. `moves`: a visitor goes
+/// from one to another in the same document.
 pub(crate) fn direct_pages(
     cfg: &AppConfig,
     compiled: &[CompiledPage],
-    modules: &Modules,
-    settled: &BTreeMap<String, String>,
-    overrides: &FxHashMap<String, String>,
-    tiers: &TierAnalyzer,
-    manifest: &RuntimeManifest,
+    sources: &DirectSources<'_>,
+    shares: &BTreeMap<String, Share>,
+    moves: bool,
     icons: Option<&str>,
 ) -> DirectPages {
     // `KRATE_DIRECT=0` is for comparing the two.
@@ -307,72 +494,65 @@ pub(crate) fn direct_pages(
     {
         return DirectPages::default();
     }
-    let sources = DirectSources {
-        modules,
-        overrides,
-        settled,
-        tiers,
-        manifest,
-        dist: &cfg.runtime_dist,
-        hosts: cfg.hosts.as_ref().map_or(&[], |h| h.specifiers()),
-    };
-    let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
     let why_not = |c: &CompiledPage| {
         (!hydrates_build(c)).then(|| "its document is not the build's alone".to_owned())
     };
     let mut pages: Vec<&CompiledPage> = Vec::new();
     let mut runtime: Vec<String> = Vec::new();
+    let mut why: BTreeMap<String, String> = BTreeMap::new();
     for c in compiled.iter().filter(|c| ships_entry(c)) {
         match why_not(c) {
             None => pages.push(c),
-            Some(why) => {
-                if report {
-                    eprintln!("{} has the runtime: {why}", c.page.route);
-                }
+            Some(reason) => {
+                why.insert(c.page.slug.clone(), reason);
                 runtime.extend(roots(c));
             }
         }
     }
     let paths: Vec<Vec<String>> = pages.iter().map(|c| roots(c)).collect();
-    let site = direct::write(&paths, &runtime, &sources, &|i, markup| {
+    let site = direct::write(&paths, &runtime, sources, shares, moves, &|i, markup| {
         pages[i].body.contains(markup)
     });
     let mut out = DirectPages {
-        units: site.all_units(),
-        loads: site.loads.clone(),
+        neutral: site.neutral,
         ..DirectPages::default()
     };
-    for (i, (c, state)) in pages.iter().zip(&site.pages).enumerate() {
+    for (c, state) in pages.iter().zip(site.pages) {
         match state {
             Ok(()) => {
                 out.pages.insert(c.page.slug.clone());
-                if let Some(u) = site.units.get(&i) {
-                    out.page_units.insert(c.page.slug.clone(), u.clone());
-                }
             }
-            Err(why) if report => eprintln!("{} has the runtime: {why}", c.page.route),
-            Err(_) => {}
-        }
-    }
-    if report {
-        for (path, m) in &site.modules {
-            for (name, why) in &m.why {
-                eprintln!("{name} of {path} has the runtime: {why}");
+            Err(reason) => {
+                why.insert(c.page.slug.clone(), reason);
             }
         }
     }
+    out.why = why;
     let plugins = pages
         .iter()
         .any(|c| out.pages.contains(&c.page.slug) && c.body.contains("krate:plugin"));
     out.helpers = direct::helpers(
         site.modules.values(),
         direct::Options {
-            mixed: !out.units.is_empty(),
             plugins,
             dist: &cfg.runtime_dist.to_string_lossy(),
             icons,
         },
     );
+    if !out.pages.is_empty() {
+        out.runtime = copies(
+            cfg,
+            direct::SIGNAL_MODULES,
+            direct::SIGNALS,
+            "__d",
+            &direct_id,
+        );
+        let actions = krate_diag::paths::native(cfg.runtime_dist.join("actions.js"));
+        out.runtime.push((
+            direct::ACTION_SPECIFIER.to_owned(),
+            direct::action_module(&direct_id(&actions.to_string_lossy())),
+        ));
+    }
     out.modules = site
         .modules
         .into_iter()
@@ -468,36 +648,6 @@ impl DirectPages {
         self.pages.contains(&c.page.slug)
     }
 
-    /// The modules with parts of these pages that have the runtime, as they
-    /// are bundled: with an export for each.
-    pub(crate) fn unit_modules(
-        &self,
-        modules: &Modules,
-        settled: &BTreeMap<String, String>,
-        overrides: &mut FxHashMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        let paths: BTreeSet<&String> = self
-            .units
-            .iter()
-            .filter(|u| u.own)
-            .map(|u| &u.path)
-            .collect();
-        paths
-            .into_iter()
-            .filter_map(|p| {
-                let code = match settled.get(p) {
-                    Some(code) => code,
-                    None => &modules.get(p)?.client.code,
-                };
-                let exports = direct::unit_exports(p, &self.units);
-                if let Some(code) = overrides.get_mut(p) {
-                    code.push_str(&format!("\n{exports}"));
-                }
-                Some((p.clone(), format!("{code}\n{exports}")))
-            })
-            .collect()
-    }
-
     /// The modules the bundle needs for these pages, by id; `finish` is what
     /// the bundler's transform does to compiled code.
     pub(crate) fn virtual_modules(
@@ -514,86 +664,393 @@ impl DirectPages {
         self.modules
             .iter()
             .map(move |(path, code)| (direct_id(path), finish(code)))
-            .chain(self.units.iter().map(|u| (unit_id(u), u.code())))
             .chain(helpers)
-    }
-
-    /// The entry of one of these pages, from the one that hydrates with the
-    /// runtime.
-    pub(crate) fn entry(&self, c: &CompiledPage, source: &str) -> String {
-        let mut out = direct::entry(source);
-        let unit = self.page_units.get(&c.page.slug);
-        for p in c.page.layouts.iter().chain([&c.page.source]) {
-            let path = p.to_string_lossy();
-            let from = format!("from {path:?};");
-            if let Some(u) = unit
-                && p == &c.page.source
-            {
-                out = out.replace(
-                    &format!("import Page {from}"),
-                    &format!(
-                        "import {{ lazy as lazyPage }} from {:?};\nconst Page = lazyPage(() => import({:?}));",
-                        direct::DIRECT_SPECIFIER,
-                        unit_id(u)
-                    ),
-                );
-            } else if self.modules.contains_key(path.as_ref()) {
-                out = out.replace(&from, &format!("from {:?};", direct_id(&path)));
-            }
-        }
-        out
+            .chain(self.runtime.iter().cloned())
     }
 }
 
-/// The modules of the project that the entries of some pages reach.
-fn reached<'m>(
-    compiled: &[CompiledPage],
-    modules: &'m Modules,
-    tiers: &TierAnalyzer,
-    direct: &DirectPages,
-) -> Vec<(&'m String, &'m CompiledModule)> {
-    let mut queue: Vec<String> = compiled
-        .iter()
-        .filter(|c| ships_entry(c) && !direct.has(c))
-        .flat_map(roots)
-        .chain(direct.units.iter().map(|u| u.path.clone()))
-        .chain(direct.loads.iter().cloned())
-        .collect();
-    let mut out = BTreeMap::new();
+/// A page's modules and all that these bring.
+fn reached(c: &CompiledPage, shares: &BTreeMap<String, Share>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut queue = roots(c);
     while let Some(p) = queue.pop() {
-        if let Some((path, m)) = modules.get_key_value(&p)
-            && out.insert(path, m.as_ref()).is_none()
-        {
-            queue.extend(tiers.import_targets(path));
+        if out.contains(&p) {
+            continue;
         }
+        if let Some(s) = shares.get(&p) {
+            queue.extend(s.imports.iter().chain(&s.loads).cloned());
+        }
+        out.insert(p);
     }
-    out.into_iter().collect()
+    out
 }
 
-/// Whether the compact runtime has all that the site's scripts use, as far
-/// as the build has read them. `entries` are the sources of the entries.
-pub(crate) fn fits<'e>(
+/// Finds the pages that get by with the compact runtime, of those that are
+/// not direct. `entries`: the sources of their entries. `not`: the ones that
+/// turned out to need more. `used`: what the bundle showed they use.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compact_pages(
     cfg: &AppConfig,
     compiled: &[CompiledPage],
-    modules: &Modules,
-    settled: &BTreeMap<String, String>,
-    tiers: &TierAnalyzer,
+    sources: &DirectSources<'_>,
+    shares: &BTreeMap<String, Share>,
+    moves: bool,
     direct: &DirectPages,
-    entries: impl IntoIterator<Item = &'e String>,
-) -> bool {
-    !cfg.native
+    entries: &BTreeMap<String, String>,
+    not: &BTreeSet<String>,
+    used: &BTreeSet<Feature>,
+    icons: Option<&str>,
+) -> CompactPages {
+    let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
+    let able = !cfg.native
         && cfg.runtime_url.is_none()
         && compact::COMPACT_MODULES
             .iter()
             .all(|f| cfg.runtime_dist.join(f).is_file())
-        && direct.units.iter().all(|u| compact::fits_code(&u.code()))
-        && reached(compiled, modules, tiers, direct)
+        // For comparing them, as `KRATE_DIRECT=0` is.
+        && !std::env::var("KRATE_COMPACT").is_ok_and(|v| v == "0");
+    let dist = Dist(&cfg.runtime_dist);
+    // The names that the runtime's own modules have, with those.
+    let apis: std::cell::RefCell<BTreeMap<String, Option<(String, BTreeSet<String>)>>> =
+        std::cell::RefCell::default();
+    let api = |name: &str| {
+        apis.borrow_mut()
+            .entry(name.to_owned())
+            .or_insert_with(|| dist.compact(name, sources.manifest))
+            .clone()
+    };
+    let more = |name: &str| api(name).is_some();
+    let mut fits: BTreeMap<&str, Result<(), String>> = BTreeMap::new();
+    let mut module = |path: &str| -> Result<(), String> {
+        if let Some((key, m)) = sources.modules.get_key_value(path) {
+            return fits
+                .entry(key)
+                .or_insert_with(|| {
+                    let lacks = match sources.settled.get(path) {
+                        Some(code) => compact::why_not_with(code, &more),
+                        None => compact::lacks(&m.client)
+                            .into_iter()
+                            .find(|n| !more(n))
+                            .map(str::to_owned)
+                            .or_else(|| compact::why_not_with(&m.client.code, &more)),
+                    };
+                    let globals = m.client.globals.iter();
+                    match lacks.or_else(|| {
+                        globals
+                            .filter(|n| sources.manifest.module_of(n).is_some())
+                            .map(|n| format!("{n} of the page"))
+                            .next()
+                    }) {
+                        Some(name) => Err(format!("{path}: {name}")),
+                        None => Ok(()),
+                    }
+                })
+                .clone();
+        }
+        Ok(())
+    };
+    let mut pages: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut rest: BTreeSet<String> = BTreeSet::new();
+    let mut why: BTreeMap<&str, String> = BTreeMap::new();
+    for c in compiled.iter().filter(|c| ships_entry(c) && !direct.has(c)) {
+        let all = reached(c, shares);
+        let slug = c.page.slug.as_str();
+        let reason = if !able {
+            Some("the site has the whole runtime".to_owned())
+        } else if not.contains(slug) {
+            Some("a package in its bundle".to_owned())
+        } else if !c.islands.is_empty() || c.server_islands.is_some() || c.server_only {
+            Some("islands".to_owned())
+        } else if !c.errors.is_empty() {
+            Some("error pages".to_owned())
+        } else {
+            entries
+                .get(slug)
+                .and_then(|e| compact::why_not_with(e, &more))
+                .map(|n| format!("its entry: {n}"))
+                .or_else(|| all.iter().find_map(|p| module(p).err()))
+        };
+        match reason {
+            None => {
+                pages.insert(slug, all);
+            }
+            Some(reason) => {
+                rest.extend(all);
+                why.insert(slug, reason);
+            }
+        }
+    }
+    let mut out = CompactPages::default();
+    // The state that pages with the whole runtime have too.
+    while moves {
+        let mut gone: Option<(&str, String)> = None;
+        out.neutral.clear();
+        'pages: for (slug, all) in &pages {
+            for path in all.iter().filter(|p| rest.contains(*p)) {
+                match shares.get(path).filter(|s| s.runtime && s.state) {
+                    Some(s) if s.neutral => out.neutral.extend(share::neutral(path, shares)),
+                    Some(_) => {
+                        gone = Some((slug, path.clone()));
+                        break 'pages;
+                    }
+                    None => {}
+                }
+            }
+        }
+        let Some((slug, path)) = gone else {
+            break;
+        };
+        rest.extend(pages.remove(slug).into_iter().flatten());
+        why.insert(
+            slug,
+            format!("a page with the whole runtime has the state of {path}"),
+        );
+    }
+    if report {
+        for c in compiled.iter().filter(|c| ships_entry(c)) {
+            let slug = c.page.slug.as_str();
+            let route = &c.page.route;
+            let first = direct.why.get(slug).map_or("", String::as_str);
+            match why.get(slug) {
+                _ if direct.has(c) => eprintln!("{route} is direct"),
+                None => eprintln!("{route} has the compact runtime: {first}"),
+                Some(second) => eprintln!("{route} has the runtime: {first}; {second}"),
+            }
+        }
+    }
+    if pages.is_empty() {
+        return out;
+    }
+    out.pages = pages.keys().map(|s| (*s).to_owned()).collect();
+    for path in pages.values().flatten() {
+        if out.modules.contains_key(path)
+            || out.neutral.contains(path)
+            || direct.neutral.contains(path)
+            || !shares.get(path).is_some_and(|s| s.runtime)
+        {
+            continue;
+        }
+        if let Ok(Some(code)) = sources.code(path) {
+            out.modules.insert(path.clone(), code.to_owned());
+        }
+    }
+    let codes: Vec<&String> = out.modules.values().collect();
+    out.used = used.clone();
+    out.used.extend(codes.iter().flat_map(|c| used_by(c)));
+    for m in out.modules.keys().filter_map(|p| sources.modules.get(p)) {
+        out.used
+            .extend(m.client.client.iter().flat_map(|h| used_by_helper(h)));
+    }
+    let id = |file: &str| {
+        let path = krate_diag::paths::native(cfg.runtime_dist.join(file));
+        compact_id(&path.to_string_lossy())
+    };
+    // The names those modules have, and what of it is in a copy.
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    let mut unused: BTreeSet<String> = BTreeSet::new();
+    for m in out.modules.keys().filter_map(|p| sources.modules.get(p)) {
+        for name in m.client.client.iter().chain(&m.client.runtime) {
+            if compact::has(name) {
+                continue;
+            }
+            // One that nothing calls is still imported.
+            if api(name).is_none() {
+                unused.insert(name.clone());
+            }
+            if let Some((file, copied)) = api(name) {
+                files.extend(copied.iter().cloned());
+                let path = krate_diag::paths::native(cfg.runtime_dist.join(&file));
+                let path = path.to_string_lossy();
+                let from = if copied.contains(&file) {
+                    compact_id(&path)
+                } else {
+                    path.into_owned()
+                };
+                names.insert(name.clone(), from);
+            }
+        }
+    }
+    files.extend(compact::COMPACT_MODULES.iter().map(|f| (*f).to_owned()));
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let actions = codes.iter().any(|c| compact::actions(c));
+    let mut runtime = compact::compact_module(&cfg.runtime_dist.to_string_lossy(), &id, actions);
+    if let Some(table) = icons {
+        runtime = client::with_icon_table(&runtime, table);
+    }
+    for (part, used) in [
+        ("STYLES", codes.iter().any(|c| compact::styles(c))),
+        ("URLS", codes.iter().any(|c| compact::urls(c))),
+        ("LINKS", codes.iter().any(|c| compact::links(c))),
+        (
+            "EFFECTS",
+            codes
+                .iter()
+                .any(|c| c.contains("createEffectDeps") || c.contains("imperativeHandle")),
+        ),
+        ("FIELDS", out.used.contains(&Feature::Controls)),
+        ("REFS", out.used.contains(&Feature::Refs)),
+    ] {
+        if !used {
+            runtime = compact::without(&runtime, part);
+        }
+    }
+    for (name, from) in &names {
+        runtime.push_str(&format!("export {{ {name} }} from {from:?};\n"));
+    }
+    for name in &unused {
+        runtime.push_str(&format!("export const {name} = undefined;\n"));
+    }
+    out.runtime.push((COMPACT_SPECIFIER.to_owned(), runtime));
+    let left: BTreeSet<Feature> = crate::lean_runtime::ALL
+        .into_iter()
+        .filter(|f| !out.used.contains(f))
+        .collect();
+    let lean: BTreeMap<String, String> =
+        crate::lean_runtime::virtual_modules(&cfg.runtime_dist, &left)
             .into_iter()
-            .all(|(path, m)| match settled.get(path) {
-                Some(code) => compact::fits_code(code) && m.client.globals.is_empty(),
-                None => compact::fits(&m.client),
-            })
-        && entries.into_iter().all(|e| compact::fits_code(e))
+            .flatten()
+            .map(|(path, code)| (compact_id(&path), code))
+            .collect();
+    let signals = format!("export * from {COMPACT_SPECIFIER:?};\n");
+    out.runtime.extend(
+        copies(cfg, &files, &signals, "__c", &compact_id)
+            .into_iter()
+            .map(|(id, code)| match lean.get(&id) {
+                Some(lean) if !id.ends_with("signal.js.js") => {
+                    let file = id.trim_end_matches(".js").rsplit(['/', '\\']).next();
+                    let file = format!("{}.js", file.unwrap_or_default().trim_end_matches(".js"));
+                    (id, compact::runtime_module(&file, lean, "__c"))
+                }
+                _ => (id, code),
+            }),
+    );
+    out
+}
+
+impl CompactPages {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pages.is_empty()
+    }
+
+    fn has(&self, c: &CompiledPage) -> bool {
+        self.pages.contains(&c.page.slug)
+    }
+
+    pub(crate) fn virtual_modules(
+        &self,
+        finish: impl Fn(&str) -> String,
+    ) -> impl Iterator<Item = (String, String)> {
+        self.modules
+            .iter()
+            .map(move |(path, code)| (compact_id(path), finish(code)))
+            .chain(self.runtime.iter().cloned())
+    }
+}
+
+/// The modules that are bundled once with signals for all pages.
+pub(crate) fn neutral(direct: &DirectPages, compact: &CompactPages) -> BTreeSet<String> {
+    direct.neutral.union(&compact.neutral).cloned().collect()
+}
+
+/// What those import.
+pub(crate) fn state_modules(cfg: &AppConfig) -> [(String, String); 4] {
+    let id = |side: &str| format!("{}/{side}", share::STATE_SPECIFIER);
+    let signals = krate_diag::paths::native(cfg.runtime_dist.join("signal.js"));
+    [
+        (share::STATE_SPECIFIER.to_owned(), share::STATE.to_owned()),
+        (
+            id("direct"),
+            format!("export {{ tier }} from {:?};\n", direct::DIRECT_SPECIFIER),
+        ),
+        (id("compact"), share::tier_module(COMPACT_SPECIFIER)),
+        (
+            id("runtime"),
+            share::tier_module(&signals.to_string_lossy()),
+        ),
+    ]
+}
+
+/// The entry of a page, from the one that hydrates with the whole runtime.
+pub(crate) fn entry(
+    c: &CompiledPage,
+    source: &str,
+    direct: &DirectPages,
+    compact: &CompactPages,
+    shares: &BTreeMap<String, Share>,
+) -> String {
+    let side = match () {
+        () if direct.has(c) => Side::Direct,
+        () if compact.has(c) => Side::Compact,
+        () => Side::Full,
+    };
+    let mut out = match side {
+        Side::Direct => direct::entry(source, direct::DIRECT_SPECIFIER),
+        Side::Compact => direct::entry(source, COMPACT_SPECIFIER),
+        Side::Full => source.to_owned(),
+    };
+    for path in roots(c) {
+        let id = match side {
+            Side::Direct if direct.modules.contains_key(&path) => direct_id(&path),
+            Side::Compact if compact.modules.contains_key(&path) => compact_id(&path),
+            _ => continue,
+        };
+        out = out.replace(&format!("from {path:?};"), &format!("from {id:?};"));
+    }
+    let shared = |p: &String| direct.neutral.contains(p) || compact.neutral.contains(p);
+    const MOUNT: &str = "export function mount() {\n";
+    if out.contains(MOUNT) && reached(c, shares).iter().any(shared) {
+        let name = match side {
+            Side::Direct => "direct",
+            Side::Compact => "compact",
+            Side::Full => "runtime",
+        };
+        let state = share::STATE_SPECIFIER;
+        out = format!(
+            "import {{ use as krateUse }} from {state:?};\nimport {{ tier as krateTier$ }} from \"{state}/{name}\";\n{}",
+            out.replacen(MOUNT, &format!("{MOUNT}krateUse(krateTier$);\n"), 1)
+        );
+    }
+    out
+}
+
+/// The modules of the project that pages with the whole runtime have.
+pub(crate) fn full(
+    compiled: &[CompiledPage],
+    direct: &DirectPages,
+    compact: &CompactPages,
+    shares: &BTreeMap<String, Share>,
+) -> BTreeSet<String> {
+    compiled
+        .iter()
+        .filter(|c| ships_entry(c) && !direct.has(c) && !compact.has(c))
+        .flat_map(|c| reached(c, shares))
+        .collect()
+}
+
+/// Modules of the runtime in a copy that has other `signals`, by the ids `id`
+/// gives them.
+fn copies(
+    cfg: &AppConfig,
+    files: &[&str],
+    signals: &str,
+    mark: &str,
+    id: &dyn Fn(&str) -> String,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for d in dist_dirs(cfg) {
+        let path = |file: &str| krate_diag::paths::native(d.join(file));
+        out.push((id(&path("signal.js").to_string_lossy()), signals.to_owned()));
+        for file in files {
+            let path = path(file);
+            let code = std::fs::read_to_string(&path).unwrap_or_default();
+            out.push((
+                id(&path.to_string_lossy()),
+                compact::runtime_module(file, &code, mark),
+            ));
+        }
+    }
+    out
 }
 
 fn dist_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
@@ -606,83 +1063,78 @@ fn dist_dirs(cfg: &AppConfig) -> Vec<PathBuf> {
     dirs
 }
 
-/// `req` with the compact runtime.
-pub(crate) fn request(
-    cfg: &AppConfig,
-    req: &BundleRequest,
-    compiled: &[CompiledPage],
-    modules: &Modules,
-    settled: &BTreeMap<String, String>,
-    tiers: &TierAnalyzer,
-    direct: &DirectPages,
-) -> BundleRequest {
-    let reached = reached(compiled, modules, tiers, direct);
-    let codes: Vec<&String> = reached
-        .iter()
-        .map(|(path, m)| settled.get(*path).unwrap_or(&m.client.code))
-        .collect();
-    let mut used: BTreeSet<Feature> = codes.iter().flat_map(|c| used_by(c)).collect();
-    for (_, m) in &reached {
-        used.extend(m.client.client.iter().flat_map(|h| used_by_helper(h)));
-    }
-    let mut runtime = compact::compact_module(&cfg.runtime_dist.to_string_lossy());
-    for (part, used) in [
-        ("STYLES", codes.iter().any(|c| compact::styles(c))),
-        ("URLS", codes.iter().any(|c| compact::urls(c))),
-        (
-            "EFFECTS",
-            codes.iter().any(|c| c.contains("createEffectDeps")),
-        ),
-        ("FIELDS", used.contains(&Feature::Controls)),
-        ("REFS", used.contains(&Feature::Refs)),
-    ] {
-        if !used {
-            runtime = compact::without(&runtime, part);
-        }
-    }
-    let mut req = req.clone();
-    let all = format!("export * from {:?};\n", client::CLIENT_SPECIFIER);
-    for d in dist_dirs(cfg) {
-        let path = krate_diag::paths::native(d.join("signal.js"));
-        req.virtual_modules
-            .insert(path.to_string_lossy().into_owned(), all.clone());
-    }
-    req.virtual_modules
-        .insert(client::RUNTIME_SPECIFIER.into(), all);
-    req.virtual_modules
-        .insert(client::CLIENT_SPECIFIER.into(), runtime);
-    req
-}
-
-/// Whether a bundle made with [`request`] has no code that needs the
-/// whole runtime: modules the build only saw while bundling (packages).
-pub(crate) fn holds(
+/// What a bundle has that the build only saw in it (packages): the pages with
+/// the compact runtime that need the whole one, and what the others use of
+/// the compact one.
+pub(crate) fn surprises(
     cfg: &AppConfig,
     out: &BundleOutput,
     compiler: &ClientCompiler,
-    settled: &BTreeMap<String, String>,
-) -> bool {
+    compact: &CompactPages,
+) -> (BTreeSet<String>, BTreeSet<Feature>) {
     let dirs = dist_dirs(cfg);
     let modules = compiler.compiled();
-    out.files.iter().flat_map(|f| &f.modules).all(|m| {
-        let path = Path::new(krate_frontend::resolve::file_of_module(m));
-        if !path.is_absolute() || settled.contains_key(m) {
-            return true;
+    let files: BTreeMap<&str, &crate::bundler::OutputFile> =
+        out.files.iter().map(|f| (f.path.as_str(), f)).collect();
+    let mut not = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    for slug in &compact.pages {
+        let mut queue: Vec<&str> = out
+            .entry(slug)
+            .map(|f| f.path.as_str())
+            .into_iter()
+            .collect();
+        let mut seen = BTreeSet::new();
+        while let Some(f) = queue.pop().and_then(|p| files.get(p)) {
+            if !seen.insert(&f.path) {
+                continue;
+            }
+            queue.extend(
+                f.imports
+                    .iter()
+                    .chain(&f.dynamic_imports)
+                    .map(String::as_str),
+            );
+            for m in &f.modules {
+                let path = Path::new(krate_frontend::resolve::file_of_module(m));
+                // A style sheet or data, as a module.
+                let data = [".css", ".json"].iter().any(|x| m.ends_with(x));
+                if !path.is_absolute() || data || modules.contains_key(m) {
+                    continue;
+                }
+                if let Some(rel) = dirs.iter().find_map(|d| path.strip_prefix(d).ok()) {
+                    // The ones that stand alone.
+                    let alone = Dist(&cfg.runtime_dist).signals(&rel.to_string_lossy());
+                    if alone != Some(None) {
+                        if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
+                            eprintln!("{slug} gets the whole runtime for {m}");
+                        }
+                        not.insert(slug.clone());
+                    }
+                    continue;
+                }
+                match std::fs::read_to_string(path) {
+                    // A package finds the runtime through the global object,
+                    // if at all.
+                    Ok(text)
+                        if !["krate", "globalThis.h", "createSignal"]
+                            .iter()
+                            .any(|w| text.contains(w)) =>
+                    {
+                        used.extend(used_by(&text));
+                    }
+                    _ => {
+                        if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
+                            eprintln!("{slug} gets the whole runtime for {m}");
+                        }
+                        not.insert(slug.clone());
+                    }
+                }
+            }
         }
-        if let Some(rel) = dirs.iter().find_map(|d| path.strip_prefix(d).ok()) {
-            return rel == Path::new("signal.js")
-                || compact::COMPACT_MODULES.iter().any(|f| rel == Path::new(f));
-        }
-        if let Some(c) = modules.get(m) {
-            return compact::fits(&c.client);
-        }
-        // A package finds the runtime through the global object, if at all.
-        std::fs::read_to_string(path).is_ok_and(|text| {
-            !["krate", "globalThis.h", "createSignal"]
-                .iter()
-                .any(|w| text.contains(w))
-        })
-    })
+    }
+    used.retain(|f| !compact.used.contains(f));
+    (not, used)
 }
 
 #[cfg(test)]

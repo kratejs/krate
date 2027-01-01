@@ -22,7 +22,6 @@ const TRACK = true;
 const NESTED = true;
 
 // On when a part of a page has the runtime: see "Units".
-const MIXED = true;
 // On when a handler asks an event for what only React's have.
 const DRESS = true;
 // On when build plugins put markup in the documents.
@@ -146,7 +145,7 @@ export function state(value) {
       value = next;
       changed.add(commit);
       notify(subs);
-      schedule(rendering || events || (EFFECTS && committing) || (MIXED && window.event));
+      schedule(rendering || events || (EFFECTS && committing));
     },
   ];
 }
@@ -266,9 +265,8 @@ export function once(obj, key, fn) {
 let ids = 0;
 
 function run(e) {
-  const prev = [comp, seen, around, provided];
+  const prev = [comp, seen, provided];
   comp = e.comp;
-  around = e.around;
   provided = e.provided;
   seen = null;
   unlink(e);
@@ -277,7 +275,7 @@ function run(e) {
     within(e, null, e.fn);
   } finally {
     rendering--;
-    [comp, seen, around, provided] = prev;
+    [comp, seen, provided] = prev;
   }
 }
 
@@ -363,7 +361,7 @@ function effect(fn) {
     shows.push(fn);
     return;
   }
-  const e = { id: ids++, fn, from: new Set(), comp, around, provided };
+  const e = { id: ids++, fn, from: new Set(), comp, provided };
   own(() => {
     e.dead = true;
     unlink(e);
@@ -393,7 +391,7 @@ function flush() {
     e.times = e.flush === now ? e.times + 1 : 0;
     e.flush = now;
     if (e.times > 99) e.dead = true;
-    if (!e.dead) attempt(() => run(e), e);
+    if (!e.dead) attempt(() => run(e));
   }
   mode = 0;
   token++;
@@ -412,16 +410,13 @@ function commit() {
   changed.clear();
   attachAll();
   if (EFFECTS) commitEffects();
-  else if (MIXED && flushUnits) flushUnits();
 }
 
-// `at`: what runs, for an error boundary of a unit that is around it.
-function attempt(fn, at) {
+function attempt(fn) {
   try {
     fn();
   } catch (error) {
-    if (MIXED && at && at.around && handleUnit) handleUnit(error, at.around);
-    else reportError(error);
+    reportError(error);
   }
 }
 
@@ -484,7 +479,7 @@ export function onMount(fn) {
 }
 
 export function effects(fn, deps, phase) {
-  const x = { fn, phase, around };
+  const x = { fn, phase };
   let prev;
   comp.hooks.push(x);
   own(() => {
@@ -523,7 +518,7 @@ function undo(x) {
   x.undo = null;
   if (!fn) return;
   if (x.phase === 'passive') {
-    cleanups.push(() => attempt(fn, x));
+    cleanups.push(() => attempt(fn));
     passive();
   } else fn();
 }
@@ -572,19 +567,18 @@ function commitEffects() {
         setup(x);
       }, x);
     }
-    for (const x of hooks) if (x.phase === 'layout') attempt(() => undo(x), x);
+    for (const x of hooks) if (x.phase === 'layout') attempt(() => undo(x));
   }
   const all = order.flat();
-  for (const x of all) if (x.phase === 'layout') attempt(() => setup(x), x);
+  for (const x of all) if (x.phase === 'layout') attempt(() => setup(x));
   for (const x of all) {
     if (x.phase === 'passive') {
       undo(x);
       const at = { epoch };
-      setups.push(() => attempt(() => setup(x, at), x));
+      setups.push(() => attempt(() => setup(x, at)));
       passive();
     }
   }
-  if (MIXED && flushUnits) flushUnits();
   if (now) flushPassive();
   committing--;
   if (pasts.size) {
@@ -896,8 +890,6 @@ export function on(n, type, fn, later) {
     // onChange comes after the events it is made of.
     emit(e, path, type + '*');
     delete e.currentTarget;
-    // The runtime of a unit listens on the root too.
-    if (MIXED && e.cancelBubble) e.stopImmediatePropagation();
     if (!later) settle(e.target, type);
   });
 }
@@ -1304,129 +1296,18 @@ export function keyed(c, key, p) {
   });
 }
 
-// Units: components on the runtime, in markup without it. Their code comes
-// with the runtime once the page is live, and takes over the nodes that the
-// server sent for them. `u.m` is what the runtime gives (unitOf).
-
-const units = [];
-let flushUnits;
-let handleUnit;
-// For what a unit has as its children: where it is among its components.
-let around = null;
-
-export function lazy(load, late) {
-  const u = { load: () => (u.p ||= load().then((m) => { u.m = m.default; })) };
-  if (!late) units.push(u);
-  return u;
-}
-
 /** The action of a form, or of a button: an address, or a function. */
-export function action(n, u, get) {
-  const at = owner;
+export function action(n, get) {
   let bound;
-  const bind = () => {
-    if (at && at.dead) return;
-    const [read, write] = u.m.signal();
-    within(null, at, () => effect(() => {
-      const v = get();
-      write(() => v);
-    }));
-    u.m.bind(read)(n);
-  };
   effect(() => {
     const v = get();
     if (bound) return;
     if (typeof v === 'function') {
+      // What submits to functions is the runtime's module for it.
       bound = true;
-      u.load().then(bind);
+      import('krate:action').then((m) => m.bind(n, get));
     } else reurl(n, n.localName === 'form' ? 'action' : 'formaction', v);
   });
-}
-
-/**
- * A unit has one element, or any number before the last ones of its parent
- * (`after`: how many those are).
- */
-export function unit(c, u, props, after) {
-  const start = mark(c);
-  if (!c.f && after == null) next(c);
-  else if (!c.f) {
-    let n = null;
-    while (after) {
-      n = n ? n.previousSibling : c.p.lastChild;
-      if (n.nodeType === 1) after--;
-    }
-    c.n = n;
-  }
-  const stop = mark(c);
-  const at = around;
-  const fresh = c.f;
-  let end;
-  let dead;
-  const run = () => {
-    if (dead) return;
-    flushUnits = u.m.flush;
-    handleUnit = u.m.error;
-    end = scoped(() => {
-      if (u.m.ids) u.m.ids(serverIds, nextId);
-      own(u.m.at(given(props, u.m, fresh), { parent: start.parentNode, next: start.nextSibling, end: stop }, at));
-    });
-  };
-  own(() => {
-    dead = true;
-    if (end) end();
-  });
-  if (u.m) run();
-  else u.load().then(run);
-}
-
-// The props a unit gets: what a getter reads here is state there.
-function given(props, m, fresh) {
-  const out = {};
-  const had = new Set();
-  const wrap = (v) => (Array.isArray(v) && v.some((x) => x && x.fn) ? v.map(wrap) : v && v.fn ? slot(v, m, had, fresh) : v);
-  for (const [key, d] of Object.entries(Object.getOwnPropertyDescriptors(props))) {
-    if (!d.get) {
-      out[key] = wrap(d.value);
-      continue;
-    }
-    const [get, set] = m.signal();
-    effect(() => {
-      const v = wrap(props[key]);
-      untrack(() => set(() => v));
-    });
-    Object.defineProperty(out, key, { get, enumerable: true, configurable: true });
-  }
-  return out;
-}
-
-// Markup for a unit, as an object both runtimes place. The first time it is
-// where the server has it, when the unit is.
-function slot(v, m, had, fresh) {
-  const run = (c) => {
-    const d = { p: c.parent, n: c.next, f: fresh || had.has(v) || !c.next || c.next === c.end };
-    had.add(v);
-    const prev = around;
-    around = m.owner();
-    try {
-      // The runtime ends what belongs to a node that it takes out.
-      const at = mark(d);
-      m.cleanup(untrack(() => scoped(() => place(v, d))), at);
-    } finally {
-      around = prev;
-    }
-    if (!d.f) c.next = d.n;
-  };
-  return {
-    __ka: 1,
-    place: run,
-    adopt: run,
-    mount() {
-      const parent = document.createDocumentFragment();
-      run({ parent, next: null, end: null });
-      return parent;
-    },
-  };
 }
 
 // Lists. The server puts the rows between two comments.
@@ -1696,10 +1577,28 @@ function focus(parent) {
 
 // The page.
 
+/** An event as actions.js handles it. */
+export function runEvent(type, last, fn) {
+  events++;
+  try {
+    fn();
+  } finally {
+    settle(null, type);
+  }
+}
+
+/** What state.js needs for the modules this page has with others. */
+export const tier = {
+  signal,
+  memo: (fn) => derived(fn),
+  untrack,
+  owner: () => owner,
+  root: (fn) => within(null, null, fn),
+};
+
 /** A component as a part: what an entry gives a layout as its children. */
 export const el = (type, props) => part('', (c) => {
-  if (MIXED && type.load) unit(c, type, props || {});
-  else type(props || {})(c);
+  type(props || {})(c);
 });
 
 // The first page comes from the document; its root says how many elements it
@@ -1728,8 +1627,6 @@ function start(n, Component, props) {
     if (TRACK) n.$end = end;
     else shows = end;
     attachAll();
-    // What is not shown yet can wait.
-    if (MIXED) (self.requestIdleCallback || setTimeout)(() => units.forEach((u) => u.load()));
   } finally {
     rendering--;
   }

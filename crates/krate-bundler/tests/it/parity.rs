@@ -201,10 +201,11 @@ export default function Page() {
             "{unwanted} is bundled: {modules:?}"
         );
     }
-    assert!(modules.iter().any(|m| {
-        m.replace('\\', "/")
-            .ends_with("/runtime/dist/builtin-tags.js")
-    }));
+    assert!(
+        modules
+            .iter()
+            .any(|m| { m.replace('\\', "/").ends_with("/runtime/dist/link.js") })
+    );
     if let Some(b) = browser() {
         let r = smoke(
             &config(&root),

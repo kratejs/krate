@@ -621,7 +621,10 @@ export default function P() {
     );
     // The browser renders it through the client's Slot.
     let js = all_js(&cfg.out_dir);
-    assert!(js.contains("__read"), "client Slot helper missing");
+    assert!(
+        js.contains("defaultPrevented"),
+        "client Slot helper missing"
+    );
 }
 
 #[test]

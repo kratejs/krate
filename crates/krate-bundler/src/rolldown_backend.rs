@@ -1006,82 +1006,8 @@ impl KratePlugin {
             }
         })
     }
-}
 
-impl Plugin for KratePlugin {
-    fn name(&self) -> Cow<'static, str> {
-        Cow::Borrowed("krate")
-    }
-
-    fn register_hook_usage(&self) -> HookUsage {
-        HookUsage::ResolveId | HookUsage::Load | HookUsage::BuildEnd
-    }
-
-    /// Records the module graph of a script, and that of a browser bundle for
-    /// [`ServerCode::next`].
-    async fn build_end(
-        &self,
-        ctx: &PluginContext,
-        _args: Option<&rolldown::plugin::HookBuildEndArgs<'_>>,
-    ) -> rolldown::plugin::HookNoopReturn {
-        if let Some(graph) = &self.graph {
-            let mut graph = graph.lock().expect("graph");
-            let ids: Vec<String> = graph.keys().cloned().collect();
-            for id in ids {
-                if let Some(info) = ctx.get_module_info(&id) {
-                    let imports = info.imported_ids.iter();
-                    let imports = imports.chain(info.dynamically_imported_ids.iter());
-                    let imports = imports.map(|i| i.to_string()).collect();
-                    graph.insert(id, imports);
-                }
-            }
-        }
-        let Some(browser) = &self.browser else {
-            return Ok(());
-        };
-        let (inert, loaded) = {
-            let mut found = browser.found.lock().expect("server code");
-            (found.inert.clone(), std::mem::take(&mut found.loaded))
-        };
-        let mut effects = BTreeSet::new();
-        let mut importers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut exports = BTreeSet::new();
-        for id in loaded {
-            let Some(info) = ctx.get_module_info(&id) else {
-                continue;
-            };
-            let path = split_ctx(&id).0;
-            if !info.exports.is_empty() {
-                exports.insert(path.to_owned());
-            }
-            let mut near_inert = false;
-            for target in info.imported_ids.iter() {
-                let target = split_ctx(target.as_str()).0;
-                near_inert |= inert.contains(target);
-                importers
-                    .entry(target.to_owned())
-                    .or_default()
-                    .insert(path.to_owned());
-            }
-            if near_inert && let Some(code) = &info.code {
-                for spec in crate::node_builtins::effect_imports(path, code) {
-                    if let Ok(Ok(r)) = ctx.resolve(&spec, Some(&id), None).await {
-                        let target = split_ctx(r.id.as_str()).0;
-                        if inert.contains(target) {
-                            effects.insert(target.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        let mut found = browser.found.lock().expect("server code");
-        found.effects = effects;
-        found.importers = importers;
-        found.exports = exports;
-        Ok(())
-    }
-
-    async fn resolve_id(
+    async fn resolve(
         &self,
         ctx: &PluginContext,
         args: &HookResolveIdArgs<'_>,
@@ -1093,8 +1019,8 @@ impl Plugin for KratePlugin {
             }
             None => (None, None),
         };
-        // Direct code imports what the module it is from does.
-        let direct = importer_path.and_then(crate::compact::direct_of);
+        // A module's other forms import what it does.
+        let direct = importer_path.and_then(crate::compact::source_of);
         let importer_path = direct.or(importer_path);
         if krate_frontend::resolve::data_query(args.specifier).is_some() {
             return self.resolve_data(ctx, args.specifier, importer_path).await;
@@ -1286,6 +1212,105 @@ impl Plugin for KratePlugin {
             Err(_) => Ok(None),
         }
     }
+}
+
+impl Plugin for KratePlugin {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("krate")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId | HookUsage::Load | HookUsage::BuildEnd
+    }
+
+    /// Records the module graph of a script, and that of a browser bundle for
+    /// [`ServerCode::next`].
+    async fn build_end(
+        &self,
+        ctx: &PluginContext,
+        _args: Option<&rolldown::plugin::HookBuildEndArgs<'_>>,
+    ) -> rolldown::plugin::HookNoopReturn {
+        if let Some(graph) = &self.graph {
+            let mut graph = graph.lock().expect("graph");
+            let ids: Vec<String> = graph.keys().cloned().collect();
+            for id in ids {
+                if let Some(info) = ctx.get_module_info(&id) {
+                    let imports = info.imported_ids.iter();
+                    let imports = imports.chain(info.dynamically_imported_ids.iter());
+                    let imports = imports.map(|i| i.to_string()).collect();
+                    graph.insert(id, imports);
+                }
+            }
+        }
+        let Some(browser) = &self.browser else {
+            return Ok(());
+        };
+        let (inert, loaded) = {
+            let mut found = browser.found.lock().expect("server code");
+            (found.inert.clone(), std::mem::take(&mut found.loaded))
+        };
+        let mut effects = BTreeSet::new();
+        let mut importers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut exports = BTreeSet::new();
+        for id in loaded {
+            let Some(info) = ctx.get_module_info(&id) else {
+                continue;
+            };
+            let path = split_ctx(&id).0;
+            if !info.exports.is_empty() {
+                exports.insert(path.to_owned());
+            }
+            let mut near_inert = false;
+            for target in info.imported_ids.iter() {
+                let target = split_ctx(target.as_str()).0;
+                near_inert |= inert.contains(target);
+                importers
+                    .entry(target.to_owned())
+                    .or_default()
+                    .insert(path.to_owned());
+            }
+            if near_inert && let Some(code) = &info.code {
+                for spec in crate::node_builtins::effect_imports(path, code) {
+                    if let Ok(Ok(r)) = ctx.resolve(&spec, Some(&id), None).await {
+                        let target = split_ctx(r.id.as_str()).0;
+                        if inert.contains(target) {
+                            effects.insert(target.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = browser.found.lock().expect("server code");
+        found.effects = effects;
+        found.importers = importers;
+        found.exports = exports;
+        Ok(())
+    }
+
+    async fn resolve_id(
+        &self,
+        ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        let Some(importer) = args
+            .importer
+            .filter(|i| crate::compact::source_of(i).is_some())
+        else {
+            return self.resolve(ctx, args).await;
+        };
+        // A module for pages without the whole runtime imports others for them.
+        if let Some(id) = crate::compact::compact_import(importer, args.specifier) {
+            return Ok(Some(HookResolveIdOutput::from_id(id)));
+        }
+        let mut out = self.resolve(ctx, args).await?;
+        if let Some(out) = &mut out {
+            let id = crate::compact::beside(importer, &out.id);
+            if self.virtual_modules.contains_key(&id) {
+                out.id = id.into();
+            }
+        }
+        Ok(out)
+    }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
         if let Some(browser) = &self.browser {
@@ -1325,8 +1350,8 @@ impl Plugin for KratePlugin {
             } else {
                 ModuleType::Js
             };
-            // Direct code is a module of the project.
-            let blanked = crate::compact::direct_of(args.id)
+            // The other forms of a module are of the project too.
+            let blanked = crate::compact::source_of(args.id)
                 .and_then(|_| self.server_code(args.id, args.id, code));
             let inert = self.browser.as_ref().is_some_and(|b| {
                 b.server.contains(args.id)
