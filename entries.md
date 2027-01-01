@@ -1,11 +1,51 @@
 # Krate JS reliability and performance register
 
-Updated 31 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 1 January 2027. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01â€“K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Scripts of pages that need little, 1 January 2027
+
+In the product catalogue of `kratejs/index-benchmarks` (`2afe1cb`, 0.6.0)
+Astro was ahead, 169.8 to 160.5. Transfer made the difference: 87.3 KiB
+against 3.4. The page filters a list, and loaded the whole runtime, the
+client router and its fixed markup a second time.
+
+- `compact.js` stands in for the client helpers and the runtime's signal,
+  dom, list and effects modules when `compact::fits` shows that the code of
+  every page gets by with it, and `holds` finds nothing else in the bundle.
+  Events, fields and refs stay the runtime's own modules.
+- `compact::settle` leaves fixed elements of page and layout roots to the
+  document. A layout has to show its children always: a page inside a
+  provider of a package, or behind a condition, can render later without
+  the server's markup (`a_page_its_layout_can_hide_comes_back_whole`).
+- A site of one page gets no router when no code asks for it.
+
+The browser differential runs 126 of its 211 fixtures on both runtimes. Any
+change of signal.ts, dom.ts, list.ts, effects.ts or prelude.js has to be
+made in compact.js too. Inline callback refs of new rows attach at once
+there and a microtask later in the whole runtime, as listed.
+
+Medians on a shared Linux machine under load, all four alternating (21
+visits, 15 rebuilds), with the index that the suite's weights give:
+
+| | 0.6.0 | beta 1 | branch | Astro 7.5.5 |
+| --- | ---: | ---: | ---: | ---: |
+| Transfer, KiB | 87.29 | 59.28 | 18.39 | 3.36 |
+| Heap, MiB | 2.41 | 2.41 | 2.13 | 1.87 |
+| Rebuild, ms | 412 | 190 | 152 | 1678 |
+| First view, ms | 42.4 | 44.3 | 44.7 | 41.2 |
+| Index | 148.5 | 155.9 | 164.7 | 157.7 |
+
+First view and input move by a display frame from run to run. Only a run on
+the suite's own machine gives numbers to compare with the published ones.
+The static apps of the six-app pilot went from about 45 to 22 KB of script
+and passed its functional checks; the request-time one is unchanged.
+Remaining: one page that uses context, portals, spread props or an island
+puts the whole site on the whole runtime, because its pages share one.
 
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 
