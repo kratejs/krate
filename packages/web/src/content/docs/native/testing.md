@@ -18,6 +18,7 @@ fire the native events (tray, menu, shortcut) its code listens for.
 krate native test                  # every *.native.test.ts in the project
 krate native test tasks            # files whose path contains "tasks"
 krate native test tests/ui --grep "adds"
+krate native test './tests/**/*.mjs' --list  # preview a project-relative glob
 krate native test --list           # show which files it would run
 ```
 

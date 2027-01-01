@@ -127,7 +127,7 @@ function build() {
     check(/[`'"]Tasks: [`'"],/.test(code) && !/[`'"]Tasks: [`'"],\s*[\w$]+\(\)/.test(code), 'a page that follows a signal', /.{80}Tasks: .{60}/s.exec(code)?.[0]);
   }
   if (go) check(existsSync(file(`dist-native/app/${manifest.gohost.binary}`)), 'the Go host');
-  check(/run it with: dist-native[\\/]/.test(built.out), 'a program to start', built.out);
+  check(/run it with: (?:& )?'[^\r\n]*[\\/]dist-native[\\/][^\r\n]*[\\/]My App(?:\.exe)?'/.test(built.out), 'a program to start', built.out);
 }
 
 /** Reads the news of the build from the shell's frames. */

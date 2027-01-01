@@ -32,13 +32,20 @@ pub fn run(cli: &Cli) -> ExitCode {
     }
     krate_diag::outln!("\n  next:");
     if cli.dir() != "." {
-        krate_diag::outln!("    cd {}", cli.dir());
+        if cfg!(windows) {
+            krate_diag::outln!(
+                "    Set-Location -LiteralPath {}",
+                super::shell_path(cli.dir())
+            );
+        } else {
+            krate_diag::outln!("    cd {}", super::shell_path(cli.dir()));
+        }
     }
     krate_diag::outln!("    npm install");
     if options.go && options.native.is_none() {
         krate_diag::outln!("    go get {NATIVE_MODULE}");
     }
-    krate_diag::outln!("    krate native build");
+    krate_diag::outln!("    npm run build");
     ExitCode::SUCCESS
 }
 

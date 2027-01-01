@@ -75,16 +75,20 @@ pub fn run(cli: &Cli) -> ExitCode {
         }
     };
     report(&root, &app.warnings);
-    let program = shell.and_then(|shell| {
-        let product = &app.manifest.product_name;
-        shell::distribute(&options.out, &app.dir, &shell, product, &options.target)
-            .map_err(|e| format!("assembling the distributable: {e}"))
-    });
+    let program = match shell {
+        Ok(shell) => match shell::distribute(
+            &options.out,
+            &app.dir,
+            &shell,
+            &app.manifest.product_name,
+            &options.target,
+        ) {
+            Ok(path) => Ok(path),
+            Err(e) => return fail("Build error", format!("assembling the distributable: {e}")),
+        },
+        Err(why) => Err(why),
+    };
     print(&root, &app, program.as_deref().ok());
-    krate_diag::outln!(
-        "\n{C_BOLD}{C_GREEN}  Done! (built in {:.3}s){C_RESET}",
-        start.elapsed().as_secs_f64()
-    );
     if flags.release {
         let made = program.as_ref().ok().map(|program| Made {
             target: options.target.clone(),
@@ -99,9 +103,15 @@ pub fn run(cli: &Cli) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    krate_diag::outln!(
+        "\n{C_BOLD}{C_GREEN}  Done! (built in {:.3}s){C_RESET}",
+        start.elapsed().as_secs_f64()
+    );
     match program {
         Ok(program) => {
-            krate_diag::outln!("  run it with: {}", rel_path(&root, &program));
+            if options.target == Target::default() {
+                super::launch(&program, None);
+            }
         }
         Err(why) => {
             krate_diag::outln!("  {C_YELLOW}! {why}{C_RESET}");
@@ -110,7 +120,9 @@ pub fn run(cli: &Cli) -> ExitCode {
             } else {
                 "krate-shell"
             };
-            krate_diag::outln!("  run it with: {name} {}", rel_path(&root, &app.dir));
+            if options.target == Target::default() {
+                super::launch(&app.dir, Some(name));
+            }
         }
     }
     ExitCode::SUCCESS

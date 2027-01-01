@@ -72,7 +72,7 @@ pub fn run(cli: &Cli, project: Project, targets: Vec<Target>) -> ExitCode {
     );
     let here = done.made.iter().find(|m| m.target == Target::default());
     if let Some(made) = here {
-        krate_diag::outln!("  run it with: {}", rel_path(&root, &made.program));
+        super::launch(&made.program, None);
     }
     ExitCode::SUCCESS
 }

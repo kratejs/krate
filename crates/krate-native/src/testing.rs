@@ -79,6 +79,7 @@ pub fn find(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>, String> {
     for pattern in patterns {
         let path = krate_diag::paths::native(root.join(pattern));
         let slashes = pattern.replace('\\', "/");
+        let slashes = slashes.trim_start_matches("./");
         let matched: Vec<PathBuf> = if path.is_file() {
             vec![path]
         } else if path.is_dir() {
@@ -87,7 +88,7 @@ pub fn find(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>, String> {
                 .cloned()
                 .collect()
         } else if pattern.contains(['*', '?']) {
-            let glob = glob(&slashes);
+            let glob = glob(slashes);
             let fits = |p: &&PathBuf| {
                 let rel = relative(root, p);
                 let name = rel.rsplit('/').next().unwrap_or(&rel);
@@ -96,7 +97,7 @@ pub fn find(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>, String> {
             };
             all.iter().filter(fits).cloned().collect()
         } else {
-            let has = |p: &&PathBuf| relative(root, p).contains(&slashes);
+            let has = |p: &&PathBuf| relative(root, p).contains(slashes);
             all.iter().filter(has).cloned().collect()
         };
         if matched.is_empty() {
@@ -303,6 +304,16 @@ mod tests {
             found(&["a.native", "*.mjs"]).as_deref(),
             Ok("tests/a.native.test.ts tests/deep/b.native.test.mjs")
         );
+        for pattern in [
+            "./tests/**/*.mjs",
+            r".\tests\**\*.mjs",
+            "./tests/deep/b.native",
+        ] {
+            assert_eq!(
+                found(&[pattern]).as_deref(),
+                Ok("tests/deep/b.native.test.mjs")
+            );
+        }
         assert!(found(&["nothing"]).is_err_and(|e| e.contains("\"nothing\"")));
     }
 }
