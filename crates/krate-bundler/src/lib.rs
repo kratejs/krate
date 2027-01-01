@@ -27,6 +27,7 @@ pub mod app;
 pub mod bundler;
 pub mod cache;
 pub mod client;
+mod compact;
 mod client_icons;
 mod context_keys;
 mod decorators;

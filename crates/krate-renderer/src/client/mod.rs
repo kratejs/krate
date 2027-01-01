@@ -17,6 +17,7 @@
 mod api;
 mod build;
 mod class;
+pub mod compact;
 mod hook_exports;
 mod hook_values;
 mod hooks;

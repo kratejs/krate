@@ -1349,7 +1349,15 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             if cfg.runtime_url.is_some() {
                 usage.names.extend(manifest.esm.values().flatten().cloned());
             }
-            if cfg.spa {
+            let spa = cfg.spa
+                && crate::compact::navigates(
+                    cfg,
+                    &compiled,
+                    &usage,
+                    &manifest,
+                    any_islands || server_islands,
+                );
+            if spa {
                 usage.names.insert("disposeNode".into());
             }
             // Runtime exports a package reads from the global object (an engine
@@ -1424,10 +1432,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             crate::actions::add_proxies(&mut req, cfg);
             let dedup =
                 lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names, &icons);
+            // The dev server serves the modules of its pages one by one.
+            let settled = Arc::new(if cfg.runtime_url.is_some() || cfg.native {
+                BTreeMap::new()
+            } else {
+                crate::compact::settled(&compiled, &compiled_modules, &tiers)
+            });
             let inner_transform = KrateTransform {
                 compiler: compiler.clone(),
                 names: names.clone(),
                 icons: icons.clone(),
+                settled: settled.clone(),
             };
             req.transform = if dedup.overrides.is_empty() {
                 Some(Arc::new(inner_transform))
@@ -1438,6 +1453,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 }))
             };
             req.transform_key = format!("{} {}", names.key(), icons.key());
+            for (path, code) in settled.iter() {
+                let hash = content_hash(code.as_bytes());
+                req.transform_key.push_str(&format!(" {path} {hash}"));
+            }
             crate::client::locate_sources(&mut req, &tiers);
             req.virtual_modules
                 .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
@@ -1539,9 +1558,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     })
                     .collect();
                 let source = if c.server_only {
-                    crate::server_islands::client_entry(c, &island_entries, cfg.spa)
+                    crate::server_islands::client_entry(c, &island_entries, spa)
                 } else {
-                    hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path)
+                    hydration_entry(c, &island_entries, spa, &cfg.base_path)
                 };
                 if let Some(name) = by_source.get(&source) {
                     entry_of.insert(c.page.slug.clone(), name.clone());
@@ -1563,7 +1582,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     );
                 }
             }
-            if cfg.spa && !req.entries.is_empty() {
+            if spa && !req.entries.is_empty() {
                 // The boot module mounts the page; it imports the router lazily.
                 req.virtual_modules
                     .insert("krate:boot".into(), include_str!("js/boot.js").into());
@@ -1574,7 +1593,38 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     module: "krate:boot".into(),
                 });
             }
-            let client = if req.entries.is_empty() {
+            let compact = icons.table.is_none()
+                && globals.is_empty()
+                && !any_islands
+                && !server_islands
+                && crate::compact::fits(
+                    cfg,
+                    &compiled,
+                    &compiled_modules,
+                    &settled,
+                    &tiers,
+                    req.virtual_modules
+                        .iter()
+                        .filter(|(id, _)| id.starts_with("krate:entry/"))
+                        .map(|(_, source)| source),
+                );
+            // One that fails to bundle fails again below, with its errors.
+            let compact = (compact && !req.entries.is_empty())
+                .then(|| {
+                    crate::compact::request(
+                        cfg,
+                        &req,
+                        &compiled,
+                        &compiled_modules,
+                        &settled,
+                        &tiers,
+                    )
+                })
+                .and_then(|r| bundle_lean(cfg, &r, bundler, &compiler, &facade_usage).ok())
+                .filter(|out| crate::compact::holds(cfg, out, &compiler, &settled));
+            let client = if let Some(out) = compact {
+                out
+            } else if req.entries.is_empty() {
                 BundleOutput::default()
             } else if cfg.runtime_url.is_some() {
                 bundle_cached(cfg, "client", &req, bundler, &compiler)?

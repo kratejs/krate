@@ -2486,6 +2486,8 @@ pub struct KrateTransform {
     /// The app's short scope class names.
     pub(crate) names: Arc<crate::scope_names::ScopeNames>,
     pub(crate) icons: Arc<crate::client_icons::ClientIcons>,
+    /// Modules bundled as other code than they compile to (see compact.rs).
+    pub(crate) settled: Arc<BTreeMap<String, String>>,
 }
 
 impl SourceTransform for KrateTransform {
@@ -2536,7 +2538,8 @@ impl SourceTransform for KrateTransform {
                 .cloned()
                 .collect()));
         }
-        let code = self.names.apply(&m.client.code);
+        let code = self.settled.get(path).unwrap_or(&m.client.code);
+        let code = self.names.apply(code);
         Some(Ok(self.icons.apply(&code).into_owned()))
     }
 }

@@ -129,7 +129,7 @@ signals signal#withScopeHelpers fc177c9a2c55
 events events#onRootCapture 65f5d58a9ce3
 events events#onRootBubble dfaa356935e1
 events events#dispatchRoot a7d2d84fe549
-events events#emit d5d88ff12616
+events events#emit 82d3d5d69578
 events events#fields 9e132b1d1d48
 events events#wrap 83808669049b
 events events#call c88e42cfc002
@@ -265,13 +265,13 @@ spread dom#setLinkHref fa275f1cb8d8
 classes class-helpers#flattenClass e4bbf40c0911
 classes class-helpers#clsx 1c929067fe0b
 classes class-helpers#twMerge f58e777462fb
-events events#krateOn 5e0df22e42a4
+events events#krateOn fa6de72b4dc4
 events events#krateEventName aac244ed49c6
 events events#DIRECT 3b863c3943df
 events events#PLUGIN_DEPS 0a4fdc7dcf0e
 events events#TO_NATIVE 379c40577a36
 events events#ensure a8cb4fd81461
-events events#installOn afc75cefa92d
+events events#installOn 1080cfd4b427
 events events#allTypes 97ff3bb7aefa
 events events#roots e69ecc52ed25
 events events#defaultRoot a00f97df4960
