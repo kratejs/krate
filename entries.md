@@ -47,6 +47,19 @@ and passed its functional checks; the request-time one is unchanged.
 Remaining: one page that uses context, portals, spread props or an island
 puts the whole site on the whole runtime, because its pages share one.
 
+## The script of CSS scopes, 1 January 2027
+
+Every page with a scope that has a widget role, but for lone tab lists, had
+all of `cssaria.js` inline: 12.6 KB (4.2 compressed). `scope_script.rs` now
+cuts the parts (`//#if modal menu`) that neither the page's markup nor its
+scripts can use, and minifies the rest: 5.0 KB (2.1) for an accordion, 6.4
+(2.6) for a dialog or a menu. A page that is rendered for a request, streams
+or has islands gets all of it. When the router goes to a page whose script
+has more parts, that one takes the place of the last.
+
+Open: an option with the value `x` has the id of the closed state (`-r-x`),
+so its panel cannot open. The old script did the same.
+
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 
 The six small apps of `kratejs/index-benchmarks` (`a7f043a`), built with

@@ -9,7 +9,22 @@ import { join } from 'node:path';
 // compiler output (see TestBuildOverlayARIAAndEnhancer in internal/build). There
 // is no layout engine here, so visibility is simulated: an element is visible
 // unless it, or an ancestor, has the `hidden` attribute.
-const source = readFileSync(join(__dirname, '..', '..', '..', 'crates', 'krate-bundler', 'src', 'js', 'cssaria.js'), 'utf8');
+const whole = readFileSync(join(__dirname, '..', '..', '..', 'crates', 'krate-bundler', 'src', 'js', 'cssaria.js'), 'utf8');
+
+// What a page with only these features gets (scope_script.rs does the same).
+function cut(...features: string[]) {
+  const open: boolean[] = [];
+  return whole
+    .split('\n')
+    .filter((line) => {
+      if (line.startsWith('//#if ')) open.push(line.slice(6).split(' ').some((f) => features.includes(f)));
+      else if (line === '//#end') open.pop();
+      else return open.every(Boolean);
+      return false;
+    })
+    .join('\n')
+    .replace('"modal menu tabs accordion layer bridge"', JSON.stringify(features.join(' ')));
+}
 
 
 const dialog = `
@@ -35,7 +50,7 @@ const dialog = `
 // test so scripts from earlier tests do not answer later events.
 const added: Array<[string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined]> = [];
 
-function install() {
+function install(source: string) {
   const add = document.addEventListener.bind(document);
   document.addEventListener = ((type: string, fn: EventListenerOrEventListenerObject, opts?: boolean | AddEventListenerOptions) => {
     added.push([type, fn, opts]);
@@ -75,7 +90,7 @@ const key = (el: Element, k: string, init: KeyboardEventInit = {}) => {
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
 beforeEach(() => {
-  delete (window as any).__krateAria;
+  (window as any).__krateAria?.off();
   document.documentElement.style.overflow = '';
 });
 afterEach(() => {
@@ -83,7 +98,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-describe('modal dialog', () => {
+describe.each([['whole', whole], ['only its part', cut('modal')]])('modal dialog (%s)', (_, source) => {
   const open = () => {
     $('wrap').removeAttribute('hidden');
     $('opener').setAttribute('hidden', '');
@@ -94,7 +109,7 @@ describe('modal dialog', () => {
 
   beforeEach(() => {
     document.body.innerHTML = dialog;
-    install();
+    install(source);
   });
 
   it('moves focus into the dialog, makes the rest of the page inert and locks scrolling when it opens', () => {
@@ -155,12 +170,12 @@ const tabs = (orientation: string) => `
   <div id="pc" data-ka="p" role="tabpanel">c</div>
 </div>`;
 
-describe('tabs', () => {
+describe.each([['whole', whole], ['only its part', cut('tabs')]])('tabs (%s)', (_, source) => {
   const checked = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[name=t]')).find((i) => i.checked)?.value;
 
   it('moves with Up and Down in a vertical tab list', () => {
     document.body.innerHTML = tabs('aria-orientation="vertical"');
-    install();
+    install(source);
     $('tab-a').focus();
     expect(key($('tab-a'), 'ArrowDown').defaultPrevented).toBe(true);
     expect(checked()).toBe('b');
@@ -173,7 +188,7 @@ describe('tabs', () => {
 
   it('leaves Up and Down alone in a horizontal tab list', () => {
     document.body.innerHTML = tabs('');
-    install();
+    install(source);
     $('tab-a').focus();
     expect(key($('tab-a'), 'ArrowDown').defaultPrevented).toBe(false);
     expect(checked()).toBe('a');
@@ -182,11 +197,11 @@ describe('tabs', () => {
   });
 });
 
-describe('CSS scope composition', () => {
+describe.each([['whole', whole], ['only its part', cut('tabs')]])('CSS scope composition (%s)', (_, source) => {
   it('skips disabled tabs and links the panel to the active tab', () => {
     document.body.innerHTML = tabs('');
     $('tab-b').setAttribute('disabled', '');
-    install();
+    install(source);
     $('tab-a').focus();
     key($('tab-a'), 'ArrowRight');
     expect(document.activeElement).toBe($('tab-c'));
@@ -199,9 +214,120 @@ describe('CSS scope composition', () => {
 
   it('leaves horizontal arrows alone for a vertical tab list', () => {
     document.body.innerHTML = tabs('aria-orientation="vertical"');
-    install();
+    install(source);
     $('tab-a').focus();
     expect(key($('tab-a'), 'ArrowRight').defaultPrevented).toBe(false);
     expect(document.activeElement).toBe($('tab-a'));
+  });
+});
+
+const menu = `
+<button id="out">Outside</button>
+<div data-kz="menu" id="m">
+  <input type="radio" name="m" id="m-x" value="" aria-hidden="true" tabindex="-1" data-ka="x" checked>
+  <input type="radio" name="m" id="m-o" value="o" aria-hidden="true" tabindex="-1">
+  <label for="m-o" data-ka="t" role="button" aria-haspopup="menu" aria-expanded="false" aria-controls="mp" id="mt">Menu</label>
+  <div role="menu" id="mp" data-ka="p" tabindex="-1">
+    <label for="m-x" data-ka="c" role="menuitem" id="i1">Apple</label>
+    <label for="m-x" data-ka="c" role="menuitem" id="i2">Banana</label>
+  </div>
+</div>`;
+
+describe.each([['whole', whole], ['only its part', cut('menu', 'layer')]])('menu (%s)', (_, source) => {
+  const closed = () => ($('m-x') as HTMLInputElement).checked;
+  // The stylesheet hides the panel of a closed menu.
+  const css = () => $('mp').toggleAttribute('hidden', closed());
+
+  beforeEach(() => {
+    window.addEventListener('change', css, true);
+    onTestFinished(() => window.removeEventListener('change', css, true));
+    document.body.innerHTML = menu;
+    install(source);
+    $('mt').focus();
+    key($('mt'), 'ArrowDown');
+  });
+
+  it('opens with ArrowDown, moves through its items and finds one by its letter', () => {
+    expect(closed()).toBe(false);
+    expect($('mt').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe($('i1'));
+    key($('i1'), 'ArrowDown');
+    expect(document.activeElement).toBe($('i2'));
+    key($('i2'), 'a');
+    expect(document.activeElement).toBe($('i1'));
+  });
+
+  it('closes with Escape and with a press outside', () => {
+    key($('i1'), 'Escape');
+    expect(closed()).toBe(true);
+    expect(document.activeElement).toBe($('mt'));
+    key($('mt'), 'ArrowDown');
+    expect(closed()).toBe(false);
+    $('out').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(closed()).toBe(true);
+  });
+});
+
+const accordion = `
+<div data-kz="accordion" id="a">
+  <input type="radio" name="a" id="a-x" value="" aria-hidden="true" tabindex="-1" data-ka="x" checked>
+  <input type="radio" name="a" id="a-1" value="1" aria-hidden="true" tabindex="-1">
+  <input type="radio" name="a" id="a-2" value="2" aria-hidden="true" tabindex="-1">
+  <div data-accordion-item id="item"><label for="a-1" data-ka="t" role="button" aria-expanded="false" aria-controls="p1" id="t1">One</label></div>
+  <div data-accordion-item><label for="a-2" data-ka="t" role="button" aria-expanded="false" aria-controls="p2" id="t2">Two</label></div>
+  <div id="p1" data-ka="p">1</div><div id="p2" data-ka="p">2</div>
+</div>`;
+
+describe.each([['whole', whole], ['only its part', cut('accordion')]])('accordion (%s)', (_, source) => {
+  it('opens with the keyboard, tells its state and moves between its triggers', () => {
+    document.body.innerHTML = accordion;
+    install(source);
+    $('t1').focus();
+    key($('t1'), 'Enter');
+    expect($('t1').getAttribute('aria-expanded')).toBe('true');
+    expect($('item').dataset.state).toBe('open');
+    expect($('p1').style.getPropertyValue('--krate-accordion-content-height')).toBe('0px');
+    key($('t1'), 'ArrowDown');
+    expect(document.activeElement).toBe($('t2'));
+    key($('t2'), 'Home');
+    expect(document.activeElement).toBe($('t1'));
+  });
+});
+
+// The router runs the script of each page it goes to.
+describe('the script of another page', () => {
+  const have = () => (window as any).__krateAria.f;
+
+  it('replaces one that lacks some of its features', () => {
+    document.body.innerHTML = accordion;
+    install(cut('accordion'));
+    document.body.innerHTML = tabs('');
+    install(cut('tabs'));
+    expect(have()).toBe('tabs');
+    $('tab-a').focus();
+    key($('tab-a'), 'ArrowRight');
+    // Once, not once for each script.
+    expect(document.activeElement).toBe($('tab-b'));
+  });
+
+  it('leaves one that has them', () => {
+    document.body.innerHTML = tabs('');
+    install(whole);
+    install(cut('tabs'));
+    expect(have()).toContain('modal');
+    $('tab-a').focus();
+    key($('tab-a'), 'ArrowRight');
+    expect(document.activeElement).toBe($('tab-b'));
+  });
+
+  it('gives the page back what a dialog took', () => {
+    document.body.innerHTML = dialog;
+    install(cut('modal'));
+    $('wrap').removeAttribute('hidden');
+    $('opener').click();
+    expect($('page').hasAttribute('inert')).toBe(true);
+    install(cut('menu', 'layer'));
+    expect($('page').hasAttribute('inert')).toBe(false);
+    expect(document.documentElement.style.overflow).toBe('');
   });
 });

@@ -62,6 +62,7 @@ mod runtime_compat;
 pub mod scene3d;
 mod scope_names;
 mod scope_parts;
+mod scope_script;
 pub mod server;
 mod server_icons;
 pub mod server_islands;
