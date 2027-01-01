@@ -44,6 +44,21 @@ code the build cannot read keeps the router in the runtime chunk. Because the
 router is a second file, a site downloads a little more in total (about 2 KB
 gzipped) in exchange for the shorter path.
 
+A production build also leaves out what it can show that the site does not need:
+
+- **Most of the runtime.** When all client code gets by with state, memos,
+  effects, events, form fields, refs, conditions and keyed lists, the site gets
+  a compact runtime of half the size or less. One page or package that uses
+  something else (context, `Suspense`, `lazy`, portals, class components, spread
+  props, custom elements, actions, islands or the router hooks) brings the whole
+  runtime for every page, since they share it.
+- **Markup that never changes.** The fixed elements, `<Link>`s and `<Head>`
+  content of a page or layout component stay in the HTML and are not repeated
+  in its script. Inside other components they are, because those can be shown
+  again without the server. A page keeps its markup when a layout passes its
+  `children` to another component or shows them conditionally.
+- **The router,** when the site has one page and no code uses the router's API.
+
 Only code and markup count as a reference: a call in client code, or a
 server action form in the HTML. A heading, a code sample or any other text
 that names an API (`requestFormReset`, `Children`, `"use server"`) does not, so

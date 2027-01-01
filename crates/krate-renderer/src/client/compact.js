@@ -671,7 +671,7 @@ export const krateHosted = (fn) => {
 // Elements: descriptions until they are placed at a cursor, which binds
 // them to the nodes that are there or makes new ones.
 
-const MARK = Symbol();
+const MARK = Symbol('marker');
 const SVG = 'http://www.w3.org/2000/svg';
 
 export const h = (tag, props, ...children) => ({
@@ -856,7 +856,7 @@ function edit(n) {
     const initial = options.findLastIndex((o) => o.defaultSelected);
     if (n.multiple
       ? options.some((o, i) => o.defaultSelected !== selected[i])
-      : n.selectedIndex !== (initial < 0 ? options.findIndex((o) => !o.disabled) : initial)) {
+      : n.selectedIndex !== (initial === -1 ? options.findIndex((o) => !o.disabled) : initial)) {
       return () => options.forEach((o, i) => { o.selected = selected[i]; });
     }
   } else if (n.type !== 'file') {
@@ -1072,8 +1072,8 @@ function update(old, items, end, key, build, mode) {
     });
   }
   const restore = focus(parent);
-  const rows = Array(items.length);
-  const from = Array(items.length).fill(-1);
+  const rows = new Array(items.length);
+  const from = new Array(items.length).fill(-1);
   const gone = [];
   old.forEach((r, was) => {
     const i = at.get(r.key);
@@ -1276,7 +1276,7 @@ export function plain(fn) {
 
 // The page.
 
-const LIVE = Symbol();
+const LIVE = Symbol('live');
 
 export function hydrateRoot(Component, props, id) {
   const n = document.getElementById(id);

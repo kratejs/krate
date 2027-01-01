@@ -9,6 +9,18 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
 ### Changed
 
+- **Pages ship far less JavaScript.** Three things are left out when the build can show that a site does not need them:
+  - *Most of the runtime.* Sites that use state, memos, effects, events, form fields, refs, conditions and keyed lists get
+    a compact runtime that is half the size of the whole one or less. Context, Suspense, portals, class components, spread
+    props, actions and router hooks still bring the whole one, for every page of the site.
+  - *Markup that never changes.* Headings, text, fixed links and `<Head>` content of pages and layouts were in the HTML and
+    again in the page's script. Now they are only in the HTML.
+  - *The client router*, when a site has one page and no code asks for it.
+
+  A page that filters a hundred products loads 18 KiB uncompressed in two requests, HTML included. With beta 1 it was 59 KiB
+  in four.
+- **Smaller form and event code.** Reading `event.currentTarget.value` in a handler no longer brings the code for
+  controlled fields, and a site without `onScroll`, `onLoad` or capture handlers leaves those parts out.
 - **Faster lists and interactions.** A keyed row that is one element, and a value that shows a text, have no comment nodes
   around them any more. Beta 1 made eight extra nodes for a table row with three values, and sorting, filtering or
   replacing rows was slower than in 0.6. A click that replaces a hundred rows now takes less time than in 0.6.

@@ -63,8 +63,8 @@ const TO_REACT: Record<string, string> = { dblclick: 'doubleclick', focusin: 'fo
 const REACT_TYPE: Record<string, string> = { focusin: 'focus', focusout: 'blur' };
 
 // A build turns these off when no element listens to such an event.
-const ELEMENT_EVENTS: boolean = true;
-const CAPTURE_EVENTS: boolean = true;
+const ELEMENT_EVENTS = true;
+const CAPTURE_EVENTS = true;
 
 // Events React attaches to the element instead of the root (they do not bubble,
 // or React emulates them per element).
