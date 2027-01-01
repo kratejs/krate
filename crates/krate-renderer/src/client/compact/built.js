@@ -10,7 +10,7 @@ const built = (props, tag, make, bind) => ({
   place(c) {
     skip(c);
     const n = c.next;
-    if (!n || n === c.end || n.localName !== tag) return place(make(), c);
+    if (c.again || !n || n === c.end || n.localName !== tag) return place(make(), c);
     c.next = n.nextSibling;
     if (!bound(props)) return;
     if (bind) return bind(n);
@@ -72,7 +72,7 @@ function iconOf(props, find) {
     place(c) {
       skip(c);
       const n = c.next;
-      const sent = n && n !== c.end && (n.localName === 'svg' || n.localName === 'span');
+      const sent = !c.again && n && n !== c.end && (n.localName === 'svg' || n.localName === 'span');
       if (sent && !bound(props)) {
         c.next = n.nextSibling;
         if (n.localName === 'svg' || !find(props.name)) return;

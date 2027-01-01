@@ -47,58 +47,78 @@ and passed its functional checks; the request-time one is unchanged.
 Remaining: one page that uses context, portals, spread props or an island
 puts the whole site on the whole runtime, because its pages share one.
 
-## Pages without a runtime, 1 January 2027
+## The runtime of each page, 1 January 2027
 
-`direct.rs` writes components as code that walks the server's nodes and binds
-what changes, with the helpers of `direct.js` that it calls. HTML is only in
-the code for what can be made later: branches and rows. Decided per component:
-one that cannot be written has the runtime in an otherwise direct page (a
-unit), in a chunk that is loaded once the page is live. A page gets the whole
-runtime when its document is not the build's alone, when a layout can hide it,
-or when only units do something in it. `KRATE_DIRECT=0` turns it off,
-`KRATE_DIRECT_REPORT=1` tells why something has the runtime.
+Each page has one of three, the first that does all of it. Nothing is mixed
+on a page, and pages of one site can differ. Preact and React only come with
+islands.
 
-- Written directly: text, attributes, events, refs, controlled fields,
-  conditions and lists of any markup, markup in variables, props and
-  functions, context, effects, stores, spread props, `<Link>`, `<Icon>`,
-  highlighted code, `Dialog.Title` parts and CSS signals, which give no code.
-- Units: class components and error boundaries, Suspense and resources,
-  portals, form status and action state, and what reads `window`, `Date` or the
-  like while it renders. A module whose state both sides use is the runtime's.
-- The browser differential runs 159 of its 215 fixtures this way, 19 with
-  units, and they match React but for three in the list of differences. One of
-  those is new: effects inside of a unit are set up after its siblings'.
-  `KRATE_RENDERER_SIDE=direct/` runs only these, `KRATE_RENDERER_JSON=1` prints
-  differences as the list has them.
-- Docs site, 157 pages: none of the docs pages loads a runtime, home and some demos do
-  for a part. The median page has 103 KB of script (154). Examples: the pages
-  that became direct have about 25 KB (118), 19 of 36 stay on the runtime.
+1. Direct code: `direct.rs` writes components as code that walks the server's
+   nodes and binds what changes, with the helpers of `direct.js` it calls.
+2. The compact runtime: `compact.js`, and the files in `client/compact/` that
+   the page's code uses (context, spread props, portals, icons, storage, CSS
+   signals, form actions, resources, code that looks into children).
+3. The whole runtime: class components and error boundaries, Suspense and
+   `lazy`, islands, error pages, custom elements, transitions.
 
-Medians of 9 loads with the processor slowed four times, the runtime first:
+`KRATE_DIRECT_REPORT=1` tells what each page has and why. `KRATE_DIRECT=0` and
+`KRATE_COMPACT=0` turn the first two off, for comparing them.
+
+- A module that uses the runtime is in the bundle once for each of the three
+  that has it (`krate:direct/<path>`, `krate:compact/<path>`). Modules of
+  @krate/runtime that only need signals are copied in the same way.
+- A visitor who goes from page to page keeps the state of modules. One that
+  only has signals and memos gets them from `state.js`, which holds the values
+  and uses the signals of the page that is shown. Pages that share other state
+  (effects, a `Map`) get the same runtime. See `share.rs`.
+- Packages are only seen in the bundle. A page whose package needs the whole
+  runtime gets that, and the bundle is made again.
+- On every page, an element that never changes is only described when the
+  document does not have it (`fixed`). It took 6 to 10 % off the script time of
+  pages with much of that, and nothing measurable off others.
+- The browser differential runs 144 fixtures as direct code and 163 on the
+  compact runtime. They match React but for two that are listed. It found that
+  an element rendered again with other `dangerouslySetInnerHTML` kept the old
+  HTML on the whole runtime (`review/same_shape`).
+
+Docs, 158 pages: 150 are direct, 8 compact, none has the whole runtime.
+Examples, 35 pages with a script: 15 direct, 15 compact, 5 whole. Script of the
+median page: docs 102 KB (151 with the whole runtime), examples 61 KB (120).
+
+Medians of 9 loads with the processor slowed four times, on a shared machine.
+Script time is the profiler's: `ScriptDuration` leaves out what runs in the
+callbacks of modules. The three numbers are for the whole runtime, compact for
+all pages, and what the page has now:
 
 | Page | Script, KB gzip | Script time, ms | Heap, MB |
 | --- | ---: | ---: | ---: |
-| Docs, installation | 62.1, 47.5 | 90, 87 | 2.76, 2.16 |
-| Docs, runtime API | 57.7, 43.2 | 66, 61 | 3.36, 2.70 |
-| Docs, home (a unit) | 70.9, 62.3 | 41, 50 | 2.02, 1.40 |
-| Example, keyed lists | 49.2, 19.7 | 39, 29 | 1.31, 1.00 |
-| Example, effects | 47.7, 18.1 | 35, 21 | 0.99, 0.80 |
-| Example, events (a unit) | 48.8, 60.0 | 35, 40 | 1.11, 1.09 |
+| Docs, installation (direct) | 48.8, 36.9, 33.6 | 584, 377, 359 | 3.84, 3.36, 2.74 |
+| Docs, runtime API (direct) | 49.5, 37.7, 34.4 | 612, 469, 384 | 4.07, 4.32, 3.74 |
+| Docs, home (direct) | 63.3, 51.5, 30.8 | 478, 338, 194 | 2.88, 2.52, 1.90 |
+| Docs, tasks demo (compact) | 57.5, 43.6, 43.8 | 280, 259, 207 | 2.40, 2.13, 2.14 |
+| Example, keyed lists (direct) | 42.6, 14.5, 10.2 | 199, 169, 121 | 1.93, 1.64, 1.48 |
+| Example, effects (direct) | 41.5, 13.4, 8.9 | 116, 78, 51 | 1.45, 1.28, 1.20 |
+| Example, events (compact) | 42.2, 14.1, 14.1 | 118, 103, 121 | 1.62, 1.45, 1.45 |
+| One counter | 11.0, 4.1, 1.0 | | |
 
-- Both sites were built with and without direct code and every button, field
-  and tab of their pages clicked in both: about 2,700 comparisons of the whole
-  document, equal but for clocks and random data.
-- A script can change the document before the page is live, as the docs' own
-  reader does. The root says how many elements it has; when that is not so,
-  `repair.js` is loaded, sets aside what is not from the server and puts it
-  back after. It costs the other pages about 0.3 KB.
-- Catalogue page: 1.9 KB of script, 1.0 compressed (14.8 on the compact
-  runtime).
+The two compact pages have the same scripts in both of the last columns, so
+their differences show how far the times can be trusted: about 20 %.
 
-Not done: markup with state in code that runs again (early returns around
-state, render props), units of an unknown number of elements between others,
-text in a `<textarea>`, pages rendered per request. A page with a unit has less
-script before it is live, and can have more in all than on the runtime alone.
+- Every button, field and tab of 91 pages was clicked on all three: about
+  2,700 comparisons of the whole document, equal but for clocks, random data,
+  generated ids and the address in error messages. One differs for the better:
+  after opening a controlled dialog a second time and closing it, the whole
+  runtime leaves the page inert, the others do not.
+- A script can change the document before the page is live. The root of a
+  direct page says how many elements it has; when that is not so, `repair.js`
+  is loaded, sets aside what is not from the server and puts it back after.
+  The docs' own reader did that on each page, for 80 ms, and now waits for the
+  page's module.
+
+Not done: as direct code, markup with state in code that runs again (early
+returns around state, render props), reads of `window` or `Date` while
+rendering, stored signals, text in a `<textarea>` and pages rendered per
+request. On the compact runtime, Suspense, `lazy` and class components.
 
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 

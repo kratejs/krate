@@ -261,6 +261,10 @@ pub(crate) fn is_compact(id: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The module of the runtime that has a name, and the ones that are in a copy
+/// for it.
+type Api = (String, BTreeSet<String>);
+
 /// The modules of the runtime.
 struct Dist<'d>(&'d Path);
 
@@ -720,8 +724,7 @@ pub(crate) fn compact_pages(
         && !std::env::var("KRATE_COMPACT").is_ok_and(|v| v == "0");
     let dist = Dist(&cfg.runtime_dist);
     // The names that the runtime's own modules have, with those.
-    let apis: std::cell::RefCell<BTreeMap<String, Option<(String, BTreeSet<String>)>>> =
-        std::cell::RefCell::default();
+    let apis: std::cell::RefCell<BTreeMap<String, Option<Api>>> = std::cell::RefCell::default();
     let api = |name: &str| {
         apis.borrow_mut()
             .entry(name.to_owned())
@@ -791,10 +794,10 @@ pub(crate) fn compact_pages(
     }
     let mut out = CompactPages::default();
     // The state that pages with the whole runtime have too.
-    while moves {
+    loop {
         let mut gone: Option<(&str, String)> = None;
         out.neutral.clear();
-        'pages: for (slug, all) in &pages {
+        'pages: for (slug, all) in pages.iter().filter(|_| moves) {
             for path in all.iter().filter(|p| rest.contains(*p)) {
                 match shares.get(path).filter(|s| s.runtime && s.state) {
                     Some(s) if s.neutral => out.neutral.extend(share::neutral(path, shares)),

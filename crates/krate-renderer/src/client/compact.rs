@@ -270,7 +270,6 @@ const INTERNAL: &[&str] = &[
     "place",
     "region",
     "removeRest",
-    "scope",
     "setAttr",
     "setLink",
     "skip",
@@ -1221,24 +1220,69 @@ mod tests {
             export default function A() { const [q, set] = useState(''); return <p class={q ? 'a' : 'b'}><input value={q} onChange={(e) => set(e.target.value)} />{q && <b>{q}</b>}</p>; }",
             "import { useState, useEffect } from 'react';
             export default function A() { const [q, set] = useState(''); useEffect(() => set('a')); return <p>{q}</p>; }",
+            "import { createSignal } from '@krate/runtime';
+            export default function A() { const [q, set] = createSignal('', { persist: 'q' }); return <p onClick={() => set('a')}>{q()}</p>; }",
+            "export default function A(p: any) { return <p {...p} onClick={p.go} />; }",
         ] {
             let m = compiled(src);
             assert!(fits(&m), "{:?} {:?}\n{}", m.runtime, m.client, m.code);
         }
         for src in [
-            // No persistence, context, spread, custom element or link.
+            // No other options, unknown signals, class components or custom
+            // elements.
             "import { createSignal } from '@krate/runtime';
-            export default function A() { const [q, set] = createSignal('', { persist: 'q' }); return <p onClick={() => set('a')}>{q()}</p>; }",
+            export default function A() { const [q, set] = createSignal('', { equals: false }); return <p onClick={() => set('a')}>{q()}</p>; }",
+            "import { Component } from 'react';
+            export default class A extends Component { render() { return <p>a</p>; } }",
             "import { createSignal } from '@krate/runtime';
             const make = createSignal; export default function A() { const [q, set] = make('', { persist: 'q' }); return <p onClick={() => set('a')}>{q()}</p>; }",
 
-            "export default function A(p: any) { return <p {...p} onClick={p.go} />; }",
             "import { useState } from 'react';
             export default function A() { const [q, set] = useState(''); return <x-a title={q} onClick={() => set('a')} />; }",
         ] {
             let m = compiled(src);
             assert!(!fits(&m), "{}", m.code);
         }
+    }
+
+    #[test]
+    fn a_page_loads_the_parts_it_uses() {
+        let m = compiled(
+            "import { createSignal } from '@krate/runtime';
+            import { createContext, useContext, useState } from 'react';
+            const C = createContext(1);
+            export default function A() { const [q] = createSignal('', { persist: 'q' }); const [n, set] = useState(0); return <p onClick={() => set(n + 1)}>{q()}{useContext(C)}{n}</p>; }",
+        );
+        let code = with_compact(&m.code, &|_| None);
+        for part in ["-context", "-persist", ""] {
+            assert!(
+                code.contains(&format!("from \"krate:compact{part}\"")),
+                "{code}"
+            );
+        }
+        for part in ["-spread", "-actions", "-portal"] {
+            assert!(!code.contains(part), "{code}");
+        }
+        for (name, module) in compact_modules("/dist", &|f| format!("copy/{f}")) {
+            assert!(!module.contains("krate:dist"), "{name}");
+        }
+        // The switches a build turns off are there.
+        for part in ["STYLES", "EFFECTS", "FIELDS", "REFS", "URLS", "LINKS"] {
+            assert!(!without(COMPACT, part).contains(part), "{part}");
+            assert!(COMPACT.contains(&format!("const {part} = true;")), "{part}");
+        }
+    }
+
+    #[test]
+    fn an_element_that_never_changes_is_made_when_it_is_not_there() {
+        let m = compiled(
+            "import { useState } from 'react';
+            export default function A() { const [n, set] = useState(0); return <p onClick={() => set(n + 1)}><b><i>a</i><u>b</u></b><em>c</em>{n}</p>; }",
+        );
+        let code = with_fixed(&m.code).expect("one");
+        assert_eq!(code.matches("$$fixed(\"b\", 2, () =>").count(), 1, "{code}");
+        assert_eq!(code.matches("$$fixed(").count(), 1, "{code}");
+        assert!(with_fixed(&code).is_none());
     }
 
     #[test]

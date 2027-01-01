@@ -229,6 +229,10 @@ function mountFields(s, e) {
 
 // Regions.
 
+// Above 0 while a region renders over what it showed before: what is there is
+// not the server's.
+let reused = 0;
+
 /**
  * A region: `read` runs tracked, `build(value)` untracked; the result is
  * bound to the region's nodes, keeping nodes of the same type. Most regions
@@ -293,7 +297,12 @@ function region(read, build, at = krateGetOwner()) {
             if (!e) place();
             if (first && cursor) adoptValue(tree, cursor);
             else {
-              adoptRange(tree, s, e);
+              reused++;
+              try {
+                adoptRange(tree, s, e);
+              } finally {
+                reused--;
+              }
               mountFields(s, e);
             }
           });
@@ -447,7 +456,7 @@ export function fixed(tag, count, make) {
     mount: () => withDOM(make),
     adopt(c) {
       const n = nextElement(c);
-      if (n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
+      if (!reused && n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
       else adoptValue(withVNodes(make), c);
     },
   };

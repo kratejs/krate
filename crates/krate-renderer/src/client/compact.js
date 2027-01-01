@@ -28,7 +28,7 @@ const LINKS = true;
 
 // Scopes.
 
-export let scope = null;
+let scope = null;
 
 export const own = (fn) => {
   if (scope) {
@@ -746,6 +746,9 @@ export function el(type, props) {
 
 const isText = (v) => /^(str|num|big)/.test(typeof v);
 
+// A cursor is a parent, the next node, and the end, if that is not the last
+// one. `again`: the nodes are not the server's, but what was there before.
+
 // Comments are not part of what was rendered, except the ones around the
 // markup of a build plugin, which stays.
 export function skip(c) {
@@ -818,9 +821,9 @@ export function element({ tag, props, children, then }, c) {
   const html = props && props.dangerouslySetInnerHTML;
   const late = props && apply(n, props);
   if (html) {
-    if (!found && html.__html != null) n.innerHTML = html.__html;
+    if ((!found || c.again) && html.__html != null && n.innerHTML !== html.__html) n.innerHTML = html.__html;
   } else if (tag !== 'noscript' && (tag !== 'textarea' || children.length)) {
-    const inner = { parent: n, next: n.firstChild };
+    const inner = { parent: n, next: n.firstChild, again: c.again };
     place(children, inner);
     removeRest(inner, null);
   }
@@ -986,7 +989,7 @@ export const region = (read, build) => ({
           }
           if (first) place(tree, at);
           else {
-            const now = { parent: e.parentNode, next: s.nextSibling, end: e };
+            const now = { parent: e.parentNode, next: s.nextSibling, end: e, again: true };
             place(tree, now);
             removeRest(now, e);
             mountFields(s, e);
@@ -1055,7 +1058,7 @@ export const fixed = (tag, count, make) => ({
   place(c) {
     skip(c);
     const n = c.next;
-    if (n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
+    if (!c.again && n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
     else place(make(), c);
   },
 });

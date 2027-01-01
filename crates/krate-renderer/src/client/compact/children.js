@@ -38,7 +38,7 @@ export function Slot(props) {
     else if (Array.isArray(child)) {
       const nodes = shown(child);
       const at = nodes.findIndex((c) => c.type?.__krateSlottable);
-      if (at < 0) child = nodes.find((c) => isValidElement(c) || c.read);
+      if (at === -1) child = nodes.find((c) => isValidElement(c) || c.read);
       else {
         all = nodes;
         index = at;

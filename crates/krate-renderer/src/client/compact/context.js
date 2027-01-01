@@ -1,4 +1,4 @@
-import { bag, dyn, el, end, own, place, scope, within } from 'krate:compact';
+import { bag, dyn, el, end, own, krateGetOwner, place, within } from 'krate:compact';
 
 // Context. What is around a place is a list, innermost first.
 
@@ -22,7 +22,7 @@ export const provide = (ctx, get, build) => ({
 });
 
 export function useContext(ctx) {
-  let at = scope && scope.given;
+  let at = krateGetOwner()?.given;
   while (at && at.ctx !== ctx) at = at.up;
   return at ? at.get : () => ctx && ctx.value;
 }
