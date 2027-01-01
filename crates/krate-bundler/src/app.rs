@@ -75,6 +75,8 @@ pub struct AppConfig {
     pub static_host: bool,
     /// The site is the UI of a desktop app.
     pub native: bool,
+    /// Pages that can do without a runtime do (see compact.rs).
+    pub direct: bool,
     /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
@@ -201,6 +203,7 @@ impl AppConfig {
             server_bundles: true,
             static_host: false,
             native: false,
+            direct: true,
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
@@ -1438,6 +1441,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             } else {
                 crate::compact::settled(&compiled, &compiled_modules, &tiers)
             });
+            let direct =
+                crate::compact::direct_pages(cfg, &compiled, &compiled_modules, &settled, &tiers);
             let inner_transform = KrateTransform {
                 compiler: compiler.clone(),
                 names: names.clone(),
@@ -1489,6 +1494,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             for (id, code) in dedup.shared_modules {
                 req.virtual_modules.insert(id, code);
             }
+            req.virtual_modules.extend(
+                direct.virtual_modules(|code| icons.apply(&names.apply(code)).into_owned()),
+            );
             for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
                 if !dedup.used_lazy_html.contains(id) {
                     continue;
@@ -1560,7 +1568,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 let source = if c.server_only {
                     crate::server_islands::client_entry(c, &island_entries, spa)
                 } else {
-                    hydration_entry(c, &island_entries, spa, &cfg.base_path)
+                    let source = hydration_entry(c, &island_entries, spa, &cfg.base_path);
+                    if direct.has(c) {
+                        direct.entry(c, &source)
+                    } else {
+                        source
+                    }
                 };
                 if let Some(name) = by_source.get(&source) {
                     entry_of.insert(c.page.slug.clone(), name.clone());
@@ -1603,6 +1616,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     &compiled_modules,
                     &settled,
                     &tiers,
+                    &direct,
                     req.virtual_modules
                         .iter()
                         .filter(|(id, _)| id.starts_with("krate:entry/"))
@@ -1618,6 +1632,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         &compiled_modules,
                         &settled,
                         &tiers,
+                        &direct,
                     )
                 })
                 .and_then(|r| bundle_lean(cfg, &r, bundler, &compiler, &facade_usage).ok())

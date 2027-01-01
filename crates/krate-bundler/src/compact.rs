@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use krate_renderer::client::{self, compact};
+use krate_renderer::client::{self, compact, direct};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 
 use crate::app::{AppConfig, CompiledPage, ships_entry};
@@ -134,15 +134,220 @@ pub(crate) fn navigates(
         || usage.names.iter().any(asks)
 }
 
-/// The modules of the project that the entries reach.
+/// The pages whose scripts work on the document without the runtime, and the
+/// modules written for them.
+#[derive(Default)]
+pub(crate) struct DirectPages {
+    /// By slug.
+    pages: BTreeSet<String>,
+    modules: BTreeMap<String, String>,
+}
+
+/// The id of a module written for the pages without the runtime: the others
+/// get it as it was compiled.
+fn direct_id(path: &str) -> String {
+    format!("{}/{path}.js", direct::DIRECT_SPECIFIER)
+}
+
+struct DirectSources<'s> {
+    modules: &'s Modules,
+    settled: &'s BTreeMap<String, String>,
+    tiers: &'s TierAnalyzer,
+}
+
+impl direct::Sources for DirectSources<'_> {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let path = self.tiers.resolve(importer, specifier)?;
+        if self.modules.contains_key(&path) {
+            return Some(path);
+        }
+        // A package of the workspace is compiled under its own path.
+        let real = krate_diag::paths::canonicalize(Path::new(&path)).ok()?;
+        let real = krate_diag::paths::native(real)
+            .to_string_lossy()
+            .into_owned();
+        Some(if self.modules.contains_key(&real) {
+            real
+        } else {
+            path
+        })
+    }
+
+    fn code(&self, path: &str) -> Result<Option<&str>, String> {
+        if let Some(m) = self.modules.get(path) {
+            if !m.client.globals.is_empty() {
+                return Err(format!("{path} reads the runtime from the page"));
+            }
+            return Ok(Some(self.settled.get(path).unwrap_or(&m.client.code)));
+        }
+        let file = krate_frontend::resolve::file_of_module(path);
+        if [".css", ".json"].iter().any(|x| file.ends_with(x)) {
+            return Ok(None);
+        }
+        // A package: one that stands alone.
+        match std::fs::read_to_string(file) {
+            Ok(text)
+                if ["krate", "react", "createSignal", "addEventListener"]
+                    .iter()
+                    .all(|w| !text.contains(w)) =>
+            {
+                Ok(None)
+            }
+            _ => Err(format!("{path} is not compiled here")),
+        }
+    }
+
+    fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
+        if direct {
+            direct_id(path)
+        } else {
+            path.to_owned()
+        }
+    }
+}
+
+/// Finds the pages that get by without a runtime (see
+/// [`krate_renderer::client::direct`]).
+pub(crate) fn direct_pages(
+    cfg: &AppConfig,
+    compiled: &[CompiledPage],
+    modules: &Modules,
+    settled: &BTreeMap<String, String>,
+    tiers: &TierAnalyzer,
+) -> DirectPages {
+    // `KRATE_DIRECT=0` is for comparing the two.
+    if !cfg.direct
+        || cfg.native
+        || cfg.runtime_url.is_some()
+        || std::env::var("KRATE_DIRECT").is_ok_and(|v| v == "0")
+    {
+        return DirectPages::default();
+    }
+    let sources = DirectSources {
+        modules,
+        settled,
+        tiers,
+    };
+    let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
+    let mut found: BTreeMap<&str, BTreeMap<String, direct::DirectModule>> = BTreeMap::new();
+    for c in compiled.iter().filter(|c| ships_entry(c)) {
+        let roots: Vec<String> = c
+            .page
+            .layouts
+            .iter()
+            .chain([&c.page.source])
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let written = if !hydrates_build(c)
+            || c.ids.as_ref().is_some_and(|i| !i.is_empty())
+            || c.body.contains("krate:plugin")
+        {
+            Err("its document has more than its own markup".to_owned())
+        } else if let Some(layout) = roots[..roots.len() - 1].iter().find(|l| {
+            let code = settled
+                .get(*l)
+                .or_else(|| modules.get(*l).map(|m| &m.client.code));
+            !code.is_some_and(|code| compact::shows_children(code))
+        }) {
+            // The entry has no HTML for a page that comes back.
+            Err(format!("{layout} can hide the page"))
+        } else {
+            direct::modules(roots.iter().map(String::as_str), &sources)
+        };
+        match written {
+            Ok(m) => {
+                found.insert(&c.page.slug, m);
+            }
+            Err(why) if report => eprintln!("{} has the runtime: {why}", c.page.route),
+            Err(_) => {}
+        }
+    }
+    // State that a module holds is one for the site: a page that shares it
+    // with one on the runtime is on the runtime too.
+    loop {
+        let rest: BTreeSet<&String> = reached(compiled, modules, tiers, &|c| {
+            !found.contains_key(c.page.slug.as_str())
+        })
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+        let before = found.len();
+        found.retain(|slug, m| {
+            let shared = m.iter().find(|(path, m)| m.stateful && rest.contains(path));
+            if let Some((path, _)) = shared
+                && report
+            {
+                eprintln!("{slug} has the runtime: it shares the state of {path}");
+            }
+            shared.is_none()
+        });
+        if found.len() == before {
+            break;
+        }
+    }
+    DirectPages {
+        pages: found.keys().map(|s| (*s).to_owned()).collect(),
+        modules: found
+            .into_values()
+            .flatten()
+            .map(|(path, m)| (path, m.code))
+            .collect(),
+    }
+}
+
+impl DirectPages {
+    pub(crate) fn has(&self, c: &CompiledPage) -> bool {
+        self.pages.contains(&c.page.slug)
+    }
+
+    /// The modules the bundle needs for these pages, by id; `finish` is what
+    /// the bundler's transform does to compiled code.
+    pub(crate) fn virtual_modules(
+        &self,
+        finish: impl Fn(&str) -> String,
+    ) -> impl Iterator<Item = (String, String)> {
+        let helpers = (!self.pages.is_empty()).then(|| {
+            let used = self.modules.values().any(|m| m.contains("effects as k$"));
+            let code = if used {
+                direct::DIRECT.to_owned()
+            } else {
+                compact::without(direct::DIRECT, "EFFECTS")
+            };
+            (direct::DIRECT_SPECIFIER.to_owned(), code)
+        });
+        self.modules
+            .iter()
+            .map(move |(path, code)| (direct_id(path), finish(code)))
+            .chain(helpers)
+    }
+
+    /// The entry of one of these pages, from the one that hydrates with the
+    /// runtime.
+    pub(crate) fn entry(&self, c: &CompiledPage, source: &str) -> String {
+        let mut out = direct::entry(source);
+        for p in c.page.layouts.iter().chain([&c.page.source]) {
+            let path = p.to_string_lossy();
+            if self.modules.contains_key(path.as_ref()) {
+                out = out.replace(
+                    &format!("from {path:?};"),
+                    &format!("from {:?};", direct_id(&path)),
+                );
+            }
+        }
+        out
+    }
+}
+
+/// The modules of the project that the entries of some pages reach.
 fn reached<'m>(
     compiled: &[CompiledPage],
     modules: &'m Modules,
     tiers: &TierAnalyzer,
+    of: &dyn Fn(&CompiledPage) -> bool,
 ) -> Vec<(&'m String, &'m CompiledModule)> {
     let mut queue: Vec<String> = compiled
         .iter()
-        .filter(|c| ships_entry(c))
+        .filter(|c| ships_entry(c) && of(c))
         .flat_map(|c| c.page.layouts.iter().chain([&c.page.source]))
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
@@ -165,6 +370,7 @@ pub(crate) fn fits<'e>(
     modules: &Modules,
     settled: &BTreeMap<String, String>,
     tiers: &TierAnalyzer,
+    direct: &DirectPages,
     entries: impl IntoIterator<Item = &'e String>,
 ) -> bool {
     !cfg.native
@@ -172,7 +378,7 @@ pub(crate) fn fits<'e>(
         && compact::COMPACT_MODULES
             .iter()
             .all(|f| cfg.runtime_dist.join(f).is_file())
-        && reached(compiled, modules, tiers)
+        && reached(compiled, modules, tiers, &|c| !direct.has(c))
             .into_iter()
             .all(|(path, m)| match settled.get(path) {
                 Some(code) => compact::fits_code(code) && m.client.globals.is_empty(),
@@ -199,8 +405,9 @@ pub(crate) fn request(
     modules: &Modules,
     settled: &BTreeMap<String, String>,
     tiers: &TierAnalyzer,
+    direct: &DirectPages,
 ) -> BundleRequest {
-    let reached = reached(compiled, modules, tiers);
+    let reached = reached(compiled, modules, tiers, &|c| !direct.has(c));
     let codes: Vec<&String> = reached
         .iter()
         .map(|(path, m)| settled.get(*path).unwrap_or(&m.client.code))

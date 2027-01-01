@@ -83,7 +83,8 @@ fn a_page_gets_only_what_it_uses() {
     let root = project("compact-page");
     write(&root, "src/search.tsx", SEARCH);
     write(&root, "src/pages/index.tsx", &page("<Search />"));
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    cfg.direct = false;
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let html = read(&cfg.out_dir, "index.html");
     assert!(!html.contains("data-krate-page"), "{html}");
@@ -132,7 +133,8 @@ export default function Layout({ children }: any) { const [n, set] = useState(0)
         "import { Search } from '../search';
 export default function More() { return <main><h1>More</h1><Search start=\"an\" /></main>; }",
     );
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    cfg.direct = false;
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let html = read(&cfg.out_dir, "index.html");
     assert!(html.contains("data-krate-page"), "{html}");
@@ -187,7 +189,8 @@ fn a_page_its_layout_can_hide_comes_back_whole() {
 export default function Layout({ children }: any) { const [on, set] = useState(true); return <div><header>Always here</header><button id=\"toggle\" onClick={() => set(!on)}>toggle</button>{on && children}</div>; }",
     );
     write(&root, "src/pages/index.tsx", &page("<Search />"));
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    cfg.direct = false;
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let all: String = scripts(&cfg.out_dir).into_iter().map(|s| s.1).collect();
     assert!(all.contains("Never sent twice") && !all.contains("Always here"));
@@ -236,7 +239,8 @@ export function Themed() { const [t, set] = useState('dark'); return <Theme.Prov
             1,
         ),
     );
-    let cfg = config(&root);
+    let mut cfg = config(&root);
+    cfg.direct = false;
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     for (name, code) in scripts(&cfg.out_dir) {
         assert!(!code.contains("Never sent"), "{name}");

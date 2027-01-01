@@ -151,17 +151,28 @@ export default function Page() {
 
 #[test]
 fn client_adopts_the_server_html_as_it_is() {
+    adopts("hydration-drift", false);
+}
+
+/// The same for the pages that do without a runtime.
+#[test]
+fn direct_code_adopts_the_server_html_as_it_is() {
+    adopts("hydration-drift-direct", true);
+}
+
+fn adopts(name: &str, direct: bool) {
     if !runtime_built() {
         eprintln!("skipped: packages/runtime is not built");
         return;
     }
-    let root = project("hydration-drift");
+    let root = project(name);
     for (path, src) in PAGES {
         write(&root, path, src);
     }
     link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
     let mut cfg = config(&root);
     cfg.minify = false;
+    cfg.direct = direct;
     let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let errors: Vec<String> = out
         .diagnostics
@@ -260,7 +271,12 @@ fn client_adopts_the_server_html_as_it_is() {
             "showfor/index.html",
             0,
             "open q r go",
-            &["closed", "p", "q"],
+            // Direct code does not make one element of a <Show> into the other.
+            if direct {
+                &["p", "q"]
+            } else {
+                &["closed", "p", "q"]
+            },
         ),
         expect(
             "components/index.html",

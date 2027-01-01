@@ -10,6 +10,7 @@ mod benchmark;
 mod common;
 mod components_browser;
 mod compact_browser;
+mod direct_browser;
 mod dropped_rows_browser;
 mod hook_imports_browser;
 mod hook_values_browser;

@@ -47,6 +47,33 @@ and passed its functional checks; the request-time one is unchanged.
 Remaining: one page that uses context, portals, spread props or an island
 puts the whole site on the whole runtime, because its pages share one.
 
+## Prototype: pages without a runtime, 1 January 2027
+
+`direct.rs` writes a page's components as code that walks the server's nodes
+and binds what changes, with the helpers of `direct.js` that it calls. HTML is
+only in the code for what can be made later: branches and rows. It gives up
+on anything it does not know, and then the page has the runtime. This is
+decided for each page, so one page with context or a portal no longer puts
+the others on the whole runtime. `KRATE_DIRECT=0` turns it off and
+`KRATE_DIRECT_REPORT=1` tells why a page has the runtime.
+
+- The browser differential runs 80 of its 211 fixtures this way too, effects
+  included, and all match React. `KRATE_RENDERER_SIDE=direct/` runs only those.
+- Catalogue page: 4.5 KB of script (14.8 before), 8.2 KiB in all (18.2). A
+  filter step takes 0.21 ms (0.80) and the page's scripts 3.5 ms (9.9).
+  Medians of 15 alternating visits on a shared machine.
+- The five static pilot apps: 9.6 to 10.5 KB of script (22.1 to 23.0), with
+  the same document after each of their actions, going back and reloading.
+- The docs site gets nothing: all its pages share parts that are not
+  supported (`<Link>` with computed props, `<Code>`, a theme button that
+  reads the document while it renders).
+
+Not done: context, selects, text areas, radios, callback refs, markup as a
+prop, spread props, `<Link>`; a page its layout can hide. A page is direct as
+a whole or not at all. A document that differs from what the page renders
+first is not repaired: what reads `window`, `Date` or the like in a render is
+left to the runtime, but not what a package does.
+
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 
 The six small apps of `kratejs/index-benchmarks` (`a7f043a`), built with

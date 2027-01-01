@@ -954,7 +954,8 @@ export default function P() {
     let shipped = |name: &str, page: &str| {
         let root = project(name);
         write(&root, "src/pages/index.tsx", page);
-        let cfg = config(&root);
+        let mut cfg = config(&root);
+        cfg.direct = false;
         build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
         let js = all_js(&cfg.out_dir);
         assert!(js.contains("function krateOn("), "the event system stays");

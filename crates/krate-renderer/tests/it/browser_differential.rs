@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
-use krate_renderer::client::compact;
 use krate_renderer::client::{self, ClientModule};
+use krate_renderer::client::{compact, direct};
 use krate_renderer::html::{Hooks, HtmlOptions, render_document};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 use oxc_allocator::Allocator;
@@ -145,6 +145,34 @@ fn load_divergences() -> BTreeMap<String, Listed> {
 
 /// The names of the fixtures on the compact runtime start with it.
 const COMPACT: &str = "compact/";
+/// The same for those compiled to code that works on the document.
+const DIRECT: &str = "direct/";
+
+/// The fixture tree for direct code.
+struct Tree<'m>(&'m BTreeMap<PathBuf, (PathBuf, ClientModule)>);
+
+impl direct::Sources for Tree<'_> {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let path = Path::new(importer).parent()?.join(specifier);
+        ["tsx", "ts"].iter().find_map(|x| {
+            let file = krate_diag::paths::canonicalize(path.with_extension(x)).ok()?;
+            let file = krate_diag::paths::native(file);
+            self.0
+                .contains_key(&file)
+                .then(|| file.to_string_lossy().into_owned())
+        })
+    }
+    fn code(&self, path: &str) -> Result<Option<&str>, String> {
+        Ok(self.0.get(Path::new(path)).map(|(_, m)| m.code.as_str()))
+    }
+    // The event log: `log()` in a render shows nothing.
+    fn stable(&self, path: &str) -> bool {
+        Path::new(path).ends_with("lib/log.ts")
+    }
+    fn specifier(&self, written: &str, _: &str, _: bool) -> String {
+        written.to_owned()
+    }
+}
 
 /// A fixture's module and the ones of the fixture tree it imports.
 fn reached<'m>(
@@ -437,6 +465,9 @@ fn react_browser_differential() {
     let modules = compile_modules(&work.join("gen"));
     let compact_js = compact::compact_module(&dist);
     let mut compacted = 0;
+    let direct_js = work.join("direct.js");
+    std::fs::write(&direct_js, direct::DIRECT).expect("direct");
+    let mut directed = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -588,9 +619,56 @@ fn react_browser_differential() {
                 );
             }
         }
+        // And as direct code.
+        match direct::modules([fx.path.to_string_lossy().as_ref()], &Tree(&modules)) {
+            Ok(written) if !written.is_empty() && ids.is_none() => {
+                let ddir = www.join("d").join(&fx.name);
+                std::fs::create_dir_all(&ddir).expect("mkdir");
+                std::fs::copy(kdir.join("index.html"), ddir.join("index.html")).expect("copy");
+                let mut map = map.clone();
+                for (i, (path, m)) in written.iter().enumerate() {
+                    let file = build.join(format!("direct-{i}.js"));
+                    std::fs::write(&file, &m.code).expect("write");
+                    map.insert(path.clone(), file.to_string_lossy().into_owned());
+                }
+                let file = build.join("direct-entry.js");
+                std::fs::write(&file, direct::entry(&entry.code)).expect("write");
+                krate_jobs.push(json!({
+                    "name": format!("{DIRECT}{}", fx.name),
+                    "entry": file,
+                    "direct": direct_js,
+                    "modules": map,
+                    "out": ddir,
+                }));
+                let mut df = pf.clone();
+                df["name"] = json!(format!("{DIRECT}{}", fx.name));
+                df["krate"] = json!(format!("/d/{}/", fx.name));
+                plan.push(df);
+                directed += 1;
+            }
+            Ok(_) => {}
+            Err(why) => {
+                if std::env::var("KRATE_DIRECT_REPORT").is_ok() {
+                    eprintln!("not direct: {}: {why}", fx.name);
+                }
+            }
+        }
         plan.push(pf);
     }
-    eprintln!("compact runtime: {compacted} fixtures");
+    // `KRATE_RENDERER_SIDE=direct/` runs only those.
+    let side = std::env::var("KRATE_RENDERER_SIDE").unwrap_or_default();
+    if !side.is_empty() {
+        let of = |p: &Value| p["name"].as_str().is_some_and(|n| n.starts_with(&side));
+        plan.retain(of);
+        krate_jobs.retain(of);
+        react_jobs.retain(|r| {
+            plan.iter().any(|p| {
+                let name = p["name"].as_str().unwrap_or_default();
+                name.strip_prefix(&side) == r["name"].as_str()
+            })
+        });
+    }
+    eprintln!("compact runtime: {compacted} fixtures, direct code: {directed}");
     assert!(!filter.is_empty() || compacted > 0);
 
     // Bundle both sides.
@@ -714,7 +792,10 @@ fn react_browser_differential() {
     let mut listed_p2 = 0;
     for p in &plan {
         let name = p["name"].as_str().expect("name");
-        let Some(of) = name.strip_prefix(COMPACT) else {
+        let Some(of) = name
+            .strip_prefix(COMPACT)
+            .or_else(|| name.strip_prefix(DIRECT))
+        else {
             continue;
         };
         if let Some(d) = diverged.get(name)
@@ -728,7 +809,7 @@ fn react_browser_differential() {
             failures.push(format!("{name} diverges from React:\n{d}"));
         }
     }
-    for fx in &fixtures {
+    for fx in fixtures.iter().filter(|_| side.is_empty()) {
         let bad = diverged.get(&fx.name);
         let entry = listed.get(&fx.name);
         if skipped.contains(&fx.name.as_str()) {

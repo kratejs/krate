@@ -143,7 +143,7 @@ pub fn fits_code(code: &str) -> bool {
 }
 
 /// What a module imports from the runtime and the helpers, by local name.
-fn runtime_names(program: &Program<'_>) -> FxHashMap<String, String> {
+pub(super) fn runtime_names(program: &Program<'_>) -> FxHashMap<String, String> {
     let mut out = FxHashMap::default();
     for s in &program.body {
         let Statement::ImportDeclaration(d) = s else {
@@ -654,7 +654,7 @@ impl<'a> Visit<'a> for Uses<'_> {
 }
 
 /// What a function returns, when that is its only `return`.
-fn returned<'p, 'a>(body: &'p FunctionBody<'a>) -> Option<&'p Expression<'a>> {
+pub(super) fn returned<'p, 'a>(body: &'p FunctionBody<'a>) -> Option<&'p Expression<'a>> {
     struct Returns(u32);
     impl<'a> Visit<'a> for Returns {
         fn visit_return_statement(&mut self, _: &ReturnStatement<'a>) {
@@ -673,7 +673,9 @@ fn returned<'p, 'a>(body: &'p FunctionBody<'a>) -> Option<&'p Expression<'a>> {
         .flatten()
 }
 
-fn arrow_result<'p, 'a>(f: &'p ArrowFunctionExpression<'a>) -> Option<&'p Expression<'a>> {
+pub(super) fn arrow_result<'p, 'a>(
+    f: &'p ArrowFunctionExpression<'a>,
+) -> Option<&'p Expression<'a>> {
     match &f.body {
         ArrowFunctionBody::FunctionBody(b) => returned(b),
         b => b.as_expression().map(Expression::without_parentheses),
