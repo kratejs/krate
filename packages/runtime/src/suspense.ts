@@ -326,11 +326,11 @@ export function runAsyncTransition(fn: () => unknown, options?: { report?: boole
       },
     );
   }
-  // Effects scheduled by the synchronous part run in a microtask queued
-  // before this one; keep the transition lane open until they ran so a
+  // Effects scheduled by the synchronous part run in a microtask, or in a task
+  // outside of a click; keep the transition lane open until they ran so a
   // suspension they cause is attributed to this transition.
   laneTransition = tr;
-  queueMicrotask(() => {
+  setTimeout(() => {
     if (laneTransition === tr) laneTransition = null;
     tr.release();
   });

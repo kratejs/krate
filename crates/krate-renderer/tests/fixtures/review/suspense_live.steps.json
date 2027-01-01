@@ -1,0 +1,14 @@
+{
+  "captureHead": true,
+  "steps": [
+    { "op": "click", "sel": "#inside", "settleMs": 450 },
+    { "op": "click", "sel": "#next", "settleMs": 450 },
+    { "op": "click", "sel": "#inside", "settleMs": 450 },
+    { "op": "click", "sel": "#next", "settleMs": 450 },
+    { "op": "click", "sel": "#next", "settleMs": 450 },
+    { "op": "click", "sel": "#open", "then": "#late", "settleMs": 450 },
+    { "op": "click", "sel": "#inside", "settleMs": 450 },
+    { "op": "click", "sel": "#next", "settleMs": 450 },
+    { "op": "click", "sel": "#move", "settleMs": 450 }
+  ]
+}

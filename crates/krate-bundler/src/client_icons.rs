@@ -10,12 +10,15 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::{CompiledPage, PageHooks, ships_entry};
 use crate::client::{ClientCompiler, CompiledModule};
 use crate::tiers::TierAnalyzer;
 
+/// What the ids of the modules with a page's pictures have.
+const ICONS: &str = "-icons/";
 /// The helper of a tag whose name is computed.
 const NAMED: &str = "iconNamed";
 
@@ -25,6 +28,8 @@ pub(crate) struct ClientIcons {
     written: BTreeMap<String, String>,
     /// The pictures of computed names, as a JavaScript object.
     pub table: Option<String>,
+    /// The same for each page, by slug, in parts that pages share.
+    pages: BTreeMap<String, Vec<Arc<str>>>,
 }
 
 impl ClientIcons {
@@ -45,36 +50,98 @@ impl ClientIcons {
             .collect();
         let named = |m: &CompiledModule| m.client.client.contains(NAMED);
         let mut table = None;
+        let mut pages = BTreeMap::new();
         if modules.values().any(|m| named(m)) {
-            let reached = reached(compiled, tiers, compiler);
-            if reached
-                .iter()
-                .any(|p| modules.get(p).is_some_and(|m| named(m)))
-            {
+            let all: Vec<&CompiledPage> = compiled.iter().collect();
+            let reached = reached(&all, tiers, compiler);
+            // A package of the workspace is compiled under its own path.
+            let real = |p: &str| -> String {
+                krate_diag::paths::canonicalize(std::path::Path::new(p)).map_or_else(
+                    |_| p.to_owned(),
+                    |p| krate_diag::paths::native(p).to_string_lossy().into_owned(),
+                )
+            };
+            let is_named = |p: &String| {
+                let m = modules.get(p).or_else(|| modules.get(&real(p)));
+                m.is_some_and(|m| named(m))
+            };
+            // The modules with such tags, by each of their paths.
+            let mut tags: BTreeSet<String> = BTreeSet::new();
+            for p in reached.iter().filter(|p| is_named(p)) {
+                tags.extend([p.clone(), real(p)]);
+            }
+            if !tags.is_empty() {
                 let sources: Vec<(String, String)> = reached
                     .iter()
                     .filter_map(|p| Some((p.clone(), source_of(compiled, p, compiler)?)))
                     .collect();
-                let mut names = crate::server_icons::possible_names(&sources);
-                names.extend(
-                    compiled
+                let possible = crate::server_icons::possible_names(&sources);
+                let object = |names: &BTreeSet<&String>| {
+                    let entries: Vec<String> = names
                         .iter()
-                        .flat_map(|c| &c.rendered_icons)
-                        // Another module's tags have their pictures.
-                        .filter(|(module, _)| {
-                            reached.contains(module)
-                                && modules.get(module).is_some_and(|m| named(m))
-                        })
-                        .map(|(_, name)| name.clone()),
-                );
-                let entries: Vec<String> = names
+                        .filter_map(|n| Some(format!("{}: {}", serde_json::json!(n), js(n)?)))
+                        .collect();
+                    (!entries.is_empty()).then(|| format!("{{ {} }}", entries.join(", ")))
+                };
+                // Another module's tags have their pictures.
+                let rendered = |c: &'_ CompiledPage| -> Vec<String> {
+                    c.rendered_icons
+                        .iter()
+                        .filter(|(module, _)| tags.contains(module))
+                        .map(|(_, name)| name.clone())
+                        .collect()
+                };
+                let shown: BTreeSet<String> = compiled.iter().flat_map(rendered).collect();
+                table = object(&possible.values().flatten().chain(&shown).collect());
+                let parts: BTreeMap<&String, Arc<str>> = possible
                     .iter()
-                    .filter_map(|n| Some(format!("{}: {}", serde_json::json!(n), js(n)?)))
+                    .filter_map(|(p, names)| Some((p, object(&names.iter().collect())?.into())))
                     .collect();
-                table = (!entries.is_empty()).then(|| format!("{{ {} }}", entries.join(", ")));
+                // The pages of a route have one script.
+                let mut routes: BTreeMap<Vec<&PathBuf>, Vec<&CompiledPage>> = BTreeMap::new();
+                for c in compiled.iter().filter(|c| ships_entry(c) && !c.server_only) {
+                    let files = c.page.layouts.iter().chain([&c.page.source]);
+                    routes.entry(files.collect()).or_default().push(c);
+                }
+                for same in routes.into_values() {
+                    let own = self::reached(&same[..1], tiers, compiler);
+                    if !own.iter().any(|p| tags.contains(p)) {
+                        continue;
+                    }
+                    let mut all: Vec<Arc<str>> =
+                        own.iter().filter_map(|p| parts.get(p).cloned()).collect();
+                    let shown: BTreeSet<String> = same.iter().flat_map(|c| rendered(c)).collect();
+                    let has = |n: &String| {
+                        let mut all = own.iter().filter_map(|p| possible.get(p));
+                        all.any(|names| names.contains(n))
+                    };
+                    all.extend(object(&shown.iter().filter(|n| !has(n)).collect()).map(Into::into));
+                    for c in same {
+                        pages.insert(c.page.slug.clone(), all.clone());
+                    }
+                }
             }
         }
-        ClientIcons { written, table }
+        ClientIcons {
+            written,
+            table,
+            pages,
+        }
+    }
+
+    /// The pictures of the names a page's own modules can compute, as modules
+    /// that fill the table of `helpers`, by id.
+    pub fn modules_of(&self, slug: &str, helpers: &str) -> Vec<(String, String)> {
+        let parts = self.pages.get(slug).into_iter().flatten();
+        parts
+            .map(|object| {
+                let hash = crate::app::content_hash(object.as_bytes());
+                let code = format!(
+                    "import {{ iconAssets }} from {helpers:?};\nfor (const [name, icon] of Object.entries({object})) iconAssets.set(name, icon);\n"
+                );
+                (format!("{helpers}{ICONS}{hash}"), code)
+            })
+            .collect()
     }
 
     /// The code of a client module with the pictures of its tags. One that
@@ -118,12 +185,12 @@ impl ClientIcons {
 /// The modules the entries of the pages import: of an async page, its Krate
 /// islands and not its server components.
 fn reached(
-    compiled: &[CompiledPage],
+    pages: &[&CompiledPage],
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
 ) -> BTreeSet<String> {
     let mut queue: Vec<String> = Vec::new();
-    for c in compiled.iter().filter(|c| ships_entry(c)) {
+    for c in pages.iter().filter(|c| ships_entry(c)) {
         if c.server_only {
             for island in c.server_islands.iter().flat_map(|a| &a.islands) {
                 let path = crate::server_islands::island_module_path(island);
@@ -187,7 +254,7 @@ mod tests {
             written: [("a", "[1]"), ("b", "[2]")]
                 .map(|(n, js)| (n.to_owned(), js.to_owned()))
                 .into(),
-            table: None,
+            ..ClientIcons::default()
         };
         let code = r#"f("krate:icon/a", "krate:icon/b", "krate:icon/a", "krate:icon/gone");"#;
         assert_eq!(

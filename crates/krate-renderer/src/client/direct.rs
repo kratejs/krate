@@ -129,8 +129,6 @@ pub struct Options<'o> {
     pub plugins: bool,
     /// The directory of the runtime's modules.
     pub dist: &'o str,
-    /// The pictures of icons by name: see [`super::with_icon_table`].
-    pub icons: Option<&'o str>,
 }
 
 /// The helpers for the direct modules of a site, without what they do not
@@ -175,9 +173,6 @@ pub fn helpers<'m>(
         || bindings.iter().map(|n| calls(n)).sum::<usize>() > 60
         || all.iter().map(|m| m.data).sum::<usize>() > 1000;
     let mut out = super::compact::with_dist(DIRECT, options.dist);
-    if let Some(table) = options.icons {
-        out = super::with_icon_table(&out, table);
-    }
     for (part, used) in [
         ("EFFECTS", effects),
         ("TRACK", track),
@@ -230,6 +225,12 @@ impl Imported {
     }
     fn component(&self, name: &str) -> Option<Component> {
         self.components.get(name).cloned()
+    }
+    /// See [`Site::library`].
+    fn library(&self) -> bool {
+        self.direct
+            && self.components.is_empty()
+            && self.missing.as_ref().is_some_and(BTreeSet::is_empty)
     }
     /// It does not use the runtime.
     fn plain(&self) -> bool {
@@ -357,8 +358,8 @@ pub fn write(
                 continue;
             }
             let later = roots.iter().flat_map(|p| site.reach(p)).find_map(|p| {
-                let loads = &shares.get(&p)?.loads;
-                loads.iter().find(|l| runtime(l)).cloned()
+                let mut loads = shares.get(&p)?.loads.iter();
+                loads.find(|l| runtime(l) && !site.library(l)).cloned()
             });
             if let Some(path) = later {
                 out.pages[i] = Err(format!("it loads {path} later, which has the runtime"));
@@ -442,6 +443,7 @@ pub fn write(
             return out;
         }
         site.done.borrow_mut().clear();
+        site.reached.borrow_mut().clear();
     }
 }
 
@@ -514,16 +516,23 @@ impl Site<'_> {
             }
             if let Some((now, then)) = self.imports(&p) {
                 queue.extend(now);
-                if later {
-                    queue.extend(then);
-                }
+                queue.extend(then.into_iter().filter(|p| later || self.library(p)));
                 out.insert(p);
             }
         }
         out
     }
 
-    /// A module and all that it imports.
+    /// Whether a module is direct code without components: it can be loaded
+    /// later, as what other code does with a component is not known. One with
+    /// signals for all pages works on each of them.
+    fn library(&self, path: &str) -> bool {
+        self.neutral.borrow().contains(path)
+            || matches!(self.module(path), State::Direct(m) if m.exports.is_empty() && m.missing.is_empty())
+    }
+
+    /// A module and all that it imports, also later when that is a
+    /// [`Site::library`].
     fn reach(&self, path: &str) -> BTreeSet<String> {
         if let Some(r) = self.reached.borrow().get(path) {
             return r.clone();
@@ -1197,19 +1206,6 @@ fn constant_html(e: &Expression<'_>) -> bool {
                 || matches!(&p.value, Expression::TemplateLiteral(t) if t.expressions.is_empty()))))
 }
 
-/// `liveProps(() => scope.$radio("a"))`: an input of a CSS scope.
-fn css_input(e: &Expression<'_>) -> bool {
-    let Some((_, c)) = is_call(e) else {
-        return false;
-    };
-    let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first() else {
-        return false;
-    };
-    matches!(f.body.as_expression().map(Expression::without_parentheses),
-        Some(Expression::CallExpression(c)) if matches!(&c.callee, Expression::StaticMemberExpression(m)
-            if matches!(m.property.name.as_str(), "$radio" | "$own" | "$sentinel")))
-}
-
 /// The markup of the `children` of a component's props.
 fn link_children<'p, 'a>(
     props: Option<&'p Expression<'a>>,
@@ -1552,17 +1548,21 @@ impl<'a> Visit<'a> for Rewrite<'_, '_> {
             }
         }
     }
-    // What is loaded later is as it was compiled: with the runtime, the
-    // state here would not be state there.
+    // A component that is loaded later is as it was compiled: with the runtime,
+    // the state here would not be state there.
     fn visit_import_expression(&mut self, i: &ImportExpression<'a>) {
         if let Expression::StringLiteral(s) = &i.source
             && let Some(s) = s.value.as_str()
-            && !self
-                .g
-                .modules
-                .import(s)
-                .is_ok_and(|m| m.why.is_some() && m.path == s || m.plain())
         {
+            let m = self.g.modules.import(s);
+            if m.as_ref().is_ok_and(Imported::library) {
+                let id = m.map(|m| js(&m.id)).unwrap_or_default();
+                self.edits.push((i.source.span(), id));
+                return;
+            }
+            if m.is_ok_and(|m| m.why.is_some() && m.path == s || m.plain()) {
+                return;
+            }
             self.failed = Some(format!("{s}, which has the runtime, is loaded later"));
             return;
         }
@@ -2402,17 +2402,7 @@ impl<'s> Gen<'s> {
             if !fixed {
                 let (f, each) = (self.use_("spread"), self.use_("all"));
                 code.push_str(&format!("const {view} = {each}({});\n", all.join(", ")));
-                // The inputs of a CSS scope are the visitor's.
-                let free = if a
-                    .elements
-                    .iter()
-                    .any(|e| e.as_expression().is_some_and(css_input))
-                {
-                    ", true"
-                } else {
-                    ""
-                };
-                late.push_str(&format!("{f}({n}, {view}, {fresh}{free});\n"));
+                late.push_str(&format!("{f}({n}, {view}, {fresh});\n"));
                 self.handlers += 1;
                 self.nested = true;
             }

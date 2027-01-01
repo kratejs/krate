@@ -25,6 +25,7 @@ const FIELDS = true;
 const REFS = true;
 const URLS = true;
 const LINKS = true;
+const SUSPENSE = true;
 
 // Scopes.
 
@@ -72,12 +73,24 @@ export function bag(comp = scope && scope.comp) {
 
 function scoped(fn, comp) {
   const at = bag(comp);
-  within(at, fn);
-  return () => {
+  const done = () => {
     at.dead = true;
     end(at);
   };
+  try {
+    within(at, fn);
+  } catch (err) {
+    done();
+    throw err;
+  }
+  return done;
 }
+
+// What is done where a read waits for a promise: see compact/suspense.js.
+let waits = null;
+export const suspending = (on) => {
+  waits = on;
+};
 
 export const onCleanup = own;
 
@@ -401,17 +414,18 @@ export function krateTransitionWrites(fn) {
 export function createEffect(fn) {
   const e = node(fn);
   const dispose = () => drop(e);
-  run(e);
   own(dispose);
+  run(e);
   return dispose;
 }
 
 export function onMount(fn) {
   const at = scope;
   const e = host;
-  queueMicrotask(() => {
+  const go = () => {
     if (!at || !at.dead) hosted(e, () => within(at, () => untrack(fn)));
-  });
+  };
+  queueMicrotask(SUSPENSE && waits ? () => waits.mount(at, go) : go);
 }
 
 // 0: none, 1: microtask, 2: later task.
@@ -612,11 +626,14 @@ function commitEffects() {
   const order = [];
   if (dirty.size) {
     const visit = (comp) => {
+      // What is not shown yet keeps its effects for later.
+      if (SUSPENSE && comp.off) return;
       comp.kids.forEach(visit);
       order.push(comp.hooks.filter((x) => dirty.has(x)));
     };
     visit(TOP);
-    dirty.clear();
+    if (SUSPENSE) for (const x of order.flat()) dirty.delete(x);
+    else dirty.clear();
   }
   const errors = [];
   committing++;
@@ -688,14 +705,42 @@ const TOP = { kids: [], hooks: [] };
 
 function instance(fn) {
   if (!EFFECTS) return fn();
+  own(part({ kids: [], hooks: [] }, fn));
+}
+
+// Runs `fn` as the instance `comp`; gives what ends it.
+export function part(comp, fn) {
   const up = (scope && scope.comp) || TOP;
-  const comp = { kids: [], hooks: [] };
   up.kids.push(comp);
-  const done = scoped(fn, comp);
-  own(() => {
-    up.kids.splice(up.kids.indexOf(comp), 1);
+  const out = () => up.kids.splice(up.kids.indexOf(comp), 1);
+  let done;
+  try {
+    done = scoped(fn, comp);
+  } catch (err) {
+    out();
+    throw err;
+  }
+  return () => {
+    out();
     done();
-  });
+  };
+}
+
+// The layout effects of an instance end when it is hidden, and run again,
+// with the effects that waited, when it is shown.
+export function hide(comp, off) {
+  comp.off = off;
+  const visit = (at) => {
+    if (at !== comp && at.off) return;
+    at.kids.forEach(visit);
+    for (const x of at.hooks) {
+      if (x.phase !== 'layout') continue;
+      if (off) undo(x);
+      else dirty.add(x);
+    }
+  };
+  visit(comp);
+  if (!off && dirty.size) queueMicrotask(() => mode || pending.length || commit());
 }
 
 // What refs.js asks of signal.js.
@@ -708,6 +753,9 @@ export const createRoot = (fn) => {
 };
 export const currentBoundaryOwner = () => null;
 export const routeOwnerError = () => false;
+// What suspense.js does for the instances of an older client is not used.
+export const krateCurrentScope = () => null;
+export const krateOnDispose = () => {};
 export const krateGetOwner = () => scope;
 export const krateSetOwner = (at) => {
   const prev = scope;
@@ -732,6 +780,9 @@ export const h = (tag, props, ...children) => ({
   children,
 });
 
+/** One that a module keeps: it can be placed any number of times. */
+export const moduleElement = h;
+
 /** A component element: it runs where it is placed. */
 export function el(type, props) {
   props ||= {};
@@ -739,7 +790,9 @@ export function el(type, props) {
     type,
     props,
     place(c) {
-      instance(() => place((type.__kplain || type)(props), c));
+      const run = (c) => instance(() => place((type.__kplain || type)(props), c));
+      if (SUSPENSE && waits) waits.place(run, c);
+      else run(c);
     },
   };
 }
@@ -965,8 +1018,29 @@ export const region = (read, build) => ({
     let prev;
     let inner;
     let first = true;
+    let again;
+    const mark = () => {
+      e = document.createComment('');
+      if (s) {
+        s.data = '';
+        s.after(e);
+      } else s = insertAt(at, document.createComment(''));
+      s[MARK] = e[MARK] = 1;
+    };
     createEffect(() => {
-      const v = read();
+      let v;
+      if (SUSPENSE) {
+        try {
+          if (again) again[0]();
+          v = read();
+        } catch (err) {
+          if (!waits) throw err;
+          (again ||= createSignal(0))[0]();
+          waits.read(err, again[1]);
+          first = false;
+          return;
+        }
+      } else v = read();
       if (!first && v === prev) return;
       prev = v;
       untrack(() => krateRefsBatch(() => {
@@ -980,12 +1054,7 @@ export const region = (read, build) => ({
               else if (s.data !== text) s.data = text;
               return;
             }
-            e = document.createComment('');
-            if (s) {
-              s.data = '';
-              s.after(e);
-            } else s = insertAt(at, document.createComment(''));
-            s[MARK] = e[MARK] = 1;
+            mark();
           }
           if (first) place(tree, at);
           else {
@@ -999,6 +1068,7 @@ export const region = (read, build) => ({
       first = false;
     });
     own(() => inner && inner());
+    if (SUSPENSE && !s) mark();
     if (e && !e.parentNode) insertAt(at, e);
     c.next = (e || s).nextSibling;
   },
@@ -1097,8 +1167,20 @@ export const list = (items, key, build, mode) => ({
       insertAt(c, (e = document.createComment('')));
     }
     let first = found;
+    let again;
     createEffect(() => {
-      const all = items();
+      let all;
+      if (SUSPENSE) {
+        try {
+          if (again) again[0]();
+          all = items();
+        } catch (err) {
+          if (!waits) throw err;
+          // The rows stay until the read succeeds.
+          (again ||= createSignal(0))[0]();
+          return waits.read(err, again[1]);
+        }
+      } else all = items();
       const next = all == null ? [] : Array.isArray(all) ? all : all[Symbol.iterator] ? [...all] : [];
       untrack(() => krateRefsBatch(() => {
         if (first) rows = serverRows(s, e, next, key);

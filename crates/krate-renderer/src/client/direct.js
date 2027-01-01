@@ -1069,11 +1069,8 @@ export function gets(o) {
 const ALONE = /^(scroll|scrollend|load|error|abort|cancel|close|invalid|toggle|beforetoggle|(mouse|pointer)(enter|leave)|canplay|canplaythrough|durationchange|emptied|ended|loadeddata|loadedmetadata|loadstart|pause|play|playing|progress|ratechange|resize|seeked|seeking|stalled|suspend|timeupdate|volumechange|waiting)$/;
 const NATIVE = { doubleclick: 'dblclick', focus: 'focusin', blur: 'focusout' };
 
-/**
- * Props of an element that are in an object: see `all`. `free`: what is checked
- * at first can change without them.
- */
-export function spread(n, view, fresh, free) {
+/** Props of an element that are in an object: see `all`. */
+export function spread(n, view, fresh) {
   const bound = new Set();
   let had = [];
   effect(() => {
@@ -1092,9 +1089,6 @@ export function spread(n, view, fresh, free) {
       } else if (key === 'dangerouslySetInnerHTML') {
         bound.add(key);
         html(n, get, fresh);
-      } else if (free && key === 'checked') {
-        bound.add(key);
-        if (fresh) n.defaultChecked = view[key];
       } else if (/^(value|checked)$/.test(key) && /^(input|textarea|select)$/.test(n.localName)) {
         bound.add(key);
         if (n.localName === 'select') select(n, get, false, fresh);
@@ -1160,8 +1154,8 @@ export function icon(c, asset) {
   return c.f ? put(c, draw(asset)) : next(c);
 }
 
-// The build puts the pictures here that a name can stand for.
-const iconAssets = new Map();
+// A page's entry puts the pictures here that its icons' names can stand for.
+export const iconAssets = new Map();
 
 const draw = (asset) => {
   if (!asset || typeof asset !== 'object') return document.createElement('span');

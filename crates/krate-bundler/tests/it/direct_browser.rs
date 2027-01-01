@@ -550,6 +550,120 @@ fn each_page_has_the_least_that_does_all_of_it() {
     check(&r, "/");
 }
 
+/// Suspense, `lazy` and `use` are parts of the compact runtime: what waits
+/// for a promise becomes live when that is there, over the server's markup,
+/// and not at all when the visitor has left.
+#[test]
+fn a_page_that_waits_has_the_compact_runtime() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-suspense");
+    write(
+        &root,
+        "src/panel.tsx",
+        r#"import { useEffect, useState } from 'react';
+export default function Panel({ title }: any) {
+  const [n, set] = useState(0);
+  useEffect(() => { document.title += ' panel'; return () => { document.title += ' gone'; }; }, []);
+  return <button id="panel" onClick={() => set(n + 1)}>{title} {n}</button>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { lazy, Suspense, use, useState } from 'react';
+const Panel = lazy(() => import('../panel'));
+let open: any;
+const gate = new Promise<string>((done) => { open = () => done('there'); });
+function Word() { return <b id="word">{use(gate)}</b>; }
+export default function Page() {
+  const [shown, show] = useState(false);
+  return <main><h1>Home</h1><a id="away" href="/away/">Away</a>
+    <Suspense fallback={<i>loading</i>}><Panel title="Panel" /></Suspense>
+    <button id="show" onClick={() => show(true)}>show</button>
+    <button id="open" onClick={() => open()}>open</button>
+    {shown && <Suspense fallback={<i id="wait">waiting</i>}><Word /></Suspense>}
+  </main>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/away.tsx",
+        "export default function Page() { return <main><h1>Away</h1><a id=\"back\" href=\"/\">Back</a></main>; }",
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(side(&cfg.out_dir, "index.html"), "compact");
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let steps = vec![
+        eval("String(window.same = 1)", "1"),
+        click("#panel"),
+        text("#panel", "Panel 1"),
+        click("#show"),
+        text("#wait", "waiting"),
+        click("#open"),
+        text("#word", "there"),
+        text("#panel", "Panel 1"),
+        click("#away"),
+        text("h1", "Away"),
+        click("#back"),
+        text("h1", "Home"),
+        click("#panel"),
+        text("#panel", "Panel 1"),
+        eval("String(window.same)", "1"),
+    ];
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    check(&r, "/");
+}
+
+/// A module without components can be loaded later by direct code, with its
+/// state.
+#[test]
+fn direct_code_loads_a_library_later() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-later");
+    write(
+        &root,
+        "src/engine.ts",
+        "import { createSignal } from '@krate/runtime';
+const [runs, setRuns] = createSignal(0);
+export const engine = { runs, run: (q: string) => { setRuns((n) => n + 1); return q.toUpperCase(); } };",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+const load = () => import('../engine').then((m) => m.engine);
+export default function Page() {
+  const [found, setFound] = createSignal('none');
+  return <main><button id="go" onClick={() => load().then((e) => setFound(e.run('ok') + ' ' + e.runs()))}>go</button><p id="found">{found()}</p></main>;
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(side(&cfg.out_dir, "index.html"), "direct");
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let steps = vec![
+        click("#go"),
+        text("#found", "OK 1"),
+        click("#go"),
+        text("#found", "OK 2"),
+    ];
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    check(&r, "/");
+}
+
 /// State that only one runtime can have keeps the pages on that together.
 #[test]
 fn pages_with_the_same_effects_have_the_same_runtime() {

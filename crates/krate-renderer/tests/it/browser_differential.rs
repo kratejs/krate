@@ -614,6 +614,7 @@ fn react_browser_differential() {
             let has = |f: &dyn Fn(&str) -> bool| reached.iter().any(|m| f(&modules[*m].1.code));
             let parts = [
                 ("LINKS", has(&compact::links)),
+                ("SUSPENSE", has(&compact::suspends)),
                 ("STYLES", has(&compact::styles)),
                 (
                     "EFFECTS",
@@ -978,6 +979,12 @@ struct Adoption {
 
 impl AdoptionSnapshot {
     fn expected(&self, page: &str, phase: &str) -> bool {
+        // The whole runtime makes what waits for a promise again. The compact
+        // one keeps the server's.
+        if page == "k/review/suspense_transition" {
+            let other = |n: &String| n != "<b>";
+            return self.attrs.is_empty() && !self.created.iter().chain(&self.removed).any(other);
+        }
         if !self.created.is_empty() || !self.attrs.is_empty() {
             return false;
         }

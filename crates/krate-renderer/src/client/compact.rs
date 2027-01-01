@@ -52,6 +52,10 @@ const PARTS: &[(&str, &str)] = &[
         include_str!("compact/resource.js"),
     ),
     ("krate:compact-spread", include_str!("compact/spread.js")),
+    (
+        "krate:compact-suspense",
+        include_str!("compact/suspense.js"),
+    ),
 ];
 
 /// Stands for the runtime's dist directory in [`COMPACT`].
@@ -65,6 +69,7 @@ pub const COMPACT_MODULES: &[&str] = &[
     "resource.js",
     "resource-options.js",
     "actions.js",
+    "suspense.js",
 ];
 
 /// Whether code may set a style that is not a text.
@@ -84,7 +89,8 @@ pub fn styles(code: &str) -> bool {
 
 /// [`compact_module`] without a part no code uses: `STYLES` (see
 /// [`styles`]), `EFFECTS` (`createEffectDeps`), `FIELDS` (form fields and
-/// their values), `REFS`, `URLS` (see [`urls`]) or `LINKS` (see [`links`]).
+/// their values), `REFS`, `URLS` (see [`urls`]), `LINKS` (see [`links`]) or
+/// `SUSPENSE` (see [`suspends`]).
 pub fn without(module: &str, part: &str) -> String {
     let on = format!("const {part} = true;");
     if !module.contains(&on) {
@@ -96,6 +102,12 @@ pub fn without(module: &str, part: &str) -> String {
 /// Whether code has links that go through the base path and the router.
 pub fn links(code: &str) -> bool {
     code.contains("data-krate-") || code.contains("Link")
+}
+
+/// Whether code has reads that can wait for a promise.
+pub fn suspends(code: &str) -> bool {
+    code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+        .any(|w| matches!(w, "suspense" | "lazy" | "use"))
 }
 
 /// Whether code may set an attribute that holds a URL.
@@ -203,6 +215,9 @@ pub fn runtime_module(file: &str, code: &str, mark: &str) -> String {
             // The names it exports stay.
             |code, n| code.replace(&format!(".__krate{n}"), &format!(".{mark}{n}")),
         ),
+        "resource.js" | "suspense.js" => {
+            code.replace("__krateSuspenseHook", &format!("{mark}SuspenseHook"))
+        }
         _ => code.to_owned(),
     }
 }
@@ -263,9 +278,12 @@ const INTERNAL: &[&str] = &[
     "edit",
     "element",
     "end",
+    "hide",
+    "iconAssets",
     "insertAt",
     "marked",
     "own",
+    "part",
     "persisted",
     "place",
     "region",
@@ -273,6 +291,7 @@ const INTERNAL: &[&str] = &[
     "setAttr",
     "setLink",
     "skip",
+    "suspending",
     "within",
 ];
 
@@ -386,7 +405,7 @@ impl<'a> Visit<'a> for Fits {
             let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
             let read = match name.as_str() {
                 // A custom element sets properties.
-                "h" | "field" => {
+                "h" | "field" | "moduleElement" => {
                     matches!(arg(0).map(Expression::without_parentheses),
                         Some(Expression::StringLiteral(s)) if !s.value.as_str().unwrap_or("-").contains('-'))
                         && !c.arguments.iter().take(2).any(Argument::is_spread)

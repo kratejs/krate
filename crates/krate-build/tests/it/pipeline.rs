@@ -1345,6 +1345,73 @@ fn the_browser_gets_only_the_icons_it_renders() {
     assert!(js.contains("setOn") && !js.contains("iconTag"), "{js}");
 }
 
+/// A page loads the icons that its own modules can name, not those of other
+/// pages.
+#[test]
+fn a_page_gets_the_icons_its_modules_name() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("page-icons");
+    link_runtime(&root);
+    for name in ["star", "moon", "gear", "sun"] {
+        write(
+            &root,
+            &format!("icons/{name}.svg"),
+            &format!("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1{name}\"/></svg>"),
+        );
+    }
+    write(
+        &root,
+        "src/ui/Pick.tsx",
+        "import { useState } from 'react';\nexport function Pick({ items }: any) { const [i, set] = useState(0); return <button onClick={() => set(1 - i)}><Icon name={items[i].icon} /></button>; }\n",
+    );
+    for (page, a, b) in [("index", "star", "moon"), ("other", "gear", "sun")] {
+        write(
+            &root,
+            &format!("src/pages/{page}.tsx"),
+            &format!(
+                "import {{ Pick }} from '../ui/Pick';\nconst items = [{{ icon: '{a}' }}, {{ icon: '{b}' }}];\nexport default function P() {{ return <main><Pick items={{items}} /></main>; }}\n"
+            ),
+        );
+    }
+    Builder::for_project(&root, config(&root))
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let files: Vec<(String, String)> = snapshot(&root.join("dist"))
+        .into_iter()
+        .filter(|(path, _)| path.ends_with(".js"))
+        .map(|(path, bytes)| {
+            let name = path.rsplit(['/', '\\']).next().unwrap().to_owned();
+            (name, String::from_utf8(bytes).unwrap())
+        })
+        .collect();
+    for (html, icons) in [
+        ("dist/index.html", ["star", "moon"]),
+        ("dist/other/index.html", ["gear", "sun"]),
+    ] {
+        let html = read(&root, html);
+        // Its scripts, and what those import.
+        let mut all: Vec<&(String, String)> =
+            files.iter().filter(|(n, _)| html.contains(n)).collect();
+        let mut i = 0;
+        while i < all.len() {
+            let text = &all[i].1;
+            let more = files.iter().filter(|(n, _)| text.contains(n));
+            let more: Vec<_> = more.filter(|f| !all.contains(f)).collect();
+            all.extend(more);
+            i += 1;
+        }
+        let has = |n: &&str| all.iter().any(|(_, js)| js.contains(&format!("M1 1{n}")));
+        let shipped: Vec<&str> = ["star", "moon", "gear", "sun"]
+            .into_iter()
+            .filter(|n| has(&n))
+            .collect();
+        assert_eq!(shipped, icons);
+    }
+}
+
 /// `<Icon>` in pages a server bundle renders: per request, and async ones at
 /// build time. Their bundle has the icons the code can name, the static
 /// render's markup, and an icon that does not exist fails the build.

@@ -57,9 +57,10 @@ islands.
    nodes and binds what changes, with the helpers of `direct.js` it calls.
 2. The compact runtime: `compact.js`, and the files in `client/compact/` that
    the page's code uses (context, spread props, portals, icons, storage, CSS
-   signals, form actions, resources, code that looks into children).
-3. The whole runtime: class components and error boundaries, Suspense and
-   `lazy`, islands, error pages, custom elements, transitions.
+   signals, form actions, resources, code that looks into children, Suspense
+   with `lazy`, `use` and transitions).
+3. The whole runtime: class components and error boundaries, islands, error
+   pages, custom elements, `<title>` and `<meta>` in a component.
 
 `KRATE_DIRECT_REPORT=1` tells what each page has and why. `KRATE_DIRECT=0` and
 `KRATE_COMPACT=0` turn the first two off, for comparing them.
@@ -76,13 +77,24 @@ islands.
 - On every page, an element that never changes is only described when the
   document does not have it (`fixed`). It took 6 to 10 % off the script time of
   pages with much of that, and nothing measurable off others.
-- The browser differential runs 144 fixtures as direct code and 163 on the
+- The browser differential runs 144 fixtures as direct code and 182 on the
   compact runtime. They match React but for two that are listed. It found that
   an element rendered again with other `dangerouslySetInnerHTML` kept the old
   HTML on the whole runtime (`review/same_shape`).
 
+- On the compact runtime, what waits while the server's markup becomes live
+  stops the whole boundary, which starts again over the same nodes when the
+  promise settles, as React does it. The whole runtime makes a copy of them.
+- A transition keeps what is shown. Neither runtime did: a read that waited
+  always showed the fallback, and a transition started outside of a click was
+  over before its updates ran (`review/suspense_transition`).
+- Direct code can load a module later when that has no components. It is then
+  written as direct code too. The docs load their search client that way.
+- Each page has the pictures of the icons that its own modules can name. They
+  were in the helpers that all pages share.
+
 Docs, 158 pages: 150 are direct, 8 compact, none has the whole runtime.
-Examples, 35 pages with a script: 15 direct, 15 compact, 5 whole. Script of the
+Examples, 35 pages with a script: 15 direct, 17 compact, 3 whole. Script of the
 median page: docs 102 KB (151 with the whole runtime), examples 61 KB (120).
 
 Medians of 9 loads with the processor slowed four times, on a shared machine.
@@ -101,14 +113,19 @@ all pages, and what the page has now:
 | Example, events (compact) | 42.2, 14.1, 14.1 | 118, 103, 121 | 1.62, 1.45, 1.45 |
 | One counter | 11.0, 4.1, 1.0 | | |
 
+Icons per page and the search client on demand came after that table. Script,
+KB gzip, before and after: home 30.9, 26.1; installation 40.1, 36.0; runtime API
+40.9, 36.8. These include `docs-reader.js`, which the table leaves out.
+
 The two compact pages have the same scripts in both of the last columns, so
 their differences show how far the times can be trusted: about 20 %.
 
 - Every button, field and tab of 91 pages was clicked on all three: about
   2,700 comparisons of the whole document, equal but for clocks, random data,
-  generated ids and the address in error messages. One differs for the better:
-  after opening a controlled dialog a second time and closing it, the whole
-  runtime leaves the page inert, the others do not.
+  generated ids and the address in error messages. One differed: after
+  closing a controlled dialog, the whole runtime left the page inert. The
+  inputs of a CSS scope had `checked`, which a new render set again; they have
+  `defaultChecked` now.
 - A script can change the document before the page is live. The root of a
   direct page says how many elements it has; when that is not so, `repair.js`
   is loaded, sets aside what is not from the server and puts it back after.
@@ -118,7 +135,7 @@ their differences show how far the times can be trusted: about 20 %.
 Not done: as direct code, markup with state in code that runs again (early
 returns around state, render props), reads of `window` or `Date` while
 rendering, stored signals, text in a `<textarea>` and pages rendered per
-request. On the compact runtime, Suspense, `lazy` and class components.
+request. On the compact runtime, class components and error boundaries.
 
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 

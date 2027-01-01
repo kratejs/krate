@@ -53,6 +53,7 @@ import {
   krateSanitizeAttr,
   krateFlushSync,
   createBoundary,
+  isInTransition,
   noteFallbackShown,
   __krateActionState,
   __krateOptimistic,
@@ -270,6 +271,8 @@ function region(read, build, at = krateGetOwner()) {
       } catch (err) {
         if (isSuspend(err)) {
           if (!retry) (retry = createSignal(0))[0]();
+          // The place where it was is for the server's nodes only.
+          first = false;
           waitFor(err.thenable, owner, retry[1]);
           return;
         }
@@ -1387,7 +1390,11 @@ function suspenseBoundary(fallback, content) {
       }
     };
     const boundary = createBoundary('client', swap, { anchor: s, initialContent: early.length === 0 });
-    krateProvide(SUSPENSE, boundary, inner);
+    krateProvide(SUSPENSE, {
+      // What is shown stays while a transition waits.
+      suspend: (t) => boundary.suspend(t, isInTransition()),
+      load: (t) => boundary.suspend(t),
+    }, inner);
     for (const t of early) boundary.suspend(t);
   }
 }

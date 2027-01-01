@@ -1450,14 +1450,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 hosts: cfg.hosts.as_ref().map_or(&[], |h| h.specifiers()),
             };
             let shares = crate::compact::shares(&compiled, &sources);
-            let direct = crate::compact::direct_pages(
-                cfg,
-                &compiled,
-                &sources,
-                &shares,
-                spa,
-                icons.table.as_deref(),
-            );
+            let direct = crate::compact::direct_pages(cfg, &compiled, &sources, &shares, spa);
             let mut entry_sources: BTreeMap<String, String> = BTreeMap::new();
             for c in compiled.iter().filter(|c| ships_entry(c)) {
                 let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
@@ -1596,7 +1589,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     &entry_sources,
                     &not,
                     &used,
-                    icons.table.as_deref(),
                 );
                 let mut req = req.clone();
                 let mut settled = settled.clone();
@@ -1666,8 +1658,15 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 let mut entries = Vec::new();
                 for c in compiled.iter().filter(|c| ships_entry(c)) {
                     let slug = &c.page.slug;
-                    let source =
-                        crate::compact::entry(c, &entry_sources[slug], &direct, &compact, &shares);
+                    let source = crate::compact::entry(
+                        c,
+                        &entry_sources[slug],
+                        &direct,
+                        &compact,
+                        &shares,
+                        &icons,
+                        &mut req.virtual_modules,
+                    );
                     if let Some(name) = by_source.get(&source) {
                         entry_of.insert(slug.clone(), name.clone());
                         continue;

@@ -215,6 +215,7 @@ pub(crate) fn own(id: &str) -> bool {
         ]
         .contains(&id)
         || id.starts_with(COMPACT_SPECIFIER)
+        || id.starts_with(&format!("{}-", direct::DIRECT_SPECIFIER))
 }
 
 /// Gives the modules of a bundle the names of those they come from.
@@ -275,7 +276,6 @@ impl Dist<'_> {
         "effects.js",
         "list.js",
         "boundary.js",
-        "suspense.js",
         "react-compat.js",
         "class-component.js",
         "slot.js",
@@ -490,7 +490,6 @@ pub(crate) fn direct_pages(
     sources: &DirectSources<'_>,
     shares: &BTreeMap<String, Share>,
     moves: bool,
-    icons: Option<&str>,
 ) -> DirectPages {
     // `KRATE_DIRECT=0` is for comparing the two.
     if !cfg.direct
@@ -546,7 +545,6 @@ pub(crate) fn direct_pages(
         direct::Options {
             plugins,
             dist: &cfg.runtime_dist.to_string_lossy(),
-            icons,
         },
     );
     if !out.pages.is_empty() {
@@ -712,7 +710,6 @@ pub(crate) fn compact_pages(
     entries: &BTreeMap<String, String>,
     not: &BTreeSet<String>,
     used: &BTreeSet<Feature>,
-    icons: Option<&str>,
 ) -> CompactPages {
     let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
     let able = !cfg.native
@@ -882,6 +879,7 @@ pub(crate) fn compact_pages(
         ("STYLES", codes.iter().any(|c| compact::styles(c))),
         ("URLS", codes.iter().any(|c| compact::urls(c))),
         ("LINKS", codes.iter().any(|c| compact::links(c))),
+        ("SUSPENSE", codes.iter().any(|c| compact::suspends(c))),
         (
             "EFFECTS",
             codes
@@ -895,9 +893,6 @@ pub(crate) fn compact_pages(
     {
         for (part, _) in parts.iter().filter(|(_, used)| !used) {
             code = compact::without(&code, part);
-        }
-        if let Some(table) = icons.filter(|_| specifier == compact::BUILT) {
-            code = client::with_icon_table(&code, table);
         }
         out.runtime.push((specifier, code));
     }
@@ -978,13 +973,16 @@ pub(crate) fn state_modules(cfg: &AppConfig) -> [(String, String); 4] {
     ]
 }
 
-/// The entry of a page, from the one that hydrates with the whole runtime.
+/// The entry of a page, from the one that hydrates with the whole runtime. Adds
+/// the ones with its icons to `modules`.
 pub(crate) fn entry(
     c: &CompiledPage,
     source: &str,
     direct: &DirectPages,
     compact: &CompactPages,
     shares: &BTreeMap<String, Share>,
+    icons: &crate::client_icons::ClientIcons,
+    modules: &mut BTreeMap<String, String>,
 ) -> String {
     let side = match () {
         () if direct.has(c) => Side::Direct,
@@ -1003,6 +1001,17 @@ pub(crate) fn entry(
             _ => continue,
         };
         out = out.replace(&format!("from {path:?};"), &format!("from {id:?};"));
+    }
+    let helpers = match side {
+        Side::Direct => direct::DIRECT_SPECIFIER,
+        Side::Compact => compact::BUILT,
+        Side::Full => "",
+    };
+    if side != Side::Full {
+        for (id, code) in icons.modules_of(&c.page.slug, helpers) {
+            out = format!("import {id:?};\n{out}");
+            modules.insert(id, code);
+        }
     }
     let shared = |p: &String| direct.neutral.contains(p) || compact.neutral.contains(p);
     const MOUNT: &str = "export function mount() {\n";

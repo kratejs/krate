@@ -87,9 +87,10 @@ function iconOf(props, find) {
   };
 }
 
-// The build puts an icon in place of its name, or fills the table.
+// The build puts an icon in place of its name, or a page's entry fills the
+// table.
 const written = (name) => (name && typeof name === 'object' ? name : undefined);
-const iconAssets = new Map();
+export const iconAssets = new Map();
 
 export const icon = (props) => iconOf(props, written);
 export const iconNamed = (props) => iconOf(props, (name) => written(name) || iconAssets.get(name));
