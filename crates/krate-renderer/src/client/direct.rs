@@ -62,6 +62,8 @@ pub struct Component {
     html: String,
     /// It is one element.
     single: bool,
+    /// It takes data from the server's render, and cannot be made without.
+    reads: bool,
 }
 
 /// A module written by [`Direct::module`].
@@ -72,6 +74,49 @@ pub struct DirectModule {
     pub exports: BTreeMap<String, Component>,
     /// The state of the module itself would be another one in a copy of it.
     pub stateful: bool,
+    /// The markup it takes data from: the document has to have all of it.
+    pub reads: Vec<String>,
+    /// An element with a handler has others in it, or may have.
+    nested: bool,
+    /// The values in its constant arrays.
+    data: usize,
+}
+
+/// The helpers for the direct modules of a site, without what they do not
+/// use.
+pub fn helpers<'m>(modules: impl IntoIterator<Item = &'m DirectModule>) -> String {
+    let all: Vec<&DirectModule> = modules.into_iter().collect();
+    let calls = |name: &str| {
+        let call = format!("k${name}(");
+        all.iter()
+            .map(|m| m.code.matches(&call).count())
+            .sum::<usize>()
+    };
+    let effects = calls("effects") > 0;
+    // What a change looks at stays little: no rows of their own, few bindings
+    // and short arrays. And nothing has an end of its own.
+    let bindings = [
+        "text", "only", "attr", "words", "url", "cls", "style", "value", "checked", "region",
+        "sift", "pick",
+    ];
+    let track = effects
+        || ["list", "ref", "onMount", "onCleanup", "callback"]
+            .iter()
+            .any(|n| calls(n) > 0)
+        || bindings.iter().map(|n| calls(n)).sum::<usize>() > 60
+        || all.iter().map(|m| m.data).sum::<usize>() > 1000;
+    let mut out = DIRECT.to_owned();
+    for (part, used) in [
+        ("EFFECTS", effects),
+        ("TRACK", track),
+        // An effect can add listeners, which run before React's.
+        ("NESTED", effects || all.iter().any(|m| m.nested)),
+    ] {
+        if !used {
+            out = super::compact::without(&out, part);
+        }
+    }
+    out
 }
 
 /// Gives the components of other modules.
@@ -94,6 +139,10 @@ pub trait Sources {
     /// Whether what a module exports gives the same in the server's render and
     /// the browser's, whatever it reads.
     fn stable(&self, _path: &str) -> bool {
+        false
+    }
+    /// Whether a module may take data from the document in place of its own.
+    fn reads(&self, _path: &str) -> bool {
         false
     }
     /// The specifier for a module: `direct` when it is one of those written.
@@ -138,9 +187,12 @@ impl Site<'_> {
         self.open.borrow_mut().push(path.to_owned());
         let at = At { site: self, path };
         let m = match self.sources.code(path)? {
-            Some(code) => Direct { modules: &at }
-                .module(code)
-                .map_err(|e| format!("{path}: {e}"))?,
+            Some(code) => Direct {
+                modules: &at,
+                reads: self.sources.reads(path),
+            }
+            .module(code)
+            .map_err(|e| format!("{path}: {e}"))?,
             None => None,
         };
         self.open.borrow_mut().pop();
@@ -399,6 +451,26 @@ struct Function<'p, 'a> {
 /// Writes modules as direct code.
 struct Direct<'m> {
     modules: &'m dyn Modules,
+    reads: bool,
+}
+
+/// An item of a constant array: a string, or an object of strings and
+/// numbers (`true`).
+#[derive(Clone, Debug, PartialEq)]
+enum Item {
+    Text(String),
+    Fields(Vec<(String, String, bool)>),
+}
+
+/// Where a row shows a part of its item.
+#[derive(Clone, Debug)]
+struct Spot {
+    /// The offset of the text in the row's HTML.
+    html: usize,
+    /// The places of its element among the elements of each parent.
+    path: Vec<u32>,
+    /// The field of an object.
+    field: Option<String>,
 }
 
 struct Gen<'s> {
@@ -413,6 +485,19 @@ struct Gen<'s> {
     count: u32,
     /// Writes rows that cannot change.
     fixed: bool,
+    /// Writes markup that can be made without the server's.
+    made: u32,
+    /// The constant arrays that are only used once, when rows may be read.
+    items: BTreeMap<String, Vec<Item>>,
+    /// Those that are read from the document.
+    dropped: BTreeSet<String>,
+    reads: Vec<String>,
+    /// For a row: the place of the next element, and the texts.
+    place: Vec<u32>,
+    spots: Option<Vec<Spot>>,
+    handlers: u32,
+    opaque: u32,
+    nested: bool,
 }
 
 /// Markup in the order it is in.
@@ -666,7 +751,10 @@ impl<'s> Gen<'s> {
     }
 
     fn part(&mut self, children: Vec<Child<'_, '_>>, lead: &[String]) -> Fail<String> {
-        let (html, f, _) = self.function(children, &Vec::new(), lead)?;
+        self.made += 1;
+        let made = self.function(children, &Vec::new(), lead);
+        self.made -= 1;
+        let (html, f, _) = made?;
         let part = self.use_("part");
         Ok(format!("{part}({}, {f})", js(&html)))
     }
@@ -810,6 +898,7 @@ impl<'s> Gen<'s> {
             match child {
                 Child::Text(e) | Child::Getter(e) if !is_text(&child) => {
                     self.flush(level, true, out);
+                    self.opaque += 1;
                     let get = self.getter(e, out)?;
                     let f = self.use_("region");
                     out.push_str(&format!("{f}({}, {get});\n", level.cursor));
@@ -825,6 +914,9 @@ impl<'s> Gen<'s> {
                 Child::Element(c, tag) => {
                     let mut el = String::new();
                     self.element(c, &tag, level, path, &mut el, html)?;
+                    if let Some(at) = self.place.last_mut() {
+                        *at += 1;
+                    }
                     if el.is_empty() {
                         level.passed += 1;
                         level.literal.clear();
@@ -839,6 +931,10 @@ impl<'s> Gen<'s> {
                 Child::Component(c) => {
                     self.flush(level, true, out);
                     let (name, known) = self.component(c)?;
+                    if known.reads && self.made > 0 {
+                        return no(format!("{name} reads the server's markup"));
+                    }
+                    self.opaque += 1;
                     let props = match c.arguments.get(1).and_then(Argument::as_expression) {
                         None | Some(Expression::NullLiteral(_)) => "{}".to_owned(),
                         Some(e) => self.code(e)?,
@@ -947,7 +1043,9 @@ impl<'s> Gen<'s> {
         let n = self.fresh("n");
         let mut code = String::new();
         html.push_str(&format!("<{tag}"));
+        let before = self.handlers;
         self.props(c, tag, &n, &mut code, html)?;
+        let inside = (self.handlers > before).then_some((self.handlers, self.opaque));
         html.push('>');
         if !VOID.contains(&tag) {
             let mut children = Vec::new();
@@ -971,6 +1069,7 @@ impl<'s> Gen<'s> {
         } else if c.arguments.len() > 2 {
             return no("children of a void element");
         }
+        self.nested |= inside.is_some_and(|i| i != (self.handlers, self.opaque));
         if !code.is_empty() {
             self.flush(level, false, out);
             let f = self.use_("next");
@@ -990,6 +1089,28 @@ impl<'s> Gen<'s> {
         code: &mut String,
         html: &mut String,
     ) -> Fail<()> {
+        if let Some(spots) = &mut self.spots {
+            if let [Child::Text(e) | Child::Getter(e)] = &children[..]
+                && let Some(field) = shown(e)
+            {
+                spots.push(Spot {
+                    html: html.len(),
+                    path: self.place[..self.place.len()].to_vec(),
+                    field,
+                });
+            } else if !children
+                .iter()
+                .all(|c| matches!(c, Child::Literal(_) | Child::Element(..)))
+            {
+                self.spots = None;
+            }
+        }
+        if let [Child::List(c)] = &children[..]
+            && let Some(code_) = self.sift(c, n)?
+        {
+            code.push_str(&code_);
+            return Ok(());
+        }
         let only = children.iter().all(is_text);
         if only && !children.iter().all(|c| matches!(c, Child::Literal(_))) {
             let get = self.joined(children, code)?;
@@ -1012,7 +1133,10 @@ impl<'s> Gen<'s> {
             shared: false,
         };
         let mut inside = String::new();
-        self.children(children, &mut inner, &path, &mut inside, html)?;
+        self.place.push(0);
+        let done = self.children(children, &mut inner, &path, &mut inside, html);
+        self.place.pop();
+        done?;
         if !inside.is_empty() {
             let f = self.use_("into");
             code.push_str(&format!(
@@ -1119,6 +1243,7 @@ impl<'s> Gen<'s> {
                         let f = self.use_("change");
                         let of = if key == "value" { "" } else { ", \"checked\"" };
                         code.push_str(&format!("{f}({n}, () => {{}}{of});\n"));
+                        self.handlers += 1;
                     }
                     continue;
                 }
@@ -1245,11 +1370,14 @@ impl<'s> Gen<'s> {
         if self.fixed {
             return no("a handler in a row that cannot change");
         }
+        self.handlers += 1;
         // `dispatch(() => () => ...)`
         if self.name_of(v) == Some("dispatch")
             && let Some((_, c)) = is_call(v)
             && let Some(Argument::ArrowFunctionExpression(a)) = c.arguments.first()
-            && let Some(f) = a.body.as_expression()
+            && matches!(&a.body, ArrowFunctionBody::FunctionBody(b) if b.statements.len() == 1)
+                | a.body.as_expression().is_some()
+            && let Some(f) = arrow_result(a)
             && matches!(
                 f.without_parentheses(),
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
@@ -1288,7 +1416,10 @@ impl<'s> Gen<'s> {
         if path.iter().any(|p| p == "svg") {
             return no("a condition in an <svg>");
         }
-        let (html, f, _) = self.function(children, path, &lead)?;
+        self.made += 1;
+        let made = self.function(children, path, &lead);
+        self.made -= 1;
+        let (html, f, _) = made?;
         let name = self.fresh("p");
         let part = self.use_("part");
         out.push_str(&format!("const {name} = {part}({}, {f});\n", js(&html)));
@@ -1385,6 +1516,7 @@ impl<'s> Gen<'s> {
         self.gather(value, &mut children)?;
         let saved = (self.count, self.used.clone());
         self.fixed = still && lead.is_empty();
+        self.made += 1;
         let mut made = self.function(children, path, &[]);
         let mut helper = "pick";
         if !self.fixed || made.is_err() {
@@ -1395,6 +1527,7 @@ impl<'s> Gen<'s> {
             self.gather(value, &mut children)?;
             made = self.function(children, path, &[]);
         }
+        self.made -= 1;
         self.fixed = false;
         let (html, f, single) = made?;
         if !single {
@@ -1413,6 +1546,91 @@ impl<'s> Gen<'s> {
             js(&html)
         ));
         Ok(())
+    }
+
+    /// The list of an element that has nothing else, when the document shows
+    /// all of a constant array: its items are read from the rows.
+    fn sift(&mut self, c: &CallExpression<'_>, n: &str) -> Fail<Option<String>> {
+        let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
+        let (
+            Some(Expression::ArrowFunctionExpression(items)),
+            Some(Expression::ArrowFunctionExpression(_)),
+            Some(Expression::ArrowFunctionExpression(row)),
+        ) = (arg(0), arg(1), arg(2))
+        else {
+            return Ok(None);
+        };
+        let Some(value) = row.body.as_expression() else {
+            return Ok(None);
+        };
+        let params: Vec<String> = row
+            .params
+            .items
+            .iter()
+            .filter_map(|p| match &p.pattern {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.to_string()),
+                _ => None,
+            })
+            .collect();
+        let Some(array) = items.body.as_expression().and_then(source_of) else {
+            return Ok(None);
+        };
+        if self.made > 0
+            || self.fixed
+            || params.len() != 1
+            || row.params.items.len() != 1
+            || !self.items.contains_key(array)
+            || !self.never_changes(arg(0).expect("items"), row, &params)
+        {
+            return Ok(None);
+        }
+        // The row's HTML, and where it shows what.
+        let mut children = Vec::new();
+        self.gather(value, &mut children)?;
+        let saved = (self.count, self.used.clone());
+        let place = std::mem::take(&mut self.place);
+        self.fixed = true;
+        self.spots = Some(Vec::new());
+        let made = self.function(children, &Vec::new(), &[]);
+        self.fixed = false;
+        self.place = place;
+        let spots = self.spots.take();
+        (self.count, self.used) = saved;
+        let (Ok((html, _, true)), Some(spots)) = (made, spots) else {
+            return Ok(None);
+        };
+        let all = &self.items[array];
+        let Some(rows) = rows_of(all, &html, &spots) else {
+            return Ok(None);
+        };
+        let read = |s: &Spot| {
+            let path: String = s.path.iter().map(|i| format!(".children[{i}]")).collect();
+            format!("r{path}.textContent")
+        };
+        let read = match &all[0] {
+            Item::Text(_) => read(&spots[0]),
+            Item::Fields(f) => {
+                let fields: Vec<String> = f
+                    .iter()
+                    .filter_map(|(name, _, number)| {
+                        let s = spots.iter().find(|s| s.field.as_ref() == Some(name))?;
+                        let sign = if *number { "+" } else { "" };
+                        Some(format!("{}: {sign}{}", js(name), read(s)))
+                    })
+                    .collect();
+                format!("({{ {} }})", fields.join(", "))
+            }
+        };
+        let array = array.to_owned();
+        let Some(items) = items.body.as_expression() else {
+            return Ok(None);
+        };
+        let items = self.code(items)?;
+        self.reads.push(rows);
+        let f = self.use_("sift");
+        let out = format!("{f}({n}, (r) => {read}, ({array}) => {items});\n");
+        self.dropped.insert(array);
+        Ok(Some(out))
     }
 
     /// Whether the items are some of a constant array's, and a row depends on
@@ -1475,6 +1693,140 @@ impl<'s> Gen<'s> {
         names.visit_arrow_function_expression(row);
         names.ok
     }
+}
+
+/// The array that a chain of calls starts with.
+fn source_of<'p>(e: &'p Expression<'_>) -> Option<&'p str> {
+    match e.without_parentheses() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::CallExpression(c) => match &c.callee {
+            Expression::StaticMemberExpression(m) => source_of(&m.object),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What of its item a row's text is: `item()` (None) or `item().field`.
+fn shown(e: &Expression<'_>) -> Option<Option<String>> {
+    let Expression::ArrowFunctionExpression(f) = e.without_parentheses() else {
+        return None;
+    };
+    let item = |e: &Expression<'_>| is_call(e).is_some_and(|(_, c)| c.arguments.is_empty());
+    match f.body.as_expression()?.without_parentheses() {
+        Expression::StaticMemberExpression(m) if item(&m.object) => {
+            Some(Some(m.property.name.to_string()))
+        }
+        e if item(e) => Some(None),
+        _ => None,
+    }
+}
+
+/// The HTML of the rows for all items, when it has every value of them as a
+/// text that reads back the same.
+fn rows_of(all: &[Item], html: &str, spots: &[Spot]) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = String::new();
+    for item in all {
+        let value = |field: &Option<String>| match (item, field) {
+            (Item::Text(s), None) => Some(s.as_str()),
+            (Item::Fields(f), Some(n)) => {
+                f.iter().find(|(k, ..)| k == n).map(|(_, v, _)| v.as_str())
+            }
+            _ => None,
+        };
+        if let Item::Fields(f) = item
+            && !f
+                .iter()
+                .all(|(k, ..)| spots.iter().any(|s| s.field.as_ref() == Some(k)))
+        {
+            return None;
+        }
+        // Strings find their row by what they are.
+        if let Item::Text(s) = item
+            && !seen.insert(s)
+        {
+            return None;
+        }
+        let mut at = 0;
+        for s in spots {
+            let v = value(&s.field)?;
+            let same = !v.is_empty()
+                && v.split(' ').all(|w| !w.is_empty())
+                && !v.contains(['&', '<', '>', '"', '\'', '\n', '\t', '\r', '\u{a0}']);
+            if !same {
+                return None;
+            }
+            out.push_str(&html[at..s.html]);
+            out.push_str(v);
+            at = s.html;
+        }
+        out.push_str(&html[at..]);
+    }
+    (!spots.is_empty() && !all.is_empty()).then_some(out)
+}
+
+/// The items of the constant arrays that are mentioned once: in their list.
+fn items_of(
+    program: &Program<'_>,
+    constants: &BTreeSet<String>,
+    scan: &Scan,
+) -> BTreeMap<String, Vec<Item>> {
+    let text = |e: &Expression<'_>| match e.without_parentheses() {
+        Expression::StringLiteral(s) => Some((s.value.as_str()?.to_owned(), false)),
+        Expression::NumericLiteral(n) if n.value.fract() == 0.0 && n.value.abs() < 1e15 => {
+            Some((format!("{}", n.value as i64), true))
+        }
+        _ => None,
+    };
+    let item = |e: &Expression<'_>| match e.without_parentheses() {
+        Expression::StringLiteral(s) => Some(Item::Text(s.value.as_str()?.to_owned())),
+        Expression::ObjectExpression(o) => o
+            .properties
+            .iter()
+            .map(|p| match p {
+                ObjectPropertyKind::ObjectProperty(p) => {
+                    let (v, number) = text(&p.value)?;
+                    Some((p.key.static_name()?.as_str()?.to_owned(), v, number))
+                }
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Item::Fields),
+        _ => None,
+    };
+    let shape = |i: &Item| match i {
+        Item::Text(_) => Vec::new(),
+        Item::Fields(f) => f.iter().map(|(k, _, n)| (k.clone(), *n)).collect(),
+    };
+    let mut out = BTreeMap::new();
+    for s in &program.body {
+        let Statement::VariableDeclaration(v) = s else {
+            continue;
+        };
+        let [d] = &v.declarations[..] else { continue };
+        let (BindingPattern::BindingIdentifier(id), Some(Expression::ArrayExpression(a))) =
+            (&d.id, &d.init)
+        else {
+            continue;
+        };
+        if !constants.contains(id.name.as_str()) || scan.mentions.get(id.name.as_str()) != Some(&1)
+        {
+            continue;
+        }
+        let all: Option<Vec<Item>> = a
+            .elements
+            .iter()
+            .map(|e| e.as_expression().and_then(item))
+            .collect();
+        if let Some(all) = all
+            && let Some(first) = all.first().map(shape)
+            && all.iter().all(|i| shape(i) == first)
+        {
+            out.insert(id.name.to_string(), all);
+        }
+    }
+    out
 }
 
 /// What each function and variable of a module reads when a render reaches it:
@@ -1914,6 +2266,19 @@ impl Direct<'_> {
                 }
             }
         }
+        let data = program
+            .body
+            .iter()
+            .filter_map(|s| match s {
+                Statement::VariableDeclaration(v) => Some(&v.declarations),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|d| match &d.init {
+                Some(Expression::ArrayExpression(a)) => Some(a.elements.len()),
+                _ => None,
+            })
+            .sum();
         let mut uses = Uses {
             arrays: &arrays,
             left: FxHashMap::default(),
@@ -1955,6 +2320,19 @@ impl Direct<'_> {
             used: BTreeSet::new(),
             count: 0,
             fixed: false,
+            made: 0,
+            items: if self.reads {
+                items_of(program, &constants, &scan)
+            } else {
+                BTreeMap::new()
+            },
+            dropped: BTreeSet::new(),
+            reads: Vec::new(),
+            place: Vec::new(),
+            spots: None,
+            handlers: 0,
+            opaque: 0,
+            nested: false,
         };
         let mut edits: Edits = Vec::new();
         // What is imported and differs in the browser.
@@ -2088,6 +2466,13 @@ impl Direct<'_> {
                 edits.push((s.span(), String::new()));
                 continue;
             }
+            if let Statement::VariableDeclaration(v) = s
+                && let [d] = &v.declarations[..]
+                && matches!(&d.id, BindingPattern::BindingIdentifier(id) if g.dropped.contains(id.name.as_str()))
+            {
+                edits.push((s.span(), String::new()));
+                continue;
+            }
             let mut r = Rest {
                 done: edits.iter().map(|(s, _)| *s).collect(),
                 r: Rewrite {
@@ -2121,6 +2506,9 @@ impl Direct<'_> {
                 .chain(passed)
                 .collect(),
             stateful,
+            reads: g.reads,
+            nested: g.nested,
+            data,
         }))
     }
 }
@@ -2224,7 +2612,19 @@ fn component(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(Edit
         code = format!("{leave}({code})");
     }
     edits.push((out.span(), code));
-    Ok((edits, Component { html, single }))
+    let reads = !g.reads.is_empty()
+        || g.known
+            .borrow()
+            .iter()
+            .any(|(n, k)| k.reads && renders(f, n, g.names));
+    Ok((
+        edits,
+        Component {
+            html,
+            single,
+            reads,
+        },
+    ))
 }
 
 /// Whether markup is a value somewhere: given to a prop (but `children`, which
@@ -2361,7 +2761,11 @@ mod tests {
 
     fn direct(src: &str) -> Fail<String> {
         let m = super::super::compile_module("a.tsx", src).expect("compile");
-        let out = Direct { modules: &Alone }.module(&m.code)?;
+        let out = Direct {
+            modules: &Alone,
+            reads: true,
+        }
+        .module(&m.code)?;
         let code = out.expect("markup").code;
         let alloc = Allocator::default();
         let ret = Parser::new(&alloc, &code, SourceType::mjs()).parse();
@@ -2392,7 +2796,14 @@ mod tests {
             ))
             .expect("direct")
         };
-        assert!(page("<li key={x}>{x}</li>").contains("k$pick("));
+        // The document has all of them, and the items are read from it.
+        let out = page("<li key={x}>{x}</li>");
+        assert!(
+            out.contains("k$sift(") && !out.contains("[\"a\"") && !out.contains("const all"),
+            "{out}"
+        );
+        // Not when a row shows more than its item.
+        assert!(page("<li key={x}>Item {x}</li>").contains("k$pick("));
         // These read state, or have no key.
         for row in [
             "<li key={x}>{x}{q}</li>",
@@ -2402,6 +2813,98 @@ mod tests {
             let out = page(row);
             assert!(out.contains("k$list("), "{out}");
         }
+    }
+
+    #[test]
+    fn items_are_read_from_rows_that_show_them() {
+        let page = |items: &str, row: &str, around: [&str; 2]| {
+            let src = format!(
+                "import {{ useState }} from 'react';
+                const all = {items};
+                export default function A() {{ const [q, set] = useState(''); return <div><input value={{q}} onChange={{(e) => set(e.target.value)}} />{}<ul>{{all.filter((x) => x.name.includes(q)).map((x) => {row})}}</ul>{}</div>; }}",
+                around[0], around[1]
+            );
+            let m = super::super::compile_module("a.tsx", &src).expect("compile");
+            Direct {
+                modules: &Alone,
+                reads: true,
+            }
+            .module(&m.code)
+            .expect("direct")
+            .expect("markup")
+        };
+        let items = "[{ name: 'One', n: 1 }, { name: 'Two', n: 20 }]";
+        let row = "<li key={x.name}><b>{x.name}</b><i>No.</i><span class=\"n\">{x.n}</span></li>";
+        let m = page(items, row, ["", ""]);
+        assert!(
+            m.code.contains(
+                "{ \"name\": r.children[0].textContent, \"n\": +r.children[2].textContent }"
+            ),
+            "{}",
+            m.code
+        );
+        assert_eq!(
+            m.reads,
+            [
+                "<li><b>One</b><i>No.</i><span class=\"n\">1</span></li><li><b>Two</b><i>No.</i><span class=\"n\">20</span></li>"
+            ]
+        );
+        for (items, row, around) in [
+            // A field that is not shown, a text that reads back as another,
+            // and rows that are made later.
+            (items, "<li key={x.name}>{x.name}</li>", ["", ""]),
+            (
+                "[{ name: 'One  two' }]",
+                "<li key={x.name}>{x.name}</li>",
+                ["", ""],
+            ),
+            ("[{ name: '' }]", "<li key={x.name}>{x.name}</li>", ["", ""]),
+            (
+                "[{ name: 'One' }]",
+                "<li key={x.name}>{x.name}</li>",
+                ["{q !== 'a' && ", "}"],
+            ),
+        ] {
+            let m = page(items, row, around);
+            assert!(
+                m.reads.is_empty() && m.code.contains("k$pick("),
+                "{}",
+                m.code
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_page_gets_small_helpers() {
+        let of = |src: &str| {
+            let m = super::super::compile_module("a.tsx", src).expect("compile");
+            let d = Direct {
+                modules: &Alone,
+                reads: false,
+            };
+            let m = d.module(&m.code).expect("direct").expect("markup");
+            let out = helpers([&m]);
+            ["EFFECTS", "TRACK", "NESTED"].map(|p| out.contains(&format!("const {p} = true")))
+        };
+        let page = |jsx: &str, body: &str| {
+            of(&format!(
+                "import {{ useEffect, useState }} from 'react';
+                export default function A({{ children }}: any) {{ const [n, set] = useState(0); {body} return <div>{jsx}</div>; }}"
+            ))
+        };
+        let button = "<button onClick={() => set(n + 1)}><b>{n}</b></button>";
+        assert_eq!(page(button, ""), [false, false, false]);
+        assert_eq!(
+            page(&format!("<p onClick={{() => set(0)}}>{button}</p>"), ""),
+            [false, false, true]
+        );
+        assert_eq!(
+            page("<p onClick={() => set(0)}>{n}{children}</p>", ""),
+            [false, false, true]
+        );
+        assert_eq!(page(button, "useEffect(() => { set(1); }, []);"), [true; 3]);
+        let rows = "{Array.from({ length: n }, (_, i) => i).map((i) => <p key={i}>{i}</p>)}";
+        assert_eq!(page(&format!("{button}{rows}"), ""), [false, true, false]);
     }
 
     #[test]

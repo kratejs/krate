@@ -334,3 +334,81 @@ export default function Page() { return <main><h1>Search</h1><Search /></main>; 
     let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
     check(&r, "/");
 }
+
+const PARTS: &str = r#"import { useState } from 'react';
+const parts = [{ name: 'Bolt', price: 3 }, { name: 'Nut', price: 20 }, { name: 'Bracket', price: 100 }];
+export function Parts({ start = '' }: { start?: string }) {
+  const [q, setQ] = useState(start);
+  const [most, setMost] = useState(1000);
+  return <section>
+    <input id="q" value={q} onChange={(e) => setQ(e.target.value)} />
+    <button id="cheap" onClick={() => setMost(50)}>Up to 50</button>
+    <ul>{parts.filter((p) => p.name.toLowerCase().includes(q) && p.price < most).map((p) => <li key={p.name}><b>{p.name}</b> <i>costs</i> <span>{p.price}</span></li>)}</ul>
+    {q && <p id="for">For {q}</p>}
+  </section>;
+}
+"#;
+
+fn part_steps() -> Vec<Value> {
+    vec![
+        fill("b"),
+        text("ul", "Bolt costs 3Bracket costs 100"),
+        text("#for", "For b"),
+        click("#cheap"),
+        text("ul", "Bolt costs 3"),
+        fill(""),
+        text("ul", "Bolt costs 3Nut costs 20"),
+        eval("String(document.querySelector('#for'))", "null"),
+    ]
+}
+
+/// What the document shows is not in the script again.
+#[test]
+fn items_are_read_from_the_document() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let page = |start: &str| {
+        format!(
+            "import {{ Parts }} from '../parts';
+export default function Page() {{ return <main><h1>Parts</h1><Parts {start}/></main>; }}"
+        )
+    };
+    let all = |dir: &std::path::Path| scripts(dir).into_iter().map(|s| s.1).collect::<String>();
+    let root = project("direct-read");
+    write(&root, "src/parts.tsx", PARTS);
+    write(&root, "src/pages/index.tsx", &page(""));
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let js = all(&cfg.out_dir);
+    assert!(!js.contains("Bolt") && !js.contains("Bracket"), "{js}");
+    // A page that shows some of them needs the rest, and the module is one
+    // for both.
+    let two = project("direct-read-some");
+    write(&two, "src/parts.tsx", PARTS);
+    write(&two, "src/pages/index.tsx", &page(""));
+    write(&two, "src/pages/some.tsx", &page("start=\"nut\" "));
+    let some = config(&two);
+    build(&some).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(all(&some.out_dir).contains("Bolt"));
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let whole = [
+        vec![text("ul", "Bolt costs 3Nut costs 20Bracket costs 100")],
+        part_steps(),
+    ]
+    .concat();
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": whole }]));
+    check(&r, "/");
+    let part = [vec![text("ul", "Nut costs 20")], part_steps()].concat();
+    let r = smoke(
+        &some,
+        &browser,
+        json!([{ "path": "/", "steps": whole }, { "path": "/some/", "steps": part }]),
+    );
+    check(&r, "/");
+    check(&r, "/some/");
+}

@@ -59,10 +59,19 @@ the others on the whole runtime. `KRATE_DIRECT=0` turns it off and
 
 - The browser differential runs 80 of its 211 fixtures this way too, effects
   included, and all match React. `KRATE_RENDERER_SIDE=direct/` runs only those.
-- Catalogue page: 4.5 KB of script (14.8 before), 8.2 KiB in all (18.2). A
-  filter step takes 0.21 ms (0.80) and the page's scripts 3.5 ms (9.9).
-  Medians of 15 alternating visits on a shared machine.
-- The five static pilot apps: 9.6 to 10.5 KB of script (22.1 to 23.0), with
+- Items of a constant array that a list shows in full are read from its rows
+  (`sift`), not sent twice. The build looks for all rows in the document;
+  a module that one page cannot read for keeps its data on every page.
+- A site whose direct pages are small, without effects, refs or rows with
+  state of their own gets helpers without subscriptions (`TRACK` in
+  `direct.js`): after an event each binding looks at the state. 18 of the 80
+  fixtures run on these. An element whose handler has no other inside gets
+  its own listener (`NESTED`).
+- Catalogue page: 1.5 KB of script (14.8 on the compact runtime), 5.2 KiB in
+  all with headers (18.2; a copy of Astro's page 3.2). A filter step takes
+  0.08 ms (0.42; 0.06), the page's scripts 2.2 ms (6.9; 0.8), heap 0.68 MiB
+  (0.94; 0.64). Medians of 21 alternating visits on a shared machine.
+- The five static pilot apps: 9.5 to 10.5 KB of script (22.1 to 23.0), with
   the same document after each of their actions, going back and reloading.
 - The docs site gets nothing: all its pages share parts that are not
   supported (`<Link>` with computed props, `<Code>`, a theme button that

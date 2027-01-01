@@ -141,6 +141,8 @@ pub(crate) struct DirectPages {
     /// By slug.
     pages: BTreeSet<String>,
     modules: BTreeMap<String, String>,
+    /// What these call, without what none of them uses.
+    helpers: String,
 }
 
 /// The id of a module written for the pages without the runtime: the others
@@ -153,6 +155,8 @@ struct DirectSources<'s> {
     modules: &'s Modules,
     settled: &'s BTreeMap<String, String>,
     tiers: &'s TierAnalyzer,
+    /// The modules that keep their own data: a page does not show all of it.
+    keep: BTreeSet<String>,
 }
 
 impl direct::Sources for DirectSources<'_> {
@@ -197,6 +201,10 @@ impl direct::Sources for DirectSources<'_> {
         }
     }
 
+    fn reads(&self, path: &str) -> bool {
+        !self.keep.contains(path)
+    }
+
     fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
         if direct {
             direct_id(path)
@@ -223,14 +231,16 @@ pub(crate) fn direct_pages(
     {
         return DirectPages::default();
     }
-    let sources = DirectSources {
+    let mut sources = DirectSources {
         modules,
         settled,
         tiers,
+        keep: BTreeSet::new(),
     };
     let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
     let mut found: BTreeMap<&str, BTreeMap<String, direct::DirectModule>> = BTreeMap::new();
-    for c in compiled.iter().filter(|c| ships_entry(c)) {
+    let mut pages: Vec<&CompiledPage> = compiled.iter().filter(|c| ships_entry(c)).collect();
+    while let Some(c) = pages.pop() {
         let roots: Vec<String> = c
             .page
             .layouts
@@ -252,7 +262,36 @@ pub(crate) fn direct_pages(
             // The entry has no HTML for a page that comes back.
             Err(format!("{layout} can hide the page"))
         } else {
-            direct::modules(roots.iter().map(String::as_str), &sources)
+            let roots = || roots.iter().map(String::as_str);
+            let mut written = direct::modules(roots(), &sources);
+            // A module is one for all pages: one that cannot take its data
+            // from the document of this page keeps it, everywhere.
+            let shown = |m: &BTreeMap<String, direct::DirectModule>| {
+                m.values()
+                    .flat_map(|m| &m.reads)
+                    .all(|r| c.body.contains(r))
+            };
+            if !written.as_ref().is_ok_and(shown) {
+                let kept = sources.keep.clone();
+                sources.keep.extend(modules.keys().cloned());
+                let whole = direct::modules(roots(), &sources);
+                sources.keep = kept;
+                if let Ok(m) = &whole {
+                    sources.keep.extend(m.keys().cloned());
+                    let again = |p: &&CompiledPage| {
+                        found
+                            .get(p.page.slug.as_str())
+                            .is_some_and(|f| f.keys().any(|k| m.contains_key(k)))
+                    };
+                    let redo: Vec<&CompiledPage> = compiled.iter().filter(again).collect();
+                    for p in redo {
+                        found.remove(p.page.slug.as_str());
+                        pages.push(p);
+                    }
+                }
+                written = whole;
+            }
+            written
         };
         match written {
             Ok(m) => {
@@ -286,6 +325,7 @@ pub(crate) fn direct_pages(
         }
     }
     DirectPages {
+        helpers: direct::helpers(found.values().flat_map(BTreeMap::values)),
         pages: found.keys().map(|s| (*s).to_owned()).collect(),
         modules: found
             .into_values()
@@ -306,15 +346,8 @@ impl DirectPages {
         &self,
         finish: impl Fn(&str) -> String,
     ) -> impl Iterator<Item = (String, String)> {
-        let helpers = (!self.pages.is_empty()).then(|| {
-            let used = self.modules.values().any(|m| m.contains("effects as k$"));
-            let code = if used {
-                direct::DIRECT.to_owned()
-            } else {
-                compact::without(direct::DIRECT, "EFFECTS")
-            };
-            (direct::DIRECT_SPECIFIER.to_owned(), code)
-        });
+        let helpers = (!self.pages.is_empty())
+            .then(|| (direct::DIRECT_SPECIFIER.to_owned(), self.helpers.clone()));
         self.modules
             .iter()
             .map(move |(path, code)| (direct_id(path), finish(code)))

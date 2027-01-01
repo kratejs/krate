@@ -11,6 +11,12 @@
 
 // The build turns this off when no code has an effect.
 const EFFECTS = true;
+// And this one for small pages: after a change everything that shows state
+// looks at it, so nothing has to keep who reads what. What was made in a
+// region is looked at, and forgotten, with the region.
+const TRACK = true;
+// Off when no element with a handler is in another one.
+const NESTED = true;
 
 // State.
 
@@ -26,9 +32,14 @@ let epoch = 0;
 const needed = new Set();
 const pasts = new Set();
 
-const own = (fn) => owner && owner.push(fn);
+// Without TRACK: what shows state, in order, and how often that changed.
+let shows = [];
+let version = 0;
+
+const own = (fn) => TRACK && owner && owner.push(fn);
 
 function within(w, o, fn) {
+  if (!TRACK) return fn();
   const prev = [watcher, owner];
   watcher = w;
   owner = o;
@@ -42,7 +53,7 @@ function within(w, o, fn) {
 export const untrack = (fn) => within(null, owner, fn);
 
 function track(subs) {
-  if (watcher) {
+  if (TRACK && watcher) {
     subs.add(watcher);
     watcher.from.add(subs);
   }
@@ -54,6 +65,10 @@ function unlink(e) {
 }
 
 function notify(subs) {
+  if (!TRACK) {
+    version++;
+    return;
+  }
   for (const e of [...subs]) {
     if (e.mark) e.mark();
     else if (!e.queued) {
@@ -133,6 +148,17 @@ export function reducer(reduce, value, init) {
 
 export function derived(fn, triggers) {
   let value;
+  if (!TRACK) {
+    let at;
+    return () => {
+      if (!rendering && changed.size) return fn();
+      if (at !== version) {
+        value = fn();
+        at = version;
+      }
+      return value;
+    };
+  }
   const subs = new Set();
   const e = {
     from: new Set(),
@@ -219,6 +245,11 @@ function run(e) {
 }
 
 function effect(fn) {
+  if (!TRACK) {
+    fn();
+    shows.push(fn);
+    return;
+  }
   const e = { id: ids++, fn, from: new Set(), comp };
   own(() => {
     e.dead = true;
@@ -232,7 +263,8 @@ function flush() {
   if (EFFECTS) flushPassive();
   mode = 0;
   token++;
-  for (let pass = 0; queue.length; pass++) {
+  if (!TRACK) show(shows);
+  for (let pass = 0; TRACK && queue.length; pass++) {
     const all = queue.sort((a, b) => a.id - b.id);
     queue = [];
     for (const e of all) {
@@ -244,6 +276,12 @@ function flush() {
   mode = 0;
   token++;
   commit();
+}
+
+function show(all) {
+  rendering++;
+  all.forEach(attempt);
+  rendering--;
 }
 
 function commit() {
@@ -435,6 +473,16 @@ function flushPassive() {
 /** Runs `fn`; what it makes ends with the function this returns. */
 function scoped(fn) {
   const all = [];
+  if (!TRACK) {
+    const prev = shows;
+    shows = all;
+    try {
+      fn();
+    } finally {
+      shows = prev;
+    }
+    return all;
+  }
   within(null, all, fn);
   return () => all.forEach((end) => end());
 }
@@ -560,6 +608,18 @@ let events = 0;
 let muted = false;
 
 export function on(n, type, fn, later) {
+  if (!NESTED) {
+    n.addEventListener(type, (e) => {
+      if (muted) return;
+      if (!later) events++;
+      try {
+        fn(e);
+      } finally {
+        if (!later) settle(n);
+      }
+    });
+    return;
+  }
   (n.$k ||= {})[type] = fn;
   const root = document.getElementById('root') || document.body;
   const types = (root.$t ||= {});
@@ -576,12 +636,17 @@ export function on(n, type, fn, later) {
       }
     }
     delete e.currentTarget;
-    if (!later && !--events) {
-      if (EFFECTS) sync = mode > 0;
-      if (mode) flush();
-      if (e.target.$r) e.target.$r();
-    }
+    if (!later) settle(e.target);
   });
+}
+
+// The end of an event: what it changed is shown, and a field goes back to
+// what the state says.
+function settle(n) {
+  if (--events) return;
+  if (EFFECTS) sync = mode > 0;
+  if (mode) flush();
+  if (n.$r) n.$r();
 }
 
 /** A handler of the last render. */
@@ -676,7 +741,10 @@ export function region(c, get) {
   let end;
   effect(() => {
     const v = init(get());
-    if (start && v === prev) return;
+    if (start && v === prev) {
+      if (!TRACK) show(end);
+      return;
+    }
     prev = v;
     if (!start) {
       start = mark(c);
@@ -684,7 +752,7 @@ export function region(c, get) {
       stop = mark(c);
       return;
     }
-    end();
+    if (TRACK) end();
     muted = true;
     while (start.nextSibling !== stop) start.nextSibling.remove();
     muted = false;
@@ -718,6 +786,23 @@ function keysOf(items, key) {
 }
 
 const array = (v) => (v == null ? [] : Array.isArray(v) ? v : [...v]);
+
+/** The rows of an element that has all of them: `read` gives the item of one. */
+export function sift(n, read, items) {
+  const all = [...n.children];
+  const rows = new Map(all.map((row) => [read(row), row]));
+  const given = [...rows.keys()];
+  effect(() => {
+    const now = items(given).map((item) => rows.get(item));
+    const stay = new Set(now);
+    for (const row of all) if (!stay.has(row)) row.remove();
+    let at = n.firstElementChild;
+    for (const row of now) {
+      if (row === at) at = at.nextElementSibling;
+      else n.insertBefore(row, at);
+    }
+  });
+}
 
 /** Rows that only depend on their item, of items that never change. */
 export function pick(c, items, key, html, row) {
@@ -857,17 +942,20 @@ export function hydrateRoot(Component, props, id) {
   const n = document.getElementById(id);
   rendering++;
   try {
-    n.$end = scoped(() => {
+    const end = scoped(() => {
       const v = Component(props);
       // With layouts, the entry's root gives a part.
       (v.fn || v)({ p: n, n: n.firstChild });
     });
+    if (TRACK) n.$end = end;
+    else shows = end;
   } finally {
     rendering--;
   }
 }
 
 export function disposeNode(n) {
-  if (n.$end) n.$end();
+  if (!TRACK) shows = [];
+  else if (n.$end) n.$end();
   n.$end = null;
 }

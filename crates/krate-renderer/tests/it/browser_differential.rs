@@ -149,7 +149,7 @@ const COMPACT: &str = "compact/";
 const DIRECT: &str = "direct/";
 
 /// The fixture tree for direct code.
-struct Tree<'m>(&'m BTreeMap<PathBuf, (PathBuf, ClientModule)>);
+struct Tree<'m>(&'m BTreeMap<PathBuf, (PathBuf, ClientModule)>, bool);
 
 impl direct::Sources for Tree<'_> {
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
@@ -164,6 +164,9 @@ impl direct::Sources for Tree<'_> {
     }
     fn code(&self, path: &str) -> Result<Option<&str>, String> {
         Ok(self.0.get(Path::new(path)).map(|(_, m)| m.code.as_str()))
+    }
+    fn reads(&self, _: &str) -> bool {
+        self.1
     }
     // The event log: `log()` in a render shows nothing.
     fn stable(&self, path: &str) -> bool {
@@ -465,9 +468,8 @@ fn react_browser_differential() {
     let modules = compile_modules(&work.join("gen"));
     let compact_js = compact::compact_module(&dist);
     let mut compacted = 0;
-    let direct_js = work.join("direct.js");
-    std::fs::write(&direct_js, direct::DIRECT).expect("direct");
     let mut directed = 0;
+    let mut small = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -620,7 +622,15 @@ fn react_browser_differential() {
             }
         }
         // And as direct code.
-        match direct::modules([fx.path.to_string_lossy().as_ref()], &Tree(&modules)) {
+        let write = |reads: bool| {
+            direct::modules([fx.path.to_string_lossy().as_ref()], &Tree(&modules, reads))
+        };
+        let written = write(true).ok().filter(|w| {
+            w.values()
+                .flat_map(|m| &m.reads)
+                .all(|r| html.contains(r.as_str()))
+        });
+        match written.map_or_else(|| write(false), Ok) {
             Ok(written) if !written.is_empty() && ids.is_none() => {
                 let ddir = www.join("d").join(&fx.name);
                 std::fs::create_dir_all(&ddir).expect("mkdir");
@@ -631,12 +641,16 @@ fn react_browser_differential() {
                     std::fs::write(&file, &m.code).expect("write");
                     map.insert(path.clone(), file.to_string_lossy().into_owned());
                 }
+                let helpers = build.join("direct.js");
+                let js = direct::helpers(written.values());
+                small += usize::from(!js.contains("const TRACK"));
+                std::fs::write(&helpers, js).expect("write");
                 let file = build.join("direct-entry.js");
                 std::fs::write(&file, direct::entry(&entry.code)).expect("write");
                 krate_jobs.push(json!({
                     "name": format!("{DIRECT}{}", fx.name),
                     "entry": file,
-                    "direct": direct_js,
+                    "direct": helpers,
                     "modules": map,
                     "out": ddir,
                 }));
@@ -668,7 +682,9 @@ fn react_browser_differential() {
             })
         });
     }
-    eprintln!("compact runtime: {compacted} fixtures, direct code: {directed}");
+    eprintln!(
+        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking"
+    );
     assert!(!filter.is_empty() || compacted > 0);
 
     // Bundle both sides.
