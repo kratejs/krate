@@ -10,10 +10,11 @@ description: Create a Krate Native app with krate native init, build its app dir
 
 ## Create an app
 
+Run the starter once. For Go or Rust host code, append `--go` or `--rust`
+to the first command.
+
 ```sh
-krate native init my-app          # a TypeScript host function and a page
-krate native init my-app --go     # adds go.mod and src/lib/tasks.go
-krate native init my-app --rust   # adds Cargo.toml and src/lib/tasks.rs
+npx @krate/core@beta native init my-app
 cd my-app
 npm install
 ```
@@ -28,7 +29,22 @@ repository the `go.mod` does not require the host module yet; run
 The UI needs two npm packages next to `@krate/core`: `@krate/app` (the host call
 client, imported by the generated stubs) and `@krate/runtime`.
 
+With `--rust`, the starter also creates `Cargo.toml` and `src/lib/tasks.rs`.
+
+Use quotes around paths containing spaces. If a file blocks a required
+directory or a starter subfolder is a symbolic link, `init` stops before
+writing the starter. Move the blocking entry or use a new directory.
+
 ## Build
+
+From the app directory, use the starter’s build script to run the local Krate CLI.
+
+```sh
+npm run build
+```
+
+Pass build options after `--`, for example `npm run build -- --release`.
+The underlying command accepts these options.
 
 ```sh
 krate native build [dir] [--out dist-native] [--target linux/arm64] [--shell <path>] [--release]
@@ -40,6 +56,11 @@ prebuilt shell runs:
 ```sh
 krate-shell dist-native/app
 ```
+
+The launch command uses the full path so you can run it from the directory
+where you invoked the build. On Windows use PowerShell. In a directory build,
+an executable named `App` (in any letter case) becomes `app-bin` on macOS and
+Linux to keep it separate from the `app/` folder. Windows uses `App.exe`.
 
 When a shell is available without building it (`--shell`, `$KRATE_SHELL`, or the
 `krate-shell` that the `@krate/core-<platform>` package puts next to `krate`),

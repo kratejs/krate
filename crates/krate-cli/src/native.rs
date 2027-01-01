@@ -130,6 +130,19 @@ pub fn run(argv: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if matches!(
+        cli.command(),
+        "init" | "build" | "check" | "dev" | "package" | "sign" | "notarize" | "profile" | "doctor"
+    ) && cli.args.len() > 2
+    {
+        return fail(
+            "Error",
+            format!(
+                "native {} accepts one project directory. Quote paths containing spaces.",
+                cli.command()
+            ),
+        );
+    }
     match cli.command() {
         "help" | "--help" | "-h" => {
             krate_diag::out!("{USAGE}");
@@ -297,4 +310,21 @@ fn summary(modules: &[HostModule]) {
         };
         krate_diag::outln!("  {} ({kind}){list}", m.rel);
     }
+}
+
+/// Print commands for the caller's working directory and shell.
+fn shell_path(path: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", path.replace('\'', "''"))
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
+fn launch(path: &std::path::Path, shell: Option<&str>) {
+    let path = shell_path(&path.to_string_lossy());
+    let prefix = shell.map_or(if cfg!(windows) { "& " } else { "" }.to_owned(), |s| {
+        format!("{s} ")
+    });
+    krate_diag::outln!("  run it with: {prefix}{path}");
 }

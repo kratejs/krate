@@ -11,7 +11,13 @@ use crate::cli::{C_BOLD, C_GREEN, C_RESET, Cli, fail, report};
 
 /// What the flags say of who gets a release.
 pub fn rollout(f: &NativeFlags) -> Result<Option<Rollout>, String> {
+    if f.critical && f.uncritical {
+        return Err("choose either --critical or --uncritical".into());
+    }
     if f.halt {
+        if !f.rollout.is_empty() || !f.rollout_start.is_empty() || !f.rollout_ramp.is_empty() {
+            return Err("--halt cannot be combined with rollout settings".into());
+        }
         return Ok(Some(Rollout::default()));
     }
     if f.rollout.is_empty() {
@@ -20,7 +26,12 @@ pub fn rollout(f: &NativeFlags) -> Result<Option<Rollout>, String> {
         }
         return Err("--rollout-start and --rollout-ramp-hours need --rollout <percent>".into());
     }
-    let number = f.rollout.trim_end_matches('%').parse::<f64>().ok();
+    let number = f
+        .rollout
+        .strip_suffix('%')
+        .unwrap_or(&f.rollout)
+        .parse::<f64>()
+        .ok();
     let percentage = number
         .filter(|n| (0.0..=100.0).contains(n))
         .ok_or_else(|| {

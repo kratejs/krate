@@ -80,8 +80,9 @@ things:
 
 ### Step 1: create the project
 
-Start from `krate native init scratchpad` and add `@krate/app`, `@krate/core`
-and `@krate/runtime` to `package.json`
+Run `npx @krate/core@beta native init scratchpad`, then `cd scratchpad` and
+`npm install`. The starter already lists `@krate/app`, `@krate/core` and
+`@krate/runtime` in `package.json`
 ([Getting started](/docs/native/getting-started/)). The Electron `package.json`
 fields that described the app move to the `native` block:
 

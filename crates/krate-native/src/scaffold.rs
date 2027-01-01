@@ -80,7 +80,10 @@ fn slug(name: &str) -> String {
 
 /// Text inside of a JavaScript string in single quotes.
 fn quoted(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('\'', "\\'")
+    text.replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 /// Text of an element in JSX.
@@ -135,7 +138,31 @@ pub fn init(dir: &Path, options: &Options<'_>) -> Result<Vec<&'static str>, Box<
         (false, false) => PAGE,
     };
     files.push(("src/pages/index.tsx", page));
-    if let Some((there, _)) = files.iter().find(|(f, _)| dir.join(f).exists()) {
+    // Check every parent before writing the first file. A blocked src/pages
+    // would otherwise leave a package.json that prevents retrying init.
+    for (file, _) in &files {
+        let to = dir.join(file);
+        for parent in to.ancestors().skip(1).take_while(|p| p.starts_with(dir)) {
+            if parent.is_symlink() && parent != dir {
+                return Err(error(
+                    file,
+                    &format!("{} is a symbolic link", parent.display()),
+                    "choose a directory without linked starter folders",
+                ));
+            }
+            if parent.exists() && !parent.is_dir() {
+                return Err(error(
+                    file,
+                    &format!("{} is not a directory", parent.display()),
+                    "choose a different directory or move the blocking file",
+                ));
+            }
+        }
+    }
+    if let Some((there, _)) = files
+        .iter()
+        .find(|(f, _)| dir.join(f).symlink_metadata().is_ok())
+    {
         return Err(error(
             there,
             &format!("{there} already exists"),
@@ -146,7 +173,8 @@ pub fn init(dir: &Path, options: &Options<'_>) -> Result<Vec<&'static str>, Box<
         let to = dir.join(file);
         let write = || {
             std::fs::create_dir_all(to.parent().unwrap_or(dir))?;
-            std::fs::write(&to, fill(text))
+            use std::io::Write;
+            std::fs::File::create_new(&to)?.write_all(fill(text).as_bytes())
         };
         write().map_err(|e| error(file, &e.to_string(), "check that the directory is writable"))?;
     }
@@ -156,6 +184,40 @@ pub fn init(dir: &Path, options: &Options<'_>) -> Result<Vec<&'static str>, Box<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_directories_leave_no_partial_project() {
+        let top = tempfile::tempdir().unwrap();
+        let dir = top.path();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        let blocked = dir.join("src/pages");
+        std::fs::write(&blocked, "keep").unwrap();
+        assert!(init(dir, &Options::default()).is_err());
+        assert!(!dir.join("package.json").exists());
+        assert_eq!(std::fs::read_to_string(&blocked).unwrap(), "keep");
+        std::fs::remove_file(blocked).unwrap();
+        assert!(init(dir, &Options::default()).is_ok());
+        assert_eq!(quoted("one\ntwo\r"), "one\\ntwo\\r");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_does_not_write_through_links() {
+        let top = tempfile::tempdir().unwrap();
+        let app = top.path().join("project");
+        std::fs::create_dir(&app).unwrap();
+        for (name, dest) in [
+            ("src", top.path().to_owned()),
+            ("package.json", top.path().join("missing")),
+        ] {
+            let link = app.join(name);
+            std::os::unix::fs::symlink(&dest, &link).unwrap();
+            assert!(init(&app, &Options::default()).is_err());
+            assert!(!app.join("krate.config.ts").exists());
+            assert!(!top.path().join("missing").exists());
+            std::fs::remove_file(link).unwrap();
+        }
+    }
 
     #[test]
     fn a_starter_app_is_written_once() {
