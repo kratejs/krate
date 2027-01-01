@@ -215,6 +215,82 @@
           "ref c detach"
         ]
       }
+    ],
+    "direct": [
+      {
+        "step": 1,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref a detach",
+          "ref c attach",
+          "ref b attach",
+          "ref a attach"
+        ],
+        "krate": [
+          "ref a detach",
+          "ref b detach",
+          "ref c detach",
+          "ref a attach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 2,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 3,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach",
+          "ref n2 attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref n2 attach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 4,
+        "channel": "log",
+        "react": [
+          "ref n2 detach",
+          "ref b detach",
+          "ref c detach",
+          "ref n2 attach",
+          "ref b attach",
+          "ref c attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref n2 detach",
+          "ref b attach",
+          "ref c attach",
+          "ref n2 attach"
+        ]
+      }
     ]
   },
   "r19/action_state_sequence": {
@@ -265,5 +341,39 @@
   "r19/action_server_form": {
     "severity": "server",
     "reason": "submits a form to a \"use server\" action through POST /__krate/action/<id>, which needs krate serve and its Node sidecar (serving stage)"
+  },
+  "r18/effect_cleanup_throws_boundary": {
+    "severity": "P2",
+    "reason": "[order] in direct code the error boundary has the runtime, which is loaded once the page is live: the effects of what is in it are set up after those of its siblings. The same effects run, and the boundary catches the same error",
+    "direct": [
+      {
+        "step": 0,
+        "channel": "log",
+        "react": [
+          "thrower setup 1",
+          "sibling setup 1"
+        ],
+        "krate": [
+          "sibling setup 1",
+          "thrower setup 1"
+        ]
+      },
+      {
+        "step": 1,
+        "channel": "log",
+        "react": [
+          "thrower cleanup 1",
+          "sibling cleanup 1",
+          "thrower setup 2",
+          "sibling setup 2"
+        ],
+        "krate": [
+          "sibling cleanup 1",
+          "thrower cleanup 1",
+          "sibling setup 2",
+          "thrower setup 2"
+        ]
+      }
+    ]
   }
 }

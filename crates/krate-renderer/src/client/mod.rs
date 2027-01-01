@@ -55,7 +55,11 @@ pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
 pub const CLIENT_SPECIFIER: &str = "krate:client";
 /// The client helpers module: prelude.js, then the useId helpers of
 /// ids.js.
-pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.js"));
+pub const PRELUDE: &str = concat!(
+    include_str!("prelude.js"),
+    include_str!("css-scope.js"),
+    include_str!("ids.js")
+);
 /// Starts the string that stands for an icon in a compiled module (see
 /// [`ClientModule::icon_names`]).
 const ICON_MARKER: &str = "krate:icon/";

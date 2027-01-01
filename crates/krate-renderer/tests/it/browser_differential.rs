@@ -32,6 +32,7 @@
 //! KRATE_RENDERER_WORK=<dir>        build into dir and keep it
 //! KRATE_RENDERER_JOBS=<n>          fixtures run in parallel (default 4)
 //! KRATE_RENDERER_REPORT=<file>     write every diff to file
+//! KRATE_RENDERER_JSON=1            print them as browser_divergences.json has them
 //! ```
 
 use std::collections::BTreeMap;
@@ -39,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
+use krate_renderer::client::direct::Sources as _;
 use krate_renderer::client::{self, ClientModule};
 use krate_renderer::client::{compact, direct};
 use krate_renderer::html::{Hooks, HtmlOptions, render_document};
@@ -116,6 +118,9 @@ struct Listed {
     /// Those of the compact runtime, when they are others.
     #[serde(default)]
     compact: Option<Vec<Value>>,
+    /// And those of direct code.
+    #[serde(default)]
+    direct: Option<Vec<Value>>,
 }
 
 /// The kinds of P2 divergence the Go list has.
@@ -172,8 +177,15 @@ impl direct::Sources for Tree<'_> {
     fn stable(&self, path: &str) -> bool {
         Path::new(path).ends_with("lib/log.ts")
     }
-    fn specifier(&self, written: &str, _: &str, _: bool) -> String {
-        written.to_owned()
+    fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
+        if direct {
+            format!("krate:direct/{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+    fn unit(&self, unit: &direct::Unit) -> String {
+        format!("krate:unit/{}/{}", unit.path, unit.name)
     }
 }
 
@@ -331,8 +343,13 @@ fn line_diff(a: &[String], b: &[String]) -> String {
 
 /// A readable diff of the two sides, or None when they match.
 fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
+    differences(r).is_some_and(|d| !d.is_empty() && d == expected)
+}
+
+/// The differences in the document and the log, when there are no others.
+fn differences(r: &Outcome) -> Option<Vec<Value>> {
     if !r.krate.fatal.is_empty() || r.react.snaps.len() != r.krate.snaps.len() {
-        return false;
+        return None;
     }
     let mut differences = Vec::new();
     for (step, (a, b)) in r.react.snaps.iter().zip(&r.krate.snaps).enumerate() {
@@ -343,7 +360,7 @@ fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
             || a.head != b.head
             || a.step_error != b.step_error
         {
-            return false;
+            return None;
         }
         for (channel, left, right) in [("dom", &a.dom, &b.dom), ("log", &a.log, &b.log)] {
             if left == right {
@@ -360,7 +377,7 @@ fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
             differences.push(json!({"step":step,"channel":channel,"react":&left[..left.len()-suffix],"krate":&right[..right.len()-suffix]}));
         }
     }
-    !differences.is_empty() && differences == expected
+    Some(differences)
 }
 
 fn compare(r: &Outcome) -> Option<String> {
@@ -470,6 +487,7 @@ fn react_browser_differential() {
     let mut compacted = 0;
     let mut directed = 0;
     let mut small = 0;
+    let mut mixed = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -571,6 +589,7 @@ fn react_browser_differential() {
         // The same page on the compact runtime, when that has all it uses,
         // with the markup that never changes left to the document.
         let reached = reached(&fx.path, &modules);
+        let mut compact_file = None;
         if reached.iter().all(|m| compact::fits(&modules[*m].1)) && compact::fits_code(&entry.code)
         {
             let cdir = www.join("c").join(&fx.name);
@@ -596,8 +615,9 @@ fn react_browser_differential() {
             if !has(&|c| c.contains("createEffectDeps")) {
                 js = compact::without(&js, "EFFECTS");
             }
-            let compact_file = build.join("compact.js");
-            std::fs::write(&compact_file, js).expect("compact");
+            let file = build.join("compact.js");
+            std::fs::write(&file, js).expect("compact");
+            let compact_file = &*compact_file.insert(file);
             krate_jobs.push(json!({
                 "name": format!("{COMPACT}{}", fx.name),
                 "entry": build.join("entry.js"),
@@ -622,45 +642,93 @@ fn react_browser_differential() {
             }
         }
         // And as direct code.
-        let write = |reads: bool| {
-            direct::modules([fx.path.to_string_lossy().as_ref()], &Tree(&modules, reads))
-        };
-        let written = write(true).ok().filter(|w| {
-            w.values()
-                .flat_map(|m| &m.reads)
-                .all(|r| html.contains(r.as_str()))
-        });
-        match written.map_or_else(|| write(false), Ok) {
-            Ok(written) if !written.is_empty() && ids.is_none() => {
+        let path = fx.path.to_string_lossy().into_owned();
+        let mut site = direct::write(
+            &[vec![path.clone()]],
+            &[],
+            &Tree(&modules, true),
+            &|_, markup| html.contains(markup),
+        );
+        let all_units = site.all_units();
+        let written = &site.modules;
+        match site.pages.remove(0) {
+            Ok(()) => {
                 let ddir = www.join("d").join(&fx.name);
                 std::fs::create_dir_all(&ddir).expect("mkdir");
                 std::fs::copy(kdir.join("index.html"), ddir.join("index.html")).expect("copy");
                 let mut map = map.clone();
+                let mut ids: BTreeMap<String, String> = BTreeMap::new();
+                let mut put = |id: String, name: String, code: &str| {
+                    let file = build.join(name);
+                    std::fs::write(&file, code).expect("write");
+                    ids.insert(id, file.to_string_lossy().into_owned());
+                };
+                let units: Vec<&direct::Unit> = all_units.iter().collect();
                 for (i, (path, m)) in written.iter().enumerate() {
-                    let file = build.join(format!("direct-{i}.js"));
-                    std::fs::write(&file, &m.code).expect("write");
-                    map.insert(path.clone(), file.to_string_lossy().into_owned());
+                    put(
+                        format!("krate:direct/{path}"),
+                        format!("direct-{i}.js"),
+                        &m.code,
+                    );
                 }
-                let helpers = build.join("direct.js");
-                let js = direct::helpers(written.values());
+                for (i, u) in units.iter().enumerate() {
+                    put(
+                        Tree(&modules, false).unit(u),
+                        format!("unit-{i}.js"),
+                        &u.code(),
+                    );
+                    let Some((_, m)) = modules.get(Path::new(&u.path)) else {
+                        continue;
+                    };
+                    let file = build.join(format!("unit-of-{i}.js"));
+                    let code = format!(
+                        "{}\n{}",
+                        m.code,
+                        direct::unit_exports(&u.path, units.iter().copied())
+                    );
+                    std::fs::write(&file, code).expect("write");
+                    map.insert(u.path.clone(), file.to_string_lossy().into_owned());
+                }
+                let js = direct::helpers(
+                    written.values(),
+                    direct::Options {
+                        dist: &dist,
+                        ..direct::Options::default()
+                    },
+                );
                 small += usize::from(!js.contains("const TRACK"));
-                std::fs::write(&helpers, js).expect("write");
+                mixed += usize::from(!units.is_empty());
+                if std::env::var("KRATE_DIRECT_REPORT").is_ok() {
+                    for (n, why) in written.values().flat_map(|m| &m.why) {
+                        eprintln!("unit: {}: {n}: {why}", fx.name);
+                    }
+                }
+                put("krate:direct".into(), "direct.js".into(), &js);
                 let file = build.join("direct-entry.js");
-                std::fs::write(&file, direct::entry(&entry.code)).expect("write");
-                krate_jobs.push(json!({
+                let source = direct::entry(&entry.code).replace(
+                    &format!("from {path:?}"),
+                    &format!("from {:?}", format!("krate:direct/{path}")),
+                );
+                std::fs::write(&file, source).expect("write");
+                let mut job = json!({
                     "name": format!("{DIRECT}{}", fx.name),
                     "entry": file,
-                    "direct": helpers,
+                    "ids": ids,
                     "modules": map,
+                    "runtime": build.join("runtime.js"),
                     "out": ddir,
-                }));
+                });
+                // Units on the compact runtime, where the page would be.
+                if let Some(c) = &compact_file {
+                    job["compact"] = json!(c);
+                }
+                krate_jobs.push(job);
                 let mut df = pf.clone();
                 df["name"] = json!(format!("{DIRECT}{}", fx.name));
                 df["krate"] = json!(format!("/d/{}/", fx.name));
                 plan.push(df);
                 directed += 1;
             }
-            Ok(_) => {}
             Err(why) => {
                 if std::env::var("KRATE_DIRECT_REPORT").is_ok() {
                     eprintln!("not direct: {}: {why}", fx.name);
@@ -683,7 +751,7 @@ fn react_browser_differential() {
         });
     }
     eprintln!(
-        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking"
+        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking, {mixed} with units"
     );
     assert!(!filter.is_empty() || compacted > 0);
 
@@ -790,6 +858,14 @@ fn react_browser_differential() {
         }
     }
 
+    if std::env::var_os("KRATE_RENDERER_JSON").is_some() {
+        for n in diverged.keys() {
+            eprintln!(
+                "JSON {n} {}",
+                Value::from(differences(&results[n]).unwrap_or_default())
+            );
+        }
+    }
     if let Ok(path) = std::env::var("KRATE_RENDERER_REPORT")
         && !path.is_empty()
     {
@@ -814,11 +890,15 @@ fn react_browser_differential() {
         else {
             continue;
         };
+        let direct = name.starts_with(DIRECT);
         if let Some(d) = diverged.get(name)
             && !listed.get(of).is_some_and(|l| {
                 l.severity == "P2"
                     && results.get(name).is_some_and(|r| {
-                        matches_expected(r, l.compact.as_ref().unwrap_or(&l.differences))
+                        let own = l.direct.as_ref().filter(|_| direct);
+                        let compact = l.compact.as_ref().unwrap_or(&l.differences);
+                        matches_expected(r, own.unwrap_or(compact))
+                            || (direct && matches_expected(r, &l.differences))
                     })
             })
         {
@@ -840,6 +920,8 @@ fn react_browser_differential() {
         }
         match (bad, entry) {
             (None, None) => matched += 1,
+            // Only direct code differs.
+            (None, Some(l)) if l.differences.is_empty() && l.direct.is_some() => matched += 1,
             (None, Some(_)) => failures.push(format!(
                 "{} now matches React: remove it from browser_divergences.json",
                 fx.name
@@ -1013,6 +1095,7 @@ fn listed_difference_cannot_hide_a_second_failure() {
         reason: "[render-count] counter".into(),
         differences: vec![json!({"step":0,"channel":"dom","react":["2"],"krate":["1"]})],
         compact: None,
+        direct: None,
     };
     let mut result = Outcome::default();
     result.react.snaps.push(Snap {

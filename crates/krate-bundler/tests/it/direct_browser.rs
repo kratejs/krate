@@ -54,7 +54,9 @@ fn scripts(dir: &std::path::Path) -> Vec<(String, String)> {
         .filter_map(|e| {
             let path = e.expect("entry").path();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            (name.ends_with(".js")).then(|| (name, std::fs::read_to_string(&path).expect("script")))
+            // The repair of a changed document is only loaded for one.
+            (name.ends_with(".js") && !name.contains("repair"))
+                .then(|| (name, std::fs::read_to_string(&path).expect("script")))
         })
         .collect();
     out.sort();
@@ -411,4 +413,239 @@ export default function Page() {{ return <main><h1>Parts</h1><Parts {start}/></m
     );
     check(&r, "/");
     check(&r, "/some/");
+}
+
+const MIXED: &str = r#"import { Component, useEffect, useState } from 'react';
+const log = (x: string) => { (window as any).log = ((window as any).log || '') + x + ';'; };
+/** It reads the time in its markup: it has the runtime. */
+function Since({ name, children }: any) {
+  const [n, set] = useState(0);
+  const late = Date.now() > 0;
+  useEffect(() => { log('since ' + name); return () => log('end ' + name); }, [name]);
+  return <section id="since"><b>{late ? name : 'never'}</b><button id="own" onClick={() => set(n + 1)}>{n}</button><div id="slot">{children}</div></section>;
+}
+class Boundary extends Component<any, any> {
+  state = { failed: '' };
+  static getDerivedStateFromError(e: Error) { return { failed: e.message }; }
+  render() { return this.state.failed ? <p id="failed">{this.state.failed}</p> : this.props.children; }
+}
+function Fails({ when }: any) {
+  if (when) throw new Error('too many');
+  return <em id="fine">fine</em>;
+}
+export default function Page() {
+  const [n, set] = useState(1);
+  return <main>
+    <h1>Never sent twice</h1>
+    <button id="add" onClick={() => set(n + 1)}>{n}</button>
+    <Since name={'n' + n}><i id="child" onClick={() => set(n + 10)}>{n} inside</i></Since>
+    {n > 2 && <Since name="more">later</Since>}
+    <Boundary><Fails when={n > 20} /></Boundary>
+    <footer>{n} at the end</footer>
+  </main>;
+}
+"#;
+
+/// A component that cannot be written directly has the runtime, in a page
+/// that has not.
+#[test]
+fn a_component_has_the_runtime_in_a_page_without() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-unit");
+    write(&root, "src/pages/index.tsx", MIXED);
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    let first: String = scripts(&cfg.out_dir)
+        .into_iter()
+        .filter(|s| html.contains(&s.0))
+        .map(|s| s.1)
+        .collect();
+    assert!(!first.contains("Never sent"), "{first}");
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let steps = [
+        text("#since b", "n1"),
+        text("#child", "1 inside"),
+        // Its own state, and what the page gives it.
+        click("#own"),
+        text("#own", "1"),
+        click("#add"),
+        text("#since b", "n2"),
+        text("#child", "2 inside"),
+        text("#own", "1"),
+        eval("window.log", "since n1;end n1;since n2;"),
+        click("#child"),
+        text("footer", "12 at the end"),
+        text("section:nth-of-type(2) b", "more"),
+        text("section:nth-of-type(2) #slot", "later"),
+        text("#fine", "fine"),
+        click("#child"),
+        text("#failed", "too many"),
+        text("footer", "22 at the end"),
+    ];
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    assert_eq!(r["/"]["failures"], json!([]));
+}
+
+/// A script that changes the document before the page is live does not break
+/// it, and what that added stays.
+#[test]
+fn a_changed_document_is_repaired() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-repair");
+    write(&root, "src/search.tsx", SEARCH);
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Search } from '../search';
+const change = `document.addEventListener('readystatechange', () => {
+  if (document.readyState !== 'interactive') return;
+  const at = (q) => document.querySelector(q);
+  const bar = Object.assign(document.createElement('div'), { id: 'bar', innerHTML: '<button id="tool">Tool</button>' });
+  bar.firstChild.onclick = () => { bar.dataset.used = 'yes'; };
+  at('section').prepend(bar);
+  at('ul').append(document.createElement('li'));
+  at('#clear').remove();
+  at('h1').className = 'big';
+});`;
+export default function Page() { return <><Head><script dangerouslySetInnerHTML={{ __html: change }} /></Head><main><h1>Search</h1><Search /></main></>; }"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let mut steps = vec![
+        eval(
+            "document.querySelector('section').firstChild.id + document.querySelector('h1').className",
+            "barbig",
+        ),
+        click("#tool"),
+        eval("document.querySelector('#bar').dataset.used", "yes"),
+    ];
+    steps.extend(search_steps());
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    check(&r, "/");
+}
+
+/// What a style sheet does has no script, also next to what has one.
+#[test]
+fn css_signals_give_no_code() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-css");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createCSSChoice, createSignal } from '@krate/runtime';
+function Theme() {
+  const theme = createCSSChoice('light', ['light', 'dark']);
+  return <div><button type="button" {...theme.trigger('light')}>Light</button><button id="dark" type="button" {...theme.trigger('dark')}>Dark</button><p id="l" {...theme.panel('light')}>It is light</p><p id="d" {...theme.panel('dark')}>It is dark</p></div>;
+}
+function Tabs() {
+  const tab = createCSSChoice('one', ['one', 'two']);
+  const [n, set] = createSignal(0);
+  return <div><button type="button" {...tab.trigger('one')}>One</button><button id="two" type="button" {...tab.trigger('two')}>Two</button><div {...tab.panel('one')}>First</div><div {...tab.panel('two')}><button id="n" onClick={() => set(n() + 1)}>{n()}</button></div></div>;
+}
+export default function Page() { return <main><Theme /><Tabs /></main>; }"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let js: String = scripts(&cfg.out_dir).into_iter().map(|s| s.1).collect();
+    for gone in ["It is light", "light", "krc-t", "$label", "aria-controls"] {
+        assert!(!js.contains(gone), "{gone:?} in {js}");
+    }
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let shown = |q: &str, is: &str| {
+        eval(
+            &format!("String(document.querySelector('{q}').checkVisibility())"),
+            is,
+        )
+    };
+    let steps = [
+        shown("#d", "false"),
+        click("#dark"),
+        shown("#d", "true"),
+        shown("#l", "false"),
+        shown("#n", "false"),
+        click("#two"),
+        shown("#n", "true"),
+        click("#n"),
+        text("#n", "1"),
+    ];
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    check(&r, "/");
+}
+
+/// What a page loads later is found from where it was written, and the action
+/// of a form can be a function.
+#[test]
+fn a_page_loads_a_module_and_has_a_form() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("direct-later");
+    write(
+        &root,
+        "src/parts/words.ts",
+        "export const words = ['later', 'than', 'that'];",
+    );
+    write(
+        &root,
+        "src/parts/form.tsx",
+        r#"import { useState } from 'react';
+export function Form({ to }: any) {
+  const [got, set] = useState('');
+  return <div>
+    <button id="load" onClick={async () => set((await import('./words')).words.join(' '))}>Load</button>
+    <form id="plain" action={to}><button>Go</button></form>
+    <form id="own" action={(data: FormData) => set('sent ' + data.get('q'))}><input name="q" defaultValue="x" /><button id="send">Send</button></form>
+    <p id="got">{got}</p>
+  </div>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Form } from '../parts/form';
+export default function Page() { return <main><Form to=\"/there/\" /></main>; }",
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let steps = [
+        click("#load"),
+        text("#got", "later than that"),
+        eval(
+            "document.querySelector('#plain').getAttribute('action')",
+            "/there/",
+        ),
+        eval(
+            "String(document.querySelector('#own').hasAttribute('action'))",
+            "false",
+        ),
+        click("#send"),
+        text("#got", "sent x"),
+    ];
+    let r = smoke(&cfg, &browser, json!([{ "path": "/", "steps": steps }]));
+    check(&r, "/");
 }

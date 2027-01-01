@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use krate_renderer::client::{self, compact, direct};
+use rustc_hash::FxHashMap;
+
+use krate_renderer::client::direct::{self, Unit};
+use krate_renderer::client::{self, compact};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 
 use crate::app::{AppConfig, CompiledPage, ships_entry};
@@ -135,7 +138,7 @@ pub(crate) fn navigates(
 }
 
 /// The pages whose scripts work on the document without the runtime, and the
-/// modules written for them.
+/// modules written for them (see [`krate_renderer::client::direct`]).
 #[derive(Default)]
 pub(crate) struct DirectPages {
     /// By slug.
@@ -143,6 +146,12 @@ pub(crate) struct DirectPages {
     modules: BTreeMap<String, String>,
     /// What these call, without what none of them uses.
     helpers: String,
+    /// The components in these pages that have the runtime.
+    units: BTreeSet<Unit>,
+    /// The pages that are one, in layouts that are not.
+    page_units: BTreeMap<String, Unit>,
+    /// What their code loads later, with the runtime if it uses that.
+    loads: BTreeSet<String>,
 }
 
 /// The id of a module written for the pages without the runtime: the others
@@ -151,12 +160,27 @@ fn direct_id(path: &str) -> String {
     format!("{}/{path}.js", direct::DIRECT_SPECIFIER)
 }
 
+/// The module that direct code was written from.
+pub(crate) fn direct_of(id: &str) -> Option<&str> {
+    id.strip_prefix(direct::DIRECT_SPECIFIER)?
+        .strip_prefix('/')?
+        .strip_suffix(".js")
+}
+
+fn unit_id(unit: &Unit) -> String {
+    format!("krate:unit/{}/{}.js", unit.path, unit.name)
+}
+
 struct DirectSources<'s> {
     modules: &'s Modules,
+    /// What the pages of a site share is in modules of its own there.
+    overrides: &'s FxHashMap<String, String>,
     settled: &'s BTreeMap<String, String>,
     tiers: &'s TierAnalyzer,
-    /// The modules that keep their own data: a page does not show all of it.
-    keep: BTreeSet<String>,
+    manifest: &'s RuntimeManifest,
+    dist: &'s Path,
+    /// What the build implements, without the runtime (`krate/content`).
+    hosts: &'s [&'static str],
 }
 
 impl direct::Sources for DirectSources<'_> {
@@ -177,12 +201,21 @@ impl direct::Sources for DirectSources<'_> {
         })
     }
 
+    fn host(&self, specifier: &str) -> bool {
+        self.hosts.contains(&specifier) || specifier.starts_with("krate:shared-")
+    }
+
     fn code(&self, path: &str) -> Result<Option<&str>, String> {
         if let Some(m) = self.modules.get(path) {
             if !m.client.globals.is_empty() {
                 return Err(format!("{path} reads the runtime from the page"));
             }
-            return Ok(Some(self.settled.get(path).unwrap_or(&m.client.code)));
+            return Ok(Some(
+                self.overrides
+                    .get(path)
+                    .or_else(|| self.settled.get(path))
+                    .unwrap_or(&m.client.code),
+            ));
         }
         let file = krate_frontend::resolve::file_of_module(path);
         if [".css", ".json"].iter().any(|x| file.ends_with(x)) {
@@ -201,8 +234,30 @@ impl direct::Sources for DirectSources<'_> {
         }
     }
 
-    fn reads(&self, path: &str) -> bool {
-        !self.keep.contains(path)
+    fn reads(&self, _: &str) -> bool {
+        true
+    }
+
+    fn api(&self, name: &str) -> Option<String> {
+        let first = self.manifest.module_of(name)?;
+        let mut queue = vec![first.to_owned()];
+        let mut seen = BTreeSet::new();
+        while let Some(m) = queue.pop() {
+            if !seen.insert(m.clone()) {
+                continue;
+            }
+            // These have the state and the elements of the runtime.
+            if ["signal.js", "dom.js", "effects.js", "list.js"].contains(&m.as_str()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(self.dist.join(&m)).ok()?;
+            for part in text.split(['\'', '"']) {
+                if let Some(p) = part.strip_prefix("./").filter(|p| p.ends_with(".js")) {
+                    queue.push(p.to_owned());
+                }
+            }
+        }
+        Some(self.dist.join(first).to_string_lossy().into_owned())
     }
 
     fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
@@ -212,132 +267,247 @@ impl direct::Sources for DirectSources<'_> {
             path.to_owned()
         }
     }
+
+    fn unit(&self, unit: &Unit) -> String {
+        unit_id(unit)
+    }
 }
 
-/// Finds the pages that get by without a runtime (see
-/// [`krate_renderer::client::direct`]).
+fn roots(c: &CompiledPage) -> Vec<String> {
+    c.page
+        .layouts
+        .iter()
+        .chain([&c.page.source])
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Finds the pages that get by without a runtime, or with one for some of
+/// their components.
 pub(crate) fn direct_pages(
     cfg: &AppConfig,
     compiled: &[CompiledPage],
     modules: &Modules,
     settled: &BTreeMap<String, String>,
+    overrides: &FxHashMap<String, String>,
     tiers: &TierAnalyzer,
+    manifest: &RuntimeManifest,
+    icons: Option<&str>,
 ) -> DirectPages {
     // `KRATE_DIRECT=0` is for comparing the two.
     if !cfg.direct
         || cfg.native
         || cfg.runtime_url.is_some()
+        // The runtime of the app may be older than the helpers.
+        || !direct::DIRECT_MODULES
+            .iter()
+            .all(|f| cfg.runtime_dist.join(f).is_file())
         || std::env::var("KRATE_DIRECT").is_ok_and(|v| v == "0")
     {
         return DirectPages::default();
     }
-    let mut sources = DirectSources {
+    let sources = DirectSources {
         modules,
+        overrides,
         settled,
         tiers,
-        keep: BTreeSet::new(),
+        manifest,
+        dist: &cfg.runtime_dist,
+        hosts: cfg.hosts.as_ref().map_or(&[], |h| h.specifiers()),
     };
     let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
-    let mut found: BTreeMap<&str, BTreeMap<String, direct::DirectModule>> = BTreeMap::new();
-    let mut pages: Vec<&CompiledPage> = compiled.iter().filter(|c| ships_entry(c)).collect();
-    while let Some(c) = pages.pop() {
-        let roots: Vec<String> = c
-            .page
-            .layouts
+    let why_not = |c: &CompiledPage| {
+        if !hydrates_build(c) {
+            return Some("its document is not the build's alone".to_owned());
+        }
+        let roots = roots(c);
+        // The entry has no HTML for a page that comes back.
+        roots[..roots.len() - 1]
             .iter()
-            .chain([&c.page.source])
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let written = if !hydrates_build(c)
-            || c.ids.as_ref().is_some_and(|i| !i.is_empty())
-            || c.body.contains("krate:plugin")
-        {
-            Err("its document has more than its own markup".to_owned())
-        } else if let Some(layout) = roots[..roots.len() - 1].iter().find(|l| {
-            let code = settled
-                .get(*l)
-                .or_else(|| modules.get(*l).map(|m| &m.client.code));
-            !code.is_some_and(|code| compact::shows_children(code))
-        }) {
-            // The entry has no HTML for a page that comes back.
-            Err(format!("{layout} can hide the page"))
-        } else {
-            let roots = || roots.iter().map(String::as_str);
-            let mut written = direct::modules(roots(), &sources);
-            // A module is one for all pages: one that cannot take its data
-            // from the document of this page keeps it, everywhere.
-            let shown = |m: &BTreeMap<String, direct::DirectModule>| {
-                m.values()
-                    .flat_map(|m| &m.reads)
-                    .all(|r| c.body.contains(r))
-            };
-            if !written.as_ref().is_ok_and(shown) {
-                let kept = sources.keep.clone();
-                sources.keep.extend(modules.keys().cloned());
-                let whole = direct::modules(roots(), &sources);
-                sources.keep = kept;
-                if let Ok(m) = &whole {
-                    sources.keep.extend(m.keys().cloned());
-                    let again = |p: &&CompiledPage| {
-                        found
-                            .get(p.page.slug.as_str())
-                            .is_some_and(|f| f.keys().any(|k| m.contains_key(k)))
-                    };
-                    let redo: Vec<&CompiledPage> = compiled.iter().filter(again).collect();
-                    for p in redo {
-                        found.remove(p.page.slug.as_str());
-                        pages.push(p);
-                    }
+            .find(|l| {
+                let code = settled
+                    .get(*l)
+                    .or_else(|| modules.get(*l).map(|m| &m.client.code));
+                !code.is_some_and(|code| compact::shows_children(code))
+            })
+            .map(|l| format!("{l} can hide the page"))
+    };
+    let mut pages: Vec<&CompiledPage> = Vec::new();
+    let mut runtime: Vec<String> = Vec::new();
+    for c in compiled.iter().filter(|c| ships_entry(c)) {
+        match why_not(c) {
+            None => pages.push(c),
+            Some(why) => {
+                if report {
+                    eprintln!("{} has the runtime: {why}", c.page.route);
                 }
-                written = whole;
+                runtime.extend(roots(c));
             }
-            written
-        };
-        match written {
-            Ok(m) => {
-                found.insert(&c.page.slug, m);
+        }
+    }
+    let paths: Vec<Vec<String>> = pages.iter().map(|c| roots(c)).collect();
+    let site = direct::write(&paths, &runtime, &sources, &|i, markup| {
+        pages[i].body.contains(markup)
+    });
+    let mut out = DirectPages {
+        units: site.all_units(),
+        loads: site.loads.clone(),
+        ..DirectPages::default()
+    };
+    for (i, (c, state)) in pages.iter().zip(&site.pages).enumerate() {
+        match state {
+            Ok(()) => {
+                out.pages.insert(c.page.slug.clone());
+                if let Some(u) = site.units.get(&i) {
+                    out.page_units.insert(c.page.slug.clone(), u.clone());
+                }
             }
             Err(why) if report => eprintln!("{} has the runtime: {why}", c.page.route),
             Err(_) => {}
         }
     }
-    // State that a module holds is one for the site: a page that shares it
-    // with one on the runtime is on the runtime too.
-    loop {
-        let rest: BTreeSet<&String> = reached(compiled, modules, tiers, &|c| {
-            !found.contains_key(c.page.slug.as_str())
-        })
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
-        let before = found.len();
-        found.retain(|slug, m| {
-            let shared = m.iter().find(|(path, m)| m.stateful && rest.contains(path));
-            if let Some((path, _)) = shared
-                && report
-            {
-                eprintln!("{slug} has the runtime: it shares the state of {path}");
+    if report {
+        for (path, m) in &site.modules {
+            for (name, why) in &m.why {
+                eprintln!("{name} of {path} has the runtime: {why}");
             }
-            shared.is_none()
-        });
-        if found.len() == before {
-            break;
         }
     }
-    DirectPages {
-        helpers: direct::helpers(found.values().flat_map(BTreeMap::values)),
-        pages: found.keys().map(|s| (*s).to_owned()).collect(),
-        modules: found
-            .into_values()
-            .flatten()
-            .map(|(path, m)| (path, m.code))
-            .collect(),
+    let plugins = pages
+        .iter()
+        .any(|c| out.pages.contains(&c.page.slug) && c.body.contains("krate:plugin"));
+    out.helpers = direct::helpers(
+        site.modules.values(),
+        direct::Options {
+            mixed: !out.units.is_empty(),
+            plugins,
+            dist: &cfg.runtime_dist.to_string_lossy(),
+            icons,
+        },
+    );
+    out.modules = site
+        .modules
+        .into_iter()
+        .map(|(path, m)| (path, m.code))
+        .collect();
+    out
+}
+
+/// The elements that a browser with scripts makes of the root of a document.
+fn elements(root: &str) -> usize {
+    let mut count = 0;
+    let mut depth = 1;
+    // Rows right in a table get a body.
+    let mut table = false;
+    let mut rest = root;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix("!--") {
+            rest = after.find("-->").map_or("", |e| &after[e + 3..]);
+            continue;
+        }
+        let close = rest.starts_with('/');
+        let name = rest.trim_start_matches('/');
+        let name = &name[..name
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(name.len())];
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let name = name.to_ascii_lowercase();
+        if close {
+            if name == "div" {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            continue;
+        }
+        count += 1;
+        match name.as_str() {
+            "div" => depth += 1,
+            "table" => table = true,
+            "thead" | "tbody" | "tfoot" => table = false,
+            "tr" if std::mem::take(&mut table) => count += 1,
+            _ => {}
+        }
+        // To the end of the tag.
+        let mut quote = None;
+        let end = rest.find(|c: char| match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+                false
+            }
+            None => {
+                if matches!(c, '"' | '\'') {
+                    quote = Some(c);
+                }
+                c == '>'
+            }
+        });
+        rest = end.map_or("", |e| &rest[e + 1..]);
+        if matches!(
+            name.as_str(),
+            "script" | "style" | "textarea" | "title" | "noscript" | "iframe" | "template" | "xmp"
+        ) {
+            let close = format!("</{name}");
+            rest = rest.find(&close).map_or("", |e| &rest[e..]);
+        }
     }
+    count
+}
+
+/// Writes on the root of a document how many elements it has.
+pub(crate) fn count_elements(html: String) -> String {
+    const ROOT: &str = "<div id=\"root\"";
+    let Some(at) = html.find(&format!("{ROOT}>")) else {
+        return html;
+    };
+    let at = at + ROOT.len();
+    let count = elements(&html[at + 1..]);
+    format!(
+        "{} data-krate-nodes=\"{count}\"{}",
+        &html[..at],
+        &html[at..]
+    )
 }
 
 impl DirectPages {
     pub(crate) fn has(&self, c: &CompiledPage) -> bool {
         self.pages.contains(&c.page.slug)
+    }
+
+    /// The modules with parts of these pages that have the runtime, as they
+    /// are bundled: with an export for each.
+    pub(crate) fn unit_modules(
+        &self,
+        modules: &Modules,
+        settled: &BTreeMap<String, String>,
+        overrides: &mut FxHashMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let paths: BTreeSet<&String> = self
+            .units
+            .iter()
+            .filter(|u| u.own)
+            .map(|u| &u.path)
+            .collect();
+        paths
+            .into_iter()
+            .filter_map(|p| {
+                let code = match settled.get(p) {
+                    Some(code) => code,
+                    None => &modules.get(p)?.client.code,
+                };
+                let exports = direct::unit_exports(p, &self.units);
+                if let Some(code) = overrides.get_mut(p) {
+                    code.push_str(&format!("\n{exports}"));
+                }
+                Some((p.clone(), format!("{code}\n{exports}")))
+            })
+            .collect()
     }
 
     /// The modules the bundle needs for these pages, by id; `finish` is what
@@ -346,11 +516,17 @@ impl DirectPages {
         &self,
         finish: impl Fn(&str) -> String,
     ) -> impl Iterator<Item = (String, String)> {
-        let helpers = (!self.pages.is_empty())
-            .then(|| (direct::DIRECT_SPECIFIER.to_owned(), self.helpers.clone()));
+        let helpers = [
+            (direct::DIRECT_SPECIFIER, self.helpers.as_str()),
+            (direct::REPAIR_SPECIFIER, direct::REPAIR),
+        ]
+        .into_iter()
+        .filter(|_| !self.pages.is_empty())
+        .map(|(id, code)| (id.to_owned(), code.to_owned()));
         self.modules
             .iter()
             .map(move |(path, code)| (direct_id(path), finish(code)))
+            .chain(self.units.iter().map(|u| (unit_id(u), u.code())))
             .chain(helpers)
     }
 
@@ -358,13 +534,23 @@ impl DirectPages {
     /// runtime.
     pub(crate) fn entry(&self, c: &CompiledPage, source: &str) -> String {
         let mut out = direct::entry(source);
+        let unit = self.page_units.get(&c.page.slug);
         for p in c.page.layouts.iter().chain([&c.page.source]) {
             let path = p.to_string_lossy();
-            if self.modules.contains_key(path.as_ref()) {
+            let from = format!("from {path:?};");
+            if let Some(u) = unit
+                && p == &c.page.source
+            {
                 out = out.replace(
-                    &format!("from {path:?};"),
-                    &format!("from {:?};", direct_id(&path)),
+                    &format!("import Page {from}"),
+                    &format!(
+                        "import {{ lazy as lazyPage }} from {:?};\nconst Page = lazyPage(() => import({:?}));",
+                        direct::DIRECT_SPECIFIER,
+                        unit_id(u)
+                    ),
                 );
+            } else if self.modules.contains_key(path.as_ref()) {
+                out = out.replace(&from, &format!("from {:?};", direct_id(&path)));
             }
         }
         out
@@ -376,13 +562,14 @@ fn reached<'m>(
     compiled: &[CompiledPage],
     modules: &'m Modules,
     tiers: &TierAnalyzer,
-    of: &dyn Fn(&CompiledPage) -> bool,
+    direct: &DirectPages,
 ) -> Vec<(&'m String, &'m CompiledModule)> {
     let mut queue: Vec<String> = compiled
         .iter()
-        .filter(|c| ships_entry(c) && of(c))
-        .flat_map(|c| c.page.layouts.iter().chain([&c.page.source]))
-        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|c| ships_entry(c) && !direct.has(c))
+        .flat_map(roots)
+        .chain(direct.units.iter().map(|u| u.path.clone()))
+        .chain(direct.loads.iter().cloned())
         .collect();
     let mut out = BTreeMap::new();
     while let Some(p) = queue.pop() {
@@ -411,7 +598,8 @@ pub(crate) fn fits<'e>(
         && compact::COMPACT_MODULES
             .iter()
             .all(|f| cfg.runtime_dist.join(f).is_file())
-        && reached(compiled, modules, tiers, &|c| !direct.has(c))
+        && direct.units.iter().all(|u| compact::fits_code(&u.code()))
+        && reached(compiled, modules, tiers, direct)
             .into_iter()
             .all(|(path, m)| match settled.get(path) {
                 Some(code) => compact::fits_code(code) && m.client.globals.is_empty(),
@@ -440,7 +628,7 @@ pub(crate) fn request(
     tiers: &TierAnalyzer,
     direct: &DirectPages,
 ) -> BundleRequest {
-    let reached = reached(compiled, modules, tiers, &|c| !direct.has(c));
+    let reached = reached(compiled, modules, tiers, direct);
     let codes: Vec<&String> = reached
         .iter()
         .map(|(path, m)| settled.get(*path).unwrap_or(&m.client.code))
@@ -507,4 +695,31 @@ pub(crate) fn holds(
                 .any(|w| text.contains(w))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_elements;
+
+    #[test]
+    fn a_document_says_how_many_elements_it_has() {
+        for (root, count) in [
+            ("", 0),
+            (
+                "<p>a<br>b</p><!-- <i></i> --><div class=\"a>b\"><b></b></div>",
+                4,
+            ),
+            ("<noscript><p></p></noscript><textarea><i></textarea>", 2),
+            ("<table><tr><td></td></tr></table>", 4),
+            ("<table><thead><tr></tr></thead></table>", 3),
+        ] {
+            let html = count_elements(format!(
+                "<body><div id=\"root\">{root}</div><script></script>"
+            ));
+            assert!(
+                html.contains(&format!("<div id=\"root\" data-krate-nodes=\"{count}\">")),
+                "{html}"
+            );
+        }
+    }
 }

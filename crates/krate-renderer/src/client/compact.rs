@@ -63,8 +63,13 @@ pub fn urls(code: &str) -> bool {
 
 /// The compact runtime with the runtime modules it uses in `dist`.
 pub fn compact_module(dist: &str) -> String {
+    with_dist(COMPACT, dist)
+}
+
+/// A module with the runtime modules it imports in `dist`.
+pub(super) fn with_dist(module: &str, dist: &str) -> String {
     let dist = serde_json::to_string(&format!("{dist}/")).unwrap_or_default();
-    COMPACT.replace(
+    module.replace(
         &format!("'{DIST_PREFIX}"),
         &format!("'{}", dist.trim_matches('"').replace('\'', "\\'")),
     )
@@ -491,7 +496,7 @@ pub fn settle(code: &str) -> Option<Settled> {
 }
 
 /// What a root component returns, without the compiler's wrappers.
-fn markup<'p, 'a>(
+pub(super) fn markup<'p, 'a>(
     body: &'p FunctionBody<'a>,
     names: &FxHashMap<String, String>,
 ) -> Option<&'p Expression<'a>> {

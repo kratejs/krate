@@ -1308,19 +1308,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             // The island entry of an async page also gives a Krate island in a
             // Preact island's slot that island's context (provide, createSignal).
             let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
-            let usage = runtime_usage(
+            let mut always = vec!["hydrateRoot", "el", "krateHydrateIds"];
+            if server_islands {
+                always.extend(["provide", "createSignal"]);
+            }
+            // What a component with the runtime in direct code is loaded with.
+            if cfg.direct && cfg.runtime_url.is_none() && !cfg.native {
+                always.extend(["unitOf", "createSignal"]);
+            }
+            let mut usage = runtime_usage(
                 compiled_modules.values().map(|m| &m.client),
-                if server_islands {
-                    &[
-                        "hydrateRoot",
-                        "el",
-                        "krateHydrateIds",
-                        "provide",
-                        "createSignal",
-                    ]
-                } else {
-                    &["hydrateRoot", "el", "krateHydrateIds"]
-                },
+                &always,
                 any_islands,
             );
             // The dev server builds pages one at a time: numbers would repeat
@@ -1345,7 +1343,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             if let Some(table) = &icons.table {
                 prelude = krate_renderer::client::with_icon_table(&prelude, table);
             }
-            let mut usage = usage;
             usage.names.extend(prelude_names);
             // A served runtime is whole: every page imports the same modules. The
             // page's own helpers above stay trimmed.
@@ -1433,16 +1430,26 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
             req.minify = cfg.minify;
             crate::actions::add_proxies(&mut req, cfg);
-            let dedup =
+            let mut dedup =
                 lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names, &icons);
             // The dev server serves the modules of its pages one by one.
-            let settled = Arc::new(if cfg.runtime_url.is_some() || cfg.native {
+            let mut settled = if cfg.runtime_url.is_some() || cfg.native {
                 BTreeMap::new()
             } else {
                 crate::compact::settled(&compiled, &compiled_modules, &tiers)
-            });
-            let direct =
-                crate::compact::direct_pages(cfg, &compiled, &compiled_modules, &settled, &tiers);
+            };
+            let direct = crate::compact::direct_pages(
+                cfg,
+                &compiled,
+                &compiled_modules,
+                &settled,
+                &dedup.overrides,
+                &tiers,
+                &manifest,
+                icons.table.as_deref(),
+            );
+            settled.extend(direct.unit_modules(&compiled_modules, &settled, &mut dedup.overrides));
+            let settled = Arc::new(settled);
             let inner_transform = KrateTransform {
                 compiler: compiler.clone(),
                 names: names.clone(),
@@ -1798,6 +1805,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 islands: island_out.as_ref(),
                 ssr: &ssr,
                 names: &names,
+                direct: &direct,
             };
             let doing = krate_diag::progress::phase("writing pages", Some(compiled.len()));
             let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
@@ -4326,6 +4334,7 @@ struct PageWriter<'a> {
     islands: Option<&'a BundleOutput>,
     ssr: &'a BTreeMap<String, String>,
     names: &'a crate::scope_names::ScopeNames,
+    direct: &'a crate::compact::DirectPages,
 }
 
 fn write_page(
@@ -4340,6 +4349,7 @@ fn write_page(
         islands,
         ssr,
         names,
+        direct,
     } = *w;
     let entry = if !ships_entry(c) {
         None
@@ -4604,8 +4614,13 @@ fn write_page(
         } else {
             html
         };
-        if cfg.minify {
+        let html = if cfg.minify {
             crate::html_min::minify(&html)
+        } else {
+            html
+        };
+        if direct.has(c) {
+            crate::compact::count_elements(html)
         } else {
             html
         }

@@ -191,7 +191,7 @@ export function createSignal(value, options) {
     }
   };
   const commit = () => {
-    if (EFFECTS && needed.size && !Object.is(committed, value)) {
+    if (EFFECTS && (past || needed.size) && !Object.is(committed, value)) {
       (past ||= [[0, committed]]).push([epoch, value]);
       pasts.add(prune);
     }
@@ -1290,6 +1290,29 @@ export function hydrateRoot(Component, props, id) {
   });
   if (FIELDS) krateMountFields(n);
 }
+
+/**
+ * A component in a page without the runtime (direct.js): `at` renders it over
+ * the nodes of a cursor, in the component `owner` was taken from, and returns
+ * what ends it.
+ */
+export const unitOf = (Component) => ({
+  signal: createSignal,
+  flush: krateFlushSync,
+  owner: krateGetOwner,
+  cleanup: onCleanup,
+  at(props, c, owner) {
+    let done;
+    within(owner || bag(), () => untrack(() => krateRefsBatch(() => {
+      done = scoped(() => {
+        place(el(Component, props), c);
+        removeRest(c, c.end);
+      });
+    })));
+    if (FIELDS && c.parent.nodeType === 1) krateMountFields(c.parent);
+    return done;
+  },
+});
 
 export function disposeNode(n) {
   if (n[LIVE]) n[LIVE]();

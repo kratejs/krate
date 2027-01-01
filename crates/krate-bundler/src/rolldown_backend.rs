@@ -1093,6 +1093,9 @@ impl Plugin for KratePlugin {
             }
             None => (None, None),
         };
+        // Direct code imports what the module it is from does.
+        let direct = importer_path.and_then(crate::compact::direct_of);
+        let importer_path = direct.or(importer_path);
         if krate_frontend::resolve::data_query(args.specifier).is_some() {
             return self.resolve_data(ctx, args.specifier, importer_path).await;
         }
@@ -1247,7 +1250,7 @@ impl Plugin for KratePlugin {
         // Aliased packages resolve from the project; imports in a context
         // (and from a tagged module, whose id is not a path) resolve here,
         // so the result can be tagged.
-        if aliased.is_none() && context.is_none() {
+        if aliased.is_none() && context.is_none() && direct.is_none() {
             return Ok(None);
         }
         let from = if aliased.is_some() {
@@ -1322,9 +1325,18 @@ impl Plugin for KratePlugin {
             } else {
                 ModuleType::Js
             };
+            // Direct code is a module of the project.
+            let blanked = crate::compact::direct_of(args.id)
+                .and_then(|_| self.server_code(args.id, args.id, code));
+            let inert = self.browser.as_ref().is_some_and(|b| {
+                b.server.contains(args.id)
+                    || (blanked.as_ref().is_some_and(|b| b.exports) && !b.kept.contains(args.id))
+            });
             return Ok(Some(HookLoadOutput {
-                code: code.clone(),
+                code: blanked.map_or_else(|| code.clone(), |b| b.code.into()),
                 module_type: Some(module_type),
+                side_effects: inert
+                    .then_some(rolldown_common::side_effects::HookSideEffects::False),
                 ..Default::default()
             }));
         }

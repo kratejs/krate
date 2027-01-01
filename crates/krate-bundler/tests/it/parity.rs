@@ -185,7 +185,10 @@ export default function Page() {
         "src/pages/about.tsx",
         "export default function About() { return <h1>About</h1>; }",
     );
-    let out = build(&config(&root)).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut cfg = config(&root);
+    // A page without a runtime has none of these.
+    cfg.direct = false;
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let modules = page_modules(&out, "/");
     for unwanted in [
         "/runtime/dist/index.js",
