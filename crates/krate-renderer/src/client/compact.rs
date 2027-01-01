@@ -9,7 +9,7 @@
 //! [`settle`] takes the elements out of a page's root component that never
 //! change: the server rendered them, and nothing renders the root again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use oxc_allocator::Allocator;
@@ -23,13 +23,37 @@ use super::{CLIENT_SPECIFIER, ClientModule, RUNTIME_SPECIFIER, is_runtime_api_so
 
 /// The compact runtime. It imports modules of @krate/runtime from
 /// [`DIST_PREFIX`].
-pub const COMPACT: &str = concat!(
-    include_str!("compact.js"),
-    include_str!("css-scope.js"),
-    include_str!("ids.js")
-);
-/// What it has for forms that submit to functions: see [`actions`].
-const ACTIONS: &str = include_str!("compact-actions.js");
+pub const COMPACT: &str = include_str!("compact.js");
+/// Its specifier.
+pub const COMPACT_SPECIFIER: &str = "krate:compact";
+
+/// The one that has the table of icons.
+pub const BUILT: &str = "krate:compact-built";
+
+/// What only some pages use, in modules of its own: so each page loads the
+/// ones it has.
+const PARTS: &[(&str, &str)] = &[
+    ("krate:compact-actions", include_str!("compact/actions.js")),
+    ("krate:compact-built", include_str!("compact/built.js")),
+    (
+        "krate:compact-children",
+        include_str!("compact/children.js"),
+    ),
+    ("krate:compact-context", include_str!("compact/context.js")),
+    (
+        "krate:compact-css",
+        concat!(include_str!("compact/css.js"), include_str!("css-scope.js")),
+    ),
+    ("krate:compact-ids", include_str!("ids.js")),
+    ("krate:compact-persist", include_str!("compact/persist.js")),
+    ("krate:compact-portal", include_str!("compact/portal.js")),
+    (
+        "krate:compact-resource",
+        include_str!("compact/resource.js"),
+    ),
+    ("krate:compact-spread", include_str!("compact/spread.js")),
+];
+
 /// Stands for the runtime's dist directory in [`COMPACT`].
 pub const DIST_PREFIX: &str = "krate:dist/";
 /// The runtime's modules that go with the compact runtime. They import
@@ -42,19 +66,6 @@ pub const COMPACT_MODULES: &[&str] = &[
     "resource-options.js",
     "actions.js",
 ];
-
-/// Whether code submits forms to functions, or may.
-pub fn actions(code: &str) -> bool {
-    [
-        "formAction",
-        "actionState",
-        "optimistic",
-        "formStatus",
-        "withStatus",
-    ]
-    .iter()
-    .any(|n| code.contains(n))
-}
 
 /// Whether code may set a style that is not a text.
 pub fn styles(code: &str) -> bool {
@@ -76,7 +87,9 @@ pub fn styles(code: &str) -> bool {
 /// their values), `REFS`, `URLS` (see [`urls`]) or `LINKS` (see [`links`]).
 pub fn without(module: &str, part: &str) -> String {
     let on = format!("const {part} = true;");
-    debug_assert!(module.contains(&on));
+    if !module.contains(&on) {
+        return module.to_owned();
+    }
     module.replacen(&on, "", 1).replace(part, "false")
 }
 
@@ -92,19 +105,91 @@ pub fn urls(code: &str) -> bool {
         .any(|w| code.contains(w))
 }
 
-/// The compact runtime, with the specifier `id` gives for each of its
-/// [`COMPACT_MODULES`] and the other modules of the runtime in `dist`.
-/// `actions`: see [`actions`].
-pub fn compact_module(dist: &str, id: &dyn Fn(&str) -> String, actions: bool) -> String {
-    let mut out = COMPACT.to_owned();
-    if actions {
-        out.push_str(ACTIONS);
+/// The modules of the compact runtime by specifier, with the one that `id`
+/// gives for each of its [`COMPACT_MODULES`] and the other modules of the
+/// runtime in `dist`.
+pub fn compact_modules(dist: &str, id: &dyn Fn(&str) -> String) -> Vec<(String, String)> {
+    std::iter::once(&(COMPACT_SPECIFIER, COMPACT))
+        .chain(PARTS)
+        .map(|(specifier, code)| {
+            let mut out = (*code).to_owned();
+            for file in COMPACT_MODULES {
+                let id = serde_json::to_string(&id(file)).unwrap_or_default();
+                out = out.replace(&format!("'{DIST_PREFIX}{file}'"), &id);
+            }
+            ((*specifier).to_owned(), with_dist(&out, dist))
+        })
+        .collect()
+}
+
+/// Code that imports what it uses of the runtime from the modules of the
+/// compact one; `more` gives the module of a name that has none there.
+pub fn with_compact(code: &str, more: &dyn Fn(&str) -> Option<String>) -> String {
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    let used = used_names(&ret.program);
+    let mut edits: Vec<(Span, String)> = Vec::new();
+    for s in &ret.program.body {
+        let Statement::ImportDeclaration(d) = s else {
+            continue;
+        };
+        let source = d.source.value.as_str().unwrap_or_default();
+        if !matches!(source, RUNTIME_SPECIFIER | CLIENT_SPECIFIER) {
+            continue;
+        }
+        let mut from: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for spec in d.specifiers.iter().flatten() {
+            let ImportDeclarationSpecifier::ImportSpecifier(s) = spec else {
+                continue;
+            };
+            let (name, local) = (s.imported.name(), s.local.name.as_str());
+            if !used.contains(local) {
+                continue;
+            }
+            // One that may be kept takes more than the plain one.
+            let name = match name.as_str() {
+                "createSignal" if code.contains("persist") => "persisted",
+                name => name,
+            };
+            let module = exports()
+                .get(name)
+                .copied()
+                .or((name == "persisted").then_some("krate:compact-persist"))
+                .map(str::to_owned)
+                .or_else(|| more(name))
+                .unwrap_or_else(|| COMPACT_SPECIFIER.to_owned());
+            from.entry(module)
+                .or_default()
+                .push(format!("{name} as {local}"));
+        }
+        let text: Vec<String> = from
+            .iter()
+            .map(|(module, names)| format!("import {{ {} }} from {module:?};", names.join(", ")))
+            .collect();
+        edits.push((d.span, text.join("\n")));
     }
-    for file in COMPACT_MODULES {
-        let id = serde_json::to_string(&id(file)).unwrap_or_default();
-        out = out.replace(&format!("'{DIST_PREFIX}{file}'"), &id);
+    let mut out = code.to_owned();
+    for (span, text) in edits.iter().rev() {
+        out.replace_range(span.start as usize..span.end as usize, text);
     }
-    with_dist(&out, dist)
+    out
+}
+
+/// The names that code refers to, but for its imports.
+fn used_names(program: &Program<'_>) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl<'a> Visit<'a> for Names {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            self.0.insert(id.name.to_string());
+        }
+        fn visit_export_named_declaration(&mut self, d: &ExportNamedDeclaration<'a>) {
+            let names = d.specifiers.iter().map(|s| s.local.name().to_string());
+            self.0.extend(names);
+        }
+    }
+    let mut used = Names(BTreeSet::new());
+    used.visit_program(program);
+    used.0
 }
 
 /// The code of the runtime's module `file` in a copy for other signals. What it
@@ -131,57 +216,84 @@ pub(super) fn with_dist(module: &str, dist: &str) -> String {
     )
 }
 
-/// The names compact.js exports.
-fn exports() -> &'static BTreeSet<String> {
-    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+/// The names the modules of the compact runtime export, with those.
+fn exports() -> &'static BTreeMap<String, &'static str> {
+    static NAMES: OnceLock<BTreeMap<String, &'static str>> = OnceLock::new();
     NAMES.get_or_init(|| {
-        let alloc = Allocator::default();
-        let all = format!("{COMPACT}{ACTIONS}");
-        let ret = Parser::new(&alloc, &all, SourceType::mjs()).parse();
-        assert!(!ret.diagnostics.has_errors(), "compact.js does not parse");
-        let mut out = BTreeSet::new();
-        for s in &ret.program.body {
-            if let Statement::ExportFromDeclaration(d) = s {
-                out.extend(d.specifiers.iter().map(|s| s.exported.name().to_string()));
-            }
-            let Statement::ExportDeclaration(e) = s else {
-                continue;
-            };
-            match &e.declaration {
-                Declaration::FunctionDeclaration(f) => {
-                    out.extend(f.id.iter().map(|i| i.name.to_string()));
+        let mut out = BTreeMap::new();
+        for (specifier, code) in PARTS.iter().chain([&(COMPACT_SPECIFIER, COMPACT)]) {
+            let alloc = Allocator::default();
+            let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+            assert!(!ret.diagnostics.has_errors(), "{specifier} does not parse");
+            let mut names: Vec<String> = Vec::new();
+            for s in &ret.program.body {
+                if let Statement::ExportFromDeclaration(d) = s {
+                    names.extend(d.specifiers.iter().map(|s| s.exported.name().to_string()));
                 }
-                Declaration::VariableDeclaration(v) => {
-                    for d in &v.declarations {
-                        if let BindingPattern::BindingIdentifier(i) = &d.id {
-                            out.insert(i.name.to_string());
+                let Statement::ExportDeclaration(e) = s else {
+                    continue;
+                };
+                match &e.declaration {
+                    Declaration::FunctionDeclaration(f) => {
+                        names.extend(f.id.iter().map(|i| i.name.to_string()));
+                    }
+                    Declaration::VariableDeclaration(v) => {
+                        for d in &v.declarations {
+                            if let BindingPattern::BindingIdentifier(i) = &d.id {
+                                names.push(i.name.to_string());
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
+            out.extend(names.into_iter().map(|n| (n, *specifier)));
+        }
+        // What the modules have for each other only.
+        for own in INTERNAL {
+            out.remove(*own);
         }
         out
     })
 }
 
+/// Exports of compact.js that are no names of the runtime.
+const INTERNAL: &[&str] = &[
+    "bag",
+    "edit",
+    "element",
+    "end",
+    "insertAt",
+    "marked",
+    "own",
+    "persisted",
+    "place",
+    "region",
+    "removeRest",
+    "scope",
+    "setAttr",
+    "setLink",
+    "skip",
+    "within",
+];
+
 /// The names `module` imports that the compact runtime does not have.
 pub fn lacks(module: &ClientModule) -> Vec<&str> {
     let names = module.client.iter().chain(&module.runtime);
     names
-        .filter(|n| !exports().contains(*n))
+        .filter(|n| !exports().contains_key(*n))
         .map(String::as_str)
         .collect()
 }
 
 /// Whether the compact runtime has a name of the whole one.
 pub fn has(name: &str) -> bool {
-    exports().contains(name)
+    exports().contains_key(name)
 }
 
 /// Whether the compact runtime has all that `module` uses.
 pub fn fits(module: &ClientModule) -> bool {
-    lacks(module).is_empty() && module.globals.is_disjoint(exports()) && fits_code(&module.code)
+    lacks(module).is_empty() && !module.globals.iter().any(|n| has(n)) && fits_code(&module.code)
 }
 
 /// [`fits`] for code whose imports were not collected (a page's entry).
@@ -210,7 +322,7 @@ pub fn why_not_with(code: &str, more: &dyn Fn(&str) -> bool) -> Option<String> {
     v.visit_program(&ret.program);
     // An import nothing uses is not bundled.
     let lacks = |(local, n): &(&String, &String)| {
-        v.mentions.contains_key(*local) && !exports().contains(*n) && !more(n)
+        v.mentions.contains_key(*local) && !exports().contains_key(*n) && !more(n)
     };
     // Calls are read; any other use of these is not.
     let passed = |(local, n): &(&String, &String)| {
@@ -310,23 +422,12 @@ impl<'a> Visit<'a> for Fits {
 /// Client code without the imports from the runtime that it does not use: each
 /// keeps the runtime in the scripts of a page. None when it has none.
 pub fn without_unused(code: &str) -> Option<String> {
-    struct Names(BTreeSet<String>);
-    impl<'a> Visit<'a> for Names {
-        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-            self.0.insert(id.name.to_string());
-        }
-        fn visit_export_named_declaration(&mut self, d: &ExportNamedDeclaration<'a>) {
-            let names = d.specifiers.iter().map(|s| s.local.name().to_string());
-            self.0.extend(names);
-        }
-    }
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
     if ret.diagnostics.has_errors() {
         return None;
     }
-    let mut used = Names(BTreeSet::new());
-    used.visit_program(&ret.program);
+    let used = used_names(&ret.program);
     let mut edits: Vec<(Span, String)> = Vec::new();
     for s in &ret.program.body {
         let Statement::ImportDeclaration(d) = s else {
@@ -341,7 +442,7 @@ pub fn without_unused(code: &str) -> Option<String> {
         }
         let kept: Vec<&str> = all
             .iter()
-            .filter(|s| used.0.contains(s.local().name.as_str()))
+            .filter(|s| used.contains(s.local().name.as_str()))
             .map(|s| &code[s.span().start as usize..s.span().end as usize])
             .collect();
         let named = all
@@ -477,6 +578,11 @@ const PLAIN_TAGS: &[&str] = &[
     "a",
 ];
 
+/// The elements of a picture.
+const DRAWINGS: &[&str] = &[
+    "svg", "g", "path", "circle", "ellipse", "line", "polygon", "polyline", "rect",
+];
+
 /// Content the parser closes an open element for: only phrasing may be in
 /// a paragraph or heading.
 const PHRASING: &[&str] = &[
@@ -523,6 +629,8 @@ struct Settle<'s> {
     source: &'s str,
     edits: Vec<(Span, String)>,
     shown: BTreeSet<String>,
+    /// Also those of a picture.
+    drawings: bool,
 }
 
 /// The code of a page or layout that is only ever the root of a hydrated
@@ -582,6 +690,7 @@ pub fn settle(code: &str) -> Option<Settled> {
         source: code,
         edits: Vec::new(),
         shown: BTreeSet::new(),
+        drawings: false,
     };
     match out {
         // A fragment.
@@ -610,6 +719,87 @@ pub fn settle(code: &str) -> Option<Settled> {
         code: text,
         shown: s.shown,
     })
+}
+
+/// Client code whose elements that never change are only made when the document
+/// does not have them: each is `fixed(tag, count, () => h(...))`, with the
+/// number of elements in it. None when there are none.
+pub fn with_fixed(code: &str) -> Option<String> {
+    struct Find<'s> {
+        settle: Settle<'s>,
+        names: &'s FxHashMap<String, String>,
+    }
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+            let name = match &c.callee {
+                Expression::Identifier(f) => self.names.get(f.name.as_str()).map(String::as_str),
+                _ => None,
+            };
+            // The children of elements: code may look into what others get.
+            let first = match name {
+                Some("h" | "field") => 2,
+                Some("spreadEl") => 3,
+                _ => return walk::walk_call_expression(self, c),
+            };
+            for (i, a) in c.arguments.iter().enumerate() {
+                let Some(e) = a.as_expression() else {
+                    self.visit_argument(a);
+                    continue;
+                };
+                let mut shown = Vec::new();
+                if i >= first
+                    && let Some((tag, _)) = self.settle.call(e)
+                    && self.settle.fixed(e, &[], &mut shown)
+                {
+                    let count = shown.iter().filter(|s| s.starts_with('<')).count();
+                    // One or two are as soon bound as they are counted.
+                    if count > 2 {
+                        let at = e.span();
+                        let text = &self.settle.source[at.start as usize..at.end as usize];
+                        let with = format!("$$fixed({tag:?}, {}, () => {text})", count - 1);
+                        self.settle.edits.push((at, with));
+                    }
+                    continue;
+                }
+                self.visit_expression(e);
+            }
+        }
+    }
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    if ret.diagnostics.has_errors() || code.contains("$$fixed") {
+        return None;
+    }
+    let names = runtime_names(&ret.program);
+    let local = |name: &str| {
+        let mut all = names.iter();
+        all.find(|(_, n)| *n == name).map(|(l, _)| l.clone())
+    };
+    let mut find = Find {
+        settle: Settle {
+            h: local("h")?,
+            link: None,
+            once: None,
+            client: None,
+            source: code,
+            edits: Vec::new(),
+            shown: BTreeSet::new(),
+            drawings: true,
+        },
+        names: &names,
+    };
+    find.visit_program(&ret.program);
+    if find.settle.edits.is_empty() {
+        return None;
+    }
+    let mut out = code.to_owned();
+    find.settle.edits.sort_by_key(|(span, _)| span.start);
+    for (span, with) in find.settle.edits.iter().rev() {
+        out.replace_range(span.start as usize..span.end as usize, with);
+    }
+    Some(format!(
+        "import {{ fixed as $$fixed }} from {CLIENT_SPECIFIER:?};\n{out}"
+    ))
 }
 
 /// What a root component returns, without the compiler's wrappers.
@@ -887,8 +1077,13 @@ impl Settle<'_> {
             return false;
         };
         let t = tag.as_str();
-        let phrasing = PHRASING.contains(&t);
-        if !PLAIN_TAGS.contains(&t)
+        let drawn = self.drawings && DRAWINGS.contains(&t);
+        // They are only parsed as such in one.
+        if drawn && t != "svg" && !inside.iter().any(|p| p == "svg") {
+            return false;
+        }
+        let phrasing = drawn || PHRASING.contains(&t);
+        if !(drawn || PLAIN_TAGS.contains(&t))
             || (t == "a" && inside.iter().any(|p| p == "a"))
             || (!phrasing
                 && inside.iter().any(|p| {

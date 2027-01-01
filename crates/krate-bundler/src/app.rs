@@ -1308,7 +1308,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             // The island entry of an async page also gives a Krate island in a
             // Preact island's slot that island's context (provide, createSignal).
             let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
-            let mut always = vec!["hydrateRoot", "el", "krateHydrateIds"];
+            let mut always = vec!["hydrateRoot", "el", "krateHydrateIds", "fixed"];
             if server_islands {
                 always.extend(["provide", "createSignal"]);
             }
@@ -1446,6 +1446,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 tiers: &tiers,
                 manifest: &manifest,
                 dist: &cfg.runtime_dist,
+                proxies: req.virtual_modules.clone(),
                 hosts: cfg.hosts.as_ref().map_or(&[], |h| h.specifiers()),
             };
             let shares = crate::compact::shares(&compiled, &sources);
@@ -1610,6 +1611,26 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         settled.insert(path.clone(), code);
                     }
                 }
+                let full = crate::compact::full(&compiled, &direct, &compact, &shares);
+                if cfg.runtime_url.is_none() && !cfg.native {
+                    for path in full.iter().filter(|p| !neutral.contains(*p)) {
+                        let code = overrides
+                            .get_mut(path)
+                            .or_else(|| settled.get_mut(path))
+                            .map(|c| (c.clone(), Some(c)))
+                            .or_else(|| {
+                                Some((compiled_modules.get(path)?.client.code.clone(), None))
+                            });
+                        if let Some((code, to)) = code
+                            && let Some(code) = krate_renderer::client::compact::with_fixed(&code)
+                        {
+                            match to {
+                                Some(to) => *to = code,
+                                None => drop(settled.insert(path.clone(), code)),
+                            }
+                        }
+                    }
+                }
                 if !neutral.is_empty() {
                     req.virtual_modules
                         .extend(crate::compact::state_modules(cfg));
@@ -1666,7 +1687,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 } else if cfg.runtime_url.is_some() {
                     bundle_cached(cfg, "client", &req, bundler, &compiler)
                 } else {
-                    let full = crate::compact::full(&compiled, &direct, &compact, &shares);
                     bundle_lean(cfg, &req, bundler, &compiler, &facade_usage, &full)
                 };
                 match out {

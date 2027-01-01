@@ -267,7 +267,10 @@ fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)>
                 src.file_name().expect("name").to_string_lossy()
             ));
             std::fs::create_dir_all(out_file.parent().expect("parent")).expect("mkdir");
-            std::fs::write(&out_file, &module.code).expect("write module");
+            // As a build has it.
+            let fixed = compact::with_fixed(&module.code);
+            let code = fixed.as_ref().unwrap_or(&module.code);
+            std::fs::write(&out_file, code).expect("write module");
             out.insert(src, (out_file, module));
         }
     }
@@ -487,8 +490,6 @@ fn react_browser_differential() {
     let prelude = work.join("prelude.js");
     std::fs::write(&prelude, client::PRELUDE).expect("prelude");
     let modules = compile_modules(&work.join("gen"));
-    let compact_js =
-        |actions| compact::compact_module(&dist, &|file| format!("{dist}/{file}"), actions);
     let mut compacted = 0;
     let mut directed = 0;
     let mut small = 0;
@@ -611,21 +612,42 @@ fn react_browser_differential() {
             }
             // Without the parts it does not use, as in a build.
             let has = |f: &dyn Fn(&str) -> bool| reached.iter().any(|m| f(&modules[*m].1.code));
-            let mut js = compact_js(has(&compact::actions));
-            if !has(&compact::links) {
-                js = compact::without(&js, "LINKS");
+            let parts = [
+                ("LINKS", has(&compact::links)),
+                ("STYLES", has(&compact::styles)),
+                (
+                    "EFFECTS",
+                    has(&|c| c.contains("createEffectDeps") || c.contains("imperativeHandle")),
+                ),
+            ];
+            let mut ids: BTreeMap<String, String> = BTreeMap::new();
+            let all = compact::compact_modules(&dist, &|file| format!("{dist}/{file}"));
+            for (specifier, mut js) in all {
+                for (part, _) in parts.iter().filter(|(_, used)| !used) {
+                    js = compact::without(&js, part);
+                }
+                let file = build.join(format!("{}.js", specifier.replace(':', "-")));
+                std::fs::write(&file, js).expect("compact");
+                ids.insert(specifier, file.to_string_lossy().into_owned());
             }
-            if !has(&compact::styles) {
-                js = compact::without(&js, "STYLES");
+            // With the imports that a build gives the modules of such a page.
+            let mut map = map.clone();
+            for (i, m) in reached.iter().enumerate() {
+                let path = m.to_string_lossy().into_owned();
+                let code = std::fs::read_to_string(&map[&path]).expect("module");
+                let file = build.join(format!("compact-of-{i}.js"));
+                let code = compact::with_fixed(&code).unwrap_or(code);
+                std::fs::write(&file, compact::with_compact(&code, &|_| None)).expect("write");
+                map.insert(path, file.to_string_lossy().into_owned());
             }
-            if !has(&|c| c.contains("createEffectDeps") || c.contains("imperativeHandle")) {
-                js = compact::without(&js, "EFFECTS");
-            }
-            let file = build.join("compact.js");
-            std::fs::write(&file, js).expect("compact");
+            let source = build.join("compact-entry.js");
+            let code = compact::with_compact(&entry.code, &|_| None);
+            std::fs::write(&source, code).expect("write");
+            let file = ids[compact::COMPACT_SPECIFIER].clone();
             krate_jobs.push(json!({
                 "name": format!("{COMPACT}{}", fx.name),
-                "entry": build.join("entry.js"),
+                "entry": source,
+                "ids": ids,
                 "compact": file,
                 "modules": map,
                 "out": cdir,

@@ -100,7 +100,7 @@ async function bundleKrate(fx) {
           b.onResolve({ filter: /^(krate:runtime|@krate\/runtime)$/ }, () => ({ path: fx.compact || fx.runtime }));
           b.onResolve({ filter: /^krate:client$/ }, () => ({ path: fx.compact || plan.prelude }));
           // Direct code.
-          if (fx.ids) b.onResolve({ filter: /^krate:(direct|action)(\/|$)/ }, (args) => ({ path: fx.ids[args.path] }));
+          if (fx.ids) b.onResolve({ filter: /^krate:(direct|action|compact)([/-]|$)/ }, (args) => ({ path: fx.ids[args.path] }));
           const signals = fx.compact || (fx.ids && fx.ids["krate:direct/signals"]);
           if (signals) b.onResolve({ filter: /^\.\/signal\.js$/ }, () => ({ path: signals }));
           b.onResolve({ filter: reactPkg }, (args) => ({

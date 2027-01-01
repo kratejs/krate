@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use krate_renderer::client::compact::{self, COMPACT_SPECIFIER};
 use krate_renderer::client::direct::{self, Sources as _};
 use krate_renderer::client::share::{self, Share};
-use krate_renderer::client::{self, compact};
+use krate_renderer::client::{self};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 
 use crate::app::{AppConfig, CompiledPage, ships_entry};
@@ -170,6 +171,8 @@ pub(crate) struct CompactPages {
     neutral: BTreeSet<String>,
     /// The runtime, and its modules.
     runtime: Vec<(String, String)>,
+    /// The modules of names that compact.js has not.
+    names: BTreeMap<String, String>,
     used: BTreeSet<Feature>,
 }
 
@@ -180,9 +183,6 @@ enum Side {
     Compact,
     Full,
 }
-
-/// The specifier of the compact runtime, for the modules that have it.
-const COMPACT_SPECIFIER: &str = "krate:compact";
 
 /// The id of a module for the pages without the runtime, or with the compact
 /// one: the others get it as it was compiled.
@@ -212,9 +212,9 @@ pub(crate) fn own(id: &str) -> bool {
             direct::DIRECT_SPECIFIER,
             direct::REPAIR_SPECIFIER,
             direct::ACTION_SPECIFIER,
-            COMPACT_SPECIFIER,
         ]
         .contains(&id)
+        || id.starts_with(COMPACT_SPECIFIER)
 }
 
 /// Gives the modules of a bundle the names of those they come from.
@@ -372,6 +372,9 @@ pub(crate) struct DirectSources<'s> {
     pub(crate) tiers: &'s TierAnalyzer,
     pub(crate) manifest: &'s RuntimeManifest,
     pub(crate) dist: &'s Path,
+    /// What stands in for the modules with server actions: these only need the
+    /// runtime's actions.js.
+    pub(crate) proxies: BTreeMap<String, String>,
     /// What the build implements, without the runtime (`krate/content`).
     pub(crate) hosts: &'s [&'static str],
 }
@@ -399,6 +402,9 @@ impl direct::Sources for DirectSources<'_> {
     }
 
     fn code(&self, path: &str) -> Result<Option<&str>, String> {
+        if self.proxies.contains_key(path) {
+            return Ok(None);
+        }
         if let Some(m) = self.modules.get(path) {
             if !m.client.globals.is_empty() {
                 return Err(format!("{path} reads the runtime from the page"));
@@ -552,6 +558,9 @@ pub(crate) fn direct_pages(
             direct::ACTION_SPECIFIER.to_owned(),
             direct::action_module(&direct_id(&actions.to_string_lossy())),
         ));
+        let proxies = sources.proxies.iter();
+        out.runtime
+            .extend(proxies.map(|(path, code)| (direct_id(path), code.clone())));
     }
     out.modules = site
         .modules
@@ -845,21 +854,13 @@ pub(crate) fn compact_pages(
         let path = krate_diag::paths::native(cfg.runtime_dist.join(file));
         compact_id(&path.to_string_lossy())
     };
-    // The names those modules have, and what of it is in a copy.
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    // The names the runtime's own modules have, and what is in a copy for it.
     let mut files: BTreeSet<String> = BTreeSet::new();
-    let mut unused: BTreeSet<String> = BTreeSet::new();
     for m in out.modules.keys().filter_map(|p| sources.modules.get(p)) {
         for name in m.client.client.iter().chain(&m.client.runtime) {
-            if compact::has(name) {
-                continue;
-            }
-            // One that nothing calls is still imported.
-            if api(name).is_none() {
-                unused.insert(name.clone());
-            }
-            if let Some((file, copied)) = api(name) {
-                files.extend(copied.iter().cloned());
+            if !compact::has(name)
+                && let Some((file, copied)) = api(name)
+            {
                 let path = krate_diag::paths::native(cfg.runtime_dist.join(&file));
                 let path = path.to_string_lossy();
                 let from = if copied.contains(&file) {
@@ -867,18 +868,14 @@ pub(crate) fn compact_pages(
                 } else {
                     path.into_owned()
                 };
-                names.insert(name.clone(), from);
+                files.extend(copied);
+                out.names.insert(name.clone(), from);
             }
         }
     }
     files.extend(compact::COMPACT_MODULES.iter().map(|f| (*f).to_owned()));
     let files: Vec<&str> = files.iter().map(String::as_str).collect();
-    let actions = codes.iter().any(|c| compact::actions(c));
-    let mut runtime = compact::compact_module(&cfg.runtime_dist.to_string_lossy(), &id, actions);
-    if let Some(table) = icons {
-        runtime = client::with_icon_table(&runtime, table);
-    }
-    for (part, used) in [
+    let parts = [
         ("STYLES", codes.iter().any(|c| compact::styles(c))),
         ("URLS", codes.iter().any(|c| compact::urls(c))),
         ("LINKS", codes.iter().any(|c| compact::links(c))),
@@ -890,18 +887,17 @@ pub(crate) fn compact_pages(
         ),
         ("FIELDS", out.used.contains(&Feature::Controls)),
         ("REFS", out.used.contains(&Feature::Refs)),
-    ] {
-        if !used {
-            runtime = compact::without(&runtime, part);
+    ];
+    for (specifier, mut code) in compact::compact_modules(&cfg.runtime_dist.to_string_lossy(), &id)
+    {
+        for (part, _) in parts.iter().filter(|(_, used)| !used) {
+            code = compact::without(&code, part);
         }
+        if let Some(table) = icons.filter(|_| specifier == compact::BUILT) {
+            code = client::with_icon_table(&code, table);
+        }
+        out.runtime.push((specifier, code));
     }
-    for (name, from) in &names {
-        runtime.push_str(&format!("export {{ {name} }} from {from:?};\n"));
-    }
-    for name in &unused {
-        runtime.push_str(&format!("export const {name} = undefined;\n"));
-    }
-    out.runtime.push((COMPACT_SPECIFIER.to_owned(), runtime));
     let left: BTreeSet<Feature> = crate::lean_runtime::ALL
         .into_iter()
         .filter(|f| !out.used.contains(f))
@@ -912,6 +908,9 @@ pub(crate) fn compact_pages(
             .flatten()
             .map(|(path, code)| (compact_id(&path), code))
             .collect();
+    let proxies = sources.proxies.iter();
+    out.runtime
+        .extend(proxies.map(|(path, code)| (compact_id(path), code.clone())));
     let signals = format!("export * from {COMPACT_SPECIFIER:?};\n");
     out.runtime.extend(
         copies(cfg, &files, &signals, "__c", &compact_id)
@@ -943,7 +942,12 @@ impl CompactPages {
     ) -> impl Iterator<Item = (String, String)> {
         self.modules
             .iter()
-            .map(move |(path, code)| (compact_id(path), finish(code)))
+            .map(move |(path, code)| {
+                let fixed = compact::with_fixed(code);
+                let code = fixed.as_ref().unwrap_or(code);
+                let code = compact::with_compact(code, &|n| self.names.get(n).cloned());
+                (compact_id(path), finish(&code))
+            })
             .chain(self.runtime.iter().cloned())
     }
 }
@@ -986,7 +990,7 @@ pub(crate) fn entry(
     };
     let mut out = match side {
         Side::Direct => direct::entry(source, direct::DIRECT_SPECIFIER),
-        Side::Compact => direct::entry(source, COMPACT_SPECIFIER),
+        Side::Compact => compact::with_compact(source, &|n| compact.names.get(n).cloned()),
         Side::Full => source.to_owned(),
     };
     for path in roots(c) {

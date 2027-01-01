@@ -304,6 +304,10 @@ const MAKERS: &[&str] = &[
     "plain",
     "lazy",
     "cssScope",
+    "cva",
+    "clsx",
+    "cn",
+    "twMerge",
 ];
 
 /// Methods that give something new, and change nothing.
@@ -581,6 +585,10 @@ mod tests {
             ),
             (
                 "export function A() { return <b>x</b>; } A.Part = A;",
+                false,
+            ),
+            (
+                "import { cva } from '@krate/runtime'; const look = cva('a', {}); export const A = () => <b class={look()}>x</b>;",
                 false,
             ),
         ] {

@@ -406,7 +406,15 @@
   const scheduleInit = () => requestAnimationFrame(init);
   window.addEventListener("krate:navigate", scheduleInit);
   window.addEventListener("krate:navigate-end", scheduleInit);
-  window.addEventListener("pageshow", init);
-  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",init);
-  else init();
+  window.addEventListener("pageshow", (e) => { if (e.persisted) init(); });
+  // The page binds itself to the elements the server sent, so they are only
+  // changed after that: its script has asked for its module before this does.
+  const start = () => {
+    const page = $("script[data-krate-page]");
+    const later = () => setTimeout(init);
+    if (page) import(page.src).then(() => import(page.dataset.kratePage)).then(later,later);
+    else init();
+  };
+  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",start);
+  else start();
 })();

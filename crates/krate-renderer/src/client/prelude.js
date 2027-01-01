@@ -438,6 +438,22 @@ export function root(value) {
 }
 
 /**
+ * An element that never changes: the one the server sent stays as it is.
+ * `count`: how many elements are in it.
+ */
+export function fixed(tag, count, make) {
+  return {
+    __ka: 1,
+    mount: () => withDOM(make),
+    adopt(c) {
+      const n = nextElement(c);
+      if (n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
+      else adoptValue(withVNodes(make), c);
+    },
+  };
+}
+
+/**
  * The next `count` elements of a page's root, which are as the server
  * rendered them for good (see compact.rs).
  */

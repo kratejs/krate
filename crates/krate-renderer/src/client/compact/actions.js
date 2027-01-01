@@ -1,7 +1,7 @@
+// Forms that submit to functions. The module this imports listens on the
+// document.
 
-// Forms that submit to functions. This goes with the compact runtime when a
-// page has one: the module it imports listens on the document.
-
+import { createEffect, createSignal, refs, setAttr, untrack } from 'krate:compact';
 import { __krateActionState, __krateBindFormAction, __krateFormStatusMount, __krateOptimistic } from 'krate:dist/actions.js';
 
 /** A function form action (`<form action={fn}>`, `formAction={fn}`). */

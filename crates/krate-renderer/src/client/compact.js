@@ -9,17 +9,14 @@
 // description until it is placed, and what a place creates belongs to a scope
 // (a list of disposers) that ends with it, so removed nodes need no walk.
 // Events, form fields and refs are the runtime's own modules.
+// What only some pages use is in files of its own, in compact/.
 //
 // Changes here have to agree with signal.ts, dom.ts, list.ts and prelude.js:
 // the browser differential runs its fixtures on both.
 
-import { krateControl, krateEventRoot, krateMountFields, krateMuteEvents, krateOn, krateSetControl } from 'krate:dist/events.js';
+import { krateControl, krateMountFields, krateMuteEvents, krateOn, krateSetControl } from 'krate:dist/events.js';
 import { krateAttachRef, krateRefsBatch, krateSetRef } from 'krate:dist/refs.js';
 import { withBase } from 'krate:dist/base-path.js';
-import { LINK_OPTIONS, linkMarks, linkRoute } from 'krate:dist/link.js';
-import { readDurableState, readPersisted, resolvePersist, subscribePersist, writePersisted } from 'krate:dist/storage.js';
-
-export { createResource } from 'krate:dist/resource.js';
 
 // The build turns off what no code uses.
 const STYLES = true;
@@ -31,16 +28,16 @@ const LINKS = true;
 
 // Scopes.
 
-let scope = null;
+export let scope = null;
 
-const own = (fn) => {
+export const own = (fn) => {
   if (scope) {
     if (scope.dead) fn();
     else scope.push(fn);
   }
 };
 
-function within(at, fn) {
+export function within(at, fn) {
   const prev = scope;
   scope = at;
   try {
@@ -51,7 +48,7 @@ function within(at, fn) {
 }
 
 // Every cleanup runs, also when one throws; the first error counts.
-function end(list) {
+export function end(list) {
   let failed;
   for (const fn of list.splice(0)) {
     try {
@@ -65,7 +62,7 @@ function end(list) {
 }
 
 // A scope; `comp` is the component instance it is in.
-function bag(comp = scope && scope.comp) {
+export function bag(comp = scope && scope.comp) {
   const at = [];
   at.comp = comp;
   // What is provided there: see `provide`.
@@ -187,7 +184,6 @@ function notify(subs, state = !!later) {
 export const krateHookState = { react: true };
 
 export function createSignal(value, options) {
-  if (options && options.persist) return persisted(value, options);
   const state = options && options.react;
   const subs = new Set();
   let committed = value;
@@ -220,58 +216,6 @@ export function createSignal(value, options) {
       notify(subs, state || undefined);
     },
   ];
-}
-
-/** A signal that the browser's storage keeps. */
-function persisted(value, options) {
-  const p = resolvePersist(options.persist);
-  const durable = readDurableState(p.key, p.deserialize);
-  const found = durable.found ? durable : readPersisted(p);
-  const [get, set] = createSignal(found.found ? found.value : value, { react: options.react });
-  if (p.sync) {
-    own(subscribePersist(p, (raw) => {
-      if (raw === null) return;
-      try {
-        const v = p.deserialize(raw);
-        set(() => v);
-      } catch {
-        // Another version of the page wrote it.
-      }
-    }));
-  }
-  return [get, (next) => set((prev) => {
-    const v = typeof next === 'function' ? next(prev) : next;
-    if (!Object.is(v, prev)) writePersisted(p, v);
-    return v;
-  })];
-}
-
-// The state of CSS signals. A style sheet does what these say.
-
-const marks = (o) => {
-  for (const kind of ['trigger', 'panel', 'close']) o[kind] = (value) => ({ 'data-krate-scope': kind, value });
-  return o;
-};
-
-export function createCSSChoice(value) {
-  const o = marks(createSignal(value));
-  const [get] = o;
-  o.current = get;
-  o.is = (v) => get() === v;
-  o.on = () => !!get();
-  o.off = () => !get();
-  return o;
-}
-export const createCSSToggle = createCSSChoice;
-export const createCSSGroup = createCSSChoice;
-export const createCSSRange = createCSSChoice;
-
-export function createCSSFlags(names) {
-  const all = {};
-  for (const name of names) all[name] = createSignal(false)[0];
-  const o = marks([all, () => {}]);
-  o.is = (name) => all[name]?.() ?? false;
-  return o;
 }
 
 /** useSyncExternalStore */
@@ -804,7 +748,7 @@ const isText = (v) => /^(str|num|big)/.test(typeof v);
 
 // Comments are not part of what was rendered, except the ones around the
 // markup of a build plugin, which stays.
-function skip(c) {
+export function skip(c) {
   while (c.next && c.next !== c.end && c.next.nodeType === 8) {
     if (c.next.data === 'krate:plugin') c.next = afterPlugin(c.next, c.end);
     else c.next = c.next.nextSibling;
@@ -816,7 +760,7 @@ function afterPlugin(n, end) {
   return n && n !== end ? n.nextSibling : n;
 }
 
-function insertAt(c, n) {
+export function insertAt(c, n) {
   if (c.next && c.next.parentNode !== c.parent) c.next = null;
   c.parent.insertBefore(n, c.next);
   return n;
@@ -834,7 +778,7 @@ function claim(c, text) {
   return insertAt(c, document.createTextNode(text));
 }
 
-function removeRest(c, end) {
+export function removeRest(c, end) {
   let n = c.next;
   while (n && n !== end) {
     if (n.data === 'krate:plugin' && n.nodeType === 8) {
@@ -848,7 +792,7 @@ function removeRest(c, end) {
   c.next = end;
 }
 
-function place(v, c) {
+export function place(v, c) {
   if (v == null || typeof v === 'boolean') return;
   if (Array.isArray(v)) for (const x of v) place(x, c);
   else if (typeof v === 'function') place(dyn(v), c);
@@ -858,13 +802,12 @@ function place(v, c) {
   else claim(c, String(v));
 }
 
-function element({ tag, props, children, then }, c) {
+export function element({ tag, props, children, then }, c) {
   skip(c);
   let n = c.next;
   const found = n && n !== c.end && n.nodeType === 1 && n.localName.toLowerCase() === tag.toLowerCase();
   if (found) {
     c.next = n.nextSibling;
-    for (const { name } of [...n.attributes]) if (/^on[a-z]/i.test(name)) n.removeAttribute(name);
   } else {
     // A fragment knows the element it goes into.
     const p = c.parent.into || c.parent;
@@ -873,7 +816,7 @@ function element({ tag, props, children, then }, c) {
       : document.createElement(tag);
   }
   const html = props && props.dangerouslySetInnerHTML;
-  if (props) apply(n, props, false);
+  const late = props && apply(n, props);
   if (html) {
     if (!found && html.__html != null) n.innerHTML = html.__html;
   } else if (tag !== 'noscript' && (tag !== 'textarea' || children.length)) {
@@ -881,32 +824,38 @@ function element({ tag, props, children, then }, c) {
     place(children, inner);
     removeRest(inner, null);
   }
-  if (props) apply(n, props, true);
+  if (late) for (const key of late) setProp(n, props, key);
   if (then) then(n);
   if (!found) insertAt(c, n);
 }
 
-// A ref and the value of a select need the children.
-function apply(n, props, late) {
+// Gives the props that need the children: a ref, and the value of a select.
+function apply(n, props) {
+  let late;
   for (const key in props) {
-    if (((REFS && key === 'ref') || (FIELDS && /^(v|defaultV)alue$/.test(key) && n.localName === 'select')) !== late) continue;
-    const v = props[key];
-    if (LINKS && key === 'href' && marked(props)) createEffect(() => setLink(n, init(v)));
-    else if (typeof v !== 'function' || key === 'ref' || /^on[a-z]/i.test(key)) setAttr(n, key, v);
-    else if (FIELDS && (key === 'value' || key === 'checked')) own(krateControl(n, key, v));
-    else createEffect(() => setAttr(n, key, v()));
+    if ((REFS && key === 'ref') || (FIELDS && n.localName === 'select' && /^(v|defaultV)alue$/.test(key))) (late ||= []).push(key);
+    else setProp(n, props, key);
   }
+  return late;
 }
 
-const marked = (props) => ('data-krate-link' in props || 'data-krate-external' in props) && !('data-krate-no-base' in props);
+function setProp(n, props, key) {
+  const v = props[key];
+  if (LINKS && key === 'href' && marked(props)) createEffect(() => setLink(n, init(v)));
+  else if (typeof v !== 'function' || key === 'ref' || /^on[a-z]/i.test(key)) setAttr(n, key, v);
+  else if (FIELDS && (key === 'value' || key === 'checked')) own(krateControl(n, key, v));
+  else createEffect(() => setAttr(n, key, v()));
+}
+
+export const marked = (props) => ('data-krate-link' in props || 'data-krate-external' in props) && !('data-krate-no-base' in props);
 
 // The router, once it is there, marks the link of the page that is shown.
-function setLink(n, v) {
+export function setLink(n, v) {
   setAttr(n, 'href', typeof v === 'string' ? withBase(v) : v);
   globalThis[Symbol.for('krate.router')]?.mark?.(n);
 }
 
-function setAttr(n, key, v) {
+export function setAttr(n, key, v) {
   if (key === 'class' || key === 'className') {
     const next = v == null || v === false ? '' : String(v);
     if (n.getAttribute('class') !== next && (next || typeof v === 'string' || n.hasAttribute('class'))) n.setAttribute('class', next);
@@ -970,7 +919,7 @@ export const field = (...args) => ({
   },
 });
 
-function edit(n) {
+export function edit(n) {
   if (n.localName === 'select') {
     const options = [...n.options];
     const selected = options.map((o) => o.selected);
@@ -998,7 +947,7 @@ function mountFields(s, e) {
 // Regions.
 
 /** Shows what `build` makes of what `read` gives, again when that changes. */
-const region = (read, build) => ({
+export const region = (read, build) => ({
   read: () => build(read()),
   place(c) {
     // Markers of a region an outer render left.
@@ -1052,94 +1001,6 @@ const region = (read, build) => ({
   },
 });
 
-// Props, and elements that take them as they come.
-
-// Keys and values are those of the sources when they are read.
-function view(parts, omit = []) {
-  const source = (key) => {
-    if (omit.includes(key)) return;
-    for (let i = parts.length - 1; i >= 0; i--) {
-      const part = parts[i]();
-      if (part != null && Object.prototype.propertyIsEnumerable.call(part, key)) return part;
-    }
-  };
-  return new Proxy({}, {
-    get: (_, key) => source(key)?.[key],
-    has: (_, key) => source(key) !== undefined,
-    ownKeys: () => [...new Set(parts.flatMap((read) => Object.keys(read() ?? {})))].filter((k) => !omit.includes(k)),
-    getOwnPropertyDescriptor: (_, key) => source(key) === undefined
-      ? undefined
-      : { configurable: true, enumerable: true, get: () => source(key)?.[key] },
-  });
-}
-
-export const spread = (...parts) => view(parts.map((part) => () => part));
-export const liveProps = (get) => view([get]);
-export const rest = (src, omit) => view([() => src], omit);
-
-/** <Link> as a value: the anchor that the compiler writes for the others. */
-export function Link(props) {
-  const attrs = {};
-  for (const key of Object.keys(props)) {
-    if (key === 'children' || LINK_OPTIONS.includes(key)) continue;
-    const read = () => {
-      const v = props[key];
-      return key === 'href' && typeof v === 'string' && props.basePath !== false ? linkRoute(v) : v;
-    };
-    attrs[key] = Object.getOwnPropertyDescriptor(props, key).get && !/^(on|ref$)/.test(key) ? read : read();
-  }
-  return h('a', Object.assign(attrs, linkMarks(props)), props.children);
-}
-
-function applySpread(n, props) {
-  let last = {};
-  let detach;
-  own(() => detach && detach());
-  createEffect(() => {
-    const next = {};
-    for (const key of Object.keys(props)) {
-      if (/^(children|key|dangerouslySetInnerHTML)$/.test(key)) continue;
-      const v = props[key];
-      // A function here is what the form submits to.
-      if (typeof v === 'function' && /^(a|formA)ction$/.test(key)) {
-        n.__cFormAction = () => props[key];
-        for (const name of [key.toLowerCase(), key === 'action' ? 'method' : 'formmethod', 'data-krate-action']) n.removeAttribute(name);
-        continue;
-      }
-      next[key] = typeof v === 'function' && key !== 'ref' && !/^on[a-z]/i.test(key) ? v() : v;
-    }
-    untrack(() => {
-      for (const key in { ...last, ...next }) {
-        if (key in last && Object.is(last[key], next[key])) continue;
-        if (LINKS && key === 'href' && (marked(next) || (n.hasAttribute('data-krate-link') && !('data-krate-no-base' in next)))) setLink(n, next[key]);
-        else if (key !== 'ref') setAttr(n, key, next[key]);
-        else {
-          if (detach) detach();
-          detach = next.ref && krateAttachRef(n, next.ref, undefined, 'now');
-        }
-      }
-    });
-    last = next;
-  });
-}
-
-export const spreadEl = (parts, tag, props, ...children) => ({
-  place(c) {
-    const own = spread(...parts);
-    const n = h(tag, props, ...(children.length || !('children' in own) ? children : [dyn(() => own.children)]));
-    n.then = (node) => {
-      const back = FIELDS && edit(node);
-      applySpread(node, own);
-      if (back) back();
-    };
-    place(n, c);
-  },
-});
-
-export const spreadRef = (...parts) => (n) => {
-  if (n) applySpread(n, spread(...parts));
-};
-
 const isMade = (v) => {
   if (typeof v === 'function') return true;
   if (!v || typeof v !== 'object' || [Array, Date, Map, Set].some((t) => v instanceof t)) return false;
@@ -1170,251 +1031,6 @@ export function capture(fn) {
   };
 }
 
-// Context. What is around a place is a list, innermost first.
-
-export function context(value) {
-  const ctx = { value, $$typeof: Symbol.for('react.context') };
-  ctx.use = ctx.useContext = () => useContext(ctx)();
-  ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
-  return ctx;
-}
-
-export const provide = (ctx, get, build) => ({
-  place(c) {
-    const at = bag();
-    at.given = { ctx, get, up: at.given };
-    own(() => {
-      at.dead = true;
-      end(at);
-    });
-    within(at, () => place(build(), c));
-  },
-});
-
-export function useContext(ctx) {
-  let at = scope && scope.given;
-  while (at && at.ctx !== ctx) at = at.up;
-  return at ? at.get : () => ctx && ctx.value;
-}
-
-export function consumer(ctx, render) {
-  const get = useContext(ctx);
-  return dyn(() => (typeof render === 'function' ? render(get()) : null));
-}
-
-// `<X.Provider>` and `X.use()` where X is not known to be a context.
-const isContext = (x) => !!x && /context/.test(String(x.$$typeof));
-
-export const provider = (x, props) => isContext(x)
-  ? provide(x, () => props.value, () => props.children)
-  : el(x.Provider, props);
-
-export const consumerPart = (x, props) => isContext(x) ? consumer(x, props.children) : el(x.Consumer, props);
-
-export function contextUse(x, method) {
-  if (isContext(x)) return useContext(x);
-  const v = x[method]();
-  return () => v;
-}
-
-// Code that looks into markup.
-
-export const isValidElement = (v) => !!v && typeof v === 'object' && !!(v.tag || v.type);
-
-export function cloneElement(v, props, ...children) {
-  if (!isValidElement(v)) return v;
-  if (v.type) return el(v.type, spread(v.props, props, children.length ? { children: children.length > 1 ? children : children[0] } : null));
-  const own = props && Object.prototype.hasOwnProperty.call(props, 'children');
-  return { ...v, props: spread(v.props, props), children: children.length ? children : own ? [props.children] : v.children };
-}
-
-const flat = (v) => [v].flat(Infinity);
-const empty = (v) => v == null || typeof v === 'boolean';
-const listed = (v) => (v == null ? [] : flat(v).map((c) => (empty(c) ? null : c)));
-const shown = (v) => flat(v).filter((c) => !empty(c));
-
-export const Children = {
-  map: (v, fn, self) => (v == null ? v : listed(v).flatMap((c, i) => shown(fn.call(self, c, i)))),
-  forEach: (v, fn, self) => listed(v).forEach((c, i) => fn.call(self, c, i)),
-  count: (v) => listed(v).length,
-  toArray: shown,
-  only(v) {
-    if (!isValidElement(v)) throw new Error('React.Children.only expected to receive a single React element child.');
-    return v;
-  },
-};
-
-/** asChild: the one child with these props merged in, as Radix does. */
-export function Slot(props) {
-  let child = props.children;
-  let all;
-  let index;
-  for (let i = 0; i < 8 && child; i++) {
-    if (child.read) child = child.read();
-    else if (Array.isArray(child)) {
-      const nodes = shown(child);
-      const at = nodes.findIndex((c) => c.type?.__krateSlottable);
-      if (at < 0) child = nodes.find((c) => isValidElement(c) || c.read);
-      else {
-        all = nodes;
-        index = at;
-        child = nodes[at].props.children;
-      }
-    } else if (child.type?.__krateSlottable) child = child.props.children;
-    else break;
-  }
-  if (!isValidElement(child)) return null;
-  const theirs = child.props || {};
-  const merged = {};
-  for (const key of Object.keys(props)) {
-    const v = props[key];
-    const own = theirs[key];
-    if (key === 'children') continue;
-    if (key === 'class' || key === 'className') {
-      const name = 'class' in theirs || !('className' in theirs) ? 'class' : 'className';
-      const last = theirs[name];
-      merged[name] = () => [init(v), init(last)].filter(Boolean).join(' ');
-    } else if (key === 'ref') merged.ref = own && v && own !== v ? refs(own, v) : own || v;
-    else if (/^on[A-Z]/.test(key) && typeof v === 'function' && typeof own === 'function') {
-      merged[key] = (...args) => {
-        own(...args);
-        if (!args[0]?.defaultPrevented) v(...args);
-      };
-    } else if (key === 'style' && own && v && typeof init(v) === 'object') merged.style = () => ({ ...init(v), ...init(own) });
-    else if (!(key in theirs)) merged[key] = v;
-  }
-  if (!all) return cloneElement(child, merged);
-  all.splice(index, 1, ...shown(child.type ? theirs.children : child.children));
-  return cloneElement(child, merged, ...all);
-}
-
-/** createPortal: what the server wrote for it is in a template here. */
-export const portal = (build, target) => ({
-  place(c) {
-    skip(c);
-    const t = c.next;
-    const anchor = document.createComment('');
-    const sent = t && t !== c.end && t.localName === 'template' && t.hasAttribute('data-krate-portal');
-    if (sent) {
-      c.next = t.nextSibling;
-      t.replaceWith(anchor);
-    } else insertAt(c, anchor);
-    const into = target();
-    if (!into || !into.nodeType) return;
-    const s = document.createComment('');
-    const e = document.createComment('');
-    into.append(s);
-    if (sent) into.append(t.content);
-    into.append(e);
-    const page = document.getElementById('root');
-    if (into.nodeType === 1 && !(page && page.contains(into))) krateEventRoot(into);
-    const at = { parent: into, next: s.nextSibling, end: e };
-    place(build(), at);
-    removeRest(at, e);
-    // Events go on from where the portal is.
-    for (let n = s.nextSibling; n !== e; n = n.nextSibling) n.__kpp = n.__cpp = anchor;
-    own(() => {
-      while (s.nextSibling && s.nextSibling !== e) s.nextSibling.remove();
-      s.remove();
-      e.remove();
-    });
-  },
-});
-
-// Elements that the build makes.
-
-const bound = (props) => Object.keys(props).some((key) => key === 'ref' || /^on[A-Z]/.test(key) ||
-  Object.getOwnPropertyDescriptor(props, key).get);
-
-// The server's stays as it is when nothing about it can change.
-const built = (props, tag, make, bind) => ({
-  place(c) {
-    skip(c);
-    const n = c.next;
-    if (!n || n === c.end || n.localName !== tag) return place(make(), c);
-    c.next = n.nextSibling;
-    if (!bound(props)) return;
-    if (bind) return bind(n);
-    n.remove();
-    place(make(), c);
-  },
-});
-
-export function image(props) {
-  const attrs = {};
-  for (const name of Object.keys(props)) {
-    if (/^(priority|quality|placeholder|blurDataURL|loader|unoptimized|fill|layout|objectFit|objectPosition|lazyBoundary|lazyRoot|onLoadingComplete|children)$/.test(name)) continue;
-    if (name === 'src') attrs.src = () => props.src?.src ?? props.src;
-    else if (name === 'ref' || /^on[a-z]/i.test(name)) attrs[name] = props[name];
-    else attrs[name] = () => props[name];
-  }
-  if (!('fetchpriority' in props || 'fetchPriority' in props)) attrs.fetchpriority = () => (props.priority ? 'high' : null);
-  if (!('loading' in props)) attrs.loading = () => (props.priority ? null : 'lazy');
-  if (!('decoding' in props)) attrs.decoding = () => (props.priority ? null : 'async');
-  return built(props, 'picture', () => h('img', attrs));
-}
-
-export function syntaxHighlight(props) {
-  const text = () => String(props.children ?? '').trim();
-  const pre = {
-    class: () => (props.lang ? 'chroma' : null),
-    'data-highlight-lines': () => props.highlight || null,
-  };
-  const code = { class: () => (props.lang ? 'language-' + props.lang : null) };
-  return built(props, 'pre', () => h('pre', pre, h('code', code, text)), (n) => {
-    const inner = n.querySelector('code');
-    if (!inner) return;
-    for (const key in pre) createEffect(() => setAttr(n, key, pre[key]()));
-    createEffect(() => setAttr(inner, 'class', code.class()));
-    let last;
-    createEffect(() => {
-      const now = text();
-      // Keep highlighted tokens until the source changes.
-      if (last !== now && (last !== undefined || !inner.childElementCount)) inner.textContent = now;
-      last = now;
-    });
-  });
-}
-
-function iconOf(props, find) {
-  const make = (asset) => {
-    if (!asset) return h('span', {});
-    const attrs = { ...asset[0] };
-    for (const key of Object.keys(props)) {
-      if (key === 'name' || key === 'children') continue;
-      const get = key === 'ref' || /^on[a-z]/i.test(key) ? props[key] : () => props[key];
-      if (key === 'size') attrs.width = attrs.height = get;
-      else attrs[key] = get;
-    }
-    attrs.dangerouslySetInnerHTML = { __html: asset[1] };
-    return h('svg', attrs);
-  };
-  return {
-    place(c) {
-      skip(c);
-      const n = c.next;
-      const sent = n && n !== c.end && (n.localName === 'svg' || n.localName === 'span');
-      if (sent && !bound(props)) {
-        c.next = n.nextSibling;
-        if (n.localName === 'svg' || !find(props.name)) return;
-      }
-      // An empty span stands for an icon the build did not know.
-      if (sent && n.localName === 'span' && untrack(() => find(props.name))) {
-        c.next = n.nextSibling;
-        n.remove();
-      }
-      place(bound(props) ? region(() => find(props.name), make) : make(find(props.name)), c);
-    },
-  };
-}
-
-// The build puts an icon in place of its name, or fills the table.
-const written = (name) => (name && typeof name === 'object' ? name : undefined);
-const iconAssets = new Map();
-
-export const icon = (props) => iconOf(props, written);
-export const iconNamed = (props) => iconOf(props, (name) => written(name) || iconAssets.get(name));
-
 export const dyn = (fn) => region(fn, (v) => v);
 export const root = (v) => v;
 
@@ -1433,6 +1049,16 @@ export const or = (test, b) => region(() => test() || AND, (s) => (s === AND ? b
 export const nullish = (test, b) => region(() => test() ?? AND, (s) => (s === AND ? b() : s));
 export const keyed = (key, build) => region(key, build);
 const AND = {};
+
+/** An element that never changes: the one the server sent stays as it is. */
+export const fixed = (tag, count, make) => ({
+  place(c) {
+    skip(c);
+    const n = c.next;
+    if (n && n !== c.end && n.localName === tag && n.getElementsByTagName('*').length === count) c.next = n.nextSibling;
+    else place(make(), c);
+  },
+});
 
 /** Elements of the page that are as the server rendered them. */
 export const still = (count) => ({
