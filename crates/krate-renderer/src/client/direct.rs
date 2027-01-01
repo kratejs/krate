@@ -81,7 +81,11 @@ pub struct Component {
     quiet: bool,
     /// It shows its children once, and always.
     keeps: bool,
+    /// Something happens in it that is written directly.
+    acts: bool,
     id: Id,
+    /// The components it has as properties: `Dialog.Title`.
+    parts: BTreeMap<String, Component>,
 }
 
 /// A component that has the runtime in a page that has not.
@@ -154,6 +158,9 @@ pub struct DirectModule {
     /// render.
     makes: BTreeSet<Id>,
     renders: BTreeMap<Id, BTreeSet<Id>>,
+    /// Whether something happens in its components, and whether they have
+    /// parts with the runtime.
+    acts: BTreeMap<Id, (bool, bool)>,
     /// Its components that have the runtime, and why.
     pub why: BTreeMap<String, String>,
     /// The state of the module itself would be another one in a copy of it.
@@ -267,6 +274,9 @@ struct Imported {
     components: BTreeMap<String, Component>,
     /// The names it does not have as direct code. None: it has nothing.
     missing: Option<BTreeSet<String>>,
+    /// What it exports when it is not, and whether that is a component of one
+    /// element.
+    exports: BTreeMap<String, bool>,
     /// It is written as direct code.
     direct: bool,
     /// Why it has nothing.
@@ -274,6 +284,18 @@ struct Imported {
 }
 
 impl Imported {
+    /// What others get of a module that is not written directly.
+    fn with_runtime(&self, name: &str) -> Component {
+        Component {
+            unit: Some(Unit {
+                path: self.path.clone(),
+                name: name.to_owned(),
+                own: false,
+            }),
+            single: self.exports.get(name).copied().unwrap_or_default(),
+            ..Component::default()
+        }
+    }
     fn component(&self, name: &str) -> Option<Component> {
         self.components.get(name).cloned()
     }
@@ -358,21 +380,24 @@ pub fn write(
 ) -> Written {
     let mut site = Site {
         sources,
-        carriers: BTreeSet::from(["children".to_owned()]),
+        carriers: BTreeMap::new(),
         shared: RefCell::default(),
         keep: RefCell::default(),
         // None, until one is found to be.
         made: RefCell::new(Some(BTreeSet::new())),
         reached: RefCell::default(),
         brought: RefCell::default(),
+        single: RefCell::default(),
         imports: RefCell::default(),
         unstable: RefCell::default(),
         done: RefCell::default(),
         open: RefCell::default(),
     };
     let all: BTreeSet<String> = pages.iter().flatten().flat_map(|p| site.reach(p)).collect();
-    let codes = all.iter().filter_map(|p| sources.code(p).ok().flatten());
-    site.carriers.extend(carriers(codes));
+    let codes = all
+        .iter()
+        .filter_map(|p| Some((p.as_str(), sources.code(p).ok().flatten()?)));
+    site.carriers = carriers(codes);
     let mut out = Written {
         pages: vec![Ok(()); pages.len()],
         ..Written::default()
@@ -403,6 +428,10 @@ pub fn write(
                                     m.why.get(&u.name).cloned().unwrap_or_default()
                                 ))
                             }
+                        }
+                        // The entry has no HTML for a page that comes back.
+                        Some(c) if k + 1 < roots.len() && !c.keeps => {
+                            Some(format!("{path} can hide the page"))
                         }
                         Some(_) => None,
                         None => Some(format!("{path} has no component")),
@@ -489,6 +518,47 @@ pub fn write(
                 again = true;
             }
         }
+        // A page in which only parts with the runtime do something is better
+        // off with all of it at once.
+        if !again {
+            let mut components: BTreeMap<Id, (bool, bool)> = BTreeMap::new();
+            let mut renders: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+            for path in &live {
+                if let State::Direct(m) = site.module(path) {
+                    components.extend(m.acts);
+                    renders.extend(m.renders);
+                }
+            }
+            for (i, roots) in pages.iter().enumerate() {
+                if out.pages[i].is_err() {
+                    continue;
+                }
+                let (mut acts, mut units) = (false, out.units.contains_key(&i));
+                let mut seen: BTreeSet<Id> = BTreeSet::new();
+                let mut queue: Vec<Id> = roots
+                    .iter()
+                    .filter_map(|p| match site.module(p) {
+                        State::Direct(m) => m.exports.get("default").map(|c| c.id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                while let Some(id) = queue.pop() {
+                    if let Some((a, u)) = components.get(&id) {
+                        acts |= a;
+                        units |= u;
+                    }
+                    for r in renders.get(&id).into_iter().flatten() {
+                        if seen.insert(r.clone()) {
+                            queue.push(r.clone());
+                        }
+                    }
+                }
+                if units && !acts {
+                    out.pages[i] = Err("only parts with the runtime do something".into());
+                    again = true;
+                }
+            }
+        }
         if !again {
             out.modules = live
                 .into_iter()
@@ -519,8 +589,8 @@ struct Site<'s> {
     sources: &'s dyn Sources,
     /// The modules whose state is that of the runtime's copy.
     shared: RefCell<BTreeSet<String>>,
-    /// The names of props and variables that may hold markup.
-    carriers: BTreeSet<String>,
+    /// The names of props and variables that may hold markup, by module.
+    carriers: BTreeMap<String, BTreeSet<String>>,
     /// The modules that keep their own data.
     keep: RefCell<BTreeSet<String>>,
     /// The components that the browser makes, once that is known.
@@ -528,6 +598,8 @@ struct Site<'s> {
     /// What modules import, also through others.
     reached: RefCell<BTreeMap<String, BTreeSet<String>>>,
     brought: RefCell<BTreeMap<String, BTreeSet<String>>>,
+    /// See [`exports_of`].
+    single: RefCell<BTreeMap<String, BTreeMap<String, bool>>>,
     /// What each module imports itself.
     #[allow(clippy::type_complexity)]
     imports: RefCell<BTreeMap<String, Option<(Vec<String>, Vec<String>)>>>,
@@ -604,6 +676,17 @@ impl Site<'_> {
         out
     }
 
+    fn exports(&self, path: &str) -> BTreeMap<String, bool> {
+        if let Some(known) = self.single.borrow().get(path) {
+            return known.clone();
+        }
+        let found = exports_of(self, path, 0);
+        self.single
+            .borrow_mut()
+            .insert(path.to_owned(), found.clone());
+        found
+    }
+
     fn module(&self, path: &str) -> State {
         if let Some(m) = self.done.borrow().get(path) {
             return m.clone();
@@ -615,12 +698,13 @@ impl Site<'_> {
         let at = At { site: self, path };
         let state = match self.sources.code(path) {
             Ok(Some(code)) => {
+                let none = BTreeSet::new();
                 let written = Direct {
                     path,
                     modules: &at,
                     reads: self.sources.reads(path) && !self.keep.borrow().contains(path),
                     made: self.made.borrow().clone(),
-                    carriers: &self.carriers,
+                    carriers: self.carriers.get(path).unwrap_or(&none),
                     shared: self.shared.borrow().contains(path),
                 }
                 .module(code);
@@ -700,12 +784,14 @@ impl Modules for At<'_> {
                 id,
                 path,
                 components: m.exports,
+                exports: BTreeMap::new(),
                 direct: true,
                 missing: Some(m.missing),
                 why: None,
             },
             State::Failed(why) => Imported {
                 id,
+                exports: self.site.exports(&path),
                 path,
                 why: Some(why),
                 ..Imported::default()
@@ -1077,15 +1163,71 @@ impl<'a> Visit<'a> for Scan {
         if let Expression::Identifier(f) = &c.callee
             && let Some(name) = self.names.get(f.name.as_str())
             && matches!(name.as_str(), "el" | "named")
-            && let Some(Argument::Identifier(id)) = c.arguments.first()
+            && let Some(id) = c.arguments.first().and_then(component_of_arg)
         {
             if name == "el" {
-                self.rendered.insert(id.name.to_string());
+                self.rendered.insert(id.to_owned());
             }
-            *self.allowed.entry(id.name.to_string()).or_default() += 1;
+            *self.allowed.entry(id.to_owned()).or_default() += 1;
         }
         walk::walk_call_expression(self, c);
     }
+}
+
+/// The variable of a component that is rendered: `Dialog`, also for
+/// `Dialog.Title`.
+fn component_of_arg<'p>(a: &'p Argument<'_>) -> Option<&'p str> {
+    match a {
+        Argument::Identifier(id) => Some(id.name.as_str()),
+        Argument::StaticMemberExpression(m) => match &m.object {
+            Expression::Identifier(id) => Some(id.name.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A property of a component: the statement, its names, and the component that
+/// it is given.
+type Part = (usize, (String, String, Option<String>));
+
+fn own_part<'p>(a: &Argument<'_>, parts: &'p [Part]) -> Option<&'p str> {
+    let Argument::StaticMemberExpression(m) = a else {
+        return None;
+    };
+    let Expression::Identifier(id) = &m.object else {
+        return None;
+    };
+    parts
+        .iter()
+        .find(|(_, (of, part, _))| id.name == of.as_str() && m.property.name == part.as_str())
+        .and_then(|(_, (_, _, value))| value.as_deref())
+}
+
+/// `Dialog.Title = DialogTitle` and `Dialog.displayName = "Dialog"`.
+fn part_of(s: &Statement<'_>) -> Option<(String, String, Option<String>)> {
+    let Statement::ExpressionStatement(s) = s else {
+        return None;
+    };
+    let Expression::AssignmentExpression(a) = &s.expression else {
+        return None;
+    };
+    let AssignmentTarget::StaticMemberExpression(m) = &a.left else {
+        return None;
+    };
+    let Expression::Identifier(of) = &m.object else {
+        return None;
+    };
+    let upper = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
+    if a.operator != AssignmentOperator::Assign || !upper(of.name.as_str()) {
+        return None;
+    }
+    let value = match a.right.without_parentheses() {
+        Expression::Identifier(id) if upper(id.name.as_str()) => Some(id.name.to_string()),
+        Expression::StringLiteral(_) => None,
+        _ => return None,
+    };
+    Some((of.name.to_string(), m.property.name.to_string(), value))
 }
 
 /// The function of a component: its name here, parameters and body.
@@ -1194,6 +1336,19 @@ fn constant_html(e: &Expression<'_>) -> bool {
                 || matches!(&p.value, Expression::TemplateLiteral(t) if t.expressions.is_empty()))))
 }
 
+/// `liveProps(() => scope.$radio("a"))`: an input of a CSS scope.
+fn css_input(e: &Expression<'_>) -> bool {
+    let Some((_, c)) = is_call(e) else {
+        return false;
+    };
+    let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first() else {
+        return false;
+    };
+    matches!(f.body.as_expression().map(Expression::without_parentheses),
+        Some(Expression::CallExpression(c)) if matches!(&c.callee, Expression::StaticMemberExpression(m)
+            if matches!(m.property.name.as_str(), "$radio" | "$own" | "$sentinel")))
+}
+
 /// The markup of the `children` of a component's props.
 fn link_children<'p, 'a>(
     props: Option<&'p Expression<'a>>,
@@ -1242,6 +1397,10 @@ struct Gen<'s> {
     assigned: &'s BTreeSet<String>,
     /// The CSS scopes of the component under way, and their kinds.
     scopes: BTreeMap<String, String>,
+    /// See [`Top::parts`].
+    parts: &'s [Part],
+    /// A variable that has its children.
+    alias: Option<String>,
     used: BTreeSet<&'static str>,
     count: u32,
     /// Writes rows that cannot change.
@@ -1785,6 +1944,18 @@ impl<'s> Gen<'s> {
     /// For markup that may be nothing: a getter of what it comes to, as far as
     /// a test of it goes.
     fn tested(&mut self, children: &[Child<'_, '_>], out: &mut String) -> Fail<String> {
+        // `children || "none"` asks what there is.
+        if let [Child::Text(e) | Child::Getter(e)] = children
+            && !has_markup(e, self.names)
+        {
+            let saved = (self.used.clone(), self.count);
+            let get = match e.without_parentheses() {
+                Expression::ArrowFunctionExpression(_) => self.code(e)?,
+                _ => format!("() => ({})", self.code(e)?),
+            };
+            (self.used, self.count) = saved;
+            return Ok(get);
+        }
         let [Child::Region(c)] = children else {
             return Ok(String::new());
         };
@@ -2005,7 +2176,26 @@ impl<'s> Gen<'s> {
         Ok(())
     }
 
+    /// The component that `Dialog.Title` is, when both are of this module.
+    fn own_part(&self, a: &Argument<'_>) -> Option<&'s str> {
+        own_part(a, self.parts)
+    }
+
     fn component(&self, c: &CallExpression<'_>) -> Fail<(String, Component)> {
+        if let Some(Argument::StaticMemberExpression(m)) = c.arguments.first()
+            && let Expression::Identifier(id) = &m.object
+            && let Some(k) = self.known.borrow().get(id.name.as_str())
+            && let Some(part) = k.parts.get(m.property.name.as_str())
+        {
+            return Ok((format!("{}.{}", id.name, m.property.name), part.clone()));
+        }
+        // One of this module is itself.
+        if let Some(name) = c.arguments.first().and_then(|a| self.own_part(a)) {
+            return match self.known.borrow().get(name) {
+                Some(k) => Ok((name.to_owned(), k.clone())),
+                None => no(format!("<{name}>")),
+            };
+        }
         let Some(Argument::Identifier(id)) = c.arguments.first() else {
             return no("a component known at run time");
         };
@@ -2065,7 +2255,7 @@ impl<'s> Gen<'s> {
                     self.flush(level, true, out);
                     self.opaque += 1;
                     self.slots += 1;
-                    if self.made == 0 && is_children(e) {
+                    if self.made == 0 && self.is_children(e) {
                         self.kept += 1;
                     }
                     let get = self.getter(e, out)?;
@@ -2134,9 +2324,8 @@ impl<'s> Gen<'s> {
                     self.loud |= !known.quiet;
                     if self.made > 0 {
                         self.makes.insert(known.id.clone());
-                    } else {
-                        self.renders.insert(known.id.clone());
                     }
+                    self.renders.insert(known.id.clone());
                     if known.reads && self.made > 0 {
                         return no(format!("{name} reads the server's markup"));
                     }
@@ -2151,7 +2340,9 @@ impl<'s> Gen<'s> {
                                     .all_made
                                     .as_ref()
                                     .is_some_and(|m| !m.contains(&known.id));
-                            if keeps && link_children(Some(e), self.names).is_some_and(is_children)
+                            if keeps
+                                && link_children(Some(e), self.names)
+                                    .is_some_and(|e| self.is_children(e))
                             {
                                 self.kept += 1;
                             }
@@ -2175,14 +2366,12 @@ impl<'s> Gen<'s> {
                         if self.fixed {
                             return no("a part with the runtime in a row that cannot change");
                         }
-                        let rest = match (rest, self.made) {
-                            (false, _) => String::new(),
-                            (true, 0) => match after[all.len()] {
-                                Some(n) if !level.shared => format!(", {n}"),
-                                _ => return no(format!("<{name}> may be any number of elements")),
-                            },
-                            // It is new, and has the place it gets.
-                            (true, _) => String::new(),
+                        // Also markup that can be made finds the server's nodes at
+                        // first.
+                        let rest = match after[all.len()] {
+                            _ if !rest => String::new(),
+                            Some(n) if !level.shared => format!(", {n}"),
+                            _ => return no(format!("<{name}> may be any number of elements")),
                         };
                         self.inside += 1;
                         let next = self.units.len();
@@ -2227,7 +2416,7 @@ impl<'s> Gen<'s> {
                 }
                 Child::Returns(all) => {
                     self.flush(level, true, out);
-                    let get = self.returns(all, path, out)?;
+                    let get = self.returns(&all.iter().collect::<Vec<_>>(), path, out)?;
                     let f = self.use_("region");
                     out.push_str(&format!("{f}({}, () => {get});\n", level.cursor));
                 }
@@ -2428,7 +2617,17 @@ impl<'s> Gen<'s> {
             if !fixed {
                 let (f, each) = (self.use_("spread"), self.use_("all"));
                 code.push_str(&format!("const {view} = {each}({});\n", all.join(", ")));
-                late.push_str(&format!("{f}({n}, {view}, {fresh});\n"));
+                // The inputs of a CSS scope are the visitor's.
+                let free = if a
+                    .elements
+                    .iter()
+                    .any(|e| e.as_expression().is_some_and(css_input))
+                {
+                    ", true"
+                } else {
+                    ""
+                };
+                late.push_str(&format!("{f}({n}, {view}, {fresh}{free});\n"));
                 self.handlers += 1;
                 self.nested = true;
             }
@@ -2565,6 +2764,70 @@ impl<'s> Gen<'s> {
             });
         if let Some(kind) = kind {
             self.scopes.insert(id.name.to_string(), kind.to_owned());
+        }
+    }
+
+    /// Whether an expression is `props.children`, or a getter of that.
+    fn is_children(&self, e: &Expression<'_>) -> bool {
+        match e.without_parentheses() {
+            Expression::StaticMemberExpression(m) => {
+                m.property.name == "children" && matches!(m.object, Expression::Identifier(_))
+            }
+            Expression::ArrowFunctionExpression(f) => {
+                f.body.as_expression().is_some_and(|e| self.is_children(e))
+            }
+            Expression::Identifier(id) => {
+                self.alias.as_ref().is_some_and(|a| id.name == a.as_str())
+            }
+            Expression::CallExpression(c) => {
+                c.arguments.is_empty()
+                    && matches!(&c.callee, Expression::Identifier(id)
+                        if self.alias.as_ref().is_some_and(|a| id.name == a.as_str()))
+            }
+            _ => false,
+        }
+    }
+
+    /// A statement that gives the children a name of their own:
+    /// `const children = props.children || ""`.
+    fn alias_of(&mut self, s: &Statement<'_>) {
+        let Statement::VariableDeclaration(v) = s else {
+            return;
+        };
+        let [d] = &v.declarations[..] else { return };
+        let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) else {
+            return;
+        };
+        let mut init = init;
+        if self.assigned.contains(id.name.as_str()) {
+            return;
+        }
+        if self.name_of(init) == Some("krateDerived")
+            && let Some((_, c)) = is_call(init)
+            && let Some(Argument::ArrowFunctionExpression(f)) = c.arguments.first()
+            && let Some(e) = f.body.as_expression()
+        {
+            init = e;
+        }
+        if let Expression::LogicalExpression(l) = init.without_parentheses()
+            && l.operator != LogicalOperator::And
+            && plain(&l.right)
+        {
+            init = &l.left;
+        }
+        if self.name_of(init) == Some("kids")
+            && let Some(e) = is_call(init)
+                .and_then(|(_, c)| c.arguments.first())
+                .and_then(Argument::as_expression)
+        {
+            init = e;
+        }
+        if matches!(
+            init.without_parentheses(),
+            Expression::StaticMemberExpression(_)
+        ) && self.is_children(init)
+        {
+            self.alias = Some(id.name.to_string());
         }
     }
 
@@ -2725,13 +2988,6 @@ impl<'s> Gen<'s> {
         let mut order: Vec<&(String, &Expression<'_>)> = all.iter().collect();
         order.sort_by_key(|(k, _)| k.starts_with("on"));
         let mut inner_html = false;
-        let empty = all.iter().any(|(k, v)| {
-            k == "dangerouslySetInnerHTML"
-                && matches!(v, Expression::ObjectExpression(o) if o.properties.is_empty())
-        });
-        if empty && !has("ref") && !self.only_server() {
-            return no("inner HTML that only the document has");
-        }
         for (key, v) in order {
             inner_html |= key == "dangerouslySetInnerHTML";
             if self.only_server() && self.scoped(v).is_some() {
@@ -3022,6 +3278,16 @@ impl<'s> Gen<'s> {
             Some(("selectValue", _)) => Ok(()),
             // The document has it.
             Some(("lazyHTML", _)) if self.only_server() => Ok(()),
+            // And is loaded for an element that is made again.
+            Some(("lazyHTML", c)) if arg(c, 0) => {
+                let Some(load) = c.arguments[0].as_expression() else {
+                    return no("a ref");
+                };
+                let load = self.code(load)?;
+                let f = self.use_("lazyHTML");
+                late.push_str(&format!("{f}({n}, {load});\n"));
+                Ok(())
+            }
             Some(("attr", c)) if arg(c, 1) => {
                 let (Some(Expression::StringLiteral(name)), Some(get)) = (
                     c.arguments[0].as_expression(),
@@ -3265,6 +3531,9 @@ impl<'s> Gen<'s> {
         self.flush(level, false, out);
         let n = self.fresh("n");
         let server = self.only_server();
+        // One with a name that changes is another element then.
+        let named = icon_name(c).is_none();
+        let mut code = String::new();
         if let Some(name) = icon_name(c) {
             let asset = if server { "null" } else { self.text(name) };
             let f = self.use_("icon");
@@ -3285,7 +3554,7 @@ impl<'s> Gen<'s> {
                 _ => return no("an icon without a name"),
             };
             let f = self.use_("iconNamed");
-            out.push_str(&format!("const {n} = {f}({}, {get});\n", level.cursor));
+            code.push_str(&format!("{f}({}, {get}, ({n}) => {{\n", level.cursor));
         }
         for p in &o.properties {
             let Some(key) = prop_key(p) else {
@@ -3306,7 +3575,7 @@ impl<'s> Gen<'s> {
                 }
                 _ => return no("an icon with a spread"),
             };
-            if key == "name" || key == "children" || (literal && server) {
+            if key == "children" || (literal && server && !named) {
                 continue;
             }
             if key.starts_with("on") || key == "ref" || key == "style" {
@@ -3323,14 +3592,18 @@ impl<'s> Gen<'s> {
                 } else {
                     "attr"
                 });
-                out.push_str(&format!("{f}({n}, {}, {get});\n", js(name)));
+                code.push_str(&format!("{f}({n}, {}, {get});\n", js(name)));
             }
         }
+        if named {
+            code.push_str("});\n");
+        }
+        out.push_str(&code);
         Ok(())
     }
 
     /// The part that statements return, as an expression.
-    fn returns(&mut self, all: &[Statement<'_>], path: &Path, out: &mut String) -> Fail<String> {
+    fn returns(&mut self, all: &[&Statement<'_>], path: &Path, out: &mut String) -> Fail<String> {
         fn given<'p, 'a>(s: &'p Statement<'a>) -> Option<Option<&'p Expression<'a>>> {
             match s {
                 Statement::ReturnStatement(r) => Some(r.argument.as_ref()),
@@ -3349,10 +3622,10 @@ impl<'s> Gen<'s> {
                 };
                 let test = self.code(&s.test)?;
                 let a = self.returned_part(then, path, out)?;
-                let b = match &s.alternate {
-                    Some(e) => self.returns(std::slice::from_ref(e), path, out)?,
-                    None => self.returns(rest, path, out)?,
-                };
+                // What an `else` does not return goes on after it.
+                let after: Vec<&Statement<'_>> =
+                    s.alternate.iter().chain(rest.iter().copied()).collect();
+                let b = self.returns(&after, path, out)?;
                 Ok(format!("(({test}) ? {a} : {b})"))
             }
             [s, ..] => match given(s) {
@@ -3382,7 +3655,10 @@ impl<'s> Gen<'s> {
         let (html, f, _) = made?;
         let name = self.fresh("p");
         let part = self.use_("part");
-        out.push_str(&format!("const {name} = {part}({}, {f});\n", js(&html)));
+        out.push_str(&format!(
+            "const {name} = {part}({}, {f});\n",
+            js(&in_svg(path, html))
+        ));
         Ok(name)
     }
 
@@ -3918,7 +4194,13 @@ impl<'a> Visit<'a> for Reads<'_> {
             }
             Some("createEffectDeps") => 1,
             // A component that is rendered answers for itself.
-            Some("el") if matches!(c.arguments.first(), Some(Argument::Identifier(_))) => 1,
+            Some("el")
+                if c.arguments
+                    .first()
+                    .is_some_and(|a| component_of_arg(a).is_some()) =>
+            {
+                1
+            }
             _ => {
                 walk::walk_call_expression(self, c);
                 return;
@@ -4022,7 +4304,7 @@ impl<'a> Visit<'a> for Holds<'_> {
     }
     // `a.b` is what some `b` was given.
     fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
-        self.of.insert(m.property.name.to_string());
+        self.of.insert(format!(".{}", m.property.name));
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
         match &c.callee {
@@ -4037,7 +4319,7 @@ impl<'a> Visit<'a> for Holds<'_> {
                 }
             },
             Expression::StaticMemberExpression(m) => {
-                self.of.insert(m.property.name.to_string());
+                self.of.insert(format!(".{}", m.property.name));
                 self.visit_expression(&m.object);
             }
             e => self.visit_expression(e),
@@ -4078,20 +4360,56 @@ impl<'a> Visit<'a> for Holds<'_> {
 
 /// The names of props and variables that hold markup in some code: from what
 /// is given to them, also under another name.
-fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
+///
+/// A prop is `.name` in all modules, and a variable is `name` in its own. In
+/// between, `#name` is what modules export, and `@name:0` the first parameter
+/// of a function that others call.
+fn carriers<'c>(
+    codes: impl Iterator<Item = (&'c str, &'c str)>,
+) -> BTreeMap<String, BTreeSet<String>> {
     struct V<'n> {
         names: &'n FxHashMap<String, String>,
         /// The parameters of functions, by the name of those.
         params: FxHashMap<String, Vec<Vec<String>>>,
         sure: BTreeSet<String>,
         from: Vec<(String, BTreeSet<String>)>,
+        /// The module, before its variables.
+        at: usize,
+        /// The names of imports in their modules.
+        imported: FxHashMap<String, String>,
     }
     impl V<'_> {
+        fn key(&self, name: &str) -> String {
+            if name.starts_with(['.', '#', '@']) {
+                name.to_owned()
+            } else {
+                format!("{}:{name}", self.at)
+            }
+        }
+        fn link(&mut self, to: &str, of: String) {
+            let (to, of) = (self.key(to), self.key(&of));
+            self.from.push((to, BTreeSet::from([of])));
+        }
+        /// The parameters of a function that others have under a name.
+        fn called(&mut self, name: &str, params: &[Vec<String>]) {
+            for (i, names) in params.iter().enumerate() {
+                for n in names {
+                    self.link(n, format!("@{name}:{i}"));
+                }
+            }
+        }
+        fn calls(&mut self, name: &str, args: &[Holds<'_>]) {
+            for (i, h) in args.iter().enumerate() {
+                self.give(&format!("@{name}:{i}"), h);
+            }
+        }
         fn give(&mut self, name: &str, h: &Holds<'_>) {
+            let name = self.key(name);
             if h.markup {
-                self.sure.insert(name.to_owned());
+                self.sure.insert(name);
             } else if !h.of.is_empty() {
-                self.from.push((name.to_owned(), h.of.clone()));
+                let of = h.of.iter().map(|n| self.key(n)).collect();
+                self.from.push((name, of));
             }
         }
         fn given(&mut self, name: &str, e: &Expression<'_>) {
@@ -4176,11 +4494,20 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
                 let h = Holds {
                     names: self.names,
                     markup: false,
-                    of: BTreeSet::from([key]),
+                    of: BTreeSet::from([format!(".{key}")]),
                 };
                 self.pattern(&p.value, &h);
             }
             walk::walk_binding_property(self, p);
+        }
+        // `function Layout(children)`
+        fn visit_formal_parameters(&mut self, p: &FormalParameters<'a>) {
+            let first = p.items.first().map(|p| &p.pattern);
+            if matches!(first, Some(BindingPattern::BindingIdentifier(id)) if id.name == "children")
+            {
+                self.link("children", ".children".to_owned());
+            }
+            walk::walk_formal_parameters(self, p);
         }
         fn visit_assignment_pattern(&mut self, p: &AssignmentPattern<'a>) {
             let h = Holds::of(&p.right, self.names);
@@ -4193,7 +4520,7 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
                     self.given(id.name.as_str(), &a.right);
                 }
                 AssignmentTarget::StaticMemberExpression(m) => {
-                    self.given(m.property.name.as_str(), &a.right);
+                    self.given(&format!(".{}", m.property.name), &a.right);
                 }
                 // `rows[i] = markup`
                 AssignmentTarget::ComputedMemberExpression(m) => {
@@ -4212,7 +4539,10 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
                 .static_name()
                 .and_then(|n| n.as_str().map(str::to_owned))
             {
-                self.given(&n, &p.value);
+                self.given(&format!(".{n}"), &p.value);
+                if let Expression::ArrowFunctionExpression(f) = p.value.without_parentheses() {
+                    self.called(&n, &names_of(&f.params));
+                }
             }
             walk::walk_object_property(self, p);
         }
@@ -4221,7 +4551,8 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
             if let (ObjectPropertyKind::MethodProperty(m), Some(n)) = (p, prop_key(p))
                 && let Some(b) = m.value.body.as_deref()
             {
-                self.body(&n, b);
+                self.body(&format!(".{n}"), b);
+                self.called(&n, &names_of(&m.value.params));
             }
             walk::walk_object_property_kind(self, p);
         }
@@ -4250,6 +4581,9 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
                                 self.give(n, h);
                             }
                         }
+                    } else {
+                        let name = self.imported.get(f.name.as_str()).cloned();
+                        self.calls(&name.unwrap_or_else(|| f.name.to_string()), &args);
                     }
                 }
                 // `rows.push(markup)`
@@ -4264,6 +4598,9 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
                             self.give(&n, h);
                         }
                     }
+                }
+                Expression::StaticMemberExpression(m) => {
+                    self.calls(m.property.name.as_str(), &args);
                 }
                 _ => {}
             }
@@ -4286,21 +4623,49 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
             walk::walk_call_expression(self, c);
         }
     }
-    let mut sure = BTreeSet::from(["children".to_owned()]);
+    let mut sure = BTreeSet::from([".children".to_owned()]);
     let mut from = Vec::new();
-    for code in codes {
+    let mut paths = Vec::new();
+    for (at, (path, code)) in codes.enumerate() {
+        paths.push(path);
         let alloc = Allocator::default();
         let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
         let names = runtime_names(&ret.program);
         let mut functions = Functions(FxHashMap::default());
         functions.visit_program(&ret.program);
+        let mut imported = FxHashMap::default();
+        for s in &ret.program.body {
+            if let Statement::ImportDeclaration(d) = s {
+                for s in d.specifiers.iter().flatten() {
+                    let name = match s {
+                        ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                            s.imported.name().to_string()
+                        }
+                        _ => "default".to_owned(),
+                    };
+                    imported.insert(s.local().name.to_string(), name);
+                }
+            }
+        }
+        let top = Top::of(&ret.program, &names, &mut Scan::default());
         let mut v = V {
             names: &names,
             params: functions.0,
             sure: BTreeSet::new(),
             from: Vec::new(),
+            at,
+            imported: imported.clone(),
         };
         v.visit_program(&ret.program);
+        for (local, name) in imported {
+            v.link(&local, format!("#{name}"));
+        }
+        for (name, local) in &top.exported {
+            v.link(&format!("#{name}"), local.clone());
+            if let Some(params) = v.params.get(local).cloned() {
+                v.called(name, &params);
+            }
+        }
         sure.extend(v.sure);
         from.extend(v.from);
     }
@@ -4312,9 +4677,27 @@ fn carriers<'c>(codes: impl Iterator<Item = &'c str>) -> BTreeSet<String> {
             }
         }
         if sure.len() == before {
-            return sure;
+            break;
         }
     }
+    let props: BTreeSet<String> = sure
+        .iter()
+        .filter(|n| n.starts_with('.'))
+        .cloned()
+        .collect();
+    let mut out: BTreeMap<String, BTreeSet<String>> = paths
+        .iter()
+        .map(|p| ((*p).to_owned(), props.clone()))
+        .collect();
+    for n in &sure {
+        if let Some((at, name)) = n.split_once(':')
+            && let Ok(at) = at.parse::<usize>()
+            && let Some(all) = out.get_mut(paths[at])
+        {
+            all.insert(name.to_owned());
+        }
+    }
+    out
 }
 
 /// The names a module exports that read what differs in the browser, also
@@ -4557,6 +4940,8 @@ impl Direct<'_> {
             constants: &constants,
             assigned: &scan.assigned,
             scopes: BTreeMap::new(),
+            parts: &top.parts,
+            alias: None,
             used: BTreeSet::new(),
             count: 0,
             fixed: false,
@@ -4612,6 +4997,7 @@ impl Direct<'_> {
                                 continue;
                             }
                         } else if from.lacks(local.as_str()) {
+                            passed.insert(exported.clone(), from.with_runtime(local.as_str()));
                             missing.insert(exported);
                             continue;
                         }
@@ -4625,7 +5011,18 @@ impl Direct<'_> {
                 Statement::ExportAllDeclaration(d) => {
                     let from = self.import_of(&d.source)?;
                     if from.missing.is_none() {
-                        return no(format!("{} is passed on", from.path));
+                        // Each of them has the runtime where it is used.
+                        if d.exported.is_some() || from.exports.is_empty() {
+                            return Err(from
+                                .why
+                                .unwrap_or_else(|| format!("{} is passed on", from.path)));
+                        }
+                        for name in from.exports.keys().filter(|n| *n != "default") {
+                            passed.insert(name.clone(), from.with_runtime(name));
+                            missing.insert(name.clone());
+                        }
+                        edits.push((d.span, String::new()));
+                        continue;
                     }
                     edits.push((d.source.span, js(&from.id)));
                     if d.exported.is_none() {
@@ -4713,14 +5110,7 @@ impl Direct<'_> {
                             kept.push(format!("{{ {imported} as {local} }}"));
                         }
                         let component = component.or_else(|| {
-                            from.lacks(&imported).then(|| Component {
-                                unit: Some(Unit {
-                                    path: from.path.clone(),
-                                    name: imported.clone(),
-                                    own: false,
-                                }),
-                                ..Component::default()
-                            })
+                            from.lacks(&imported).then(|| from.with_runtime(&imported))
                         });
                         if let Some(c) = component {
                             g.known.borrow_mut().insert(local, c);
@@ -4822,6 +5212,7 @@ impl Direct<'_> {
         }
         let mut done: BTreeMap<String, Edits> = BTreeMap::new();
         let mut rendered: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+        let mut active: BTreeMap<Id, (bool, bool)> = BTreeMap::new();
         while !left.is_empty() {
             let before = left.len();
             let mut next = Vec::new();
@@ -4830,7 +5221,7 @@ impl Direct<'_> {
                     component_names.contains(n)
                         && !g.known.borrow().contains_key(n)
                         && n != &f.0
-                        && renders(&f.1, n, &names)
+                        && renders(&f.1, n, &names, &top.parts)
                 });
                 if waits {
                     next.push(f);
@@ -4845,7 +5236,7 @@ impl Direct<'_> {
                 let id = (self.path.to_owned(), f.0.clone());
                 // One that renders itself: its HTML is put there when known,
                 // and it is quiet unless it turns out not to be.
-                let itself = renders(&f.1, &f.0, &names);
+                let itself = renders(&f.1, &f.0, &names, &top.parts);
                 let single = single_root(&f.1, &g);
                 let mut quiet = true;
                 let (saved, written) = loop {
@@ -4891,6 +5282,7 @@ impl Direct<'_> {
                     Ok((edit, info)) => {
                         done.insert(f.0.clone(), edit);
                         rendered.insert(id.clone(), std::mem::take(&mut g.renders));
+                        active.insert(id.clone(), (info.acts, info.units));
                         Component { id, ..info }
                     }
                     Err(why) => {
@@ -4925,9 +5317,41 @@ impl Direct<'_> {
             }
         }
 
+        // The parts of components. One that is only in the module as it was
+        // compiled has its parts there.
+        let mut without: BTreeSet<usize> = BTreeSet::new();
+        for (i, (of, part, value)) in &top.parts {
+            let here = |n: &String| top.functions.iter().any(|(f, _)| f == n);
+            if !here(of) || value.as_ref().is_some_and(|v| !here(v)) {
+                return no("a statement that needs the runtime");
+            }
+            let gone = bad.contains_key(of);
+            let Some(value) = value else {
+                if gone {
+                    without.insert(*i);
+                }
+                continue;
+            };
+            let mut info = g.known.borrow().get(value).cloned().unwrap_or_default();
+            if gone && info.unit.is_none() {
+                info = g.own_unit(value, info.single);
+            }
+            info.parts.clear();
+            if info.unit.is_some() {
+                without.insert(*i);
+            }
+            if let Some(k) = g.known.borrow_mut().get_mut(of) {
+                k.parts.insert(part.clone(), info);
+            }
+        }
+
         // Put together.
         for (i, s) in program.body.iter().enumerate() {
             let t = &top.statements[i];
+            if without.contains(&i) {
+                edits.push((s.span(), String::new()));
+                continue;
+            }
             if matches!(
                 s,
                 Statement::ImportDeclaration(_)
@@ -5020,6 +5444,7 @@ impl Direct<'_> {
             units: g.units.into_keys().collect(),
             makes: g.makes,
             renders: rendered,
+            acts: active,
             why: bad,
             stateful,
             reads: g.reads,
@@ -5095,6 +5520,8 @@ struct Top<'p, 'a> {
     aliases: Vec<(String, String)>,
     /// By exported name.
     exported: BTreeMap<String, String>,
+    /// Components given to others as properties: the statement, and its names.
+    parts: Vec<Part>,
 }
 
 /// The names and members in a statement.
@@ -5127,7 +5554,9 @@ impl<'a> Visit<'a> for Mentions<'_> {
                 .names
                 .get(f.name.as_str())
                 .is_some_and(|n| n == "el" || n == "named")
-            && matches!(c.arguments.first(), Some(Argument::Identifier(_)))
+            && c.arguments
+                .first()
+                .is_some_and(|a| component_of_arg(a).is_some())
         {
             for a in c.arguments.iter().skip(1) {
                 self.visit_argument(a);
@@ -5152,6 +5581,17 @@ impl<'p, 'a> Top<'p, 'a> {
             };
             m.visit_statement(s);
             let mut t = m.out;
+            if let Some(part) = part_of(s) {
+                for n in [Some(&part.0), part.2.as_ref()].into_iter().flatten() {
+                    *scan.allowed.entry(n.clone()).or_default() += 1;
+                }
+                scan.rendered.extend(part.2.clone());
+                t.fixed = true;
+                t.mentions.clear();
+                out.parts.push((out.statements.len(), part));
+                out.statements.push(t);
+                continue;
+            }
             match s {
                 Statement::ImportDeclaration(_)
                 | Statement::ExportAllDeclaration(_)
@@ -5316,37 +5756,173 @@ impl<'p, 'a> Function<'p, 'a> {
 
 /// Whether a component that is not written directly shows one element.
 fn single_root(f: &Function<'_, '_>, g: &Gen<'_>) -> bool {
-    let out = match (f.body, f.value) {
-        (Some(b), _) => super::compact::markup(b, g.names),
-        (None, Some(e)) => Some(e.without_parentheses()),
-        _ => None,
-    };
-    let Some(out) = out else { return false };
-    match g.name_of(out) {
-        Some("h" | "field" | "spreadEl") => true,
-        Some("el") => {
-            is_call(out).is_some_and(|(_, c)| g.component(c).is_ok_and(|(_, k)| k.single))
-        }
+    one_root(f, g.names, &|name| {
+        g.known.borrow().get(name).is_some_and(|k| k.single)
+    })
+}
+
+/// Whether all that a function returns is one element, whatever it chooses.
+fn one_root(
+    f: &Function<'_, '_>,
+    names: &FxHashMap<String, String>,
+    component: &dyn Fn(&str) -> bool,
+) -> bool {
+    match (f.body, f.value) {
+        (Some(b), _) => one_returned(b, names, component),
+        (None, Some(e)) => one_element(e, names, component),
         _ => false,
     }
 }
 
-fn renders(f: &Function<'_, '_>, name: &str, names: &FxHashMap<String, String>) -> bool {
+fn one_returned(
+    b: &FunctionBody<'_>,
+    names: &FxHashMap<String, String>,
+    component: &dyn Fn(&str) -> bool,
+) -> bool {
+    struct Returns<'o>(u32, &'o dyn Fn(&Expression<'_>) -> bool, bool);
+    impl<'a> Visit<'a> for Returns<'_> {
+        fn visit_return_statement(&mut self, r: &ReturnStatement<'a>) {
+            self.0 += 1;
+            self.2 &= r.argument.as_ref().is_some_and(self.1);
+        }
+        fn visit_function(
+            &mut self,
+            _: &oxc_ast::ast::Function<'a>,
+            _: oxc_syntax::scope::ScopeFlags,
+        ) {
+        }
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+    }
+    let one = |e: &Expression<'_>| one_element(e, names, component);
+    let mut r = Returns(0, &one, true);
+    r.visit_function_body(b);
+    // The end of a function gives nothing.
+    r.0 > 0 && r.2 && matches!(b.statements.last(), Some(Statement::ReturnStatement(_)))
+}
+
+fn one_element(
+    e: &Expression<'_>,
+    names: &FxHashMap<String, String>,
+    component: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some((f, c)) = is_call(e) else {
+        return false;
+    };
+    let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
+    let of = |e: Option<&Expression<'_>>| match e.map(Expression::without_parentheses) {
+        Some(Expression::ArrowFunctionExpression(f)) => match &f.body {
+            ArrowFunctionBody::FunctionBody(b) => one_returned(b, names, component),
+            b => b
+                .as_expression()
+                .is_some_and(|e| one_element(e, names, component)),
+        },
+        _ => false,
+    };
+    match names.get(f).map(String::as_str) {
+        Some("h" | "field") => matches!(arg(0), Some(Expression::StringLiteral(_))),
+        Some("spreadEl") => true,
+        Some("el") => match arg(0) {
+            Some(Expression::Identifier(id)) => {
+                names.get(id.name.as_str()).is_some_and(|n| n == "Link")
+                    || component(id.name.as_str())
+            }
+            _ => false,
+        },
+        Some("root") => arg(0).is_some_and(|e| one_element(e, names, component)),
+        Some("untrack" | "dyn") => of(arg(0)),
+        Some("cond") => of(arg(1)) && of(arg(2)),
+        _ => false,
+    }
+}
+
+/// What a module exports that is not written directly, and whether it is a
+/// component of one element.
+fn exports_of(site: &Site<'_>, path: &str, depth: u32) -> BTreeMap<String, bool> {
+    let mut out = BTreeMap::new();
+    let Ok(Some(code)) = site.sources.code(path) else {
+        return out;
+    };
+    if depth > 8 {
+        return out;
+    }
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+    let names = runtime_names(&ret.program);
+    let top = Top::of(&ret.program, &names, &mut Scan::default());
+    // Those that render others come after them.
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    loop {
+        let before = known.len();
+        for (name, f) in &top.functions {
+            if one_root(f, &names, &|n| known.contains(n)) {
+                known.insert(name);
+            }
+        }
+        if known.len() == before {
+            break;
+        }
+    }
+    for (name, local) in &top.exported {
+        let of = top
+            .aliases
+            .iter()
+            .find(|(n, _)| n == local)
+            .map_or(local, |(_, of)| of);
+        out.insert(name.clone(), known.contains(of.as_str()));
+    }
+    let from = |source: &StringLiteral<'_>| {
+        source
+            .value
+            .as_str()
+            .and_then(|s| site.sources.resolve(path, s))
+            .map(|p| exports_of(site, &p, depth + 1))
+            .unwrap_or_default()
+    };
+    for s in &ret.program.body {
+        match s {
+            Statement::ExportAllDeclaration(d) if d.exported.is_none() => {
+                out.extend(from(&d.source).into_iter().filter(|(n, _)| n != "default"));
+            }
+            Statement::ExportFromDeclaration(d) => {
+                let all = from(&d.source);
+                out.extend(d.specifiers.iter().map(|s| {
+                    let single = all.get(s.local.name().as_str()).copied();
+                    (s.exported.name().to_string(), single.unwrap_or_default())
+                }));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn renders(
+    f: &Function<'_, '_>,
+    name: &str,
+    names: &FxHashMap<String, String>,
+    parts: &[Part],
+) -> bool {
     struct V<'n> {
         name: &'n str,
         names: &'n FxHashMap<String, String>,
+        parts: &'n [Part],
         found: bool,
     }
     impl<'a> Visit<'a> for V<'_> {
         fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
             self.found |= matches!(&c.callee, Expression::Identifier(f) if self.names.get(f.name.as_str()).is_some_and(|n| n == "el"))
-                && matches!(c.arguments.first(), Some(Argument::Identifier(id)) if id.name == self.name);
+                && match c.arguments.first() {
+                    Some(Argument::Identifier(id)) => id.name == self.name,
+                    Some(a) => own_part(a, self.parts) == Some(self.name),
+                    None => false,
+                };
             walk::walk_call_expression(self, c);
         }
     }
     let mut v = V {
         name,
         names,
+        parts,
         found: false,
     };
     if let Some(b) = f.body {
@@ -5364,31 +5940,46 @@ fn component(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(Edit
     g.loud = effects;
     let (handlers, kept) = (g.handlers, g.kept);
     let made = component_of(g, f, effects);
-    let keeps = g.kept == kept + 1 && children_in(f, g.names) == 1;
+    let keeps = g.kept == kept + 1 && children_in(f, g.names, g.alias.as_ref()) == 1;
     let own = std::mem::replace(&mut g.used, used);
-    let quiet = !g.loud
-        && g.handlers == handlers
-        && own.iter().all(|n| QUIET.contains(n))
-        && f.body.is_none_or(|b| !acts(b));
+    let acts = g.handlers != handlers
+        || effects
+        || own.iter().any(|n| {
+            !QUIET.contains(n)
+                && !matches!(
+                    *n,
+                    "unit" | "lazy" | "action" | "live" | "all" | "rest" | "gets"
+                )
+        })
+        || f.body.is_some_and(acts);
+    let quiet = !g.loud && !acts && own.iter().all(|n| QUIET.contains(n));
     g.used.extend(own);
-    made.map(|(edits, c)| (edits, Component { quiet, keeps, ..c }))
-}
-
-/// Whether an expression is `props.children`, or a getter of that.
-fn is_children(e: &Expression<'_>) -> bool {
-    match e.without_parentheses() {
-        Expression::StaticMemberExpression(m) => {
-            m.property.name == "children" && matches!(m.object, Expression::Identifier(_))
-        }
-        Expression::ArrowFunctionExpression(f) => f.body.as_expression().is_some_and(is_children),
-        _ => false,
-    }
+    made.map(|(edits, c)| {
+        (
+            edits,
+            Component {
+                quiet,
+                keeps,
+                acts,
+                ..c
+            },
+        )
+    })
 }
 
 /// How often a component reads its children. Its props as a value count as
 /// more: what has them may read them too.
-fn children_in(f: &Function<'_, '_>, names: &FxHashMap<String, String>) -> u32 {
-    struct V<'n>(BTreeSet<String>, u32, &'n FxHashMap<String, String>);
+fn children_in(
+    f: &Function<'_, '_>,
+    names: &FxHashMap<String, String>,
+    alias: Option<&String>,
+) -> u32 {
+    struct V<'n>(
+        BTreeSet<String>,
+        u32,
+        &'n FxHashMap<String, String>,
+        Option<&'n String>,
+    );
     impl<'a> Visit<'a> for V<'_> {
         fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
             if matches!(&m.object, Expression::Identifier(id) if self.0.contains(id.name.as_str()))
@@ -5410,20 +6001,27 @@ fn children_in(f: &Function<'_, '_>, names: &FxHashMap<String, String>) -> u32 {
             if self.0.contains(id.name.as_str()) {
                 self.1 += 2;
             }
+            self.1 += u32::from(self.3.is_some_and(|a| id.name == a.as_str()));
         }
     }
     let mut params = Names::default();
     if let Some(p) = f.params {
         params.visit_formal_parameters(p);
     }
-    let mut v = V(params.0.into_iter().collect(), 0, names);
+    // `function Layout(children)`
+    let only = params.0.iter().map(String::as_str).eq(["children"]);
+    if only {
+        params.0.clear();
+    }
+    let mut v = V(params.0.into_iter().collect(), 0, names, alias);
     if let Some(b) = f.body {
         v.visit_function_body(b);
     }
     if let Some(e) = f.value {
         v.visit_expression(e);
     }
-    v.1
+    // The variable has the prop, and is mentioned where it is shown.
+    v.1.saturating_sub(u32::from(alias.is_some() && !only))
 }
 
 /// The helpers of a component that only shows its props.
@@ -5474,6 +6072,9 @@ fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(E
     let before = g.inside;
     let mut edits = Edits::new();
     g.scopes.clear();
+    let first = f.params.and_then(|p| p.items.first()).map(|p| &p.pattern);
+    g.alias = matches!(first, Some(BindingPattern::BindingIdentifier(id)) if id.name == "children")
+        .then(|| "children".to_owned());
     let calls = |g: &Gen<'_>, e: &Expression<'_>, name: &str| g.name_of(e) == Some(name);
     let mut out = match (f.body, f.value) {
         (Some(b), _) => {
@@ -5482,6 +6083,7 @@ fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(E
             };
             for s in &b.statements[..b.statements.len() - 1] {
                 g.scope_of(s);
+                g.alias_of(s);
                 let code = g.statement(s)?;
                 edits.push((s.span(), code));
             }
@@ -5503,6 +6105,7 @@ fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(E
             };
             for s in &b.statements[..b.statements.len() - 1] {
                 g.scope_of(s);
+                g.alias_of(s);
                 let code = g.statement(s)?;
                 edits.push((s.span(), code));
             }
@@ -5544,7 +6147,7 @@ fn component_of(g: &mut Gen<'_>, f: &Function<'_, '_>, effects: bool) -> Fail<(E
         || g.known
             .borrow()
             .iter()
-            .any(|(n, k)| k.reads && renders(f, n, g.names));
+            .any(|(n, k)| k.reads && renders(f, n, g.names, g.parts));
     Ok((
         edits,
         Component {
@@ -5628,7 +6231,7 @@ mod tests {
             reads: true,
             shared: false,
             made: None,
-            carriers: &BTreeSet::from(["children".to_owned()]),
+            carriers: &BTreeSet::from([".children".to_owned()]),
         }
         .module(&m.code)?;
         let code = out.expect("markup").code;
@@ -5696,7 +6299,7 @@ mod tests {
                 reads: true,
                 shared: false,
                 made: None,
-                carriers: &BTreeSet::from(["children".to_owned()]),
+                carriers: &BTreeSet::from([".children".to_owned()]),
             }
             .module(&m.code)
             .expect("direct")
@@ -5753,7 +6356,7 @@ mod tests {
                 reads: false,
                 shared: false,
                 made: None,
-                carriers: &BTreeSet::from(["children".to_owned()]),
+                carriers: &BTreeSet::from([".children".to_owned()]),
             };
             let m = d.module(&m.code).expect("direct").expect("markup");
             let out = helpers([&m], Options::default());
@@ -5848,23 +6451,37 @@ mod tests {
     /// Text is written as text, and what may be markup is placed.
     #[test]
     fn markup_is_followed_through_names() {
-        let holds = |code: &str| carriers([code].into_iter());
-        let code = "import { h } from 'krate:client';
-            const pick = (icon) => [icon];
+        let one = "import { h } from 'krate:client';
+            import { pick, show } from './two';
             const mark = h('b', null);
             function rows(all) { const out = []; for (const x of all) out.push(h('i', null, x)); return out; }
             const shown = { label: 'text', badge: mark };
             const { badge: Badge } = shown;
             const list = rows(['a']);
-            pick(mark);";
-        let all = holds(code);
-        for name in [
-            "mark", "icon", "pick", "rows", "out", "badge", "Badge", "list",
+            export const title = 'x';
+            pick(mark); show('a');";
+        let two = "import { title } from './one';
+            export const pick = (icon) => [icon];
+            export function show(word) { const mark = title + word; return mark; }";
+        let all = carriers([("one", one), ("two", two)].into_iter());
+        for (module, names) in [
+            (
+                "one",
+                &["mark", "pick", "rows", "out", ".badge", "Badge", "list"][..],
+            ),
+            ("two", &["icon", "pick"]),
         ] {
-            assert!(all.contains(name), "{name} in {all:?}");
+            for name in names {
+                assert!(all[module].contains(*name), "{name} in {:?}", all[module]);
+            }
         }
-        for name in ["label", "x", "all"] {
-            assert!(!all.contains(name), "{name} in {all:?}");
+        for (module, names) in [
+            ("one", &[".label", "x", "all", "title", "show"][..]),
+            ("two", &["title", "word", "mark", "show"]),
+        ] {
+            for name in names {
+                assert!(!all[module].contains(*name), "{name} in {:?}", all[module]);
+            }
         }
     }
 }

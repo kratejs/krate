@@ -12,7 +12,7 @@ function pairs(a, b) {
   let to = 0;
   while (from < a.length && from < b.length && key(a[from]) === key(b[from])) out.set(a[from], b[from++]);
   to = from;
-  let ends = [a.length, b.length];
+  const ends = [a.length, b.length];
   while (ends[0] > from && ends[1] > to && key(a[ends[0] - 1]) === key(b[ends[1] - 1])) out.set(a[--ends[0]], b[--ends[1]]);
   const x = a.slice(from, ends[0]);
   const y = b.slice(to, ends[1]);
@@ -28,7 +28,7 @@ function pairs(a, b) {
   const close = () => {
     for (const n of gapX) {
       const at = gapY.findIndex((m) => kind(m) === kind(n));
-      if (at < 0) continue;
+      if (at === -1) continue;
       out.set(n, gapY[at]);
       gapY = gapY.slice(at + 1);
     }

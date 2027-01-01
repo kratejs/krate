@@ -126,7 +126,8 @@ export default function Page() {{
         !loaded.contains("Paragraph 199"),
         "the page module ships the HTML"
     );
-    assert!(loaded.contains("kept inline"), "small HTML stays inline");
+    // Nor what is short and never changes.
+    assert!(!loaded.contains("kept inline"), "the document has it");
     let js = all_js(&cfg.out_dir);
     assert!(js.contains("tail</p>"), "no lazy chunk");
     if let Some(b) = browser() {

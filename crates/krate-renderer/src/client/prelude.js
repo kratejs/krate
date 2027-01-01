@@ -1586,10 +1586,9 @@ export const unitOf = (Component) => ({
   error(thrown, owner) {
     if (!krateHandleError(thrown, owner)) reportError(thrown);
   },
-  ids(map, next) {
-    krateServerIds = map;
-    krateNextId = next;
-  },
+  // Of ids.js.
+  // eslint-disable-next-line no-undef
+  ids: krateShareIds,
   at(props, c, owner) {
     const start = c.next && c.next.previousSibling;
     const bind = () => krateRefsBatch(() => untrack(() => {

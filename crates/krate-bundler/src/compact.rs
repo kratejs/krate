@@ -284,6 +284,7 @@ fn roots(c: &CompiledPage) -> Vec<String> {
 
 /// Finds the pages that get by without a runtime, or with one for some of
 /// their components.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn direct_pages(
     cfg: &AppConfig,
     compiled: &[CompiledPage],
@@ -317,20 +318,7 @@ pub(crate) fn direct_pages(
     };
     let report = std::env::var_os("KRATE_DIRECT_REPORT").is_some();
     let why_not = |c: &CompiledPage| {
-        if !hydrates_build(c) {
-            return Some("its document is not the build's alone".to_owned());
-        }
-        let roots = roots(c);
-        // The entry has no HTML for a page that comes back.
-        roots[..roots.len() - 1]
-            .iter()
-            .find(|l| {
-                let code = settled
-                    .get(*l)
-                    .or_else(|| modules.get(*l).map(|m| &m.client.code));
-                !code.is_some_and(|code| compact::shows_children(code))
-            })
-            .map(|l| format!("{l} can hide the page"))
+        (!hydrates_build(c)).then(|| "its document is not the build's alone".to_owned())
     };
     let mut pages: Vec<&CompiledPage> = Vec::new();
     let mut runtime: Vec<String> = Vec::new();

@@ -81,7 +81,7 @@ function notify(subs) {
   }
   for (const e of [...subs]) {
     if (e.mark) e.mark();
-    else if (!e.queued) {
+    else if (!e.queued && e !== giving) {
       e.queued = true;
       queue.push(e);
     }
@@ -354,6 +354,9 @@ function attachAll() {
   all.forEach(attempt);
 }
 
+// A ref that sets state does not run again for that.
+let giving;
+
 function effect(fn) {
   if (!TRACK) {
     fn();
@@ -366,6 +369,7 @@ function effect(fn) {
     unlink(e);
   });
   run(e);
+  return e;
 }
 
 // What holds an effect was made before it, and runs before it.
@@ -763,12 +767,22 @@ export const style = (n, get) => effect(() => {
 /** A ref; `live` gives one that can change. */
 export function ref(n, r, live) {
   let undo;
+  let at;
+  const mine = (fn) => {
+    const prev = giving;
+    giving = at;
+    try {
+      fn();
+    } finally {
+      giving = prev;
+    }
+  };
   const drop = () => {
     const fn = undo;
     undo = null;
-    if (fn) fn();
+    if (fn) mine(fn);
   };
-  const give = (to) => {
+  const give = (to) => mine(() => {
     if (typeof to === 'function') {
       const end = to(n);
       undo = typeof end === 'function' ? end : () => to(null);
@@ -778,10 +792,10 @@ export function ref(n, r, live) {
         if (to.current === n) to.current = null;
       };
     }
-  };
+  });
   // The last one is taken back before any new one is given.
   if (live) {
-    effect(() => {
+    at = effect(() => {
       const to = live();
       untrack(drop);
       attach(() => give(to));
@@ -802,6 +816,11 @@ export function html(n, get, fresh) {
     if (fresh && n.innerHTML !== s) n.innerHTML = s;
     fresh = true;
   });
+}
+
+/** Long HTML that the page's script leaves to the document. */
+export function lazyHTML(n, load) {
+  if (!n.firstChild) load().then((m) => { if (!n.firstChild) n.innerHTML = m.default; });
 }
 
 // Events: one listener for each type on the root. The handlers of an event
@@ -889,7 +908,7 @@ function settle(n, type) {
   if (--events) return;
   if (EFFECTS) sync = mode > 0;
   if (mode) flush();
-  if (n.$r && type === (n.localName === 'select' ? 'change' : /^(checkbox|radio)$/.test(n.type) ? 'click' : 'input')) n.$r();
+  if (n && n.$r && type === (n.localName === 'select' ? 'change' : /^(checkbox|radio)$/.test(n.type) ? 'click' : 'input')) n.$r();
 }
 
 /** A handler for the way down to the target. */
@@ -905,7 +924,8 @@ export function capture(n, type, fn, later) {
     if (DRESS) dress(e);
     emit(e, pathOf(e).reverse(), type + '$');
     delete e.currentTarget;
-    if (!later) settle(e.target, type);
+    // The field waits for the way up.
+    if (!later) settle(null, type);
   }, true);
 }
 
@@ -999,7 +1019,7 @@ export function value(n, get) {
     const s = (n.$v = String(v));
     // What the visitor typed before the page was live stays.
     if (!first && n.value !== s) n.value = s;
-    if (n.defaultValue !== s && (n.type !== 'number' || document.activeElement !== n)) n.defaultValue = s;
+    if ((n.defaultValue !== s || (!s && n.type !== 'textarea' && !n.hasAttribute('value'))) && (n.type !== 'number' || document.activeElement !== n)) n.defaultValue = s;
   };
   effect(show);
   caret(n);
@@ -1057,8 +1077,11 @@ export function gets(o) {
 const ALONE = /^(scroll|scrollend|load|error|abort|cancel|close|invalid|toggle|beforetoggle|(mouse|pointer)(enter|leave)|canplay|canplaythrough|durationchange|emptied|ended|loadeddata|loadedmetadata|loadstart|pause|play|playing|progress|ratechange|resize|seeked|seeking|stalled|suspend|timeupdate|volumechange|waiting)$/;
 const NATIVE = { doubleclick: 'dblclick', focus: 'focusin', blur: 'focusout' };
 
-/** Props of an element that are in an object: see `all`. */
-export function spread(n, view, fresh) {
+/**
+ * Props of an element that are in an object: see `all`. `free`: what is checked
+ * at first can change without them.
+ */
+export function spread(n, view, fresh, free) {
   const bound = new Set();
   let had = [];
   effect(() => {
@@ -1077,6 +1100,9 @@ export function spread(n, view, fresh) {
       } else if (key === 'dangerouslySetInnerHTML') {
         bound.add(key);
         html(n, get, fresh);
+      } else if (free && key === 'checked') {
+        bound.add(key);
+        if (fresh) n.defaultChecked = view[key];
       } else if (/^(value|checked)$/.test(key) && /^(input|textarea|select)$/.test(n.localName)) {
         bound.add(key);
         if (n.localName === 'select') select(n, get, false, fresh);
@@ -1138,7 +1164,7 @@ export function links(n, view, fresh) {
 }
 
 /** An icon: its picture is in the document, or made from `asset`. */
-export function icon(c, asset, fresh) {
+export function icon(c, asset) {
   return c.f ? put(c, draw(asset)) : next(c);
 }
 
@@ -1152,26 +1178,33 @@ const draw = (asset) => {
   return n;
 };
 
-/** An icon with a name that can change. */
-export function iconNamed(c, get) {
-  const find = () => {
-    const v = init(get());
-    return v && typeof v === 'object' ? v : iconAssets.get(v);
-  };
-  let n = c.f ? put(c, draw(untrack(find))) : next(c);
-  const first = n;
+/**
+ * An icon with a name that can change: it is another element then, and `bind`
+ * gives that its attributes. The server sends an empty one when it does not
+ * know the name.
+ */
+export function iconNamed(c, get, bind) {
+  let n = c.f ? null : next(c);
   let had;
+  let end;
   effect(() => {
-    const asset = find();
-    if (had !== undefined && asset !== had) {
+    const v = init(get());
+    const asset = (v && typeof v === 'object' ? v : iconAssets.get(v)) || null;
+    if (asset === had) {
+      if (!TRACK) show(end);
+      return;
+    }
+    if (had !== undefined || !n || (n.localName === 'svg') !== !!asset) {
       const to = draw(asset);
-      for (const { name, value: v } of n.attributes) if (!asset || !(name in asset[0]) || /^(width|height|class)$/.test(name)) to.setAttribute(name, v);
-      n.replaceWith(to);
+      if (n) n.replaceWith(to);
+      else put(c, to);
       n = to;
     }
-    had = asset || null;
+    had = asset;
+    if (TRACK && end) end();
+    end = scoped(() => bind(n));
   });
-  return first;
+  own(() => end());
 }
 
 /** Highlighted code: the server's colours stay until the code changes. */
@@ -1182,7 +1215,8 @@ export function highlight(n, props, fresh) {
     const text = str(props.children).trim();
     const { lang } = props;
     const lines = props.highlight;
-    if (had !== undefined || fresh) {
+    // The build leaves out a text that only the document needs.
+    if (had !== undefined || fresh || (text && code.textContent !== text)) {
       set(n, 'class', lang ? 'chroma' : null);
       set(code, 'class', lang ? 'language-' + lang : null);
       set(n, 'data-highlight-lines', lines || null);
@@ -1470,7 +1504,7 @@ export function pick(c, items, key, html, row) {
 
 /** A keyed list. A row is one element; it gets its item and index as getters. */
 export function list(c, items, key, html, row) {
-  const [nodes, , stop] = rowsOf(c);
+  const [nodes, start, stop] = rowsOf(c);
   let rows = nodes.map((n) => ({ n }));
   let first = true;
   const bind = (r, item, i, f) => {
@@ -1515,9 +1549,12 @@ export function list(c, items, key, html, row) {
       const stay = longest(from);
       const parent = stop.parentNode;
       const restore = focus(parent);
-      for (let i = next.length, before = stop; i--; before = next[i].n) {
-        if (!stay.has(i)) parent.insertBefore(next[i].n, before);
-      }
+      // In order: a select picks the first option it gets.
+      let at = start.nextSibling;
+      next.forEach((r, i) => {
+        if (stay.has(i) || r.n === at) at = r.n.nextSibling;
+        else parent.insertBefore(r.n, at);
+      });
       if (restore) restore();
       muted = false;
     });
@@ -1603,9 +1640,11 @@ export function lists(c, items, key, html, row) {
       const stay = longest(from);
       const parent = stop.parentNode;
       const restore = focus(parent);
-      for (let i = next.length, before = stop; i--; before = next[i].a) {
-        if (!stay.has(i)) for (const n of nodes(next[i])) parent.insertBefore(n, before);
-      }
+      let at = start.nextSibling;
+      next.forEach((r, i) => {
+        if (stay.has(i) || r.a === at) at = r.b.nextSibling;
+        else for (const n of nodes(r)) parent.insertBefore(n, at);
+      });
       if (restore) restore();
       muted = false;
     });
