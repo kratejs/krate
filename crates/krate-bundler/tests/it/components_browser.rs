@@ -136,6 +136,66 @@ export default function Overlay() {
     assert_clean(&r);
 }
 
+/// A controlled dialog gives the page back each time it closes: the inputs of
+/// its scope only start as they were rendered, and a new render of the dialog
+/// leaves them as they are.
+#[test]
+fn controlled_dialog_gives_the_page_back() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let root = components_project("dialog-inert");
+    // The class component brings the whole runtime.
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Component, useState } from "react";
+import { Dialog } from "@krate/components";
+class Title extends Component {
+  render() { return <h1>Page</h1>; }
+}
+export default function Page() {
+  const [open, setOpen] = useState(false);
+  return (
+    <main>
+      <Title />
+      <button id="open" type="button" onClick={() => setOpen(true)}>Open</button>
+      <span id="state">{open ? "open" : "closed"}</span>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <Dialog.Content value="c">
+          <Dialog.Title>Controlled</Dialog.Title>
+          <Dialog.Close>Close</Dialog.Close>
+        </Dialog.Content>
+      </Dialog>
+    </main>
+  );
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let taken = "document.querySelectorAll('[inert]').length > 0 && document.documentElement.style.overflow";
+    let round = [
+        serde_json::json!({ "click": "#open" }),
+        serde_json::json!({ "text": "#state", "is": "open" }),
+        serde_json::json!({ "eval": taken, "is": "hidden" }),
+        serde_json::json!({ "click": ".krate-dialog-close" }),
+        serde_json::json!({ "text": "#state", "is": "closed" }),
+        serde_json::json!({ "eval": taken, "is": false }),
+    ];
+    let steps: Vec<serde_json::Value> = round.iter().chain(&round).cloned().collect();
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": steps }]),
+    );
+    assert_clean(&r);
+}
+
 /// The unstyled package must work without the theme. A native modal above
 /// another layer owns Escape until the modal has closed.
 #[test]

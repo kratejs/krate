@@ -1765,12 +1765,12 @@ export function cssScope(scope, d, token, props, label) {
     if (k === 'group') {
       const a = hidden({ type: 'radio', class: 'krc-h ' + c + '-r-x', name: tok + '-r', id: radioId(''), value: '' });
       if (d.nr) a['data-ka'] = 'x';
-      if (initial === '') a.checked = true;
+      if (initial === '') a.defaultChecked = true;
       return a;
     }
     if (k === 'toggle') {
       const a = hidden({ type: 'checkbox', class: 'krc-h ' + c + '-c', name: checkId('on'), id: checkId('on') });
-      if (initial === 'true') a.checked = true;
+      if (initial === 'true') a.defaultChecked = true;
       return a;
     }
     return null;
@@ -1787,10 +1787,10 @@ export function cssScope(scope, d, token, props, label) {
     let a;
     if (choice) {
       a = hidden({ type: 'radio', class: 'krc-h ' + c + '-r-' + cssToken(o), name: tok + '-r', id: radioId(o), value: o });
-      if (initial === o) a.checked = true;
+      if (initial === o) a.defaultChecked = true;
     } else {
       a = hidden({ type: 'checkbox', class: 'krc-h ' + c + '-c-' + cssToken(o), name: checkId(o), id: checkId(o), value: o });
-      if (flags.includes(o)) a.checked = true;
+      if (flags.includes(o)) a.defaultChecked = true;
     }
     if (off(o)) a.disabled = true;
     return a;

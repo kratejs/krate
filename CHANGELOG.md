@@ -37,6 +37,8 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
 ### Fixed
 
+- **A controlled dialog gives the page back.** After closing a `Dialog` or `Sheet` with `open` and `onOpenChange`, the rest
+  of the page could stay inert and not scroll.
 - **Components without markup.** One that returns only a text, its `children` or nothing, such as
   `` ({ n }) => `text ${n}` ``, kept what it showed first when its props changed. The same went for such a function in
   `memo()`.
