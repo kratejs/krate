@@ -821,9 +821,9 @@ pub(crate) fn compact_pages(
             let route = &c.page.route;
             let first = direct.why.get(slug).map_or("", String::as_str);
             match why.get(slug) {
-                _ if direct.has(c) => eprintln!("{route} is direct"),
-                None => eprintln!("{route} has the compact runtime: {first}"),
-                Some(second) => eprintln!("{route} has the runtime: {first}; {second}"),
+                _ if direct.has(c) => krate_diag::errln!("{route} is direct"),
+                None => krate_diag::errln!("{route} has the compact runtime: {first}"),
+                Some(second) => krate_diag::errln!("{route} has the runtime: {first}; {second}"),
             }
         }
     }
@@ -1123,7 +1123,7 @@ pub(crate) fn surprises(
                     let alone = Dist(&cfg.runtime_dist).signals(&rel.to_string_lossy());
                     if alone != Some(None) {
                         if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
-                            eprintln!("{slug} gets the whole runtime for {m}");
+                            krate_diag::errln!("{slug} gets the whole runtime for {m}");
                         }
                         not.insert(slug.clone());
                     }
@@ -1141,7 +1141,7 @@ pub(crate) fn surprises(
                     }
                     _ => {
                         if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
-                            eprintln!("{slug} gets the whole runtime for {m}");
+                            krate_diag::errln!("{slug} gets the whole runtime for {m}");
                         }
                         not.insert(slug.clone());
                     }

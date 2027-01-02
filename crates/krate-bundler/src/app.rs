@@ -1692,7 +1692,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     // One that fails to bundle fails again, with its errors.
                     Err(e) if !compact.is_empty() => {
                         if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
-                            eprintln!("the compact runtime fails to bundle: {e:?}");
+                            krate_diag::errln!("the compact runtime fails to bundle: {e:?}");
                         }
                         not.extend(compiled.iter().map(|c| c.page.slug.clone()));
                     }
