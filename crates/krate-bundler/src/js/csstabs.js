@@ -1,5 +1,10 @@
 (function(){
-if(window.__krateAria||window.__krateTabs)return;
+var a=window.__krateAria;
+if(a){
+if(a.f.includes('tabs'))return;
+a.off()
+}
+if(window.__krateTabs)return;
 var d=document;
 function tabs(t){return Array.from(t.querySelectorAll('[role=tab]')).filter(function(l){return l.closest('[role=tablist]')===t})}
 function sync(){
@@ -53,6 +58,7 @@ window.__krateTabs=function(){
 observer.disconnect();
 d.removeEventListener('keydown',key);
 d.removeEventListener('click',click);
-d.removeEventListener('change',sync)
+d.removeEventListener('change',sync);
+window.__krateTabs=null
 };
 })();

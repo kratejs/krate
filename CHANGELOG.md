@@ -19,6 +19,9 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
   A page that filters a hundred products loads 18 KiB uncompressed in two requests, HTML included. With beta 1 it was 59 KiB
   in four.
+- **The script of CSS scopes is smaller.** A page with an accordion, dialog, menu or other CSS-signal widget got all of the
+  inline keyboard and ARIA script, about 12.5 KB. Now it gets the parts its widgets use, minified: about 5 KB for an
+  accordion and 6.5 KB for a dialog or a menu, before compression.
 - **Smaller form and event code.** Reading `event.currentTarget.value` in a handler no longer brings the code for
   controlled fields, and a site without `onScroll`, `onLoad` or capture handlers leaves those parts out.
 - **Faster lists and interactions.** A keyed row that is one element, and a value that shows a text, have no comment nodes
@@ -34,6 +37,8 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
 ### Fixed
 
+- **A controlled dialog gives the page back.** After closing a `Dialog` or `Sheet` with `open` and `onOpenChange`, the rest
+  of the page could stay inert and not scroll.
 - **Components without markup.** One that returns only a text, its `children` or nothing, such as
   `` ({ n }) => `text ${n}` ``, kept what it showed first when its props changed. The same went for such a function in
   `memo()`.
