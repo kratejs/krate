@@ -486,8 +486,6 @@ function isLate(el: Element, key: string): boolean {
   return key === 'ref' || ((key === 'value' || key === 'defaultValue') && el.localName === 'select');
 }
 
-const innerOf = /* @__PURE__ */ new WeakMap<Element, string>();
-
 /** Applies props; `late` false skips the late ones (isLate), true applies only those. */
 function applyProps(el: Element, props: Record<string, unknown>, late?: boolean, adopting?: boolean): void {
   for (const key in props) {
@@ -511,9 +509,9 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean,
     // does: the browser serializes parsed HTML differently from the source
     // string, so comparing them would rebuild identical content. One that is
     // rendered again is compared with what it was given before.
-    const was = innerOf.get(el);
-    if (adopting ? was !== undefined && was !== next : el.innerHTML !== next) el.innerHTML = next;
-    innerOf.set(el, next);
+    const node = el as Element & { __html?: string };
+    if (adopting ? (node.__html ?? next) !== next : el.innerHTML !== next) el.innerHTML = next;
+    node.__html = next;
   }
 }
 
