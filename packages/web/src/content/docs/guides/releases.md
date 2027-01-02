@@ -8,6 +8,16 @@ description: Changes in Krate 0.7 and the migration steps for Web and Native pro
 The 0.7 series is a prerelease. Check your project with `krate version` and
 [upgrade related packages together](/docs/guides/upgrading/).
 
+## Less JavaScript
+
+**0.7.0-beta.2 · 2 January 2027**
+
+Each page gets [the least JavaScript that can run it](/docs/reference/config/#build):
+code that updates its HTML directly, else a compact runtime, else the whole one.
+Markup that never changes stays in the HTML only. Lists and interactions that
+were slower in beta 1 than in 0.6 are fast again. `krate migrate` can list what
+there is to port in a [Vue and Vite project](/docs/guides/migrating-from-vite/#vue-projects).
+
 ## First beta
 
 **0.7.0-beta.1 · 30 December 2026**

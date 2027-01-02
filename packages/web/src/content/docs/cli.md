@@ -798,7 +798,7 @@ the packages never drift apart:
 
 ```sh
 krate upgrade                 # the newest version of your channel (see below)
-krate upgrade 0.7.0-beta.1            # a specific version
+krate upgrade 0.7.0-beta.2            # a specific version
 krate upgrade next            # a dist-tag
 krate upgrade --dry-run       # show the plan and the commands, change nothing
 krate upgrade --global        # upgrade the globally installed CLI instead

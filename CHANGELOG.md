@@ -5,7 +5,16 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.7.0-beta.2 (2027-01-02)
+
+Pages ship far less JavaScript, many of them without any runtime, and the slower lists of beta 1 are fixed. This is a
+prerelease: install it with `npm install @krate/core@beta`, or run `krate upgrade` in a project on beta 1.
+
+### Added
+
+- **Vue and Vite projects.** `krate migrate . --offline` recognises them and lists what there is to port, without writing
+  anything. The port itself is by hand: see
+  [Migrating from Vite](https://kratejs.com/docs/guides/migrating-from-vite/#vue-projects).
 
 ### Changed
 
@@ -49,6 +58,13 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
   the paths of the machine that built the site.
 - The head of a request-time page was merged in the wrong place when text before `</head>` had letters whose lower case is
   longer, such as "İ".
+- **Missing imports.** A page whose lazy import could not be found kept its old output after the file was added. Now it is
+  built again.
+- **Live text updates.** `krate dev` could fail to scan a page for a changed label when other text in it began with a
+  letter outside ASCII.
+- **Krate Native.** `krate native init` checks for files in the way before it writes anything, so it can be run again.
+  `krate native build` reports an error when the app could not be put together, where it reported success. A product
+  named "App" no longer clashes with the `app/` folder.
 
 ## 0.7.0-beta.1 (2026-12-30)
 
