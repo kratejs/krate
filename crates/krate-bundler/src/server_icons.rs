@@ -98,13 +98,11 @@ pub(crate) fn fill(
         .filter(|p| is_scanned(p, compiler))
         .filter_map(|p| Some((p.clone(), compiler.read(p).ok()?)))
         .collect();
-    let mut names = names_in(&sources);
+    let names = names_in(&sources);
     // The names the build could compute.
-    names.possible.extend(
-        pages
-            .iter()
-            .flat_map(|p| p.rendered_icons.iter().map(|(_, n)| n.clone())),
-    );
+    let mut possible: BTreeSet<&String> = names.possible.values().flatten().collect();
+    let rendered = pages.iter().flat_map(|p| &p.rendered_icons);
+    possible.extend(rendered.map(|(_, n)| n));
     let pages: Vec<&Page> = pages.iter().map(|p| &p.page).collect();
     let mut table: BTreeMap<String, (Vec<(String, String)>, String)> = BTreeMap::new();
     let mut files = Vec::new();
@@ -135,7 +133,7 @@ pub(crate) fn fill(
     if !errors.is_empty() {
         return Err(errors);
     }
-    for name in &names.possible {
+    for name in possible {
         if !names.written.contains_key(name)
             && let Ok(Some(icon)) = hooks.server_icon(&pages, name)
         {
@@ -165,12 +163,12 @@ pub(crate) fn is_scanned(path: &str, compiler: &ClientCompiler) -> bool {
 struct Names {
     /// Written on a tag, with where (file, line, column).
     written: BTreeMap<String, Vec<(String, i64, i64)>>,
-    /// What a computed name can be.
-    possible: BTreeSet<String>,
+    /// What a computed name can be, by the module that has it.
+    possible: BTreeMap<String, BTreeSet<String>>,
 }
 
-/// What the computed names in `sources` can be.
-pub(crate) fn possible_names(sources: &[(String, String)]) -> BTreeSet<String> {
+/// What the computed names in `sources` can be, by the module that has them.
+pub(crate) fn possible_names(sources: &[(String, String)]) -> BTreeMap<String, BTreeSet<String>> {
     names_in(sources).possible
 }
 
@@ -199,12 +197,13 @@ fn names_in(sources: &[(String, String)]) -> Names {
         done = keys.len();
         names.possible.clear();
         for (path, source) in sources {
+            let possible = names.possible.entry(path.clone()).or_default();
             if !keys.iter().any(|k| source.contains(k.as_str())) {
                 continue;
             }
             if path.ends_with(".json") {
                 if let Ok(v) = serde_json::from_str(source) {
-                    json_values(&v, &keys, false, &mut names.possible);
+                    json_values(&v, &keys, false, possible);
                 }
                 continue;
             }
@@ -214,7 +213,7 @@ fn names_in(sources: &[(String, String)]) -> Names {
                 values: BTreeSet::new(),
             };
             parse(path, source, |program, _| found.visit_program(program));
-            names.possible.extend(found.values);
+            possible.extend(found.values);
             let more = found.more;
             keys.extend(more);
         }
@@ -523,7 +522,12 @@ mod tests {
         let n = names_in(&sources);
         (
             n.written.into_keys().collect(),
-            n.possible.into_iter().collect(),
+            n.possible
+                .into_values()
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
         )
     }
 

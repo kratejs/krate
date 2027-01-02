@@ -74,7 +74,8 @@ pub fn read(root: &Path, rel: &str) -> String {
 
 /// The content of `<div id="root">` of a built page.
 pub fn root_html(html: &str) -> &str {
-    let start = html.find("<div id=\"root\">").expect("root") + "<div id=\"root\">".len();
+    let start = html.find("<div id=\"root\"").expect("root");
+    let start = start + html[start..].find('>').expect("root") + 1;
     let html_end = ["<template data-krate-loading>", "<script", "</body>"]
         .iter()
         .find_map(|t| {

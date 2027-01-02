@@ -215,6 +215,82 @@
           "ref c detach"
         ]
       }
+    ],
+    "direct": [
+      {
+        "step": 1,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref a detach",
+          "ref c attach",
+          "ref b attach",
+          "ref a attach"
+        ],
+        "krate": [
+          "ref a detach",
+          "ref b detach",
+          "ref c detach",
+          "ref a attach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 2,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 3,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach",
+          "ref n2 attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref n2 attach",
+          "ref b attach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 4,
+        "channel": "log",
+        "react": [
+          "ref n2 detach",
+          "ref b detach",
+          "ref c detach",
+          "ref n2 attach",
+          "ref b attach",
+          "ref c attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref c detach",
+          "ref n2 detach",
+          "ref b attach",
+          "ref c attach",
+          "ref n2 attach"
+        ]
+      }
     ]
   },
   "r19/action_state_sequence": {

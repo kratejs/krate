@@ -501,14 +501,17 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean,
       set(value);
     }
   }
-  // An adopted element keeps the server's markup, as React's hydration
-  // does: the browser serializes parsed HTML differently from the source
-  // string, so comparing them would rebuild identical content.
-  if (late || adopting) return;
+  if (late) return;
   const html = props.dangerouslySetInnerHTML as { __html?: unknown } | undefined;
   if (html && typeof html === 'object' && html.__html != null) {
     const next = String(html.__html);
-    if (el.innerHTML !== next) el.innerHTML = next;
+    // An adopted element keeps the server's markup, as React's hydration
+    // does: the browser serializes parsed HTML differently from the source
+    // string, so comparing them would rebuild identical content. One that is
+    // rendered again is compared with what it was given before.
+    const node = el as Element & { __html?: string };
+    if (adopting ? (node.__html ?? next) !== next : el.innerHTML !== next) el.innerHTML = next;
+    node.__html = next;
   }
 }
 

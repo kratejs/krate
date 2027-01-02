@@ -126,7 +126,8 @@ export default function Page() {{
         !loaded.contains("Paragraph 199"),
         "the page module ships the HTML"
     );
-    assert!(loaded.contains("kept inline"), "small HTML stays inline");
+    // Nor what is short and never changes.
+    assert!(!loaded.contains("kept inline"), "the document has it");
     let js = all_js(&cfg.out_dir);
     assert!(js.contains("tail</p>"), "no lazy chunk");
     if let Some(b) = browser() {
@@ -185,7 +186,10 @@ export default function Page() {
         "src/pages/about.tsx",
         "export default function About() { return <h1>About</h1>; }",
     );
-    let out = build(&config(&root)).unwrap_or_else(|e| panic!("{e:#?}"));
+    let mut cfg = config(&root);
+    // A page without a runtime has none of these.
+    cfg.direct = false;
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let modules = page_modules(&out, "/");
     for unwanted in [
         "/runtime/dist/index.js",
@@ -197,10 +201,11 @@ export default function Page() {
             "{unwanted} is bundled: {modules:?}"
         );
     }
-    assert!(modules.iter().any(|m| {
-        m.replace('\\', "/")
-            .ends_with("/runtime/dist/builtin-tags.js")
-    }));
+    assert!(
+        modules
+            .iter()
+            .any(|m| { m.replace('\\', "/").ends_with("/runtime/dist/link.js") })
+    );
     if let Some(b) = browser() {
         let r = smoke(
             &config(&root),

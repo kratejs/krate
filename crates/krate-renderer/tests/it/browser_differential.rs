@@ -32,6 +32,7 @@
 //! KRATE_RENDERER_WORK=<dir>        build into dir and keep it
 //! KRATE_RENDERER_JOBS=<n>          fixtures run in parallel (default 4)
 //! KRATE_RENDERER_REPORT=<file>     write every diff to file
+//! KRATE_RENDERER_JSON=1            print them as browser_divergences.json has them
 //! ```
 
 use std::collections::BTreeMap;
@@ -39,8 +40,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
-use krate_renderer::client::compact;
+
 use krate_renderer::client::{self, ClientModule};
+use krate_renderer::client::{compact, direct, share};
 use krate_renderer::html::{Hooks, HtmlOptions, render_document};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 use oxc_allocator::Allocator;
@@ -116,6 +118,9 @@ struct Listed {
     /// Those of the compact runtime, when they are others.
     #[serde(default)]
     compact: Option<Vec<Value>>,
+    /// And those of direct code.
+    #[serde(default)]
+    direct: Option<Vec<Value>>,
 }
 
 /// The kinds of P2 divergence the Go list has.
@@ -145,6 +150,48 @@ fn load_divergences() -> BTreeMap<String, Listed> {
 
 /// The names of the fixtures on the compact runtime start with it.
 const COMPACT: &str = "compact/";
+/// The same for those compiled to code that works on the document.
+const DIRECT: &str = "direct/";
+
+/// The fixture tree for direct code.
+struct Tree<'m>(
+    &'m BTreeMap<PathBuf, (PathBuf, ClientModule)>,
+    bool,
+    &'m str,
+);
+
+impl direct::Sources for Tree<'_> {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let path = Path::new(importer).parent()?.join(specifier);
+        ["tsx", "ts"].iter().find_map(|x| {
+            let file = krate_diag::paths::canonicalize(path.with_extension(x)).ok()?;
+            let file = krate_diag::paths::native(file);
+            self.0
+                .contains_key(&file)
+                .then(|| file.to_string_lossy().into_owned())
+        })
+    }
+    fn code(&self, path: &str) -> Result<Option<&str>, String> {
+        Ok(self.0.get(Path::new(path)).map(|(_, m)| m.code.as_str()))
+    }
+    fn reads(&self, _: &str) -> bool {
+        self.1
+    }
+    // The event log: `log()` in a render shows nothing.
+    fn stable(&self, path: &str) -> bool {
+        Path::new(path).ends_with("lib/log.ts")
+    }
+    fn api(&self, name: &str) -> Option<String> {
+        (name == "createResource").then(|| format!("{}/resource.js", self.2))
+    }
+    fn specifier(&self, _: &str, path: &str, direct: bool) -> String {
+        if direct {
+            format!("krate:direct/{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+}
 
 /// A fixture's module and the ones of the fixture tree it imports.
 fn reached<'m>(
@@ -220,7 +267,10 @@ fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)>
                 src.file_name().expect("name").to_string_lossy()
             ));
             std::fs::create_dir_all(out_file.parent().expect("parent")).expect("mkdir");
-            std::fs::write(&out_file, &module.code).expect("write module");
+            // As a build has it.
+            let fixed = compact::with_fixed(&module.code);
+            let code = fixed.as_ref().unwrap_or(&module.code);
+            std::fs::write(&out_file, code).expect("write module");
             out.insert(src, (out_file, module));
         }
     }
@@ -300,8 +350,13 @@ fn line_diff(a: &[String], b: &[String]) -> String {
 
 /// A readable diff of the two sides, or None when they match.
 fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
+    differences(r).is_some_and(|d| !d.is_empty() && d == expected)
+}
+
+/// The differences in the document and the log, when there are no others.
+fn differences(r: &Outcome) -> Option<Vec<Value>> {
     if !r.krate.fatal.is_empty() || r.react.snaps.len() != r.krate.snaps.len() {
-        return false;
+        return None;
     }
     let mut differences = Vec::new();
     for (step, (a, b)) in r.react.snaps.iter().zip(&r.krate.snaps).enumerate() {
@@ -312,7 +367,7 @@ fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
             || a.head != b.head
             || a.step_error != b.step_error
         {
-            return false;
+            return None;
         }
         for (channel, left, right) in [("dom", &a.dom, &b.dom), ("log", &a.log, &b.log)] {
             if left == right {
@@ -329,7 +384,7 @@ fn matches_expected(r: &Outcome, expected: &[Value]) -> bool {
             differences.push(json!({"step":step,"channel":channel,"react":&left[..left.len()-suffix],"krate":&right[..right.len()-suffix]}));
         }
     }
-    !differences.is_empty() && differences == expected
+    Some(differences)
 }
 
 fn compare(r: &Outcome) -> Option<String> {
@@ -435,8 +490,9 @@ fn react_browser_differential() {
     let prelude = work.join("prelude.js");
     std::fs::write(&prelude, client::PRELUDE).expect("prelude");
     let modules = compile_modules(&work.join("gen"));
-    let compact_js = compact::compact_module(&dist);
     let mut compacted = 0;
+    let mut directed = 0;
+    let mut small = 0;
 
     let mut diverged: BTreeMap<String, String> = BTreeMap::new();
     let mut skipped: Vec<&str> = Vec::new();
@@ -555,20 +611,45 @@ fn react_browser_differential() {
                 );
             }
             // Without the parts it does not use, as in a build.
-            let mut js = compact_js.clone();
             let has = |f: &dyn Fn(&str) -> bool| reached.iter().any(|m| f(&modules[*m].1.code));
-            if !has(&compact::styles) {
-                js = compact::without(&js, "STYLES");
+            let parts = [
+                ("LINKS", has(&compact::links)),
+                ("SUSPENSE", has(&compact::suspends)),
+                ("STYLES", has(&compact::styles)),
+                (
+                    "EFFECTS",
+                    has(&|c| c.contains("createEffectDeps") || c.contains("imperativeHandle")),
+                ),
+            ];
+            let mut ids: BTreeMap<String, String> = BTreeMap::new();
+            let all = compact::compact_modules(&dist, &|file| format!("{dist}/{file}"));
+            for (specifier, mut js) in all {
+                for (part, _) in parts.iter().filter(|(_, used)| !used) {
+                    js = compact::without(&js, part);
+                }
+                let file = build.join(format!("{}.js", specifier.replace(':', "-")));
+                std::fs::write(&file, js).expect("compact");
+                ids.insert(specifier, file.to_string_lossy().into_owned());
             }
-            if !has(&|c| c.contains("createEffectDeps")) {
-                js = compact::without(&js, "EFFECTS");
+            // With the imports that a build gives the modules of such a page.
+            let mut map = map.clone();
+            for (i, m) in reached.iter().enumerate() {
+                let path = m.to_string_lossy().into_owned();
+                let code = std::fs::read_to_string(&map[&path]).expect("module");
+                let file = build.join(format!("compact-of-{i}.js"));
+                let code = compact::with_fixed(&code).unwrap_or(code);
+                std::fs::write(&file, compact::with_compact(&code, &|_| None)).expect("write");
+                map.insert(path, file.to_string_lossy().into_owned());
             }
-            let compact_file = build.join("compact.js");
-            std::fs::write(&compact_file, js).expect("compact");
+            let source = build.join("compact-entry.js");
+            let code = compact::with_compact(&entry.code, &|_| None);
+            std::fs::write(&source, code).expect("write");
+            let file = ids[compact::COMPACT_SPECIFIER].clone();
             krate_jobs.push(json!({
                 "name": format!("{COMPACT}{}", fx.name),
-                "entry": build.join("entry.js"),
-                "compact": compact_file,
+                "entry": source,
+                "ids": ids,
+                "compact": file,
                 "modules": map,
                 "out": cdir,
             }));
@@ -588,9 +669,99 @@ fn react_browser_differential() {
                 );
             }
         }
+        // And as direct code.
+        let path = fx.path.to_string_lossy().into_owned();
+        let tree = Tree(&modules, true, &dist);
+        let mut site = direct::write(
+            &[vec![path.clone()]],
+            &[],
+            &tree,
+            &share::shares([path.clone()], &tree),
+            false,
+            &|_, markup| html.contains(markup),
+        );
+        let written = &site.modules;
+        match site.pages.remove(0) {
+            Ok(()) => {
+                let ddir = www.join("d").join(&fx.name);
+                std::fs::create_dir_all(&ddir).expect("mkdir");
+                std::fs::copy(kdir.join("index.html"), ddir.join("index.html")).expect("copy");
+                let mut ids: BTreeMap<String, String> = BTreeMap::new();
+                let mut put = |id: String, name: String, code: &str| {
+                    let file = build.join(name);
+                    std::fs::write(&file, code).expect("write");
+                    ids.insert(id, file.to_string_lossy().into_owned());
+                };
+                for (i, (path, m)) in written.iter().enumerate() {
+                    put(
+                        format!("krate:direct/{path}"),
+                        format!("direct-{i}.js"),
+                        &m.code,
+                    );
+                }
+                let js = direct::helpers(
+                    written.values(),
+                    direct::Options {
+                        dist: &dist,
+                        ..direct::Options::default()
+                    },
+                );
+                small += usize::from(!js.contains("const TRACK"));
+                put("krate:direct".into(), "direct.js".into(), &js);
+                put(
+                    direct::ACTION_SPECIFIER.into(),
+                    "action.js".into(),
+                    &direct::action_module(&format!("{dist}/actions.js")),
+                );
+                put(
+                    "krate:direct/signals".into(),
+                    "signals.js".into(),
+                    direct::SIGNALS,
+                );
+                let file = build.join("direct-entry.js");
+                let source = direct::entry(&entry.code, direct::DIRECT_SPECIFIER).replace(
+                    &format!("from {path:?}"),
+                    &format!("from {:?}", format!("krate:direct/{path}")),
+                );
+                std::fs::write(&file, source).expect("write");
+                krate_jobs.push(json!({
+                    "name": format!("{DIRECT}{}", fx.name),
+                    "entry": file,
+                    "ids": ids,
+                    "modules": map,
+                    "runtime": build.join("runtime.js"),
+                    "out": ddir,
+                }));
+                let mut df = pf.clone();
+                df["name"] = json!(format!("{DIRECT}{}", fx.name));
+                df["krate"] = json!(format!("/d/{}/", fx.name));
+                plan.push(df);
+                directed += 1;
+            }
+            Err(why) => {
+                if std::env::var("KRATE_DIRECT_REPORT").is_ok() {
+                    eprintln!("not direct: {}: {why}", fx.name);
+                }
+            }
+        }
         plan.push(pf);
     }
-    eprintln!("compact runtime: {compacted} fixtures");
+    // `KRATE_RENDERER_SIDE=direct/` runs only those.
+    let side = std::env::var("KRATE_RENDERER_SIDE").unwrap_or_default();
+    if !side.is_empty() {
+        let of = |p: &Value| p["name"].as_str().is_some_and(|n| n.starts_with(&side));
+        plan.retain(of);
+        krate_jobs.retain(of);
+        react_jobs.retain(|r| {
+            plan.iter().any(|p| {
+                let name = p["name"].as_str().unwrap_or_default();
+                name.strip_prefix(&side) == r["name"].as_str()
+            })
+        });
+    }
+    eprintln!(
+        "compact runtime: {compacted} fixtures, direct code: {directed}, {small} without tracking"
+    );
     assert!(!filter.is_empty() || compacted > 0);
 
     // Bundle both sides.
@@ -696,6 +867,14 @@ fn react_browser_differential() {
         }
     }
 
+    if std::env::var_os("KRATE_RENDERER_JSON").is_some() {
+        for n in diverged.keys() {
+            eprintln!(
+                "JSON {n} {}",
+                Value::from(differences(&results[n]).unwrap_or_default())
+            );
+        }
+    }
     if let Ok(path) = std::env::var("KRATE_RENDERER_REPORT")
         && !path.is_empty()
     {
@@ -714,21 +893,28 @@ fn react_browser_differential() {
     let mut listed_p2 = 0;
     for p in &plan {
         let name = p["name"].as_str().expect("name");
-        let Some(of) = name.strip_prefix(COMPACT) else {
+        let Some(of) = name
+            .strip_prefix(COMPACT)
+            .or_else(|| name.strip_prefix(DIRECT))
+        else {
             continue;
         };
+        let direct = name.starts_with(DIRECT);
         if let Some(d) = diverged.get(name)
             && !listed.get(of).is_some_and(|l| {
                 l.severity == "P2"
                     && results.get(name).is_some_and(|r| {
-                        matches_expected(r, l.compact.as_ref().unwrap_or(&l.differences))
+                        let own = l.direct.as_ref().filter(|_| direct);
+                        let compact = l.compact.as_ref().unwrap_or(&l.differences);
+                        matches_expected(r, own.unwrap_or(compact))
+                            || (direct && matches_expected(r, &l.differences))
                     })
             })
         {
             failures.push(format!("{name} diverges from React:\n{d}"));
         }
     }
-    for fx in &fixtures {
+    for fx in fixtures.iter().filter(|_| side.is_empty()) {
         let bad = diverged.get(&fx.name);
         let entry = listed.get(&fx.name);
         if skipped.contains(&fx.name.as_str()) {
@@ -743,6 +929,8 @@ fn react_browser_differential() {
         }
         match (bad, entry) {
             (None, None) => matched += 1,
+            // Only direct code differs.
+            (None, Some(l)) if l.differences.is_empty() && l.direct.is_some() => matched += 1,
             (None, Some(_)) => failures.push(format!(
                 "{} now matches React: remove it from browser_divergences.json",
                 fx.name
@@ -791,6 +979,12 @@ struct Adoption {
 
 impl AdoptionSnapshot {
     fn expected(&self, page: &str, phase: &str) -> bool {
+        // The whole runtime makes what waits for a promise again. The compact
+        // one keeps the server's.
+        if page == "k/review/suspense_transition" {
+            let other = |n: &String| n != "<b>";
+            return self.attrs.is_empty() && !self.created.iter().chain(&self.removed).any(other);
+        }
         if !self.created.is_empty() || !self.attrs.is_empty() {
             return false;
         }
@@ -916,6 +1110,7 @@ fn listed_difference_cannot_hide_a_second_failure() {
         reason: "[render-count] counter".into(),
         differences: vec![json!({"step":0,"channel":"dom","react":["2"],"krate":["1"]})],
         compact: None,
+        direct: None,
     };
     let mut result = Outcome::default();
     result.react.snaps.push(Snap {

@@ -75,6 +75,8 @@ pub struct AppConfig {
     pub static_host: bool,
     /// The site is the UI of a desktop app.
     pub native: bool,
+    /// Pages that can do without a runtime do (see compact.rs).
+    pub direct: bool,
     /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
@@ -201,6 +203,7 @@ impl AppConfig {
             server_bundles: true,
             static_host: false,
             native: false,
+            direct: true,
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
@@ -1305,19 +1308,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             // The island entry of an async page also gives a Krate island in a
             // Preact island's slot that island's context (provide, createSignal).
             let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
-            let usage = runtime_usage(
+            let mut always = vec!["hydrateRoot", "el", "krateHydrateIds", "fixed"];
+            if server_islands {
+                always.extend(["provide", "createSignal"]);
+            }
+            let mut usage = runtime_usage(
                 compiled_modules.values().map(|m| &m.client),
-                if server_islands {
-                    &[
-                        "hydrateRoot",
-                        "el",
-                        "krateHydrateIds",
-                        "provide",
-                        "createSignal",
-                    ]
-                } else {
-                    &["hydrateRoot", "el", "krateHydrateIds"]
-                },
+                &always,
                 any_islands,
             );
             // The dev server builds pages one at a time: numbers would repeat
@@ -1342,7 +1339,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             if let Some(table) = &icons.table {
                 prelude = krate_renderer::client::with_icon_table(&prelude, table);
             }
-            let mut usage = usage;
             usage.names.extend(prelude_names);
             // A served runtime is whole: every page imports the same modules. The
             // page's own helpers above stay trimmed.
@@ -1430,34 +1426,51 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
             req.minify = cfg.minify;
             crate::actions::add_proxies(&mut req, cfg);
-            let dedup =
+            let mut dedup =
                 lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names, &icons);
+            for code in dedup.overrides.values_mut() {
+                if let Some(less) = krate_renderer::client::compact::without_unused(code) {
+                    *code = less;
+                }
+            }
             // The dev server serves the modules of its pages one by one.
-            let settled = Arc::new(if cfg.runtime_url.is_some() || cfg.native {
+            let settled = if cfg.runtime_url.is_some() || cfg.native {
                 BTreeMap::new()
             } else {
                 crate::compact::settled(&compiled, &compiled_modules, &tiers)
-            });
-            let inner_transform = KrateTransform {
-                compiler: compiler.clone(),
-                names: names.clone(),
-                icons: icons.clone(),
-                settled: settled.clone(),
             };
-            req.transform = if dedup.overrides.is_empty() {
-                Some(Arc::new(inner_transform))
-            } else {
-                Some(Arc::new(lazy_dedup::DedupTransform {
-                    inner: inner_transform,
-                    overrides: dedup.overrides,
-                }))
+            let sources = crate::compact::DirectSources {
+                modules: &compiled_modules,
+                overrides: &dedup.overrides,
+                settled: &settled,
+                tiers: &tiers,
+                manifest: &manifest,
+                dist: &cfg.runtime_dist,
+                proxies: req.virtual_modules.clone(),
+                hosts: cfg.hosts.as_ref().map_or(&[], |h| h.specifiers()),
             };
-            req.transform_key = format!("{} {}", names.key(), icons.key());
-            for (path, code) in settled.iter() {
-                let hash = content_hash(code.as_bytes());
-                req.transform_key.push_str(&format!(" {path} {hash}"));
+            let shares = crate::compact::shares(&compiled, &sources);
+            let direct = crate::compact::direct_pages(cfg, &compiled, &sources, &shares, spa);
+            let mut entry_sources: BTreeMap<String, String> = BTreeMap::new();
+            for c in compiled.iter().filter(|c| ships_entry(c)) {
+                let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
+                    .into_iter()
+                    .filter_map(|t| {
+                        let f = island_out.as_ref()?.entry(&format!(
+                            "islands-{}-{}",
+                            t.as_str(),
+                            c.page.slug
+                        ))?;
+                        Some((t, cfg.url(&format!("/{}", f.path))))
+                    })
+                    .collect();
+                let source = if c.server_only {
+                    crate::server_islands::client_entry(c, &island_entries, spa)
+                } else {
+                    hydration_entry(c, &island_entries, spa, &cfg.base_path)
+                };
+                entry_sources.insert(c.page.slug.clone(), source);
             }
-            crate::client::locate_sources(&mut req, &tiers);
             req.virtual_modules
                 .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
             // Only the island entries of async pages read the context registry
@@ -1486,9 +1499,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     error_boundary_module(&manifest, &cfg.runtime_dist),
                 );
             }
-            for (id, code) in dedup.shared_modules {
-                req.virtual_modules.insert(id, code);
+            for (id, code) in &dedup.shared_modules {
+                req.virtual_modules.insert(id.clone(), code.clone());
             }
+            req.virtual_modules.extend(
+                direct.virtual_modules(|code| icons.apply(&names.apply(code)).into_owned()),
+            );
             for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
                 if !dedup.used_lazy_html.contains(id) {
                     continue;
@@ -1539,41 +1555,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 }
             }
             req.resolve_hook = Some(Arc::new(AliasHook::with_hosts(tiers.clone(), host_ids)));
-            // Pages whose entries are the same module (the pages of one dynamic
-            // route read their params from the URL) share one entry chunk, so a
-            // route with thousands of param sets costs one entry.
-            let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
-            let mut by_source: BTreeMap<String, String> = BTreeMap::new();
-            for c in compiled.iter().filter(|c| ships_entry(c)) {
-                let id = format!("krate:entry/{}", c.page.slug);
-                let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
-                    .into_iter()
-                    .filter_map(|t| {
-                        let f = island_out.as_ref()?.entry(&format!(
-                            "islands-{}-{}",
-                            t.as_str(),
-                            c.page.slug
-                        ))?;
-                        Some((t, cfg.url(&format!("/{}", f.path))))
-                    })
-                    .collect();
-                let source = if c.server_only {
-                    crate::server_islands::client_entry(c, &island_entries, spa)
-                } else {
-                    hydration_entry(c, &island_entries, spa, &cfg.base_path)
-                };
-                if let Some(name) = by_source.get(&source) {
-                    entry_of.insert(c.page.slug.clone(), name.clone());
-                    continue;
-                }
-                by_source.insert(source.clone(), c.page.slug.clone());
-                entry_of.insert(c.page.slug.clone(), c.page.slug.clone());
-                req.virtual_modules.insert(id.clone(), source);
-                req.entries.push(EntryPoint {
-                    name: c.page.slug.clone(),
-                    module: id,
-                });
-            }
             for a in compiled.iter().filter_map(|c| c.server_islands.as_ref()) {
                 for (id, code) in &a.krate_modules {
                     req.virtual_modules.insert(
@@ -1582,7 +1563,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     );
                 }
             }
-            if spa && !req.entries.is_empty() {
+            if spa && !entry_sources.is_empty() {
                 // The boot module mounts the page; it imports the router lazily.
                 req.virtual_modules
                     .insert("krate:boot".into(), include_str!("js/boot.js").into());
@@ -1593,44 +1574,141 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     module: "krate:boot".into(),
                 });
             }
-            let compact = icons.table.is_none()
-                && globals.is_empty()
-                && !any_islands
-                && !server_islands
-                && crate::compact::fits(
+            let finish = |code: &str| icons.apply(&names.apply(code)).into_owned();
+            // What the bundle shows of packages, for the next try.
+            let mut not = BTreeSet::new();
+            let mut used = BTreeSet::new();
+            let (mut client, entry_of) = loop {
+                let compact = crate::compact::compact_pages(
                     cfg,
                     &compiled,
-                    &compiled_modules,
-                    &settled,
-                    &tiers,
-                    req.virtual_modules
-                        .iter()
-                        .filter(|(id, _)| id.starts_with("krate:entry/"))
-                        .map(|(_, source)| source),
+                    &sources,
+                    &shares,
+                    spa,
+                    &direct,
+                    &entry_sources,
+                    &not,
+                    &used,
                 );
-            // One that fails to bundle fails again below, with its errors.
-            let compact = (compact && !req.entries.is_empty())
-                .then(|| {
-                    crate::compact::request(
-                        cfg,
-                        &req,
-                        &compiled,
-                        &compiled_modules,
-                        &settled,
-                        &tiers,
-                    )
-                })
-                .and_then(|r| bundle_lean(cfg, &r, bundler, &compiler, &facade_usage).ok())
-                .filter(|out| crate::compact::holds(cfg, out, &compiler, &settled));
-            let client = if let Some(out) = compact {
-                out
-            } else if req.entries.is_empty() {
-                BundleOutput::default()
-            } else if cfg.runtime_url.is_some() {
-                bundle_cached(cfg, "client", &req, bundler, &compiler)?
-            } else {
-                bundle_lean(cfg, &req, bundler, &compiler, &facade_usage)?
+                let mut req = req.clone();
+                let mut settled = settled.clone();
+                let mut overrides = dedup.overrides.clone();
+                let neutral = crate::compact::neutral(&direct, &compact);
+                for path in &neutral {
+                    if let Ok(Some(code)) =
+                        krate_renderer::client::direct::Sources::code(&sources, path)
+                    {
+                        let code = krate_renderer::client::share::with_state(code);
+                        overrides.remove(path);
+                        settled.insert(path.clone(), code);
+                    }
+                }
+                let full = crate::compact::full(&compiled, &direct, &compact, &shares);
+                if cfg.runtime_url.is_none() && !cfg.native {
+                    for path in full.iter().filter(|p| !neutral.contains(*p)) {
+                        let code = overrides
+                            .get_mut(path)
+                            .or_else(|| settled.get_mut(path))
+                            .map(|c| (c.clone(), Some(c)))
+                            .or_else(|| {
+                                Some((compiled_modules.get(path)?.client.code.clone(), None))
+                            });
+                        if let Some((code, to)) = code
+                            && let Some(code) = krate_renderer::client::compact::with_fixed(&code)
+                        {
+                            match to {
+                                Some(to) => *to = code,
+                                None => drop(settled.insert(path.clone(), code)),
+                            }
+                        }
+                    }
+                }
+                if !neutral.is_empty() {
+                    req.virtual_modules
+                        .extend(crate::compact::state_modules(cfg));
+                }
+                req.virtual_modules.extend(compact.virtual_modules(finish));
+                let settled = Arc::new(settled);
+                let inner_transform = KrateTransform {
+                    compiler: compiler.clone(),
+                    names: names.clone(),
+                    icons: icons.clone(),
+                    settled: settled.clone(),
+                };
+                req.transform = if overrides.is_empty() {
+                    Some(Arc::new(inner_transform))
+                } else {
+                    Some(Arc::new(lazy_dedup::DedupTransform {
+                        inner: inner_transform,
+                        overrides,
+                    }))
+                };
+                req.transform_key = format!("{} {}", names.key(), icons.key());
+                for (path, code) in settled.iter() {
+                    let hash = content_hash(code.as_bytes());
+                    req.transform_key.push_str(&format!(" {path} {hash}"));
+                }
+                crate::client::locate_sources(&mut req, &tiers);
+                // Pages whose entries are the same module (the pages of one
+                // dynamic route read their params from the URL) share one
+                // entry chunk, so a route with thousands of param sets costs
+                // one entry.
+                let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
+                let mut by_source: BTreeMap<String, String> = BTreeMap::new();
+                let mut entries = Vec::new();
+                for c in compiled.iter().filter(|c| ships_entry(c)) {
+                    let slug = &c.page.slug;
+                    let source = crate::compact::entry(
+                        c,
+                        &entry_sources[slug],
+                        &direct,
+                        &compact,
+                        &shares,
+                        &icons,
+                        &mut req.virtual_modules,
+                    );
+                    if let Some(name) = by_source.get(&source) {
+                        entry_of.insert(slug.clone(), name.clone());
+                        continue;
+                    }
+                    let id = format!("krate:entry/{slug}");
+                    by_source.insert(source.clone(), slug.clone());
+                    entry_of.insert(slug.clone(), slug.clone());
+                    req.virtual_modules.insert(id.clone(), source);
+                    entries.push(EntryPoint {
+                        name: slug.clone(),
+                        module: id,
+                    });
+                }
+                req.entries.splice(0..0, entries);
+                let out = if req.entries.is_empty() {
+                    Ok(BundleOutput::default())
+                } else if cfg.runtime_url.is_some() {
+                    bundle_cached(cfg, "client", &req, bundler, &compiler)
+                } else {
+                    bundle_lean(cfg, &req, bundler, &compiler, &facade_usage, &full)
+                };
+                match out {
+                    // One that fails to bundle fails again, with its errors.
+                    Err(e) if !compact.is_empty() => {
+                        if std::env::var_os("KRATE_DIRECT_REPORT").is_some() {
+                            krate_diag::errln!("the compact runtime fails to bundle: {e:?}");
+                        }
+                        not.extend(compiled.iter().map(|c| c.page.slug.clone()));
+                    }
+                    Err(e) => return Err(e),
+                    Ok(out) => {
+                        let (more, features) =
+                            crate::compact::surprises(cfg, &out, &compiler, &compact);
+                        if more.is_empty() && features.is_empty() {
+                            break (out, entry_of);
+                        }
+                        not.extend(more);
+                        used.extend(features);
+                    }
+                }
             };
+            crate::compact::name_sources(&mut client);
             diagnostics.extend(client.warnings.iter().cloned());
             timings.push(("client", t2.elapsed()));
             // The environment reads in the code the browser gets (KR8310).
@@ -1783,6 +1861,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 islands: island_out.as_ref(),
                 ssr: &ssr,
                 names: &names,
+                direct: &direct,
             };
             let doing = krate_diag::progress::phase("writing pages", Some(compiled.len()));
             let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
@@ -2004,19 +2083,21 @@ pub(crate) fn server_file<'a>(cfg: &AppConfig, path: &str, contents: &'a [u8]) -
 /// The client bundle with the runtime features no client code uses left
 /// out (see [`crate::lean_runtime`]). Code the build only sees in the
 /// bundle (packages) is checked afterwards; when it uses a feature that
-/// was left out, the bundle is made again with it.
+/// was left out, the bundle is made again with it. `full`: the modules of
+/// the pages that have this runtime.
 fn bundle_lean(
     cfg: &AppConfig,
     req: &BundleRequest,
     bundler: &dyn Bundler,
     compiler: &ClientCompiler,
     usage: &krate_renderer::runtime::RuntimeUsage,
+    full: &BTreeSet<String>,
 ) -> Result<BundleOutput, Vec<Diagnostic>> {
     use crate::lean_runtime as lean;
     let mut used = lean::used_by_names(&usage.names);
     let compiled = compiler.compiled();
     let mut codes: Vec<&str> = Vec::with_capacity(compiled.len() + req.virtual_modules.len());
-    for m in compiled.values() {
+    for (_, m) in compiled.iter().filter(|(p, _)| full.contains(*p)) {
         codes.push(&m.client.code);
         used.extend(m.client.client.iter().flat_map(|h| lean::used_by_helper(h)));
     }
@@ -2027,6 +2108,7 @@ fn bundle_lean(
         if id != krate_renderer::client::RUNTIME_SPECIFIER
             && id != krate_renderer::client::CLIENT_SPECIFIER
             && !(id == "krate:islands" && code == ISLANDS_JS)
+            && !crate::compact::own(id)
         {
             codes.push(code);
         }
@@ -2067,6 +2149,9 @@ fn bundle_lean(
                     },
                 )
             } else if let Some(c) = compiled.get(m) {
+                if !full.contains(m) {
+                    return BTreeSet::new();
+                }
                 lean::used_by(&c.client.code)
             } else {
                 std::fs::read_to_string(path)
@@ -4311,6 +4396,7 @@ struct PageWriter<'a> {
     islands: Option<&'a BundleOutput>,
     ssr: &'a BTreeMap<String, String>,
     names: &'a crate::scope_names::ScopeNames,
+    direct: &'a crate::compact::DirectPages,
 }
 
 fn write_page(
@@ -4325,6 +4411,7 @@ fn write_page(
         islands,
         ssr,
         names,
+        direct,
     } = *w;
     let entry = if !ships_entry(c) {
         None
@@ -4595,8 +4682,13 @@ fn write_page(
         } else {
             html
         };
-        if cfg.minify {
+        let html = if cfg.minify {
             crate::html_min::minify(&html)
+        } else {
+            html
+        };
+        if direct.has(c) {
+            crate::compact::count_elements(html)
         } else {
             html
         }

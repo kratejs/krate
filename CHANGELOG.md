@@ -9,10 +9,10 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
 ### Changed
 
-- **Pages ship far less JavaScript.** Three things are left out when the build can show that a site does not need them:
-  - *Most of the runtime.* Sites that use state, memos, effects, events, form fields, refs, conditions and keyed lists get
-    a compact runtime that is half the size of the whole one or less. Context, Suspense, portals, class components, spread
-    props, actions and router hooks still bring the whole one, for every page of the site.
+- **Pages ship far less JavaScript.** Three things are left out when the build can show that a page does not need them:
+  - *The runtime.* Each page gets code that updates its HTML directly when that can do all of it, else a compact runtime
+    of half the size or less, else the whole one. Class components, custom elements and islands still need the whole one,
+    on their own pages only. Pages with different ones share the state of modules.
   - *Markup that never changes.* Headings, text, fixed links and `<Head>` content of pages and layouts were in the HTML and
     again in the page's script. Now they are only in the HTML.
   - *The client router*, when a site has one page and no code asks for it.
@@ -37,11 +37,14 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 
 ### Fixed
 
+- **Transitions keep what is shown.** An update in `startTransition` that made a part inside `<Suspense>` wait showed the
+  fallback. Now the old content stays until the new one is ready, as in React.
 - **A controlled dialog gives the page back.** After closing a `Dialog` or `Sheet` with `open` and `onOpenChange`, the rest
   of the page could stay inert and not scroll.
 - **Components without markup.** One that returns only a text, its `children` or nothing, such as
   `` ({ n }) => `text ${n}` ``, kept what it showed first when its props changed. The same went for such a function in
   `memo()`.
+- A site deployed with `--target node` answered a request for an empty file with an error.
 - A build no longer writes `.watch.json` and `.css.json` files next to its server bundles. Nothing read them, and they had
   the paths of the machine that built the site.
 - The head of a request-time page was merged in the wrong place when text before `</head>` had letters whose lower case is

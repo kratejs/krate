@@ -29,6 +29,7 @@ beforeAll(() => {
   write("app.abc123.js.gz", zlib.gzipSync("gz-body"));
   write("app.abc123.js.br", zlib.brotliCompressSync("br-body"));
   write("data.bin", Buffer.from("0123456789"));
+  write("blank.js", "");
   write("logo.png", Buffer.from("not really a png"));
   write("page.html", "<p>page</p>");
   write(".env", "SECRET=1");
@@ -69,6 +70,16 @@ describe("createNodeStaticLayer", () => {
     expect(r.headers.get("accept-ranges")).toBe("bytes");
     expect(r.headers.get("last-modified")).toMatch(/GMT$/);
     expect(await r.text()).toBe("0123456789");
+  });
+
+  it("serves an empty file", async () => {
+    for (const method of ["GET", "HEAD"]) {
+      const r = (await layer().serve(req("/blank.js", { method }), "/blank.js"))!;
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toMatch(/javascript/);
+      expect(r.headers.get("content-length")).toBe("0");
+      expect(await r.text()).toBe("");
+    }
   });
 
   it.each([

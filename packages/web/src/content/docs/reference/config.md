@@ -44,14 +44,19 @@ code the build cannot read keeps the router in the runtime chunk. Because the
 router is a second file, a site downloads a little more in total (about 2 KB
 gzipped) in exchange for the shorter path.
 
-A production build also leaves out what it can show that the site does not need:
+A production build also leaves out what it can show that a page does not need:
 
-- **Most of the runtime.** When all client code gets by with state, memos,
-  effects, events, form fields, refs, conditions and keyed lists, the site gets
-  a compact runtime of half the size or less. One page or package that uses
-  something else (context, `Suspense`, `lazy`, portals, class components, spread
-  props, custom elements, actions, islands or the router hooks) brings the whole
-  runtime for every page, since they share it.
+- **The runtime.** Each page gets the first of these that can do all of it:
+  1. *Direct code.* Components are written as code that updates the nodes of the
+     HTML, without a runtime.
+  2. *The compact runtime,* half the size of the whole one or less. Parts such as
+     context, `Suspense` and portals only load on pages that use them.
+  3. *The whole runtime,* for pages with class components, custom elements,
+     islands or a package that needs it.
+
+  Pages with different ones can be in one site, and what a module keeps with
+  `createSignal` stays when a visitor goes from one to another. Build with
+  `KRATE_DIRECT_REPORT=1` to see what each page has and why.
 - **Markup that never changes.** The fixed elements, `<Link>`s and `<Head>`
   content of a page or layout component stay in the HTML and are not repeated
   in its script. Inside other components they are, because those can be shown

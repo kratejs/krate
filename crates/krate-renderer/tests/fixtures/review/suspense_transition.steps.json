@@ -1,0 +1,1 @@
+{"settleMs": 500, "steps": [{"op": "click", "sel": "#slow", "settleMs": 450}, {"op": "click", "sel": "#open", "settleMs": 450}, {"op": "click", "sel": "#later", "settleMs": 450}, {"op": "click", "sel": "#open", "settleMs": 450}, {"op": "click", "sel": "#fast", "settleMs": 450}, {"op": "click", "sel": "#open", "settleMs": 450}]}

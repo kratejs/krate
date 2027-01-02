@@ -37,7 +37,8 @@ fn add(name: &str, out: &mut Features) {
     });
 }
 
-/// The values of an attribute in markup, quoted or not.
+/// The values of an attribute in markup, quoted or not. In a script the
+/// quotes may be escaped.
 fn attributes<'t>(html: &'t str, name: &str) -> impl Iterator<Item = &'t str> {
     let start = format!(" {name}=");
     let len = start.len();
@@ -47,8 +48,9 @@ fn attributes<'t>(html: &'t str, name: &str) -> impl Iterator<Item = &'t str> {
         .into_iter()
         .map(move |i| {
             let v = &html[i + len..];
+            let v = v.strip_prefix('\\').unwrap_or(v);
             let v = v.strip_prefix(['"', '\'']).unwrap_or(v);
-            &v[..v.find(['"', '\'', ' ', '>']).unwrap_or(v.len())]
+            &v[..v.find(['"', '\'', '\\', ' ', '>']).unwrap_or(v.len())]
         })
 }
 
@@ -69,24 +71,30 @@ fn fields<'t>(code: &'t str, name: &str) -> Vec<&'t str> {
         .collect()
 }
 
-/// What the scopes in the document and the ones its scripts can add need.
-fn features<'t>(body: &str, scripts: impl IntoIterator<Item = &'t str>) -> Features {
-    let mut out = Features::new();
+/// What markup needs: the document, or the templates in a script.
+fn markup(html: &str, out: &mut Features) {
     for name in ["data-kz", "role", "aria-haspopup"] {
-        for v in attributes(body, name) {
-            add(v, &mut out);
+        for v in attributes(html, name) {
+            add(v, out);
         }
     }
-    if body.contains("aria-modal=") {
+    if html.contains("aria-modal=") {
         out.insert(MODAL);
     }
     if ["data-kfor=", "data-kzo=", "data-kopen=", "data-kvalue="]
         .iter()
-        .any(|a| body.contains(a))
+        .any(|a| html.contains(a))
     {
         out.insert(BRIDGE);
     }
+}
+
+/// What the scopes in the document and the ones its scripts can add need.
+fn features<'t>(body: &str, scripts: impl IntoIterator<Item = &'t str>) -> Features {
+    let mut out = Features::new();
+    markup(body, &mut out);
     for code in scripts {
+        markup(code, &mut out);
         // The description of a scope: its kind and the roles of its parts.
         for v in fields(code, "kz").into_iter().filter(|v| !v.is_empty()) {
             add(v, &mut out);
@@ -97,7 +105,7 @@ fn features<'t>(body: &str, scripts: impl IntoIterator<Item = &'t str>) -> Featu
                 add(v, &mut out);
             }
         }
-        if code.contains("data-kzo") {
+        if code.contains("data-kzo") || code.contains(" data-kz=") {
             out.insert(BRIDGE);
         }
     }
@@ -232,12 +240,17 @@ mod tests {
         for code in [
             "{o:[],k:`group`,kz:`dialog`,tr:`button`}",
             "{ \"kz\": \"dialog\", \"tr\": \"button\" }",
+            "t(`<div data-kz=dialog><b>`)",
+            "t(\"<div data-kz=\\\"dialog\\\"><b>\")",
         ] {
             assert_eq!(
                 of("<div data-kz=\"accordion\">", code),
                 "accordion bridge modal"
             );
         }
+        // A template of direct code.
+        assert_eq!(of("", "t(`<div role=\"dialog\" class=a>`)"), "modal");
+        assert_eq!(of("", "t('<ul role=\\'menu\\'>')"), "layer menu");
         assert_eq!(
             of("<div data-kz=\"accordion\">", "{kz:``,tr:``,x:a.kz}"),
             "accordion"

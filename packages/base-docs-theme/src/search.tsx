@@ -1,4 +1,3 @@
-import { search } from "@krate/search";
 import { createSignal, onMount, onCleanup, useRef } from "@krate/runtime";
 import { PLATFORM_PREPAINT } from "./platform";
 import "./search.css";
@@ -34,6 +33,9 @@ interface Row {
   crumb: string;
   snippet: string;
 }
+
+/** The search client: loaded when the reader is about to search. */
+const engine = () => import("@krate/search").then((m) => m.search);
 
 const RECENT_KEY = "krate-docs-search-recent";
 const RECENT_MAX = 5;
@@ -252,7 +254,8 @@ export function DocsSearch(props: DocsSearchProps) {
       return;
     }
     setLoading(true);
-    search.query(q, { limit: props.platformTabs ? limit * 4 : limit })
+    engine()
+      .then((search) => search.query(q, { limit: props.platformTabs ? limit * 4 : limit }))
       .then((hits) => {
         if (mine !== seq) return;
         const t = queryTerms(q);
@@ -296,7 +299,7 @@ export function DocsSearch(props: DocsSearchProps) {
   }
 
   function warm() {
-    void search.preload().catch(() => {});
+    void engine().then((search) => search.preload()).catch(() => {});
   }
 
   function openDialog() {
