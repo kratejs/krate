@@ -44,6 +44,7 @@ from 0.4? Read [Upgrading](https://kratejs.com/docs/guides/upgrading/#from-04-to
 - **Components without markup.** One that returns only a text, its `children` or nothing, such as
   `` ({ n }) => `text ${n}` ``, kept what it showed first when its props changed. The same went for such a function in
   `memo()`.
+- A site deployed with `--target node` answered a request for an empty file with an error.
 - A build no longer writes `.watch.json` and `.css.json` files next to its server bundles. Nothing read them, and they had
   the paths of the machine that built the site.
 - The head of a request-time page was merged in the wrong place when text before `</head>` had letters whose lower case is

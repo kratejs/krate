@@ -251,7 +251,8 @@ export function createNodeStaticLayer(distDir: string): StaticLayer {
         }
       }
       headers.set("Content-Length", String(end - start + 1));
-      if (method === "HEAD") return new Response(null, { status, headers });
+      // A stream cannot read nothing.
+      if (method === "HEAD" || size === 0) return new Response(null, { status, headers });
       const stream = Readable.toWeb(fs.createReadStream(source, { start, end })) as unknown as ReadableStream<Uint8Array>;
       return new Response(stream, { status, headers });
     },
