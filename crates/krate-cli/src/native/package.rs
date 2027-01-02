@@ -104,8 +104,13 @@ fn targets(
             *arch = UNIVERSAL.into();
         }
     }
-    targets.dedup();
+    unique_targets(&mut targets);
     Ok(targets)
+}
+
+fn unique_targets(targets: &mut Vec<(String, String, bool)>) {
+    let mut seen = std::collections::HashSet::new();
+    targets.retain(|target| seen.insert(target.clone()));
 }
 
 fn all(cli: &Cli, project: &Project, task: Task) -> ExitCode {
@@ -176,4 +181,19 @@ fn all(cli: &Cli, project: &Project, task: Task) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_targets_keep_order_and_store_variants() {
+        let mut targets = ["darwin/arm64", "linux/amd64", "macos/arm64", "mas/arm64"]
+            .map(|s| target(s).unwrap())
+            .to_vec();
+        let expected = [targets[0].clone(), targets[1].clone(), targets[3].clone()];
+        unique_targets(&mut targets);
+        assert_eq!(targets, expected);
+    }
 }

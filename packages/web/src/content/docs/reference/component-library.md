@@ -332,7 +332,7 @@ parts written out by hand. For options known only at runtime, use the native
 ## Accessibility and keyboard
 
 Overlay and disclosure components work with a pointer through CSS alone. Pages
-that use one also inline a small (about 3 KB) keyboard and ARIA enhancer, so the
+that use one also inline a small keyboard and ARIA enhancer (2 to 8 KB, with the parts they use), so the
 same components are fully keyboard operable:
 
 | Component | Keyboard | ARIA |

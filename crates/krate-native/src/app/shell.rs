@@ -246,7 +246,13 @@ pub fn distribute(
         _ => {}
     }
     copy_tree(app, &dir.join("app"))?;
-    let program = dir.join(target.program(&file_safe(product)));
+    // The executable sits beside the app/ directory, even on case-insensitive disks.
+    let name = target.program(&file_safe(product));
+    let program = dir.join(if name.eq_ignore_ascii_case("app") {
+        "app-bin"
+    } else {
+        &name
+    });
     std::fs::copy(shell, &program)?;
     executable(&program)?;
     Ok(program)
@@ -267,6 +273,28 @@ pub fn executable(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_and_app_directory_have_distinct_names() {
+        let top = tempfile::tempdir().unwrap();
+        let root = top.path();
+        let app = root.join("app");
+        let shell = root.join("shell");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("data"), "data").unwrap();
+        std::fs::write(&shell, "binary").unwrap();
+        for (target, name) in [
+            ("darwin/arm64", "app-bin"),
+            ("linux/amd64", "app-bin"),
+            ("windows/amd64", "App.exe"),
+        ] {
+            let target = Target::parse(target).unwrap();
+            let program = distribute(root, &app, &shell, "App", &target).unwrap();
+            assert!(program.ends_with(name));
+            assert_eq!(std::fs::read_to_string(&program).unwrap(), "binary");
+            assert!(program.parent().unwrap().join("app/data").is_file());
+        }
+    }
 
     #[test]
     fn targets() {

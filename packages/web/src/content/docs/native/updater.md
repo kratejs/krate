@@ -211,6 +211,10 @@ krate native rollout --feed latest-linux-amd64.json,latest-darwin-arm64.json --h
 krate native rollout --feed latest-linux-amd64.json --rollout 100 --critical
 ```
 
+Use one percentage such as `25` or `25%`. Choose either `--halt` or a rollout
+percentage and its schedule. The CLI rejects `--critical` and `--uncritical`
+together before editing a feed.
+
 Upload the changed feed files. `--halt` stops new installs from being offered the
 update; installs that already updated keep it. Without a rollout everybody is
 offered the update.

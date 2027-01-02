@@ -7,6 +7,24 @@ when updating a finding. The K01â€“K12 findings and the 80 coverage scenari
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Native starter and build recovery, 1 January 2027
+
+AR07 follow-up against `fc74006e3`. A file at `src` left a partial starter
+that blocked the next init. Check starter folders and existing links first
+and create files exclusively. A later filesystem failure can still leave
+partial output. The next steps use the local npm script. Quote paths and
+print the absolute launch path for the current target.
+
+Keep the app executable separate from the app/ directory. Fail on shell
+copy errors and wait for the directory release report before printing Done.
+Deduplicate package targets, reject conflicting rollout flags and accept
+project-relative test globs with a leading ./.
+
+Local macOS arm64 checks passed for the Native library, CLI Native tests
+with KRATE_REQUIRE_E2E=1 and the build-only Rust Native smoke using a beta
+shell. Windows PowerShell, Linux, GUI behavior and installers remain untested
+in this pass. This does not qualify a release candidate.
+
 ## Scripts of pages that need little, 1 January 2027
 
 In the product catalogue of `kratejs/index-benchmarks` (`2afe1cb`, 0.6.0)
@@ -136,6 +154,19 @@ Not done: as direct code, markup with state in code that runs again (early
 returns around state, render props), reads of `window` or `Date` while
 rendering, stored signals, text in a `<textarea>` and pages rendered per
 request. On the compact runtime, class components and error boundaries.
+
+## The script of CSS scopes, 1 January 2027
+
+Every page with a scope that has a widget role, but for lone tab lists, had
+all of `cssaria.js` inline: 12.6 KB (4.2 compressed). `scope_script.rs` now
+cuts the parts (`//#if modal menu`) that neither the page's markup nor its
+scripts can use, and minifies the rest: 5.0 KB (2.1) for an accordion, 6.4
+(2.6) for a dialog or a menu. A page that is rendered for a request, streams
+or has islands gets all of it. When the router goes to a page whose script
+has more parts, that one takes the place of the last.
+
+Open: an option with the value `x` has the id of the closed state (`-r-x`),
+so its panel cannot open. The old script did the same.
 
 ## Regressions of 0.7.0-beta.1 against 0.6.0, 31 December 2026
 

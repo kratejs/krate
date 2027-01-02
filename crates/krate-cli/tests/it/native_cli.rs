@@ -68,3 +68,83 @@ fn other_commands() {
         assert!(code != 0 && out.contains(says), "{args:?}: {out}");
     }
 }
+
+#[test]
+fn starter_commands_use_one_directory_and_local_tools() {
+    let p = Project::new(&[("keep", "")]);
+    let (code, out) = p.krate(&["native", "init", "My", "App"]);
+    assert!(code != 0 && !p.root().join("My").exists(), "{out}");
+    let (code, out) = p.krate(&["native", "init", "Lukas's App"]);
+    assert_eq!(code, 0, "{out}");
+    let cd = if cfg!(windows) {
+        "Set-Location -LiteralPath 'Lukas''s App'"
+    } else {
+        r"cd 'Lukas'\''s App'"
+    };
+    assert!(out.contains(cd) && out.contains("npm run build"), "{out}");
+}
+
+#[test]
+fn bad_rollouts_fail_before_reading_a_feed() {
+    let p = Project::new(&[("keep", "")]);
+    for (args, hint) in [
+        (&["--rollout", "25%%"][..], "percentage"),
+        (&["--critical", "--uncritical"], "choose either"),
+        (&["--halt", "--rollout", "50"], "cannot be combined"),
+    ] {
+        let mut cmd = vec!["native", "rollout", "--feed", "missing.json"];
+        cmd.extend_from_slice(args);
+        let (code, out) = p.krate(&cmd);
+        assert!(code != 0 && out.contains(hint), "{out}");
+    }
+}
+
+#[test]
+fn distribution_errors_do_not_announce_success() {
+    let p = Project::new(&[
+        ("krate.config.ts", CONFIG),
+        (
+            "src/pages/index.tsx",
+            "export default function Page() { return <main>Hello</main> }",
+        ),
+        ("shell", "fixture"),
+    ]);
+    let runtime = krate_diag::paths::canonicalize(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/runtime"),
+    )
+    .unwrap();
+    if !runtime.join("dist/krate-features.json").is_file() {
+        assert!(std::env::var_os("KRATE_REQUIRE_E2E").is_none());
+        return;
+    }
+    std::fs::create_dir_all(p.root().join("node_modules/@krate")).unwrap();
+    krate_diag::paths::link_dir(&runtime, p.root().join("node_modules/@krate/runtime")).unwrap();
+    let target = krate_native::app::Target::default();
+    p.put(
+        &format!("dist-native/{}-{}", target.os, target.arch),
+        "block the directory",
+    );
+    let (code, out) = p.krate(&["native", "build", "--shell", "shell"]);
+    assert!(
+        code != 0 && out.contains("assembling the distributable") && !out.contains("Done!"),
+        "{out}"
+    );
+    p.put(
+        "krate.config.ts",
+        "export default {native: {appId: 'com.example.app', release: {compile: 'never'}}};",
+    );
+    std::fs::create_dir_all(p.root().join("other/report.json")).unwrap();
+    let (code, out) = p.krate(&[
+        "native",
+        "build",
+        "--release",
+        "--out",
+        "other",
+        "--shell",
+        "shell",
+    ]);
+    assert!(
+        code != 0 && out.contains("writing the report") && !out.contains("Done!"),
+        "{out}"
+    );
+}

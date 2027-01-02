@@ -213,7 +213,7 @@ The controllers submit `plan=<selected>`; disabled options' inputs are
 ## ARIA roles (`as`)
 
 Native defaults (radio groups, checkboxes) ship **no JavaScript**. Roles that
-need synthesized state or keyboard handling inject a tiny inline enhancer (still no page bundle; about 3 KB, once per page):
+need synthesized state or keyboard handling inject a small inline enhancer (still no page bundle). A page gets the parts its presets use: 2 KB for tabs, about 5 KB for an accordion and 6.5 KB for a dialog or a menu, before compression:
 
 | `as` | Widget | Extra JS |
 |------|--------|----------|
